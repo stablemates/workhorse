@@ -46,7 +46,7 @@ dev = [
   "mypy>=1.18,<3",
   "opentelemetry-sdk>=1.44,<2",
   "pip-audit>=2.9,<3",
-  "psycopg[binary]==3.3.8",
+  "psycopg[binary]==3.3.9",
   "pydantic-ai-slim==2.73.0",
   "pytest>=8.4,<10",
   "pytest-asyncio>=1.2,<2",
