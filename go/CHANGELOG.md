@@ -9,6 +9,15 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### The module requires pgx v5.13.0
+
+The module now requires pgx v5.13.0 as its minimum and tested version. Before, it required v5.12.0.
+pgx v5.13.0 fixes a panic in `Rows.Values` when the server sends a malformed row
+([GHSA-w9rp-vfrh-q8vv](https://github.com/jackc/pgx/security/advisories/GHSA-w9rp-vfrh-q8vv)).
+Minimal version selection updates pgx in a module that requires an older v5.
+
 ## 1.0.0 — 2026-11-25
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
