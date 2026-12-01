@@ -22,7 +22,7 @@
     "typecheck": "tsc -b tsconfig.typecheck.json"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.6",
+    "@hono/node-server": "^2.1.11",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "0.223.0",
     "@opentelemetry/auto-instrumentations-node": "^0.81.2",
@@ -30,14 +30,14 @@
     "@opentelemetry/exporter-logs-otlp-http": "0.223.2",
     "@opentelemetry/sdk-logs": "0.223.2",
     "@opentelemetry/sdk-node": "0.223.2",
-    "@orpc/client": "1.16.2",
-    "@orpc/server": "1.16.2",
+    "@orpc/client": "1.16.5",
+    "@orpc/server": "1.16.5",
     "@stablemates/workhorse": "workspace:*",
     "@stablemates/workhorse-dashboard-server": "workspace:*",
     "@stablemates/workhorse-drizzle": "workspace:*",
     "@stablemates/workhorse-otel": "workspace:*",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.16",
+    "hono": "^4.13.21",
     "pg": "^8.23.1"
   },
   "devDependencies": {

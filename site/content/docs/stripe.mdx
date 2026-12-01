@@ -37,7 +37,7 @@ before you use the sample.
   stripe-node SDK alone accepts Node 20, but Workhorse does not.
 - To run the file directly, a Node.js version with TypeScript type stripping. On another supported
   version, compile the file with TypeScript first.
-- `stripe` 23.1.0. Configure the endpoint with the snapshot API version `2026-10-28.endive`.
+- `stripe` 23.2.0. Configure the endpoint with the snapshot API version `2026-11-18.endive`.
 - A Stripe Connect account (`acct_...`). The recipe accepts events for one connected account in one
   mode, live or test.
 - A PostgreSQL database with the Workhorse schema installed.
@@ -214,7 +214,7 @@ This recipe is **documented**. Workhorse publishes no Stripe package. In this re
 - enqueue key expiry
 - a worker restart after the credit
 
-The tests use stripe-node 23.0.0 and fake signing secrets. No test sends a request to Stripe or uses
+The tests use stripe-node 23.2.0 and fake signing secrets. No test sends a request to Stripe or uses
 a live endpoint.
 
 Sources: Stripe's [webhook guide](https://docs.stripe.com/webhooks), the

@@ -58,8 +58,8 @@
   },
   "dependencies": {
     "@opentelemetry/api-logs": "0.223.0",
-    "@orpc/client": "1.16.2",
-    "@orpc/server": "1.16.2",
+    "@orpc/client": "1.16.5",
+    "@orpc/server": "1.16.5",
     "@stablemates/workhorse-dashboard-contract": "workspace:*",
     "zod": "4.6.7"
   },
