@@ -39,7 +39,7 @@
     "@stablemates/workhorse": "workspace:*",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1",
-    "typeorm": "1.1.2"
+    "typeorm": "1.1.3"
   },
   "peerDependencies": {
     "@stablemates/workhorse": ">=1.0.0 <2.0.0",
