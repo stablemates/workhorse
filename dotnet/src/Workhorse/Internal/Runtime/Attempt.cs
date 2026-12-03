@@ -189,6 +189,9 @@ internal sealed class Ownership
         }
     }
 
+    /// <summary>Whether <see cref="ReleaseAsync"/> has been called for this attempt.</summary>
+    internal bool IsReleased => Volatile.Read(ref _released) != 0;
+
     /// <summary>Stops renewing and waits for the watchdog. Only the first call acts.</summary>
     internal async Task ReleaseAsync()
     {

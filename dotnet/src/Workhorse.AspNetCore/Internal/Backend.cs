@@ -26,6 +26,9 @@ internal sealed class Backend
     /// <summary>How long one health document serves nearby reads. The other hosts use the same time.</summary>
     private static readonly TimeSpan QueueHealthLifetime = TimeSpan.FromSeconds(3);
 
+    private static readonly string QueuesWithHealthSql =
+        DashboardSqlCatalogue.DashboardQueuesV1.Sql.Replace("'{}'::jsonb", "$1::jsonb", StringComparison.Ordinal);
+
     private static readonly string[] MaintenanceSettings =
     [
         "timezone",
@@ -88,7 +91,7 @@ internal sealed class Backend
         ["activity"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardActivityV1, input, token),
         ["taskFacets"] = (input, _, token) =>
             ResultAsync(DashboardSqlCatalogue.DashboardTaskFacetsV1, TaskFacetsQuery(input), token),
-        ["queues"] = (_, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardQueuesV1, null, token),
+        ["queues"] = QueuesAsync,
         ["cron"] = (_, _, token) =>
             ResultAsync(DashboardSqlCatalogue.DashboardCronV1, new JsonObject { ["maintenanceLoops"] = _maintenanceLoops.DeepClone() }, token),
         ["workers"] = (_, _, token) => ResultAsync(
@@ -110,11 +113,8 @@ internal sealed class Backend
             Found(await ResultAsync(DashboardSqlCatalogue.DashboardCheckpointValueV1, input, token).ConfigureAwait(false), "Checkpoint not found"),
         ["taskValue"] = async (input, _, token) =>
             Found(await ResultAsync(DashboardSqlCatalogue.DashboardTaskValueV1, input, token).ConfigureAwait(false), "Task not found"),
-        ["settings"] = (_, _, token) => ResultAsync(
-            DashboardSqlCatalogue.DashboardSettingsV1,
-            new JsonObject { ["writable"] = !_readOnly, ["settingsController"] = true },
-            token),
-        ["system"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardSystemV1, input, token),
+        ["settings"] = SettingsAsync,
+        ["system"] = SystemAsync,
 
         // The function merges the definition into the current policy and caps each count.
         ["previewRetentionPolicy"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardRetentionPreviewV1, input, token),
@@ -169,6 +169,33 @@ internal sealed class Backend
 
         query["canCompleteHumanWait"] = canCompleteHumanWait;
         return query;
+    }
+
+    private async Task<string?> QueuesAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    {
+        var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
+        return await _statements.ReadResultAsync(
+            DashboardSqlCatalogue.DashboardQueuesV1.Name,
+            QueuesWithHealthSql,
+            [Statements.Text(Write(new JsonObject { ["health"] = health }))],
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> SettingsAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    {
+        var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
+        return await ResultAsync(
+            DashboardSqlCatalogue.DashboardSettingsV1,
+            new JsonObject { ["writable"] = !_readOnly, ["settingsController"] = true, ["health"] = health },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string?> SystemAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    {
+        var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
+        var query = input.DeepClone().AsObject();
+        query["health"] = health;
+        return await ResultAsync(DashboardSqlCatalogue.DashboardSystemV1, query, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string?> HumanWaitsAsync(JsonObject input, string actor, CancellationToken cancellationToken)
@@ -487,9 +514,22 @@ internal sealed class Backend
     /// share one read. The backend never keeps a failed read. The shared read takes no request
     /// token, so one client that disconnects cannot fail the read of another.
     /// </remarks>
+    /// <summary>The current shared health read task, if any. A test reads it to verify collection.</summary>
+    internal Task<string>? CurrentHealthTask
+    {
+        get
+        {
+            lock (_healthGate)
+            {
+                return _health?.Read;
+            }
+        }
+    }
+
     private async Task<JsonNode?> QueueHealthAsync(CancellationToken cancellationToken)
     {
         Task<string> read;
+        TaskCompletionSource<string>? starter = null;
         lock (_healthGate)
         {
             var now = Stopwatch.GetTimestamp();
@@ -499,12 +539,40 @@ internal sealed class Backend
             }
             else
             {
-                read = ReadHealthAsync();
+                starter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                read = starter.Task;
                 _health = (read, now + (long)(QueueHealthLifetime.TotalSeconds * Stopwatch.Frequency));
             }
         }
 
+        if (starter is not null)
+        {
+            _ = CompleteHealthAsync(starter);
+        }
+
         return JsonNode.Parse(await read.WaitAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    private async Task CompleteHealthAsync(TaskCompletionSource<string> target)
+    {
+        ObserveFault(target.Task);
+        try
+        {
+            target.TrySetResult(await ReadHealthAsync().ConfigureAwait(false));
+        }
+        catch (Exception error)
+        {
+            target.TrySetException(error);
+        }
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        _ = task.ContinueWith(
+            static faulted => _ = faulted.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private async Task<string> ReadHealthAsync()

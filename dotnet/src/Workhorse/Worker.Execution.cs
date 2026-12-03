@@ -892,6 +892,11 @@ public sealed partial class Worker
                 return;
             }
 
+            if (ownership.IsReleased)
+            {
+                return;
+            }
+
             // The settlement can wait for this attempt's lock and send a statement, so it runs off the
             // heartbeat thread. A status that arrives while one settlement waits adds nothing.
             if (Interlocked.CompareExchange(ref ownership.Settling, 1, 0) != 0)
@@ -904,6 +909,11 @@ public sealed partial class Worker
                 await ownership.Settlement.WaitAsync().ConfigureAwait(false);
                 try
                 {
+                    if (ownership.IsReleased)
+                    {
+                        return;
+                    }
+
                     if (status is "deadline_exceeded" or "timeout_exceeded")
                     {
                         // A failed request does not confirm the expiry, so the handler keeps running.

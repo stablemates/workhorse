@@ -341,103 +341,125 @@ internal sealed class Heartbeat
     /// </summary>
     private async Task CheckOutAsync()
     {
-        var backoff = RetryNanos;
-        while (true)
+        try
         {
-            long bound;
-            lock (_lock)
+            var backoff = RetryNanos;
+            while (true)
             {
-                bound = AcquisitionBoundLocked();
-            }
-
-            NpgsqlConnection? connection = null;
-            Exception? failure = null;
-            using (var timeout = new CancellationTokenSource(Monotonic.Span(bound)))
-            {
-                try
+                long bound;
+                lock (_lock)
                 {
-                    connection = await DataSources.OpenAsync(_dataSource, timeout.Token).ConfigureAwait(false);
+                    bound = AcquisitionBoundLocked();
                 }
-                catch (Exception error)
-                {
-                    failure = error is OperationCanceledException
-                        ? new TimeoutException("The heartbeat got no connection within its bound", error)
-                        : error;
-                }
-            }
 
-            HeldConnection? installed = null;
-            var wake = new List<Action>();
-            lock (_lock)
-            {
-                if (connection is not null && WantedLocked())
+                NpgsqlConnection? connection = null;
+                Exception? failure = null;
+                using (var timeout = new CancellationTokenSource(Monotonic.Span(bound)))
                 {
-                    installed = new HeldConnection(connection);
-                    _held = installed;
-                    _connected = true;
-                    _checkoutFailure = null;
-                    wake.AddRange(_reservations.Select(reservation => reservation.OnConnected));
+                    try
+                    {
+                        connection = await DataSources.OpenAsync(_dataSource, timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception error)
+                    {
+                        failure = error is OperationCanceledException
+                            ? new TimeoutException("The heartbeat got no connection within its bound", error)
+                            : error;
+                    }
+                }
+
+                HeldConnection? installed = null;
+                var wake = new List<Action>();
+                lock (_lock)
+                {
+                    if (connection is not null && WantedLocked())
+                    {
+                        installed = new HeldConnection(connection);
+                        _held = installed;
+                        _connected = true;
+                        _checkoutFailure = null;
+                        wake.AddRange(_reservations.Select(reservation => reservation.OnConnected));
+                    }
+                    else if (connection is null)
+                    {
+                        _checkoutFailure = failure;
+                    }
+
+                    Monitor.PulseAll(_lock);
+                }
+
+                if (connection is not null && installed is null)
+                {
+                    try
+                    {
+                        await connection.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // A late connection that fails to dispose must not stop future checkouts.
+                    }
+                }
+
+                foreach (var callback in wake)
+                {
+                    try
+                    {
+                        callback();
+                    }
+                    catch (Exception)
+                    {
+                        // One worker's callback must not keep the others from their wake.
+                    }
+                }
+
+                if (installed is not null)
+                {
+                    await installed.Released.Task.ConfigureAwait(false);
+                    backoff = RetryNanos;
                 }
                 else if (connection is null)
                 {
-                    _checkoutFailure = failure;
+                    long until;
+                    lock (_lock)
+                    {
+                        until = Monotonic.Now() + Math.Min(backoff, RetryCapLocked());
+                        backoff = Math.Min(backoff * 2, RetryCapLocked());
+                    }
+
+                    while (until - Monotonic.Now() > 0)
+                    {
+                        lock (_lock)
+                        {
+                            if (!WantedLocked())
+                            {
+                                break;
+                            }
+                        }
+
+                        await Task.Delay(Monotonic.Span(Math.Min(AwaitSliceNanos, until - Monotonic.Now()))).ConfigureAwait(false);
+                    }
+                }
+
+                lock (_lock)
+                {
+                    if (!WantedLocked() || _held is not null)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _checkingOut = false;
+                if (WantedLocked() && _held is null)
+                {
+                    StartCheckoutLocked();
                 }
 
                 Monitor.PulseAll(_lock);
-            }
-
-            if (connection is not null && installed is null)
-            {
-                await connection.DisposeAsync().ConfigureAwait(false);
-            }
-
-            foreach (var callback in wake)
-            {
-                try
-                {
-                    callback();
-                }
-                catch (Exception)
-                {
-                    // One worker's callback must not keep the others from their wake.
-                }
-            }
-
-            if (installed is not null)
-            {
-                await installed.Released.Task.ConfigureAwait(false);
-                backoff = RetryNanos;
-            }
-            else if (connection is null)
-            {
-                long until;
-                lock (_lock)
-                {
-                    until = Monotonic.Now() + Math.Min(backoff, RetryCapLocked());
-                    backoff = Math.Min(backoff * 2, RetryCapLocked());
-                }
-
-                while (until - Monotonic.Now() > 0)
-                {
-                    lock (_lock)
-                    {
-                        if (!WantedLocked())
-                        {
-                            break;
-                        }
-                    }
-
-                    await Task.Delay(Monotonic.Span(Math.Min(AwaitSliceNanos, until - Monotonic.Now()))).ConfigureAwait(false);
-                }
-            }
-
-            lock (_lock)
-            {
-                if (!WantedLocked() || _held is not null)
-                {
-                    _checkingOut = false;
-                    return;
-                }
             }
         }
     }

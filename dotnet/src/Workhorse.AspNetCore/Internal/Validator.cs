@@ -60,6 +60,11 @@ internal static class Validator
 
     private static JsonNode? Declared(JsonObject schema, JsonObject root, JsonNode? value)
     {
+        if (value is null || IsFreeJson(schema, root))
+        {
+            return value;
+        }
+
         if (schema["$ref"] is JsonValue reference && reference.TryGetValue<string>(out var name))
         {
             return Declared(Definition(root, name, "$"), root, value);
@@ -67,19 +72,14 @@ internal static class Validator
 
         if (schema["anyOf"] is JsonArray branches)
         {
-            // The first branch that accepts the value owns it, as in AnyOf.
+            // The input is valid, so the first branch of the value's JSON type owns it. Each union
+            // of the contract has at most one branch for each JSON type.
             foreach (var branch in branches.OfType<JsonObject>())
             {
-                try
+                if (AcceptsKind(branch, root, value))
                 {
-                    Check(branch, root, value, "$");
+                    return Declared(branch, root, value);
                 }
-                catch (InputValidationException)
-                {
-                    continue;
-                }
-
-                return Declared(branch, root, value);
             }
 
             return value;
@@ -89,18 +89,87 @@ internal static class Validator
         {
             case JsonObject document when schema["additionalProperties"] is JsonObject additional:
                 return new JsonObject(document.Select(property =>
-                    KeyValuePair.Create(property.Key, Declared(additional, root, property.Value?.DeepClone()))));
+                    KeyValuePair.Create(property.Key, Detach(Declared(additional, root, property.Value)))));
             case JsonObject document when schema["properties"] is JsonObject properties:
                 return new JsonObject(document
                     .Where(property => properties[property.Key] is JsonObject)
                     .Select(property => KeyValuePair.Create(
                         property.Key,
-                        Declared((JsonObject)properties[property.Key]!, root, property.Value?.DeepClone()))));
+                        Detach(Declared((JsonObject)properties[property.Key]!, root, property.Value)))));
             case JsonArray items when schema["items"] is JsonObject item:
-                return new JsonArray([.. items.Select(element => Declared(item, root, element?.DeepClone()))]);
+                return new JsonArray([.. items.Select(element => Detach(Declared(item, root, element)))]);
             default:
                 return value;
         }
+    }
+
+    /// <summary>Detaches a node that still belongs to the original document so it can be added to a new parent.</summary>
+    private static JsonNode? Detach(JsonNode? node) => node?.Parent is not null ? node.DeepClone() : node;
+
+    /// <summary>Whether <paramref name="schema"/> accepts any JSON value without stripping object keys.</summary>
+    private static bool IsFreeJson(JsonObject schema, JsonObject root, HashSet<string>? visited = null)
+    {
+        if (schema["$ref"] is JsonValue reference && reference.TryGetValue<string>(out var name))
+        {
+            visited ??= new HashSet<string>(StringComparer.Ordinal);
+            return !visited.Add(name) || IsFreeJson(Definition(root, name, "$"), root, visited);
+        }
+
+        if (schema["anyOf"] is JsonArray branches)
+        {
+            return branches.OfType<JsonObject>().All(branch => IsFreeJson(branch, root, visited));
+        }
+
+        if (schema["properties"] is JsonObject)
+        {
+            return false;
+        }
+
+        if (schema["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var type))
+        {
+            return type switch
+            {
+                "object" => schema["additionalProperties"] is not JsonObject additional
+                    || IsFreeJson(additional, root, visited),
+                "array" => schema["items"] is not JsonObject item
+                    || IsFreeJson(item, root, visited),
+                _ => true,
+            };
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether a union branch is for the JSON type of <paramref name="value"/>.</summary>
+    private static bool AcceptsKind(JsonObject branch, JsonObject root, JsonNode? value)
+    {
+        if (branch["$ref"] is JsonValue reference && reference.TryGetValue<string>(out var name))
+        {
+            return AcceptsKind(Definition(root, name, "$"), root, value);
+        }
+
+        if (branch["anyOf"] is JsonArray branches)
+        {
+            return branches.OfType<JsonObject>().Any(inner => AcceptsKind(inner, root, value));
+        }
+
+        if (branch["type"] is not JsonValue typeValue || !typeValue.TryGetValue<string>(out var type))
+        {
+            return true;
+        }
+
+        var kind = Kind(value);
+        return type switch
+        {
+            "object" => kind == JsonValueKind.Object,
+            "array" => kind == JsonValueKind.Array,
+            "string" => kind == JsonValueKind.String,
+            "integer" => kind == JsonValueKind.Number && IsIntegerText(value!.ToJsonString()),
+            "number" => kind == JsonValueKind.Number,
+            "boolean" => kind is JsonValueKind.True or JsonValueKind.False,
+            "null" => kind == JsonValueKind.Null,
+            _ => true,
+        };
     }
 
     private static void Check(JsonObject schema, JsonObject root, JsonNode? value, string path)

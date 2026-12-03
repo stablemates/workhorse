@@ -36,6 +36,8 @@ internal sealed class HeldConnection
     private readonly TaskCompletionSource _cleanupEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly NpgsqlConnection _connection;
+    private readonly Action _dispose;
+    private readonly Func<ValueTask> _disposeAsync;
     // Monitor.Wait needs a monitor lock, so this is an object and not a System.Threading.Lock.
     private readonly object _lock = new();
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -48,8 +50,15 @@ internal sealed class HeldConnection
     private volatile Action? _cancel;
 
     internal HeldConnection(NpgsqlConnection connection)
+        : this(connection, connection.Dispose, connection.DisposeAsync)
+    {
+    }
+
+    internal HeldConnection(NpgsqlConnection connection, Action dispose, Func<ValueTask> disposeAsync)
     {
         _connection = connection;
+        _dispose = dispose;
+        _disposeAsync = disposeAsync;
         var thread = new Thread(Serve) { IsBackground = true, Name = "workhorse-heartbeat-connection" };
         thread.Start();
     }
@@ -181,7 +190,14 @@ internal sealed class HeldConnection
         }
 
         await _exited.Task.ConfigureAwait(false);
-        await _connection.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await _disposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The connection is already lost, so a disposal failure cannot be acted on.
+        }
     }
 
     private void Serve()
@@ -232,11 +248,18 @@ internal sealed class HeldConnection
                 }
             }
 
-            _connection.Dispose();
-            Released.TrySetResult();
+            try
+            {
+                _dispose();
+            }
+            catch (Exception)
+            {
+                // A disposal failure must not crash the connection thread or block release waiters.
+            }
         }
         finally
         {
+            Released.TrySetResult();
             _exited.TrySetResult();
         }
     }
