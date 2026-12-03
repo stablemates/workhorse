@@ -15,13 +15,15 @@ import type { HeartbeatBatchStatus, Queryable } from "./types.js";
  */
 const MINIMUM_RESERVING_CAPACITY = 3;
 
-interface ReservedClient extends Queryable {
+export interface ErrorOwnedClient {
   release(error?: Error | boolean): void;
   on?(event: "error", listener: (error: Error) => void): unknown;
   once?(event: "end", listener: () => void): unknown;
   listeners?(event: "error"): Function[];
   removeListener?(event: "error", listener: Function): unknown;
 }
+
+interface ReservedClient extends Queryable, ErrorOwnedClient {}
 
 /**
  * The time a worker waits at startup for its heartbeat connection and for its readiness check:
@@ -97,8 +99,8 @@ async function connectClient(pool: ConnectionPool): Promise<ReservedClient> {
  * error listener crashes. So a destroyed client drops the listeners its release added and keeps
  * `onError` until the client ends.
  */
-function ownErrors(
-  client: ReservedClient,
+export function ownErrors(
+  client: ErrorOwnedClient,
   onError: (error: Error) => void,
 ): (...error: [] | [Error | boolean | undefined]) => void {
   const release = client.release.bind(client);

@@ -5,7 +5,7 @@ import type {
   RedriveStatus,
   TraceContext,
 } from "./types.js";
-import { databaseErrorCode } from "./errors.js";
+import { databaseErrorCode, safeException } from "./errors.js";
 import { HeartbeatRoundTimeoutError } from "./heartbeat-round.js";
 
 export type TelemetryAttributeValue =
@@ -885,7 +885,7 @@ export async function withSpan<T>(
         return await operation(span);
       } catch (error) {
         span.setStatus("error");
-        span.recordException(error instanceof Error ? error : String(error));
+        span.recordException(safeException(error));
         throw error;
       }
     },

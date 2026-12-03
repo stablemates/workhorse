@@ -586,7 +586,7 @@ function parseWorkspaceFlag(entries: readonly string[]): Record<string, string> 
   for (const entry of entries) {
     const separator = entry.indexOf("=");
     if (separator < 1 || separator === entry.length - 1) {
-      throw new CliUsageError(`--workspace requires <name>=<database-url>, got: ${entry}`);
+      throw new CliUsageError("--workspace requires <name>=<database-url>");
     }
     workspaces[entry.slice(0, separator)] = entry.slice(separator + 1);
   }
@@ -661,6 +661,9 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
   }
   const databaseUrl = workspaceUrls ? undefined : resolveDatabaseUrl(values);
   const port = values.port === undefined ? 3000 : parsePositiveInteger(values.port, "--port");
+  if (port > 65_535) {
+    throw new CliUsageError("--port must be an integer from 1 through 65535");
+  }
   const hostname = values.host ?? "127.0.0.1";
   const socketPath = values.socket;
   if (socketPath && (values.host !== undefined || values.port !== undefined)) {
@@ -689,25 +692,34 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
     pools.push(pool);
     return pool;
   };
-  const target = workspaceUrls
-    ? {
-        workspaces: Object.fromEntries(
-          Object.entries(workspaceUrls.workspaces).map(([name, url]) => [name, connect(url)]),
-        ),
-        defaultWorkspace: workspaceUrls.defaultWorkspace,
-      }
-    : connect(databaseUrl as string);
-  const running = await startDashboardServer(target, {
-    port,
-    hostname,
-    socketPath,
-    publicOrigin,
-    allowMutations,
-    actor,
-    authentication,
-    revealErrorStacks,
-    trustedProxies,
-  });
+  const closePools = async (): Promise<void> => {
+    await Promise.allSettled(pools.map((pool) => pool.end()));
+  };
+  let running: Awaited<ReturnType<typeof startDashboardServer>>;
+  try {
+    const target = workspaceUrls
+      ? {
+          workspaces: Object.fromEntries(
+            Object.entries(workspaceUrls.workspaces).map(([name, url]) => [name, connect(url)]),
+          ),
+          defaultWorkspace: workspaceUrls.defaultWorkspace,
+        }
+      : connect(databaseUrl as string);
+    running = await startDashboardServer(target, {
+      port,
+      hostname,
+      socketPath,
+      publicOrigin,
+      allowMutations,
+      actor,
+      authentication,
+      revealErrorStacks,
+      trustedProxies,
+    });
+  } catch (error) {
+    await closePools();
+    throw error;
+  }
   process.stdout.write(
     `Workhorse dashboard on ${running.url} (${allowMutations ? "mutations enabled" : "read-only"})\n`,
   );
@@ -716,7 +728,22 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
   const shutdown = (): void => {
     if (closing) return;
     closing = true;
-    void running.close().then(() => Promise.all(pools.map((pool) => pool.end())));
+    process.off("SIGINT", shutdown);
+    process.off("SIGTERM", shutdown);
+    void (async () => {
+      try {
+        await running.close();
+      } catch (error) {
+        process.stderr.write(
+          `Warning: failed to close dashboard server: ${
+            error instanceof Error ? error.message : String(error)
+          }\n`,
+        );
+        process.exitCode = 1;
+      } finally {
+        await closePools();
+      }
+    })();
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
