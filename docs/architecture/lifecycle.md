@@ -796,7 +796,7 @@ close the logical attempt. Each wake path makes the same attempt claimable under
 
 #### Scheduling a timer wait
 
-`schedule_wait_v1` accepts either a relative bigint duration or an absolute timestamp. It locks the
+`schedule_wait_v2` accepts either a relative bigint duration or an absolute timestamp. It locks the
 exact active worker/fence generation. After it gets the runtime lock, it checks lease expiry again.
 
 - The wait name holds 1 to 200 characters.
@@ -860,7 +860,7 @@ replays, in every SDK (SM-1950).
 
 #### Signal delivery
 
-`send_signal_v1` takes the same advisory lock. If a pending row still owns the waiting boundary, it
+`send_signal_v2` takes the same advisory lock. If a pending row still owns the waiting boundary, it
 retains the request. It then changes runtime to ready with a new FIFO sequence. After that, it
 notifies workers.
 
@@ -1301,7 +1301,7 @@ infinities, and fractions throw before any queue operation.
 
 A `retryDelayMs` callback must return `undefined` or a safe integer from 0 through 2,147,483,647.
 `undefined` defers to the persisted retry policy of the task. The worker checks the result after a
-handler failure and before `fail_v1`. Any other result, such as a fraction, `NaN`, or `-1`, rejects
+handler failure and before `fail_v2`. Any other result, such as a fraction, `NaN`, or `-1`, rejects
 the worker run before the failure write. Thus a jittered delay must be rounded and capped. The
 other six SDKs use the same range. Their duration types round to the nearest millisecond, half up,
 before the check, and no SDK clamps
@@ -2084,7 +2084,7 @@ A .NET round still sends the eight transactions of step 1.
 #### A renewal that meets a lock
 
 A heartbeat round can start while another transaction holds a task row. For example, a settlement
-such as `expire_owned_v1` holds the row with `FOR UPDATE`.
+such as `expire_owned_telemetry_v1` holds the row with `FOR UPDATE`.
 
 1. `heartbeat_many_v2` skips the row and reports the lease `busy` at once. It holds no lock on the
    row.
@@ -2110,10 +2110,10 @@ its deadline.
 **Healthy operations that make a lease busy.** These functions lock the task row for the time of
 their transaction:
 
-- `update_progress_v1`, `save_checkpoint_v2`, and the durable sleep and wait functions, which a
+- `update_progress_v1`, `save_checkpoint_v3`, and the durable sleep and wait functions, which a
   handler calls;
 - `cancel_v1`;
-- each settlement: `complete_v1`, `fail_v1`, `release_owned_v1`, `expire_owned_v1`, and
+- each settlement: `complete_v1`, `fail_v2`, `release_owned_v1`, `expire_owned_telemetry_v1`, and
   `recover_expired_v1`.
 
 The tick locks a live lease only to settle its attempt: when the attempt timeout or the deadline
@@ -2220,7 +2220,7 @@ If one lease passes without a newer accepted renewal, the watchdog does these st
 2. Stops the heartbeat.
 3. Aborts the handler's signal, token, or context.
 
-Settlement then records `lease_lost` without calling `fail_v1`.
+Settlement then records `lease_lost` without calling `fail_v2`.
 
 Step 2 does not wait for the handler. The attempt leaves the heartbeat set at once, so if the
 handler ignores its cancellation and continues, no later round renews its lease. In Rust,
@@ -2247,7 +2247,7 @@ waits until the lease expires, recovery can take the task, and the fence then re
 The SDKs differ in what a refusal does after the handler has returned.
 
 - TypeScript `TaskAttempt` has no handler-returned state. A `stale` renewal or a lapsed watchdog
-  submits `lease_expired`. A due deadline or attempt timeout calls `expire_owned_v1`, as
+  submits `lease_expired`. A due deadline or attempt timeout calls `expire_owned_telemetry_v1`, as
   [Local timers](#local-timers) describes. A `stale` renewal that arrives while that request is in
   flight waits for its answer.
   - If `complete_v1` refuses the write, `Worker.reconcileRefusedCompletion` reconciles it. If a
@@ -2262,21 +2262,22 @@ The SDKs differ in what a refusal does after the handler has returned.
     answer or a lapsed watchdog, as Python, Go, and Rust do. That local decision is not the verdict
     of PostgreSQL. Ruby, the JVM, and .NET finish with the outcome of the heartbeat round
     instead.
-  - The worker sends nothing to `fail_v1`. A lost lease gives the span no error status. A failed
+  - The worker sends nothing to `fail_v2`. A lost lease gives the span no error status. A failed
     `expire_owned_telemetry_v1` or `acknowledge_cancel_v1` request ends the run with its error. After
     the shutdown abort, the worker first writes `workhorse.worker.shutdown_settlement_failed`, as
     after a failed completion.
 - Go `superviseOwnership` and Python `_run_supervised_attempt` record the time when the handler
   returned. After that time, a refused renewal, a lapsed watchdog, or a due expiration only stops
   the renewal. Then the fenced completion or failure gets the same verdict in PostgreSQL:
-  - `fail_v1` settles a due deadline or attempt timeout itself.
+  - `fail_v2` settles a due deadline or attempt timeout itself.
   - `complete_v1` and `fast_complete_many_v1` refuse it, and also a requested cancellation, without
     a write.
-  - Python `_reconcile_rejected_completion` then calls `expire_owned_v1` under the attempt's fence.
-    It writes `deadline_exceeded` or `timeout_exceeded`, or acknowledges a `cancel_requested` answer
-    with `acknowledge_cancel_v1`. Go `reconcileRejectedSettlement` does the same.
+  - Python `_reconcile_rejected_completion` then calls `expire_owned_telemetry_v1` under the
+    attempt's fence. It writes `deadline_exceeded` or `timeout_exceeded`, or acknowledges a
+    `cancel_requested` answer with `acknowledge_cancel_v1`. Go `reconcileRejectedSettlement` does
+    the same.
   - A `stale` or `not_due` answer leaves the task to recovery. Python raises `StaleLeaseError`.
-  - Python reports `lease_lost` when the worker cannot acknowledge a cancellation after `fail_v1`
+  - Python reports `lease_lost` when the worker cannot acknowledge a cancellation after `fail_v2`
     or `release_owned_v1`. The worker settles nothing then (SM-1863). A `stale` answer from one of
     them goes to a reconciliation, as [A stale failure or release](#a-stale-failure-or-release)
     describes.
@@ -2284,7 +2285,7 @@ The SDKs differ in what a refusal does after the handler has returned.
     `workhorse.handler.executions`: `deadline_exceeded`, `timeout`, or `canceled`. The span gets the
     TypeScript name of that cause, such as `timeout_exceeded`. Only a `stale` or `not_due` answer
     keeps `lease_lost`, which is `stale` on the span. `settleAfterShutdown` reports the same
-    outcomes. A `stale` answer from `fail_v1` or `release_owned_v1` goes to the same
+    outcomes. A `stale` answer from `fail_v2` or `release_owned_v1` goes to the same
     reconciliation. A lease that expired under an unchanged fence can still settle a due deadline
     or attempt timeout (SM-1811).
 - Ruby `reconcile_rejected_completion`, JVM `reconcileRejectedCompletion`, and .NET
@@ -2317,11 +2318,11 @@ The SDKs differ in what a refusal does after the handler has returned.
 
 #### A stale failure or release
 
-`fail_v1` and `release_owned_v1` answer `stale` when the fence moved. They also answer `stale` when
-`expires_at` passed under an unchanged fence. `expire_owned_v1` does not read `expires_at`, so it
-can still settle a due deadline or attempt timeout under that fence. Thus a `stale` answer does not
-always mean that another owner has the task. Each SDK reconciles that answer under the attempt's
-fence before the attempt ends (SM-1811, SM-1884):
+`fail_v2` and `release_owned_v1` answer `stale` when the fence moved. They also answer `stale` when
+`expires_at` passed under an unchanged fence. `expire_owned_telemetry_v1` does not read `expires_at`,
+so it can still settle a due deadline or attempt timeout under that fence. Thus a `stale` answer
+does not always mean that another owner has the task. Each SDK reconciles that answer under the
+attempt's fence before the attempt ends (SM-1811, SM-1884):
 
 | SDK        | Reconciliation of a `stale` failure or release                  |
 | ---------- | --------------------------------------------------------------- |
@@ -2333,25 +2334,24 @@ fence before the attempt ends (SM-1811, SM-1884):
 | JVM        | `Worker.reconcileRefusal`, called from `settleStatus`           |
 | .NET       | `Worker.ReconcileRefusalAsync`, called from `SettleStatusAsync` |
 
-The reconciliation calls `expire_owned_v1`, or `expire_owned_telemetry_v1` in Python, Ruby, the
-JVM, and .NET. The answer gives the handler outcome. Each SDK writes the metric outcome in the
-`workhorse.task.execution_finished` log record for a known outcome.
+The reconciliation calls `expire_owned_telemetry_v1`. The answer gives the handler outcome. Each SDK
+writes the metric outcome in the `workhorse.task.execution_finished` log record for a known outcome.
 The span column states the values of TypeScript, Python, Go, Ruby, the JVM, and .NET. The Rust
 handler span has no outcome attribute.
 
-| `expire_owned_v1` answer                                | Metric outcome      | Span outcome        |
+| `expire_owned_telemetry_v1` answer                      | Metric outcome      | Span outcome        |
 | ------------------------------------------------------- | ------------------- | ------------------- |
 | `deadline_exceeded`                                     | `deadline_exceeded` | `deadline_exceeded` |
 | `timeout_exceeded`                                      | `timeout`           | `timeout_exceeded`  |
 | `cancel_requested`, and `acknowledge_cancel_v1` accepts | `canceled`          | `canceled`          |
 | any other answer                                        | `lease_lost`        | `stale`             |
 
-- Go and Rust call `acknowledge_cancel_v1` before `expire_owned_v1`. Rust asks `expire_owned_v1`
-  again after a `not_due` answer, for up to 1 s. Python, Go, Ruby, the JVM, and .NET ask once, as
-  TypeScript does when no expiration request is in flight.
-- If the `expire_owned_v1` request or the acknowledgement fails, the reconciliation settles
-  nothing. The attempt then has no outcome in each SDK, and the error ends the run, as for any
-  settlement write that fails.
+- Go and Rust call `acknowledge_cancel_v1` before `expire_owned_telemetry_v1`. Rust asks
+  `expire_owned_telemetry_v1` again after a `not_due` answer, for up to 1 s. Python, Go, Ruby, the
+  JVM, and .NET ask once, as TypeScript does when no expiration request is in flight.
+- If the `expire_owned_telemetry_v1` request or the acknowledgement fails, the reconciliation
+  settles nothing. The attempt then has no outcome in each SDK, and the error ends the run, as for
+  any settlement write that fails.
 - `acknowledge_cancel_v1` refuses after `expires_at` passed. Thus a cancellation request does not
   settle after a lapsed lease, and the task stays with lease recovery.
 - Ruby, the JVM, and .NET use the same reconciliation after a refused completion.
@@ -2373,12 +2373,12 @@ handler span has no outcome attribute.
   also to a refused completion.
 - With a lost lease, the worker settles nothing. Lease recovery settles the task later. Python
   raises `StaleLeaseError`, Ruby raises `LeaseLostError`, and the JVM and .NET throw
-  `LeaseLostException`. A reconciliation that sends `expire_owned_v1` gives the operation `fail` or
-  `release`. If a heartbeat round decided the attempt first, the error keeps the operation of that
-  path: `cancel` after a refused acknowledgement, or `heartbeat` after a lost lease. The worker
-  catches the error, and the run continues.
+  `LeaseLostException`. A reconciliation that sends `expire_owned_telemetry_v1` gives the operation
+  `fail` or `release`. If a heartbeat round decided the attempt first, the error keeps the operation
+  of that path: `cancel` after a refused acknowledgement, or `heartbeat` after a lost lease. The
+  worker catches the error, and the run continues.
 
-If `fail_v1` or `release_owned_v1` answers `cancel_requested` and `acknowledge_cancel_v1` refuses,
+If `fail_v2` or `release_owned_v1` answers `cancel_requested` and `acknowledge_cancel_v1` refuses,
 the worker also settles nothing. Each SDK then reports `lease_lost` on the metric. TypeScript,
 Python, Go, Ruby, the JVM, and .NET report `stale` on the span (SM-1863, SM-1884).
 
@@ -2948,7 +2948,7 @@ Thus a round after a discard needs more time than a round on a kept connection.
 If no heartbeat of a lease succeeds, the worker gets no heartbeat status for that lease. Thus no
 heartbeat reports a cancel request for the running handler ([Cancellation](#cancellation)). The
 local timer of a deadline or an execution timeout does not use the heartbeat. When it fires,
-`expire_owned_v1` can still return `cancel_requested`, and the worker then aborts the handler. If
+`expire_owned_telemetry_v1` can still return `cancel_requested`, and the worker then aborts the handler. If
 no such timer fires first, the handler runs until the lease watchdog ends the attempt. Recovery then
 cancels the task.
 
@@ -3118,7 +3118,7 @@ not retry.
 A handler can throw its own `CancellationRequestedError`, for example after it calls `queue.cancel()`
 for its own task. The TypeScript worker then calls `acknowledge_cancel_v1` before it records an
 outcome. If PostgreSQL accepts, the attempt closes `canceled`. If no cancellation is pending,
-PostgreSQL refuses and writes nothing. The worker then settles the error through `fail_v1` as an
+PostgreSQL refuses and writes nothing. The worker then settles the error through `fail_v2` as an
 ordinary handler error.
 
 Cancellation is cooperative, not an out-of-band lease revocation. Workhorse cannot interrupt
@@ -3177,21 +3177,21 @@ on purpose and not rely on an unbounded handler.
 #### Local timers
 
 The worker copies the authoritative timestamps into local timers for prompt cooperative delivery.
-At the earlier of `deadline_at` and `attempt_timeout_at`, the local timer calls `expire_owned_v1`
-with the current worker and fence. PostgreSQL then closes the timed-out attempt and schedules its
-retry or terminal failure. It does not wait for lease expiry.
+At the earlier of `deadline_at` and `attempt_timeout_at`, the local timer calls
+`expire_owned_telemetry_v1` with the current worker and fence. PostgreSQL then closes the timed-out
+attempt and schedules its retry or terminal failure. It does not wait for lease expiry.
 
 A handler can throw its own `DeadlineExceededError` or `ExecutionTimeoutError`. The TypeScript
 worker does not read that error as an expiry. It records a deadline or a timeout only if an answer
-from PostgreSQL, such as the answer of `expire_owned_v1`, confirms the expiry. Otherwise `fail_v1`
-settles the error as an ordinary handler error, and the attempt history keeps it.
+from PostgreSQL, such as the answer of `expire_owned_telemetry_v1`, confirms the expiry. Otherwise
+`fail_v2` settles the error as an ordinary handler error, and the attempt history keeps it.
 
-A handler can also end while an `expire_owned_v1` request is in flight. The TypeScript worker then
-reads only the answer of that request. If the answer is `not_due`, the worker sends no further
-request, and `fail_v1` settles the handler's error. If a heartbeat already reported the expiry, the
-worker asks again until PostgreSQL settles it. The worker waits for the answer for at most
-1,000 ms. If the request fails or gives no answer in that time, the worker logs
-`workhorse.worker.expiration_request_failed`, and `fail_v1` settles the attempt. `fail_v1` checks
+A handler can also end while an `expire_owned_telemetry_v1` request is in flight. The TypeScript
+worker then reads only the answer of that request. If the answer is `not_due`, the worker sends no
+further request, and `fail_v2` settles the handler's error. If a heartbeat already reported the
+expiry, the worker asks again until PostgreSQL settles it. The worker waits for the answer for at
+most 1,000 ms. If the request fails or gives no answer in that time, the worker logs
+`workhorse.worker.expiration_request_failed`, and `fail_v2` settles the attempt. `fail_v2` checks
 each boundary again under the row lock. A `stale` answer goes to the reconciliation that a stale
 failure uses. The other workers also wait for the answer of a request of the local timer, but with
 no fixed limit. In Go and Rust, that wait also ends when the lease watchdog ends the attempt.
@@ -3245,10 +3245,10 @@ checks it in the conformance runner of every SDK. Each runner also checks that t
 | .NET       | `CancelReason.LeaseLost` as `context.CancelReason`                 |
 
 While the handler runs, every SDK waits longer after each `not_due` answer. The first retry waits
-5 ms. Each later retry waits twice as long, to a maximum of 1 s. Each `expire_owned_v1` request
-locks the task row, and a heartbeat that finds the row locked answers `busy`. A fixed short retry
-thus can prevent each renewal until the lease ends (SM-1701). The schedule restarts at 5 ms for
-each attempt.
+5 ms. Each later retry waits twice as long, to a maximum of 1 s. Each `expire_owned_telemetry_v1`
+request locks the task row, and a heartbeat that finds the row locked answers `busy`. A fixed short
+retry thus can prevent each renewal until the lease ends (SM-1701). The schedule restarts at 5 ms
+for each attempt.
 
 | SDK        | Retry wait after `not_due`                                                           | Owner                                           |
 | ---------- | ------------------------------------------------------------------------------------ | ----------------------------------------------- |
@@ -3299,14 +3299,15 @@ names the clock and the function that does the conversion.
 | Ruby   | `Process::CLOCK_MONOTONIC`     | `Worker#watch_expiration`                       |
 
 A `deadline_exceeded` or `timeout_exceeded` heartbeat answer is already the verdict of the database.
-The worker then aborts the handler at once and calls `expire_owned_v1` in the background. The
-worker continues to ask until PostgreSQL closes the attempt, even if an earlier timer request got
-`not_due`.
+The worker then aborts the handler at once and calls `expire_owned_telemetry_v1` in the background.
+The worker continues to ask until PostgreSQL closes the attempt, even if an earlier timer request
+got `not_due`.
 
-A `stale` heartbeat answer can come from the expiry of the attempt itself. `expire_owned_v1` commits
-the expiry. A heartbeat that PostgreSQL evaluates after that commit finds no active row. Its answer
-can arrive before the answer of the expiry. Thus, while an `expire_owned_v1` request is in flight, a
-`stale` heartbeat answer only stops the heartbeat.
+A `stale` heartbeat answer can come from the expiry of the attempt itself.
+`expire_owned_telemetry_v1` commits the expiry. A heartbeat that PostgreSQL evaluates after that
+commit finds no active row. Its answer can arrive before the answer of the expiry. Thus, while an
+`expire_owned_telemetry_v1` request is in flight, a `stale` heartbeat answer only stops the
+heartbeat.
 
 The answer of the expiry selects the abort reason, as step 3 lists. If that request fails, the
 attempt aborts with the lease-loss error and stops asking. The lease watchdog continues to run
@@ -3324,7 +3325,7 @@ that commits wins.
 
 #### Failure
 
-`fail_v1` locks the matching unexpired active generation.
+`fail_v2` locks the matching unexpired active generation.
 
 - If budget remains, it calls the PostgreSQL delay selector. It increments the attempt with a
   compare-and-set. It persists any next jitter state and puts the row in ready or scheduled state.
@@ -3422,7 +3423,7 @@ Otherwise it:
 1. Sets the row to `ready` with a new `sequence`.
 2. Clears `worker_id`, `fence_token`, `acquired_at`, `heartbeat_at`, `expires_at`, `wait_name`,
    `attempt_timeout_at`, and `error`.
-3. Adds the elapsed lease to `execution_used_ms` the way `schedule_wait_v1` does.
+3. Adds the elapsed lease to `execution_used_ms` the way `schedule_wait_v2` does.
 4. Notifies `workhorse_tasks`.
 5. Appends a `released` event carrying `worker_id` and `fence_token`.
 
