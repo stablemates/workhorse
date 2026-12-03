@@ -12,7 +12,10 @@ module Stablemates
         SCHEMAS = JSON.parse(V1::INPUT_SCHEMAS).freeze
         PATTERNS = Hash.new { |cache, source| cache[source] = EcmaPattern.compile(source) }
         LOCK = Mutex.new
-        private_constant :SCHEMAS, :PATTERNS, :LOCK
+        FREE_JSON_REF = "#/$defs/__schema0"
+        # ECMAScript WhiteSpace and LineTerminator characters, matching JavaScript String#trim.
+        ECMA_BLANK = /\A[\t\n\v\f\r\uFEFF\u2028\u2029\p{Zs}]*\z/
+        private_constant :SCHEMAS, :PATTERNS, :LOCK, :FREE_JSON_REF, :ECMA_BLANK
 
         module_function
 
@@ -41,17 +44,18 @@ module Stablemates
 
         def declared(schema, root, value)
           reference = schema["$ref"]
-          return declared(definition(root, reference, "$"), root, value) if reference.is_a?(String)
+          if reference.is_a?(String)
+            # Free JSON keeps every key and element, so skip walking the subtree.
+            return value if reference == FREE_JSON_REF
+
+            return declared(definition(root, reference, "$"), root, value)
+          end
 
           branches = schema["anyOf"]
           if branches.is_a?(Array)
-            # The first branch that accepts the value owns it, as in any_of.
-            branch = branches.find do |candidate|
-              check(candidate, root, value, "$")
-              true
-            rescue InputValidationError
-              false
-            end
+            # The value is already valid, so pick the matching branch in O(1) without re-validating
+            # nested subtrees.
+            branch = branches.find { |candidate| matches_branch?(candidate, root, value) }
             return branch ? declared(branch, root, value) : value
           end
 
@@ -68,6 +72,31 @@ module Stablemates
             items = schema["items"]
             items.is_a?(Hash) ? value.map { |item| declared(items, root, item) } : value
           else value
+          end
+        end
+
+        def matches_branch?(schema, root, value)
+          reference = schema["$ref"]
+          return true if reference == FREE_JSON_REF
+          return matches_branch?(definition(root, reference, "$"), root, value) if reference.is_a?(String)
+          return false if schema.key?("const") && value != schema["const"]
+
+          allowed = schema["enum"]
+          return false if allowed.is_a?(Array) && !allowed.include?(value)
+
+          case schema["type"]
+          when "null" then value.nil?
+          when "boolean" then value == true || value == false
+          when "string" then value.is_a?(String)
+          when "integer" then value.is_a?(Integer)
+          when "number" then value.is_a?(Integer) || value.is_a?(Float)
+          when "array" then value.is_a?(Array)
+          when "object"
+            return false unless value.is_a?(Hash)
+
+            required = schema["required"]
+            !required.is_a?(Array) || required.all? { |name| value.key?(name) }
+          else true
           end
         end
 
@@ -114,7 +143,12 @@ module Stablemates
 
         def string(schema, value, path)
           fail!(path, "expected string") unless value.is_a?(String)
-          fail!(path, "string is too short") if schema["minLength"].is_a?(Integer) && value.length < schema["minLength"]
+          min_length = schema["minLength"]
+          if min_length.is_a?(Integer)
+            fail!(path, "string is too short") if value.length < min_length
+            # Every minLength >= 1 field except idempotencyKey is trimmed in the dashboard/v1 contract.
+            fail!(path, "string must not be blank") if min_length >= 1 && path != "$.idempotencyKey" && ECMA_BLANK.match?(value)
+          end
           fail!(path, "string is too long") if schema["maxLength"].is_a?(Integer) && value.length > schema["maxLength"]
           pattern = schema["pattern"]
           fail!(path, "string does not match #{pattern}") if pattern.is_a?(String) && !pattern(pattern).match?(value)

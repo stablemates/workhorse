@@ -840,7 +840,9 @@ module Stablemates
       def fenced_write(statement, params) = @executor.fenced_rows(statement, params)
 
       def list(statement, names, label)
-        @executor.rows(statement, [Values.text_array(names || [], label)])
+        params = [Values.text_array(names || [], label)]
+        assert_compatible
+        @executor.rows(statement, params)
       end
 
       def exactly_one(rows, function)

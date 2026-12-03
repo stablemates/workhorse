@@ -141,6 +141,20 @@ RSpec.describe Stablemates::Workhorse::Queue do
     expect(executor.statements).to be_empty
   end
 
+  it "checks schema compatibility before listing policies and budgets" do
+    executor = FakeExecutor.new
+    queue = described_class.new(executor)
+    allow(W::Compatibility).to receive(:evaluate).and_return(:schema_too_old)
+
+    expect { queue.list_concurrency_policies }
+      .to raise_error(W::CompatibilityError) { |error| expect(error.code).to eq(:schema_too_old) }
+    expect { queue.list_rate_limit_policies }
+      .to raise_error(W::CompatibilityError) { |error| expect(error.code).to eq(:schema_too_old) }
+    expect { queue.list_budgets }
+      .to raise_error(W::CompatibilityError) { |error| expect(error.code).to eq(:schema_too_old) }
+    expect(executor.statements).to be_empty
+  end
+
   it "sends each policy sync as its namespace, JSON definitions, and prune" do
     executor = FakeExecutor.new
     queue = described_class.new(executor)

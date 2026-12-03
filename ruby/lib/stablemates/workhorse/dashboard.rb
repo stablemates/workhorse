@@ -4,6 +4,7 @@ require "cgi/escape"
 require "json"
 require "rubygems/package"
 require "stringio"
+require "time"
 require "uri"
 require "zlib"
 
@@ -15,7 +16,7 @@ module Stablemates
     # request path it answers under, so it must equal the mount point.
     #
     # +authorize+ receives the Rack env and returns a Principal, +true+ to accept with the default
-    # actor, +false+ to answer 401, or a Rack response to return as-is. +allowed_hosts+ lists the
+    # actor, +false+ or +nil+ to answer 401, or a Rack response to return as-is. +allowed_hosts+ lists the
     # +host[:port]+ values the dashboard answers to. When set, a request whose +Host+ is not listed
     # receives 421 Misdirected Request before +authorize+ runs. Letter case and a default port do
     # not matter. Leave it empty when the embedding application already validates +Host+.
@@ -166,7 +167,7 @@ module Stablemates
 
         authorization = @authorize.call(env)
         return authorization if authorization.is_a?(Array)
-        return json(401, {"error" => "Unauthorized"}) if authorization == false
+        return json(401, {"error" => "Unauthorized"}) unless authorization
 
         # A verified principal names the actor; the audit actor stands in only for a bare true.
         actor = (authorization == true) ? (@audit_actor || "dashboard") : authorization.actor
@@ -264,7 +265,9 @@ module Stablemates
       end
 
       def rpc(env, procedure, actor)
-        return rpc_error(405, "METHOD_NOT_SUPPORTED", "Method Not Supported") unless env["REQUEST_METHOD"] == "POST"
+        unless env["REQUEST_METHOD"] == "POST"
+          return rpc_error(405, "METHOD_NOT_SUPPORTED", "Method Not Supported", headers: {"allow" => "POST"})
+        end
         if !MUTATIONS.include?(procedure) && cross_origin_read?(env)
           return json(403, {"error" => "A same-origin request is required"})
         end
@@ -294,12 +297,7 @@ module Stablemates
           input = envelope["json"]
           Validator.validate(procedure, input)
           input = Validator.declared_only(procedure, input)
-          if procedure == "enqueueTest" && input.is_a?(Hash) && input["kind"] == "feature" && !input.key?("feature")
-            raise RpcError.new(400, "BAD_REQUEST", "Input validation failed", MISSING_FEATURE)
-          end
-          if MUTATIONS.include?(procedure) && oversized_request_id?(input)
-            raise RpcError.new(400, "BAD_REQUEST", "Input validation failed", OVERSIZED_REQUEST_ID)
-          end
+          validate_procedure_input(procedure, input)
 
           input = input.merge("audit" => input["audit"].merge("actor" => actor)) if input.is_a?(Hash) && input["audit"].is_a?(Hash)
           calling = true
@@ -328,6 +326,58 @@ module Stablemates
           return rpc_error(500, "INTERNAL_SERVER_ERROR", "Internal server error")
         end
         json(200, result.nil? ? {} : {"json" => result})
+      end
+
+      # Enforces cross-field and byte-length rules that JSON Schema cannot state.
+      def validate_procedure_input(procedure, input)
+        return unless input.is_a?(Hash)
+
+        case procedure
+        when "enqueueTest"
+          if input["kind"] == "feature" && !input.key?("feature")
+            raise RpcError.new(400, "BAD_REQUEST", "Input validation failed", MISSING_FEATURE)
+          end
+        when "events"
+          validate_events_range(input)
+        when "overrideMaintenancePolicy", "overrideRetentionPolicy", "previewRetentionPolicy"
+          validate_policy_definition(procedure, input["definition"])
+        end
+        return unless MUTATIONS.include?(procedure) && oversized_request_id?(input)
+
+        raise RpcError.new(400, "BAD_REQUEST", "Input validation failed", OVERSIZED_REQUEST_ID)
+      end
+
+      def validate_events_range(input)
+        range_start = input["rangeStart"]
+        range_end = input["rangeEnd"]
+        if range_start.nil? != range_end.nil?
+          missing = range_start.nil? ? "rangeStart" : "rangeEnd"
+          raise RpcError.new(400, "BAD_REQUEST", "Input validation failed",
+            custom_issue([missing], "rangeStart and rangeEnd must be supplied together"))
+        elsif !range_start.nil? && !range_end.nil? && Time.iso8601(range_start) >= Time.iso8601(range_end)
+          raise RpcError.new(400, "BAD_REQUEST", "Input validation failed",
+            custom_issue(["rangeEnd"], "rangeEnd must be later than rangeStart"))
+        end
+      end
+
+      def validate_policy_definition(procedure, definition)
+        return unless definition.is_a?(Hash)
+
+        if definition.empty?
+          raise RpcError.new(400, "BAD_REQUEST", "Input validation failed",
+            custom_issue(["definition"], "At least one setting is required"))
+        end
+        return unless procedure == "overrideMaintenancePolicy" && definition.key?("statisticsRollupIntervalMs")
+
+        interval = definition["statisticsRollupIntervalMs"]
+        return if interval == 0 || interval >= 1_000
+
+        raise RpcError.new(400, "BAD_REQUEST", "Input validation failed",
+          custom_issue(["definition", "statisticsRollupIntervalMs"], "Use 0 to opt out or at least 1000"))
+      end
+
+      def custom_issue(path, message)
+        {"issues" => [{"code" => "custom", "path" => path, "message" => message}]}
       end
 
       # At most MAX_REQUEST_BYTES of the request body, or nil for a body that is larger.
@@ -420,14 +470,14 @@ module Stablemates
         end
       end
 
-      def json(status, value)
-        [status, {"content-type" => JSON_TYPE}, [JSON.generate(value)]]
+      def json(status, value, headers = {})
+        [status, headers.merge("content-type" => JSON_TYPE), [JSON.generate(value)]]
       end
 
-      def rpc_error(status, code, message, data = nil)
+      def rpc_error(status, code, message, data = nil, headers: {})
         error = {"defined" => false, "code" => code, "status" => status, "message" => message}
         error["data"] = data unless data.nil?
-        json(status, {"json" => error})
+        json(status, {"json" => error}, headers)
       end
     end
   end

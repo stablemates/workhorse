@@ -72,9 +72,11 @@ RSpec.describe "Dashboard read bound" do
         dashboard = host(wrap.call(connection))
         expect(request(dashboard, "meta").first).to eq(200)
         exec = connection.method(:exec)
+        paused = false
         connection.define_singleton_method(:exec) do |sql, *arguments|
           result = exec.call(sql, *arguments)
-          if sql == "BEGIN READ ONLY"
+          if sql == "BEGIN READ ONLY" && !paused
+            paused = true
             entered << true
             proceed.pop
           end
