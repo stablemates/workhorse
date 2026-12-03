@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Workhorse.Examples.Enqueue;
+using Workhorse.Examples.Readme;
 using Workhorse.Examples.Tests.Testing;
 using Workhorse.Tests.Testing;
 
@@ -146,24 +147,12 @@ public sealed class TransactionExamplesTests(ScratchDatabase scratch)
 
     // SM-2014: the caller form of Queue gives an NpgsqlException to the application as a
     // DatabaseException, with the original as InnerException. The retrying strategy of Npgsql reads
-    // only the exception that the block throws. A trigger in the database of this test makes the
-    // first enqueue fail one time with serialization_failure, which Npgsql marks as transient.
+    // only the exception that the block throws.
     [Fact]
     public async Task TheExecutionStrategyDoesNotRunTheBlockAgainAfterATransientEnqueueFailure()
     {
         await using var db = await AccountDatabaseAsync();
-        await db.ExecuteAsync("""
-            CREATE SEQUENCE enqueue_failures;
-            CREATE FUNCTION fail_first_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN
-              IF nextval('enqueue_failures') = 1 THEN
-                RAISE EXCEPTION 'injected transient failure' USING ERRCODE = 'serialization_failure';
-              END IF;
-              RETURN NEW;
-            END $$;
-            CREATE TRIGGER fail_first_enqueue BEFORE INSERT ON workhorse.task
-              FOR EACH ROW EXECUTE FUNCTION fail_first_enqueue();
-            """);
+        await FailFirstEnqueueAsync(db);
         var id = $"csharp-{Guid.NewGuid()}";
         await using (var context = RetryingContext(db))
         {
@@ -172,6 +161,7 @@ public sealed class TransactionExamplesTests(ScratchDatabase scratch)
             var driver = Assert.IsType<PostgresException>(error.InnerException);
             Assert.Equal(PostgresErrorCodes.SerializationFailure, driver.SqlState);
             Assert.True(driver.IsTransient);
+            Assert.True(error.IsTransient);
         }
 
         // Each run of the block reaches the trigger once. The strategy does not read InnerException,
@@ -180,6 +170,39 @@ public sealed class TransactionExamplesTests(ScratchDatabase scratch)
         Assert.Equal(0L, await AccountsAsync(db, id));
         Assert.Empty(await db.TasksAsync("account.created", "accountId", id));
     }
+
+    // SM-2055: a strategy that accepts DatabaseException.IsTransient runs the block again after the
+    // same injected failure. The second run commits one account and one task.
+    [Fact]
+    public async Task TheWorkhorseStrategyRunsTheBlockAgainAfterATransientEnqueueFailure()
+    {
+        await using var db = await AccountDatabaseAsync();
+        await FailFirstEnqueueAsync(db);
+        var id = $"csharp-{Guid.NewGuid()}";
+        await using (var context = new AccountsDbContext(ReadmeExamples.WorkhorseRetryOptions(db.DataSource)))
+        {
+            await Examples(db).CreateAccountWithRetriesAsync(context, id, $"{id}@example.com", Token);
+        }
+
+        Assert.Equal(2L, await db.ScalarAsync<long>("SELECT last_value FROM enqueue_failures"));
+        Assert.Equal(1L, await AccountsAsync(db, id));
+        Assert.Single(await db.TasksAsync("account.created", "accountId", id));
+    }
+
+    // A trigger makes the first enqueue fail one time with serialization_failure, which Npgsql marks
+    // as transient. The sequence counts each enqueue that reaches the trigger.
+    private static Task FailFirstEnqueueAsync(ExampleDatabase db) => db.ExecuteAsync("""
+        CREATE SEQUENCE enqueue_failures;
+        CREATE FUNCTION fail_first_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF nextval('enqueue_failures') = 1 THEN
+            RAISE EXCEPTION 'injected transient failure' USING ERRCODE = 'serialization_failure';
+          END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER fail_first_enqueue BEFORE INSERT ON workhorse.task
+          FOR EACH ROW EXECUTE FUNCTION fail_first_enqueue();
+        """);
 
     private static TransactionExamples Examples(ExampleDatabase db) => new(db.DataSource, db.Queue);
 

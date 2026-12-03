@@ -4640,13 +4640,33 @@ transient. The Npgsql strategy accepts an `NpgsqlException` with `IsTransient`, 
 the `InnerException` of a `DbUpdateException` only. The caller form of `Queue` throws
 `DatabaseException` for a driver error, with the `NpgsqlException` as `InnerException`
 ([.NET errors](#net-errors)). Thus a transient failure during `EnqueueAsync`, such as a
-`serialization_failure`, does not make the strategy run the block again. The transaction rolls
-back, and the application gets the `DatabaseException`.
+`serialization_failure`, does not make the default strategy run the block again. The transaction
+rolls back, and the application gets the `DatabaseException`.
+
+`DatabaseException.IsTransient` reads `IsTransient` of the `InnerException` when it is an
+`NpgsqlException`, and is `false` in all other cases (SM-2055). The wrap does not change. An
+application that wants a second run derives a strategy from `NpgsqlRetryingExecutionStrategy` and
+accepts the transient `DatabaseException` in `ShouldRetryOn`:
+
+```csharp
+public sealed class WorkhorseRetryingExecutionStrategy(ExecutionStrategyDependencies dependencies)
+    : NpgsqlRetryingExecutionStrategy(dependencies)
+{
+    protected override bool ShouldRetryOn(Exception? exception) =>
+        exception is DatabaseException { IsTransient: true } || base.ShouldRetryOn(exception);
+}
+```
+
+The context then uses
+`npgsql.ExecutionStrategy(dependencies => new WorkhorseRetryingExecutionStrategy(dependencies))` in
+place of `EnableRetryOnFailure()`.
 
 `TransactionExamplesTests` in `dotnet/examples/Workhorse.Examples.Tests/` runs this block with
 `EnableRetryOnFailure()`. It also checks that `SaveChangesAsync` throws in a transaction that begins
 outside the strategy. A third test injects one `serialization_failure` during `EnqueueAsync`. It
-checks that the block runs one time, and that no account and no task remain (SM-2014).
+checks that the block runs one time, and that no account and no task remain (SM-2014). A fourth
+test injects the same failure under `WorkhorseRetryingExecutionStrategy`. It checks that the block
+runs two times, and that one account and one task remain (SM-2055).
 
 ### .NET telemetry
 
@@ -4792,7 +4812,7 @@ The SDK maps an `NpgsqlException` to a `WorkhorseException` by SQLSTATE.
 | `P1009`              | `TaskGroupLimitExceededException`, with `GroupId`, `Limit`, `Requested`, and `Total`        |
 | `P1010`              | `TaskGroupMembershipConflictException`, with `GroupId`, `MemberOf`, `TaskId`, and `Ordinal` |
 | `0A000` from a claim | `IsolationLevelException`, which names the isolation level                                  |
-| Any other            | `DatabaseException`, with `SqlState` and the original as `InnerException`                   |
+| Any other            | `DatabaseException`, with `SqlState`, `IsTransient`, and the original as `InnerException`   |
 
 The exceptions for `P1001`, `P1002`, `P1003`, `P1005`, `P1006`, `P1008`, `P1009`, and `P1010` derive
 from `DiagnosedException`. Its `Details` holds the decoded JSON object of the diagnostic details.

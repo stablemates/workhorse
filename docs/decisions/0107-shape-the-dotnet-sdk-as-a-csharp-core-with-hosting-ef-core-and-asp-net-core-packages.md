@@ -1618,6 +1618,12 @@ throws `InvalidOperationException` before any Workhorse call. The application pu
 The snippet `csharp-enqueue-ef-core-retry` in `dotnet/examples/Workhorse.Examples/` shows the form,
 and its tests run it with `EnableRetryOnFailure()`.
 
+SM-2055 lets the strategy run the block again after a transient enqueue failure. The caller form
+keeps the wrap of a driver error in `DatabaseException`. `DatabaseException.IsTransient` is new: it
+reads `IsTransient` of an `NpgsqlException` in `InnerException`. The snippet
+`csharp-readme-ef-core-transient` derives a strategy from `NpgsqlRetryingExecutionStrategy` that
+accepts that exception in `ShouldRetryOn`. The core keeps no dependency on the EF Core provider.
+
 ## Amendment: configuration sets only the listed keys (2026-11-12)
 
 The hosting section says that `AddWorkhorse` binds `QueueOptions`, `AdminOptions`, and
