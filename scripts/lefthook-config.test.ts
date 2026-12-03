@@ -36,17 +36,17 @@ const hooks = parse(config) as Record<string, Hook>;
 describe("lefthook Rust and generated-artifact routing", () => {
   it("routes staged Rust files to the pinned formatter", () => {
     expect(config).toContain(
-      'glob: "{rust/**/*.rs,rust/Cargo.toml,rust/Cargo.lock,rustfmt.toml,rust/rust-toolchain.toml}"',
+      'glob: "{rust/**/*.rs,Cargo.toml,Cargo.lock,rust/Cargo.toml,rustfmt.toml,rust-toolchain.toml}"',
     );
     expect(config).toContain("run: mise exec -- pnpm rust:format:check");
-    expect(config).toContain('glob: "{rust/**/*.rs,rust/Cargo.toml,rust/Cargo.lock}"');
+    expect(config).toContain('glob: "{rust/**/*.rs,Cargo.toml,Cargo.lock,rust/Cargo.toml}"');
     expect(config).toContain("run: mise exec -- pnpm rust:test:unit\n");
     expect(config).toContain('glob: "**/*.{ts,tsx,js,jsx,mjs,cjs,json,md,yml,yaml}"');
   });
 
-  it("routes Rust, Ruby specs, and generated parity files to their checks", () => {
+  it("routes Rust, Ruby specs, JVM, .NET, and generated parity files to their checks", () => {
     expect(config).toContain(
-      'glob: "{rust/**,rust/PARITY.md,ruby/spec/**,typescript/core/test/support/parity-capabilities.ts,docs/parity.md,scripts/generate-parity-tables.ts}"',
+      'glob: "{rust/**,rust/PARITY.md,ruby/spec/**,jvm/**,dotnet/**,typescript/core/test/support/parity-capabilities.ts,docs/parity.md,scripts/generate-parity-tables.ts}"',
     );
     expect(config).toContain(
       'glob: "{rust/**,rust/PARITY.md,docs/rust-conformance.md,scripts/generate-rust-conformance.ts}"',
@@ -293,8 +293,17 @@ describe("lefthook package type checks", () => {
   it("builds referenced projects, so a worktree without .build/ passes", () => {
     const jobs = packageGroup?.group?.jobs ?? [];
     expect(jobs.length).toBeGreaterThan(0);
-    // `tsc -p` reads the outputs of referenced projects but never builds them.
-    expect(jobs.filter((job) => !typecheckScript(job)?.startsWith("tsc -b "))).toEqual([]);
+    // `tsc -p` reads the outputs of referenced projects but never builds them. The type-only
+    // dashboard contract package has no project references and runs `tsc --noEmit` directly.
+    expect(
+      jobs.filter((job) => {
+        const script = typecheckScript(job);
+        if (typecheckedPackage(job) === "@stablemates/workhorse-dashboard-contract") {
+          return !script?.startsWith("tsc --noEmit ");
+        }
+        return !script?.startsWith("tsc -b ");
+      }),
+    ).toEqual([]);
   });
 
   it("runs every `tsc -b` package check one at a time", () => {

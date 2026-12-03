@@ -87,7 +87,9 @@ jobs:
       # run.
       - run: pnpm install --frozen-lockfile --ignore-scripts --filter workhorse-monorepo
       - id: matrix
-        run: pnpm --silent exec tsx scripts/ci-matrix.ts "$GITHUB_EVENT_NAME" "${{ github.event.schedule }}" >> "$GITHUB_OUTPUT"
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: pnpm --silent exec tsx scripts/ci-matrix.ts "$GITHUB_EVENT_NAME" "$SCHEDULE" >> "$GITHUB_OUTPUT"
       - id: lanes
         env:
           SCHEDULE: ${{ github.event.schedule }}
@@ -855,8 +857,12 @@ jobs:
         run: |
           set -euo pipefail
           # `set -e` does not apply in a function that an `if` calls, so each command returns on failure.
+          # Fetch dotnet-install.sh from an immutable commit SHA and verify its pinned SHA-256 digest before executing it.
+          DOTNET_INSTALL_URL="https://raw.githubusercontent.com/dotnet/install-scripts/5147e32300a8e908f5d737c8cff63a76b4b63531/src/dotnet-install.sh"
+          DOTNET_INSTALL_SHA256="082f7685e156738a1b2e2ed8381a621870d4ce8e8c59278034556f05c186eb2e"
           install_runtimes() {
-            curl -fsSL --retry 3 --retry-all-errors https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh -o "$RUNNER_TEMP/dotnet-install.sh" || return 1
+            curl -fsSL --retry 3 --retry-all-errors "$DOTNET_INSTALL_URL" -o "$RUNNER_TEMP/dotnet-install.sh" || return 1
+            echo "$DOTNET_INSTALL_SHA256  $RUNNER_TEMP/dotnet-install.sh" | sha256sum -c - || return 1
             for runtime in dotnet aspnetcore; do
               bash "$RUNNER_TEMP/dotnet-install.sh" --runtime "$runtime" --channel "$CHANNEL" --quality "$QUALITY" --install-dir "$DOTNET_ROOT" || return 1
             done

@@ -171,7 +171,7 @@ function run(
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (errors += chunk));
     child.stdin?.end(options.input);
     child.once("error", reject);
-    child.once("exit", (code, signal) =>
+    child.once("close", (code, signal) =>
       code === 0
         ? resolve(output)
         : reject(

@@ -176,6 +176,7 @@ describe("the workflow tool pins", () => {
       "release.yml rust",
       "release.yml ruby",
       "release.yml java",
+      "release.yml dotnet",
       "release.yml rust",
       "release.yml ruby",
       "release.yml gradle",

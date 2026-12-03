@@ -422,24 +422,35 @@ name it was not configured for.
 
 ## Packages and versioning
 
-Twelve packages ship from this repository. `@stablemates/workhorse` is the TypeScript durable queue.
-`stablemates-workhorse` names both the Python distribution on PyPI and the Ruby gem on RubyGems. The
-rest are optional TypeScript packages.
+Twenty-one packages ship from this repository across seven registries. `@stablemates/workhorse` is
+the TypeScript durable task queue, and the other nine `@stablemates/workhorse-*` packages are
+optional TypeScript packages. `stablemates-workhorse` names both the Python distribution on PyPI
+and the Ruby gem on RubyGems. The Go module, the Rust crate, the three JVM artifacts, and the four
+.NET packages ship alongside them from the same source commit.
 
-| Package                                     | Purpose                                           | Peer requirements                                                                                             |
-| ------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `@stablemates/workhorse`                    | Queue, worker, schema, CLI                        | None; includes `pg` >= 8.16.3 and < 9                                                                         |
-| `@stablemates/workhorse-drizzle`            | Drizzle ORM provider                              | `@stablemates/workhorse`, `drizzle-orm` >= 0.45, `pg`                                                         |
-| `@stablemates/workhorse-prisma`             | Prisma ORM provider                               | `@stablemates/workhorse`, `@prisma/client` >= 6 and < 8                                                       |
-| `@stablemates/workhorse-typeorm`            | TypeORM provider                                  | `@stablemates/workhorse`, `typeorm` >= 0.3 and < 2                                                            |
-| `@stablemates/workhorse-kysely`             | Kysely provider                                   | `@stablemates/workhorse`, `kysely` >= 0.29 and < 0.30                                                         |
-| `@stablemates/workhorse-knex`               | PostgreSQL Knex provider                          | `@stablemates/workhorse` >= 1.0 and < 2, `knex` 3.3.0, `pg` 8.23.1                                            |
-| `@stablemates/workhorse-otel`               | OpenTelemetry adapter                             | `@stablemates/workhorse`, `@opentelemetry/api` >= 1.9 and < 2, `@opentelemetry/api-logs` >= 0.200 and < 0.300 |
-| `@stablemates/workhorse-dashboard`          | Operator dashboard and its framework-neutral host | `@stablemates/workhorse` >= 1.0.0 and < 2, React 19                                                           |
-| `@stablemates/workhorse-dashboard-server`   | Authenticated standalone dashboard server         | `@stablemates/workhorse-dashboard-contract`                                                                   |
-| `@stablemates/workhorse-dashboard-contract` | Type-only dashboard server boundary               | None                                                                                                          |
-| `stablemates-workhorse`                     | Python clients, workers, and WSGI dashboard       | None; includes Psycopg >= 3.3 and < 4; `asyncpg` extra supports >= 0.31 and < 1                               |
-| `stablemates-workhorse` (gem)               | Ruby clients, workers, and Rack dashboard         | None; includes `pg` >= 1.6 and < 2, `connection_pool` >= 2.5 and < 4; Active Job adapter supports >= 8.1      |
+| Package                                       | Purpose                                           | Peer requirements                                                                                             |
+| --------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `@stablemates/workhorse`                      | Queue, worker, schema, CLI                        | None; includes `pg` >= 8.16.3 and < 9                                                                         |
+| `@stablemates/workhorse-drizzle`              | Drizzle ORM provider                              | `@stablemates/workhorse`, `drizzle-orm` >= 0.45, `pg`                                                         |
+| `@stablemates/workhorse-prisma`               | Prisma ORM provider                               | `@stablemates/workhorse`, `@prisma/client` >= 6 and < 8                                                       |
+| `@stablemates/workhorse-typeorm`              | TypeORM provider                                  | `@stablemates/workhorse`, `typeorm` >= 0.3 and < 2                                                            |
+| `@stablemates/workhorse-kysely`               | Kysely provider                                   | `@stablemates/workhorse`, `kysely` >= 0.29 and < 0.30                                                         |
+| `@stablemates/workhorse-knex`                 | PostgreSQL Knex provider                          | `@stablemates/workhorse` >= 1.0 and < 2, `knex` 3.3.0, `pg` 8.23.1                                            |
+| `@stablemates/workhorse-otel`                 | OpenTelemetry adapter                             | `@stablemates/workhorse`, `@opentelemetry/api` >= 1.9 and < 2, `@opentelemetry/api-logs` >= 0.200 and < 0.300 |
+| `@stablemates/workhorse-dashboard`            | Operator dashboard and its framework-neutral host | `@stablemates/workhorse` >= 1.0.0 and < 2, React 19                                                           |
+| `@stablemates/workhorse-dashboard-server`     | Authenticated standalone dashboard server         | `@stablemates/workhorse-dashboard-contract`                                                                   |
+| `@stablemates/workhorse-dashboard-contract`   | Type-only dashboard server boundary               | None                                                                                                          |
+| `stablemates-workhorse`                       | Python clients, workers, and WSGI dashboard       | None; includes Psycopg >= 3.3 and < 4; `asyncpg` extra supports >= 0.31 and < 1                               |
+| `stablemates-workhorse` (gem)                 | Ruby clients, workers, and Rack dashboard         | None; includes `pg` >= 1.6 and < 2, `connection_pool` >= 2.5 and < 4; Active Job adapter supports >= 8.1      |
+| `github.com/stablemates/workhorse/go`         | Go clients, workers, and HTTP dashboard           | None; includes `pgx/v5`                                                                                       |
+| `workhorse` (crate)                           | Rust clients, workers, and Axum dashboard         | None; optional `sqlx`, `opentelemetry`, and `dashboard` features                                              |
+| `run.workhorse:workhorse`                     | Java clients, workers, and Servlet dashboard      | None; includes PgJDBC >= 42.7.12                                                                              |
+| `run.workhorse:workhorse-kotlin`              | Kotlin coroutine extensions                       | `run.workhorse:workhorse`, Kotlin >= 2.2                                                                      |
+| `run.workhorse:workhorse-spring-boot-starter` | Spring Boot auto-configuration and dashboard      | `run.workhorse:workhorse`, Spring Boot >= 4.0                                                                 |
+| `Workhorse`                                   | .NET clients and workers                          | None; includes Npgsql >= 10.0.3                                                                               |
+| `Workhorse.Hosting`                           | Generic Host worker integration                   | `Workhorse`, `Microsoft.Extensions.Hosting.Abstractions` >= 10.0.0                                            |
+| `Workhorse.EntityFrameworkCore`               | EF Core DbContext transaction provider            | `Workhorse`, `Microsoft.EntityFrameworkCore.Relational` >= 10.0.0                                             |
+| `Workhorse.AspNetCore`                        | ASP.NET Core operator dashboard                   | `Workhorse`, ASP.NET Core >= 10.0                                                                             |
 
 The ten TypeScript packages are versioned in lockstep and released from a single `vX.Y.Z` tag. An
 optional TypeScript package always declares the core version it was released with as a peer range.

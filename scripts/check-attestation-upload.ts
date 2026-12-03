@@ -81,7 +81,7 @@ async function publish(
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
     child.once("error", reject);
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (code === 0) resolve(output);
       else reject(new Error(`uv publish exited with ${signal ?? String(code)}:\n${output}`));
     });

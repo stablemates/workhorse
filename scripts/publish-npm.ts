@@ -256,7 +256,7 @@ async function npmCapture(args: readonly string[]): Promise<CommandResult> {
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
     child.once("error", reject);
-    child.once("exit", (exitCode) => resolve({ stdout, stderr, exitCode }));
+    child.once("close", (exitCode) => resolve({ stdout, stderr, exitCode }));
   });
 }
 
@@ -379,7 +379,7 @@ export async function publishAll(packages: readonly PublishedPackage[]): Promise
         stdio: "inherit",
       });
       child.once("error", reject);
-      child.once("exit", (code) => resolve(code));
+      child.once("close", (code) => resolve(code));
     });
     if (exitCode === 0) {
       published.push(entry);

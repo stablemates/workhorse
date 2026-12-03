@@ -603,7 +603,7 @@ async function runStep(
       process.stdout.write(chunk);
     });
     child.once("error", reject);
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (code === 0) resolve(output);
       else reject(new Error(`${render(step)} exited with ${signal ?? String(code)}`));
     });

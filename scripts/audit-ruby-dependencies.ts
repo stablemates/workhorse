@@ -121,7 +121,7 @@ async function bundleExec(commandArguments: readonly string[]): Promise<CommandR
           : error,
       ),
     );
-    child.once("exit", (exitCode) => resolve({ stdout, stderr, exitCode }));
+    child.once("close", (exitCode) => resolve({ stdout, stderr, exitCode }));
   });
 }
 

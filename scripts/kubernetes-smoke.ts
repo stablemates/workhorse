@@ -48,7 +48,7 @@ async function run(command: string, arguments_: readonly string[], options: RunO
       if (!options.quiet) process.stderr.write(text);
     });
     child.once("error", reject);
-    child.once("exit", (code) => {
+    child.once("close", (code) => {
       const result = { code: code ?? 1, stdout, stderr };
       if (result.code === 0 || options.allowFailure) resolve(result);
       else reject(new Error(`${command} ${arguments_.join(" ")} exited ${result.code}\n${stderr}`));

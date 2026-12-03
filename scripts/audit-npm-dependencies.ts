@@ -72,10 +72,6 @@ export interface Acceptance {
   readonly reviewBy: string;
 }
 
-interface AcceptanceFile {
-  readonly acceptances: readonly Acceptance[];
-}
-
 interface AuditFinding {
   readonly version?: string;
   readonly paths?: readonly string[];
@@ -161,7 +157,7 @@ export async function readAuditReport(
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (report += chunk));
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => (diagnostics += chunk));
     child.once("error", reject);
-    child.once("exit", (exitCode) => resolve({ report, diagnostics, exitCode }));
+    child.once("close", (exitCode) => resolve({ report, diagnostics, exitCode }));
   });
   let parsed: AuditReport;
   try {
@@ -248,12 +244,66 @@ function describeFinding(finding: AdvisoryFinding): readonly string[] {
  * acceptance that no longer matches anything. `fileName` names the list the reader has to edit,
  * because the tooling lane applies the same rules to its own list.
  */
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Validate every acceptance entry before judging findings.
+ *
+ * A missing reason, or a review date that is not a real calendar date such as `never` or
+ * `2026-99-99`, would let an advisory pass indefinitely, so such a list is refused before any
+ * finding is judged.
+ */
+export function parseAcceptances(
+  contents: string,
+  fileName: string = acceptanceFileName,
+): readonly Acceptance[] {
+  let file: unknown;
+  try {
+    file = JSON.parse(contents);
+  } catch (error) {
+    throw new Error(
+      `${fileName} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  const entries = (file as { acceptances?: unknown } | null)?.acceptances;
+  if (!Array.isArray(entries)) {
+    throw new TypeError(`${fileName} has no acceptances list`);
+  }
+  validateAcceptances(entries as readonly unknown[], fileName);
+  return entries as readonly Acceptance[];
+}
+
+function validateAcceptances(entries: readonly unknown[], fileName: string): void {
+  const invalid: string[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const fields = (entry ?? {}) as Record<string, unknown>;
+    const label = `entry ${String(index)}${typeof fields.advisory === "number" ? ` (${String(fields.advisory)})` : ""}`;
+    if (typeof fields.reason !== "string" || fields.reason.trim() === "") {
+      invalid.push(`${label} has no reason`);
+    }
+    if (typeof fields.reviewBy !== "string" || !isCalendarDate(fields.reviewBy)) {
+      invalid.push(
+        `${label} has reviewBy ${JSON.stringify(fields.reviewBy)}, which is not a YYYY-MM-DD date`,
+      );
+    }
+  }
+  if (invalid.length > 0) {
+    throw new Error(`${fileName} cannot be judged:\n  ${invalid.join("\n  ")}`);
+  }
+}
+
 export function findProblems(
   findings: readonly AdvisoryFinding[],
   acceptances: readonly Acceptance[],
   today: string,
   fileName: string = acceptanceFileName,
 ): readonly AuditProblem[] {
+  validateAcceptances(acceptances, fileName);
   const problems: AuditProblem[] = [];
   const matched = new Set<Acceptance>();
   for (const finding of findings) {
@@ -301,8 +351,7 @@ export function findProblems(
 }
 
 async function readAcceptances(): Promise<readonly Acceptance[]> {
-  const file = JSON.parse(await readFile(acceptanceFile, "utf8")) as AcceptanceFile;
-  return file.acceptances;
+  return parseAcceptances(await readFile(acceptanceFile, "utf8"));
 }
 
 /** Assemble one message from every problem, so both gates report a finding in the same shape. */
