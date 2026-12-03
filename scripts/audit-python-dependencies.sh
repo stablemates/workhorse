@@ -20,4 +20,5 @@ env -u UV_LOCKED uv export \
 uv run --project python pip-audit \
   --requirement "$requirements_file" \
   --no-deps \
-  --disable-pip
+  --disable-pip \
+  --strict

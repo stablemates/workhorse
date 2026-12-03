@@ -35,7 +35,7 @@ async function run(command: string, args: readonly string[]): Promise<string> {
       output += chunk;
     });
     child.once("error", reject);
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (code === 0) resolve(output);
       else reject(new Error(`${command} ${args.join(" ")} exited with ${signal ?? String(code)}`));
     });

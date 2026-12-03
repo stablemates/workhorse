@@ -87,8 +87,8 @@ describes.
    All ten npm tarballs, the Python wheel, and the Python source distribution are installed in
    clean consumers. The Python dry run's `attestation-rehearsal` job must pass, which proves that
    the attestation files exist and that the pinned uv uploads them. The Go external consumer, the Rust packaged-crate consumer, the Ruby
-   packaged-gem consumer, and the JVM consumers of the staged artifacts are built from the same
-   commit.
+   packaged-gem consumer, the JVM consumers of the staged artifacts, and the .NET consumer of the
+   packed NuGet feed are built from the same commit.
    Test registries are not part of the rehearsal.
 
    Each dry run must test the candidate SHA. A dispatched run builds the head of the branch that it

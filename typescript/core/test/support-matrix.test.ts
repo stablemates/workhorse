@@ -403,6 +403,17 @@ const LANGUAGE_GATES = {
     "rust-api:check",
   ],
   Ruby: ["ruby:lint", "ruby:test", "ruby:vuln", "ruby-api:check"],
+  JVM: [
+    "jvm:format:check",
+    "jvm:lint",
+    "jvm:build",
+    "jvm:verification-metadata:check",
+    "jvm:test",
+    "jvm:vuln",
+    "java-api:check",
+    "kotlin-api:check",
+  ],
+  ".NET": ["dotnet:build", "dotnet:lint", "dotnet:test", "dotnet:vuln", "dotnet-api:check"],
 } as const;
 
 /** The `major.minor` line of a full version, for example `4.0` for `4.0.8`. */
@@ -1467,7 +1478,11 @@ describe("continuous integration", () => {
     const release = workflow.slice(workflow.indexOf("\n  github-release:"));
 
     // The dry run: the CI .NET lane packs, checks, and runs the consumer, and reads no secret.
+    // The release build job runs the full .NET release check before npm publishes.
     expect(scripts["dotnet:package-check"]).toContain("scripts/check-dotnet-release.ts");
+    expect(workflow).toContain(
+      "- run: pnpm dotnet:release-check\n        env:\n          DATABASE_URL_TEST: postgres://",
+    );
     expect(ci).toContain(
       "- if: matrix.runtime == 'sdk' && matrix.postgres == fromJSON(needs.plan.outputs.dotnet).include[0].postgres\n        run: pnpm dotnet:package-check\n",
     );
@@ -1710,6 +1725,9 @@ describe("continuous integration", () => {
       ["uv", "/python"],
       ["gomod", "/go"],
       ["bundler", "/ruby"],
+      ["cargo", "/"],
+      ["gradle", "/jvm"],
+      ["nuget", "/dotnet"],
     ]) {
       expect(dependabot).toContain(
         `  - package-ecosystem: ${ecosystem}\n    directory: ${directory}\n`,

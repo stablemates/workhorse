@@ -20,7 +20,7 @@ pre-commit:
             glob: "{protocol/v1/manifest.json,protocol/v1/governed-surface.json,sql/schema/current.sql,scripts/generate-sql-catalogues.ts,scripts/sql-catalogue-*.ts,scripts/sql-governed-surface.ts,scripts/sql-surface.ts,go/sql_catalogue_generated.go,rust/src/sql_catalogue_generated.rs,jvm/workhorse/src/main/java/run/workhorse/internal/SqlCatalogue.java,typescript/core/src/queue/sql-catalogue.generated.ts,python/src/workhorse/_statements.py,dotnet/src/**/*SqlCatalogue.*,ruby/lib/stablemates/workhorse/sql_catalogue_generated.rb}"
             run: mise exec -- pnpm sql-catalogues:check
           - name: check parity tables
-            glob: "{rust/**,rust/PARITY.md,ruby/spec/**,typescript/core/test/support/parity-capabilities.ts,docs/parity.md,scripts/generate-parity-tables.ts}"
+            glob: "{rust/**,rust/PARITY.md,ruby/spec/**,jvm/**,dotnet/**,typescript/core/test/support/parity-capabilities.ts,docs/parity.md,scripts/generate-parity-tables.ts}"
             run: mise exec -- pnpm parity:check
           # `pnpm rust:conformance:check` also runs `pnpm parity:check`, which the job above
           # already runs for the same Rust paths. This job runs only the conformance check.
@@ -79,11 +79,11 @@ pre-commit:
                 - name: check dashboard app types
                   glob: "dashboard/app/**"
                   run: mise exec -- pnpm --filter @stablemates/workhorse-dashboard-app typecheck
-          - name: check dashboard contract types
-            glob: "typescript/dashboard-contract/**"
-            run: mise exec -- pnpm --filter @stablemates/workhorse-dashboard-contract typecheck
+                - name: check dashboard contract types
+                  glob: "typescript/dashboard-contract/**"
+                  run: mise exec -- pnpm --filter @stablemates/workhorse-dashboard-contract typecheck
           - name: check generated dashboard specification
-            glob: "{dashboard/v1/**,typescript/dashboard-server/spec/**,typescript/dashboard-server/src/router.ts,typescript/dashboard-server/src/wire.ts,go/dashboard/v1_generated.go,python/src/workhorse/dashboard_v1.py,rust/src/dashboard/v1_generated.rs}"
+            glob: "{dashboard/v1/**,typescript/dashboard-server/spec/**,typescript/dashboard-server/src/router.ts,typescript/dashboard-server/src/wire.ts,go/dashboard/v1_generated.go,jvm/workhorse/src/main/java/run/workhorse/dashboard/V1.java,dotnet/src/Workhorse.AspNetCore/Internal/V1.g.cs,python/src/workhorse/dashboard_v1.py,ruby/lib/stablemates/workhorse/dashboard/v1_generated.rb,rust/src/dashboard/v1_generated.rs}"
             run: mise exec -- pnpm dashboard-spec:check
           - name: check generated dashboard bundle
             glob: "{dashboard/app/**,dashboard/v1/bundle/**,dashboard/v1/manifest.json,scripts/build-runtime.ts,scripts/generate-dashboard-bundle.ts,go/dashboard/bundle.json,go/dashboard/read-surface-*.tar.gz,python/src/workhorse/dashboard/bundle.json,python/src/workhorse/dashboard/read-surface-*.tar.gz,rust/dashboard/bundle.json,rust/dashboard/read-surface-*.tar.gz}"
@@ -97,14 +97,14 @@ pre-commit:
             glob: "**/*.{ts,tsx,js,jsx,mjs,cjs,json,md,yml,yaml}"
             run: mise exec -- pnpm exec oxfmt --check {staged_files}
           - name: check Rust formatting
-            glob: "{rust/**/*.rs,rust/Cargo.toml,rust/Cargo.lock,rustfmt.toml,rust/rust-toolchain.toml}"
+            glob: "{rust/**/*.rs,Cargo.toml,Cargo.lock,rust/Cargo.toml,rustfmt.toml,rust-toolchain.toml}"
             run: mise exec -- pnpm rust:format:check
           # `pnpm rust:test:unit` runs the library and binary targets with `WORKHORSE_NO_DATABASE=1`,
           # which skips the library tests that need a scratch database. The CI `rust` job runs those
           # tests and the integration targets in `rust/tests` and `rust/demo-worker/tests` with
           # `pnpm rust:test` in `pnpm rust:gates`.
           - name: test Rust unit scope
-            glob: "{rust/**/*.rs,rust/Cargo.toml,rust/Cargo.lock}"
+            glob: "{rust/**/*.rs,Cargo.toml,Cargo.lock,rust/Cargo.toml}"
             run: mise exec -- pnpm rust:test:unit
           # `dotnet format` and a build with the analyzers as errors. CI's `dotnet` job runs the tests.
           - name: lint .NET

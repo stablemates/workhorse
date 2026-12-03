@@ -523,7 +523,7 @@ async function gradle(commandArguments: readonly string[]): Promise<void> {
           : error,
       ),
     );
-    child.once("exit", (exitCode) =>
+    child.once("close", (exitCode) =>
       exitCode === 0
         ? resolve()
         : reject(new Error(`gradle exited with ${String(exitCode)}:\n${output.trim()}`)),

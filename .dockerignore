@@ -34,6 +34,23 @@ dotnet/**/obj
 coverage
 **/coverage
 docs/benchmarks/results
+docs/research
+ops/signoz/pours/
+*.tgz
+rust/*.crate
+ruby/pkg/
+sql/schema.sql
+benchmark*.json
+benchmark-artifacts/
+health*.json
+.mypy_cache/
+**/.mypy_cache/
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+__pycache__/
+**/__pycache__/
 
 # Generated site outputs. Git ignores them because the site build writes each one, and the image
 # build runs that build again. A checkout keeps whatever an earlier local build wrote, including

@@ -9,6 +9,7 @@ import {
   describeProblems,
   findProblems,
   findPublishedClosureProblems,
+  parseAcceptances,
   requireReadableReport,
 } from "./audit-npm-dependencies.js";
 
@@ -89,6 +90,18 @@ describe("findProblems", () => {
     const problems = findProblems([], [acceptance], "2026-09-03");
     expect(problems).toHaveLength(1);
     expect(problems[0]?.headline).toContain("matches nothing");
+  });
+
+  it("refuses an entry with an empty reason or an invalid reviewBy calendar date", () => {
+    expect(() =>
+      findProblems(findings, [{ ...acceptance, reason: "   " }], "2026-09-03"),
+    ).toThrowError(/has no reason/);
+    expect(() =>
+      findProblems(findings, [{ ...acceptance, reviewBy: "2026-02-30" }], "2026-09-03"),
+    ).toThrowError(/not a YYYY-MM-DD date/);
+    expect(() =>
+      parseAcceptances(JSON.stringify({ acceptances: [{ ...acceptance, reviewBy: "never" }] })),
+    ).toThrowError(/not a YYYY-MM-DD date/);
   });
 });
 
