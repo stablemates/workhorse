@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 /** The local lease window of one attempt, and the accepted heartbeat answers that renew it. */
@@ -66,5 +67,47 @@ class OwnershipTest {
     // The watchdog that closed the window ends the attempt, so the answer submits nothing.
     assertNull(arbiter.outcome());
     assertFalse(cancellation.isCancelled());
+  }
+
+  /**
+   * A heartbeat settlement can wait for the settlement lock while the attempt completes. After the
+   * attempt released its ownership, the settlement sends nothing, so no expiry request follows the
+   * completion.
+   */
+  @Test
+  void aSettlementThatWaitedPastTheReleaseDoesNothing() throws Exception {
+    Worker.Ownership ownership = new Worker.Ownership(System.nanoTime(), LEASE);
+    AtomicBoolean ran = new AtomicBoolean();
+    ownership.settling.set(true);
+    Thread settlement;
+    ownership.settlement.lock();
+    try {
+      settlement =
+          Thread.ofVirtual().start(() -> Worker.settleOwned(ownership, () -> ran.set(true)));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      while (!ownership.settlement.hasQueuedThread(settlement)) {
+        assertTrue(System.nanoTime() < deadline, "the settlement did not wait for the lock");
+        Thread.sleep(1);
+      }
+      ownership.release();
+    } finally {
+      ownership.settlement.unlock();
+    }
+    settlement.join(TimeUnit.SECONDS.toMillis(10));
+
+    assertFalse(ran.get(), "the settlement ran after the release");
+    assertFalse(ownership.settling.get(), "a later status can start a settlement");
+  }
+
+  @Test
+  void aSettlementOfAnOwnedAttemptRuns() {
+    Worker.Ownership ownership = new Worker.Ownership(System.nanoTime(), LEASE);
+    AtomicBoolean ran = new AtomicBoolean();
+    ownership.settling.set(true);
+
+    Worker.settleOwned(ownership, () -> ran.set(true));
+
+    assertTrue(ran.get());
+    assertFalse(ownership.settling.get());
   }
 }

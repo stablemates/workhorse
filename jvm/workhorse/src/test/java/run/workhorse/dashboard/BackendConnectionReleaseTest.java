@@ -114,6 +114,61 @@ class BackendConnectionReleaseTest {
     assertSame(releaseFailure, thrown.getSuppressed()[0]);
   }
 
+  /**
+   * A read that PostgreSQL canceled answers TIMEOUT, also when the release of its connection fails
+   * after the cancel. The release failure is suppressed into the canceled read.
+   */
+  @Test
+  void answersTimeoutWhenTheReleaseFailsAfterACanceledRead() {
+    SQLException canceled =
+        new SQLException("canceling statement due to statement timeout", "57014");
+    RuntimeException releaseFailure = new IllegalStateException("the release failed");
+    Connection connection =
+        (Connection)
+            Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, arguments) -> {
+                  if (method.getName().equals("getAutoCommit")) {
+                    // A connection the host cannot own, so the read takes the direct path.
+                    return false;
+                  }
+                  if (method.getName().equals("prepareStatement")) {
+                    throw canceled;
+                  }
+                  throw new UnsupportedOperationException(method.getName());
+                });
+    ConnectionSource source =
+        new ConnectionSource() {
+          @Override
+          public Connection acquire() {
+            return connection;
+          }
+
+          @Override
+          public void release(Connection released, boolean transactional) {
+            throw releaseFailure;
+          }
+        };
+    Backend backend =
+        new Backend(source, "test", List.of(), Map.of(), true, Duration.ofSeconds(15), false);
+
+    DashboardRpcException thrown =
+        assertThrows(
+            DashboardRpcException.class,
+            // A shared read sends its statement itself, so the driver error reaches the release
+            // path untranslated.
+            () -> backend.procedures().get("taskGroups").call(Map.of(), "operator"));
+
+    assertEquals(408, thrown.status());
+    assertEquals("TIMEOUT", thrown.code());
+    assertTrue(causeChain(thrown).contains(canceled));
+    Throwable translated = thrown.getCause();
+    assertTrue(
+        translated != null && List.of(translated.getSuppressed()).contains(releaseFailure),
+        "the release failure is suppressed into the canceled read");
+  }
+
   @Test
   void keepsTheOriginalErrorOfAnOwnedReadWhenItsCleanupFails() {
     OutOfMemoryError failure = new OutOfMemoryError("the read ran out of memory");

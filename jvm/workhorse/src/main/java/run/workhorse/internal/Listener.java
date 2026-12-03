@@ -513,8 +513,8 @@ public final class Listener {
     }
   }
 
-  /** A connection that still listens cannot go back to the pool, so a failure here closes it. */
-  private static void unlisten(Connection connection, boolean restoreAutoCommit) {
+  /** A connection that still listens cannot go back to the pool, so a failure here discards it. */
+  static void unlisten(Connection connection, boolean restoreAutoCommit) {
     try {
       if (connection.isClosed()) {
         return;
@@ -526,11 +526,29 @@ public final class Listener {
         connection.setAutoCommit(false);
       }
     } catch (SQLException | RuntimeException error) {
-      try {
-        connection.unwrap(Connection.class).close();
-      } catch (SQLException | RuntimeException ignored) {
-        // The pool sees a closed connection and replaces it.
+      discard(connection);
+    }
+  }
+
+  /**
+   * Closes the physical connection under {@code connection}, so the pool replaces it. A pool proxy
+   * can answer {@code unwrap(Connection.class)} with itself, and its {@code close} gives the
+   * connection back to the pool with its {@code LISTEN} still active. Thus the listener closes the
+   * PgJDBC connection, and then aborts the proxy.
+   */
+  private static void discard(Connection connection) {
+    try {
+      if (connection.isWrapperFor(PG_CONNECTION)
+          && connection.unwrap(PG_CONNECTION) instanceof Connection physical) {
+        physical.close();
       }
+    } catch (SQLException | RuntimeException ignored) {
+      // The abort below still discards the connection.
+    }
+    try {
+      connection.abort(Runnable::run);
+    } catch (SQLException | RuntimeException ignored) {
+      // The pool sees a closed connection and replaces it.
     }
   }
 

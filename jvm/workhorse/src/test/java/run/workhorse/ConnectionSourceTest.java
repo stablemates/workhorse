@@ -92,6 +92,48 @@ class ConnectionSourceTest {
     assertSame(closeFailure, thrown.getSuppressed()[0]);
   }
 
+  /**
+   * A connection that the pool closed during the call cannot turn autocommit off again. The release
+   * still closes it, so the pool discards it, and the call's own failure stays visible.
+   */
+  // The proxy stands in for one connection object, so its equals is identity.
+  @SuppressWarnings("ReferenceEquality")
+  @Test
+  void closesAClosedConnectionWithoutAnAutocommitReset() throws SQLException {
+    AtomicInteger closes = new AtomicInteger();
+    boolean[] closed = {false};
+    Connection connection =
+        (Connection)
+            Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[] {Connection.class},
+                (proxy, method, arguments) ->
+                    switch (method.getName()) {
+                      case "getAutoCommit" -> false;
+                      case "setAutoCommit" -> {
+                        if (closed[0]) {
+                          throw new SQLException("This connection has been closed.", "08003");
+                        }
+                        yield null;
+                      }
+                      case "isClosed" -> closed[0];
+                      case "close" -> {
+                        closes.incrementAndGet();
+                        yield null;
+                      }
+                      case "hashCode" -> System.identityHashCode(proxy);
+                      case "equals" -> proxy == arguments[0];
+                      default -> throw new UnsupportedOperationException(method.getName());
+                    });
+    ConnectionSource source = ConnectionSource.of(new OneConnection(connection));
+
+    Connection acquired = source.acquire();
+    closed[0] = true;
+    source.release(acquired, false);
+
+    assertEquals(1, closes.get());
+  }
+
   /** A data source that gives one connection. */
   private record OneConnection(Connection connection) implements DataSource {
     @Override

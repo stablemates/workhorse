@@ -142,7 +142,8 @@ public final class TransactionAwareConnectionSource implements ConnectionSource 
   @Override
   public void release(Connection connection, boolean transactional) throws SQLException {
     try {
-      if (leaveAutocommit(connection)) {
+      // A closed connection cannot change its mode, and the pool discards it on close.
+      if (leaveAutocommit(connection) && !connection.isClosed()) {
         connection.setAutoCommit(false);
       }
     } finally {

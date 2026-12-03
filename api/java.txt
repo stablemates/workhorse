@@ -1710,9 +1710,11 @@ run.workhorse.spring.WorkhorseProperties: public void setDataSource(@Nullable ja
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public DashboardProperties()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public boolean isEnabled()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public boolean isReadOnly()
+run.workhorse.spring.WorkhorseProperties.DashboardProperties: public boolean isRedactErrorStacks()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.lang.String getAuditActor()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.lang.String getEnvironment()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.lang.String getPath()
+run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.time.Duration getStatementTimeout()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.util.List<java.lang.String> getAllowedHosts()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.util.List<java.lang.String> getBrowserModules()
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public java.util.List<java.lang.String> getConfiguredWorkers()
@@ -1724,6 +1726,8 @@ run.workhorse.spring.WorkhorseProperties.DashboardProperties: public void setEna
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public void setEnvironment(java.lang.String)
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public void setPath(java.lang.String)
 run.workhorse.spring.WorkhorseProperties.DashboardProperties: public void setReadOnly(boolean)
+run.workhorse.spring.WorkhorseProperties.DashboardProperties: public void setRedactErrorStacks(boolean)
+run.workhorse.spring.WorkhorseProperties.DashboardProperties: public void setStatementTimeout(java.time.Duration)
 
 @NullMarked public static class run.workhorse.spring.WorkhorseProperties.QueueProperties
 run.workhorse.spring.WorkhorseProperties.QueueProperties: public QueueProperties()
@@ -1774,6 +1778,8 @@ property workhorse.dashboard.enabled: java.lang.Boolean = false
 property workhorse.dashboard.environment: java.lang.String = "development"
 property workhorse.dashboard.path: java.lang.String = "/workhorse"
 property workhorse.dashboard.read-only: java.lang.Boolean = false
+property workhorse.dashboard.redact-error-stacks: java.lang.Boolean = false
+property workhorse.dashboard.statement-timeout: java.time.Duration = "PT15S"
 property workhorse.data-source: java.lang.String
 property workhorse.queue.default-queue: java.lang.String = "default"
 property workhorse.worker.concurrency: java.lang.Integer = 1

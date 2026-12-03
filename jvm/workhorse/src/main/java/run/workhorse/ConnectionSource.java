@@ -60,7 +60,8 @@ public interface ConnectionSource {
       @Override
       public void release(Connection connection, boolean transactional) throws SQLException {
         try {
-          if (restore.remove(connection)) {
+          // A closed connection cannot change its mode, and the pool discards it on close.
+          if (restore.remove(connection) && !connection.isClosed()) {
             connection.setAutoCommit(false);
           }
         } finally {

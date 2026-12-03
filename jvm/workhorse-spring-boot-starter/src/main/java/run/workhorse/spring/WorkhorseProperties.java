@@ -331,6 +331,18 @@ public class WorkhorseProperties {
      */
     private List<String> allowedHosts = new ArrayList<>();
 
+    /**
+     * The longest time that PostgreSQL runs one dashboard read. A longer read answers the TIMEOUT
+     * RPC error. The bound applies only to a read that the dashboard runs in its own transaction.
+     */
+    private Duration statementTimeout = Duration.ofSeconds(15);
+
+    /**
+     * Whether the dashboard removes the stack of each worker error from task detail, the event
+     * feed, and event detail.
+     */
+    private boolean redactErrorStacks;
+
     /** Whether the starter registers the dashboard filter. */
     public boolean isEnabled() {
       return enabled;
@@ -409,6 +421,26 @@ public class WorkhorseProperties {
     /** Sets the allowed hosts. */
     public void setAllowedHosts(List<String> allowedHosts) {
       this.allowedHosts = allowedHosts;
+    }
+
+    /** The bound of one dashboard read. */
+    public Duration getStatementTimeout() {
+      return statementTimeout;
+    }
+
+    /** Sets the bound of one dashboard read. */
+    public void setStatementTimeout(Duration statementTimeout) {
+      this.statementTimeout = statementTimeout;
+    }
+
+    /** Whether the dashboard removes worker error stacks. */
+    public boolean isRedactErrorStacks() {
+      return redactErrorStacks;
+    }
+
+    /** Sets whether the dashboard removes worker error stacks. */
+    public void setRedactErrorStacks(boolean redactErrorStacks) {
+      this.redactErrorStacks = redactErrorStacks;
     }
   }
 }
