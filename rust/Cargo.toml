@@ -41,7 +41,7 @@ dashboard = [
 ]
 
 [dependencies]
-sqlx = { version = "=0.8.6", optional = true, default-features = false, features = [
+sqlx = { version = "=0.9.1", optional = true, default-features = false, features = [
   "postgres",
   "json",
   "uuid",
