@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEMO_OPERATOR_MAX_CONCURRENT_MUTATIONS,
   DEMO_REQUEST_BODY_MAX_BYTES,
+  demoDashboardRequestUrl,
   demoRequestBodyRejection,
   DemoOperatorMutationGuard,
   type DemoGuardedRequest,
@@ -81,5 +82,37 @@ describe("demo operator mutation concurrency", () => {
     guard.release(read());
     guard.release(mutation());
     expect(guard.tryAcquire(mutation())).toBe(true);
+  });
+});
+
+describe("demo dashboard request URL origin binding", () => {
+  it("rebinds normal paths onto publicOrigin", () => {
+    expect(
+      demoDashboardRequestUrl(
+        "http://127.0.0.1:3000/production/tasks?queue=payments",
+        "https://demo.workhorse.example",
+      )?.toString(),
+    ).toBe("https://demo.workhorse.example/production/tasks?queue=payments");
+  });
+
+  it("rejects scheme-relative and backslash-prefixed pathnames that could forge the origin", () => {
+    expect(
+      demoDashboardRequestUrl(
+        "http://127.0.0.1:3000//evil.example/rpc/dashboard/purgeQueue",
+        "https://demo.workhorse.example",
+      ),
+    ).toBeNull();
+    expect(
+      demoDashboardRequestUrl(
+        "http://127.0.0.1:3000///a//evil.example/login",
+        "https://demo.workhorse.example",
+      ),
+    ).toBeNull();
+    expect(
+      demoDashboardRequestUrl(
+        "http://127.0.0.1:3000/\\evil.example/rpc/dashboard/purgeQueue",
+        "https://demo.workhorse.example",
+      ),
+    ).toBeNull();
   });
 });

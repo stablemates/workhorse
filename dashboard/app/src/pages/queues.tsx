@@ -46,6 +46,7 @@ export function QueuesPage({
   setConfirmingQueue,
   purgeQueue,
   changingQueue,
+  changingQueueHistory = null,
   tierCapabilities,
   setQueueTier,
   setQueueHistory,
@@ -57,8 +58,10 @@ export function QueuesPage({
   setQueuePaused: (queue: string, paused: boolean) => void;
   setConfirmingQueue: (queue: string | null) => void;
   purgeQueue: (queue: string) => void;
-  /** The queue whose tier or history change is in flight. */
+  /** The queue whose tier change is in flight. */
   changingQueue: string | null;
+  /** The queue whose history change is in flight. */
+  changingQueueHistory?: string | null;
   /** What this host can change. An absent capability keeps its action visible and disabled. */
   tierCapabilities: QueueTierCapabilities;
   setQueueTier: (queue: string, tier: DashboardQueueTier) => void;
@@ -292,7 +295,9 @@ export function QueuesPage({
                           <QueueTierMenu
                             queue={queue}
                             capabilities={tierCapabilities}
-                            pending={changingQueue === queue.queue}
+                            pending={
+                              changingQueue === queue.queue || changingQueueHistory === queue.queue
+                            }
                             onAction={(action) => {
                               if (action === "tier") {
                                 setQueueTier(queue.queue, queue.tier === "fast" ? "full" : "fast");

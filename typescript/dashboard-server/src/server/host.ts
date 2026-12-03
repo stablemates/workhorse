@@ -345,6 +345,20 @@ function payloadTooLarge(): Response {
     { status: 413 },
   );
 }
+
+function rpcNotFound(): Response {
+  return Response.json(
+    {
+      json: {
+        defined: false,
+        code: "NOT_FOUND",
+        status: 404,
+        message: "Not Found",
+      },
+    },
+    { status: 404 },
+  );
+}
 const rpcLogRecords = {
   completed: {
     severityNumber: SeverityNumber.DEBUG,
@@ -732,7 +746,11 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
             readQueueHealth: workspace.readQueueHealth,
           },
         });
-        if (!response) return null;
+        if (!response) {
+          const notFound = rpcNotFound();
+          logRpcRequest(procedure, performance.now() - startedAt, notFound.status, workspace.name);
+          return notFound;
+        }
         logRpcRequest(procedure, performance.now() - startedAt, response.status, workspace.name);
         return compressRpcResponse(response, request);
       }
@@ -741,7 +759,10 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
       if (rejection) return rejection;
 
       if (pathname.startsWith(`${basePath}/assets/`)) {
-        return staticAssets.serve(pathname.slice(`${basePath}/`.length), request);
+        return (
+          (await staticAssets.serve(pathname.slice(`${basePath}/`.length), request)) ??
+          new Response("Not found", { status: 404 })
+        );
       }
 
       if (pathname === (basePath || "/")) {

@@ -55,4 +55,15 @@ describe("task page route", () => {
     const { readLocation } = await import("./core.js");
     expect(readLocation()).toMatchObject({ route: "/task", taskPageId: null });
   });
+
+  it("normalizes trailing slashes on dashboard routes", async () => {
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => undefined });
+    const { readLocation } = await import("./core.js");
+    vi.stubGlobal("window", { location: { pathname: "/events/", search: "" } });
+    expect(readLocation()).toMatchObject({ route: "/events" });
+    vi.stubGlobal("window", { location: { pathname: "/queues/", search: "" } });
+    expect(readLocation()).toMatchObject({ route: "/queues" });
+    vi.stubGlobal("window", { location: { pathname: "/workhorse/events/", search: "" } });
+    expect(readLocation("/workhorse")).toMatchObject({ route: "/events" });
+  });
 });

@@ -1,7 +1,7 @@
 import type { DashboardTaskFilter } from "@stablemates/workhorse-dashboard-server/wire";
 import { BarChart } from "@mantine/charts";
 import { Alert, Button, Center, Group, Loader, Paper, SegmentedControl, Text } from "@mantine/core";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 // oxlint-disable-next-line import/no-unassigned-import -- Keep chart CSS in the chart's lazy chunk.
 import "./activity.css";
 import {
@@ -110,6 +110,8 @@ export default function TasksActivityChart({
   const [failure, setFailure] = useState<ActivityFailure | null>(null);
   const [retryCount, setRetryCount] = useState(0);
   const key = activityQueryKey({ filter, period, groupBy, tags, queue, worker });
+  const queryRef = useRef({ filter, period, groupBy, tags, queue, worker });
+  queryRef.current = { filter, period, groupBy, tags, queue, worker };
   const view = activityView(key, success, failure);
   const changePeriod = (value: string) => {
     const next = activityPeriods.includes(value as ActivityPeriod)
@@ -129,7 +131,7 @@ export default function TasksActivityChart({
   useEffect(() => {
     let cancelled = false;
     void client
-      .activity({ filter, period, groupBy, tags, queue, worker })
+      .activity(queryRef.current)
       .then((page) => {
         if (cancelled) return;
         setSuccess({
@@ -145,7 +147,7 @@ export default function TasksActivityChart({
     return () => {
       cancelled = true;
     };
-  }, [client, key, filter, period, groupBy, tags, queue, worker, refreshKey, retryCount]);
+  }, [client, key, refreshKey, retryCount]);
 
   const labelFormat = (value: string): string => {
     const date = new Date(value);

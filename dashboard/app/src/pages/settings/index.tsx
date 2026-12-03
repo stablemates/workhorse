@@ -22,7 +22,8 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { DashboardClientContext } from "../../core.js";
 import { dashboardRefreshBlockers, useRefreshBlocker } from "../../refresh-blockers.js";
 import { Select } from "../../dropdown-activity.js";
 import { formatCount } from "../../count-format.js";
@@ -242,12 +243,39 @@ export function SettingsPage({
   }
   const maintenanceChanged = Object.keys(maintenanceChanges).length > 0;
   useRefreshBlocker(maintenanceChanged, dashboardRefreshBlockers.dirtySettings);
+  const client = useContext(DashboardClientContext);
+  const previousClient = useRef(client);
+  const previousServerMaintenance = useRef({
+    timezone: data.maintenance.timezone,
+    historyRetentionLocalTime: data.maintenance.historyRetentionLocalTime,
+  });
   useEffect(() => {
-    setMaintenance({
+    const clientChanged = previousClient.current !== client;
+    previousClient.current = client;
+    const previous = previousServerMaintenance.current;
+    const nextServer = {
       timezone: data.maintenance.timezone,
       historyRetentionLocalTime: data.maintenance.historyRetentionLocalTime,
-    });
-  }, [data]);
+    };
+    previousServerMaintenance.current = nextServer;
+    if (clientChanged) {
+      setMaintenance(nextServer);
+      return;
+    }
+    if (
+      previous.timezone === nextServer.timezone &&
+      previous.historyRetentionLocalTime === nextServer.historyRetentionLocalTime
+    ) {
+      return;
+    }
+    setMaintenance((current) => ({
+      timezone: current.timezone === previous.timezone ? nextServer.timezone : current.timezone,
+      historyRetentionLocalTime:
+        current.historyRetentionLocalTime === previous.historyRetentionLocalTime
+          ? nextServer.historyRetentionLocalTime
+          : current.historyRetentionLocalTime,
+    }));
+  }, [client, data.maintenance.timezone, data.maintenance.historyRetentionLocalTime]);
   const maintenanceTimeZoneOptions = supportedMaintenanceTimeZoneOptions.concat(
     supportedMaintenanceTimeZoneOptions.some(({ value }) => value === maintenance.timezone)
       ? []

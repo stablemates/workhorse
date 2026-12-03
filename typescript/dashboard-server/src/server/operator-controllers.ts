@@ -1,3 +1,4 @@
+import { ORPCError } from "@orpc/server";
 import { FastTierUnsupportedError, type Admin, type Queue } from "@stablemates/workhorse";
 import type { DeadLetterFilter, Json, RedriveResult, TaskGroup } from "@stablemates/workhorse";
 import type { DashboardRedriveCursor, DashboardTaskGroup } from "../wire.js";
@@ -301,7 +302,7 @@ export function createDashboardOperatorControllers(
             ...audit,
             actor: requestedBy(audit),
           });
-          if (!result) throw new Error(`Worker ${workerId} is not registered`);
+          if (!result) throw new ORPCError("NOT_FOUND", { message: "Worker not found" });
           return { paused: result.paused };
         }),
     },

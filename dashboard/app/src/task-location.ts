@@ -1,4 +1,5 @@
 import {
+  dashboardPageMax,
   dashboardTaskFilters,
   dashboardTaskSorts,
   type DashboardTaskFilter,
@@ -151,7 +152,10 @@ export function parseTaskLocation(
     // A hand-edited or truncated id is answered by the drawer's own load error, but an
     // unbounded value would be carried into every link this dashboard builds.
     taskId: requestedTaskId && requestedTaskId.length <= 200 ? requestedTaskId : null,
-    page: Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1,
+    page:
+      Number.isInteger(requestedPage) && requestedPage > 0
+        ? Math.min(requestedPage, dashboardPageMax)
+        : 1,
     pageSize: taskPageSizes.includes(requestedPageSize as TaskPageSize)
       ? (requestedPageSize as TaskPageSize)
       : 50,
@@ -177,7 +181,8 @@ export function taskLocationHref(state: TaskLocationState): string {
     parameters.set("cursor", encodeTaskCursor(state.cursor));
     if (state.direction === "previous") parameters.set("direction", "previous");
   }
-  if (state.page > 1) parameters.set("page", String(state.page));
+  const page = Math.min(state.page, dashboardPageMax);
+  if (page > 1) parameters.set("page", String(page));
   if (state.pageSize !== 50) parameters.set("per", String(state.pageSize));
   if (state.period !== "1h") parameters.set("period", state.period);
   if (state.group !== "task") parameters.set("group", state.group);

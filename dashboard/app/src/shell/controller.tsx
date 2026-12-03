@@ -223,6 +223,7 @@ export function useDashboardController(
   const togglingQueue = useMutationInFlight<string>();
   const purgingQueue = useMutationInFlight<string>();
   const changingQueueTier = useMutationInFlight<string>();
+  const changingQueueHistory = useMutationInFlight<string>();
   const [confirmingQueue, setConfirmingQueue] = useState<string | null>(null);
   const togglingWorker = useMutationInFlight<string>();
   const savingSettings = useMutationInFlight<boolean>();
@@ -396,6 +397,8 @@ export function useDashboardController(
    * navigation counts in one commit. Applying is a plain call, so the caller decides when the
    * screen changes; nothing is written until it makes that call.
    */
+  const pageLoadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => pageLoadAbortRef.current?.abort(), []);
   const preparePageLoad = useCallback(
     async ({ background = false }: { background?: boolean } = {}): Promise<() => void> => {
       if (shouldDiscardBackgroundRefresh(background)) return applyNothing;
@@ -409,6 +412,9 @@ export function useDashboardController(
       ]);
       if (background && refreshRequests.has(key)) return applyNothing;
       const activeRequest = ++requestId.current;
+      if (!background) pageLoadAbortRef.current?.abort();
+      const abortController = new AbortController();
+      if (!background) pageLoadAbortRef.current = abortController;
       // The answer is judged against the listing that asked for it. While a pager click is in
       // flight the page on screen is still the one the operator left, and its own first-page
       // report must not be read as an answer about the cursor now in the URL.
@@ -446,7 +452,12 @@ export function useDashboardController(
                 route: "/tasks",
                 value:
                   listing.page > 1 && !listing.cursor
-                    ? await seekDashboardTaskPage(client, query, listing.page)
+                    ? await seekDashboardTaskPage(
+                        client,
+                        query,
+                        listing.page,
+                        abortController.signal,
+                      )
                     : await client.tasksCursor({
                         ...query,
                         cursor: listing.cursor ?? null,
@@ -523,6 +534,7 @@ export function useDashboardController(
             return pageData;
           },
           !background,
+          abortController.signal,
         );
         return () => {
           settleForeground();
@@ -556,7 +568,7 @@ export function useDashboardController(
       } catch (cause) {
         return () => {
           settleForeground();
-          if (activeRequest !== requestId.current) return;
+          if (abortController.signal.aborted || activeRequest !== requestId.current) return;
           if (shouldDiscardBackgroundRefresh(background)) return;
           const error =
             cause instanceof Error ? cause.message : "Workhorse could not load this page";
@@ -752,7 +764,7 @@ export function useDashboardController(
   const setQueueHistory = useCallback(
     async (queue: string, change: { recordAttempts?: boolean; recordClaims?: boolean }) => {
       if (!client.setQueueHistory) return;
-      changingQueueTier.start(queue);
+      changingQueueHistory.start(queue);
       try {
         const result = await client.setQueueHistory({
           queue,
@@ -777,10 +789,10 @@ export function useDashboardController(
           "Workhorse could not change the queue history",
         );
       } finally {
-        changingQueueTier.stop();
+        changingQueueHistory.stop();
       }
     },
-    [auditActor, client, loadPage, changingQueueTier],
+    [auditActor, client, loadPage, changingQueueHistory],
   );
 
   const toggleWorker = useCallback(
@@ -1065,7 +1077,19 @@ export function useDashboardController(
     };
   }, [auditActor, client, loadPage, reloadSelectedTask]);
 
+  const previousBasePath = useRef(basePath);
   useEffect(() => {
+    if (previousBasePath.current !== basePath) {
+      previousBasePath.current = basePath;
+      const next = readLocation(basePath);
+      setLocation(next);
+      if (
+        next.route === "/system" &&
+        systemWindows.includes(next.period as DashboardSystemWindow)
+      ) {
+        setSystemWindow(next.period as DashboardSystemWindow);
+      }
+    }
     const onPopState = () => {
       const next = readLocation(basePath);
       setLocation(next);
@@ -1079,7 +1103,7 @@ export function useDashboardController(
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [closeNavbar]);
+  }, [basePath, closeNavbar]);
 
   useEffect(() => {
     void loadPage();
@@ -1245,6 +1269,7 @@ export function useDashboardController(
         setConfirmingQueue={setConfirmingQueue}
         purgeQueue={(queue) => void clearQueue(queue)}
         changingQueue={changingQueueTier.value}
+        changingQueueHistory={changingQueueHistory.value}
         tierCapabilities={{
           canSetTier: Boolean(client.setQueueTier),
           canSetHistory: Boolean(client.setQueueHistory),

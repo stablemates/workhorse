@@ -244,4 +244,35 @@ describe("standalone dashboard listener security", () => {
       }),
     ).rejects.toThrow(/HTTPS public origin/i);
   });
+
+  it("answers 500 when the middleware rejects a malformed request target", async () => {
+    const running = await startDashboardServer(database, {
+      hostname: "127.0.0.1",
+      port: 0,
+      allowMutations: false,
+      actor: "test",
+    });
+    try {
+      const port = Number(new URL(running.url).port);
+      const status = await new Promise<number>((resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: "//a//attacker.example/login",
+            headers: { host: `127.0.0.1:${port}` },
+          },
+          (response) => {
+            response.resume();
+            response.once("end", () => resolve(response.statusCode ?? 0));
+          },
+        );
+        request.once("error", reject);
+        request.end();
+      });
+      expect(status).toBe(500);
+    } finally {
+      await running.close();
+    }
+  });
 });

@@ -21,9 +21,11 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { useConfirmationActivity } from "../dropdown-activity.js";
 import {
   dashboardDemoFeatureExamples,
   describeRedriveSelection,
@@ -116,10 +118,13 @@ export const TasksPage = memo(function TasksPage({
   // A filtered redrive walks a backlog one page at a time. The cursor is what the previous page
   // reported, so confirming again continues rather than redriving the same page a second time.
   const [redrivingSelection, setRedrivingSelection] = useState<{
+    selection: ReturnType<typeof describeRedriveSelection>;
     cursor: DashboardRedriveCursor | null;
     redriven: number;
     running: boolean;
   } | null>(null);
+  const redriveSelectionInFlight = useRef(false);
+  useConfirmationActivity(redrivingSelection !== null);
   const searchInput = searchDraft ?? taskLocation.search ?? "";
   const taskFacets = useTaskFacets(data);
   const locationState: TaskLocationState = taskLocation;
@@ -138,11 +143,17 @@ export const TasksPage = memo(function TasksPage({
     [locationState, navigate, replace],
   );
   useEffect(() => {
+    setSearchDraft((current) => {
+      if (current === null) return null;
+      return (current.trim() || null) === taskLocation.search ? current : null;
+    });
+  }, [taskLocation.search]);
+  useEffect(() => {
     if (searchDraft === null) return;
     const timer = setTimeout(() => {
       const search = searchDraft.trim() || null;
       if (search !== taskLocation.search) updateLocation({ search }, true);
-      setSearchDraft(null);
+      if (searchDraft === (search ?? "")) setSearchDraft(null);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchDraft, taskLocation.search, updateLocation]);
@@ -170,26 +181,38 @@ export const TasksPage = memo(function TasksPage({
    * it did or did not redrive, the page it was asked for is still the page to ask for next.
    */
   const redriveSelected = async () => {
-    if (!client.redriveDeadLetters || redrivingSelection === null) return;
-    const { cursor, redriven } = redrivingSelection;
-    setRedrivingSelection({ cursor, redriven, running: true });
+    if (
+      !client.redriveDeadLetters ||
+      redrivingSelection === null ||
+      redriveSelectionInFlight.current
+    )
+      return;
+    const { selection, cursor, redriven } = redrivingSelection;
+    redriveSelectionInFlight.current = true;
+    setRedrivingSelection({ selection, cursor, redriven, running: true });
     try {
       const batch = await client.redriveDeadLetters({
-        queue: redriveSelection.queue,
-        taskType: redriveSelection.taskType,
-        tags: redriveSelection.tags,
+        queue: selection.queue,
+        taskType: selection.taskType,
+        tags: selection.tags,
         limit: dashboardRedriveBatchDefault,
         cursor,
         audit: {
           actor: auditActor,
-          reason: `Redrive ${redriveSelection.selected} from the task list`,
+          reason: `Redrive ${selection.selected} from the task list`,
           requestId: randomUuid(),
         },
       });
       notifyRedriveBatch({ results: batch.results, moreRemain: batch.nextCursor !== null });
       const total = redriven + batch.results.filter((one) => one.status === "redriven").length;
       if (batch.nextCursor === null) setRedrivingSelection(null);
-      else setRedrivingSelection({ cursor: batch.nextCursor, redriven: total, running: false });
+      else
+        setRedrivingSelection({
+          selection,
+          cursor: batch.nextCursor,
+          redriven: total,
+          running: false,
+        });
       await reload();
     } catch (cause) {
       notifyFailure(
@@ -197,7 +220,9 @@ export const TasksPage = memo(function TasksPage({
         cause,
         "Workhorse could not redrive the selection",
       );
-      setRedrivingSelection({ cursor, redriven, running: false });
+      setRedrivingSelection({ selection, cursor, redriven, running: false });
+    } finally {
+      redriveSelectionInFlight.current = false;
     }
   };
   // Offset pages report the total they proved rather than a count over every matching task, so the
@@ -283,16 +308,21 @@ export const TasksPage = memo(function TasksPage({
       {taskActions.confirmations}
       <Modal
         opened={redrivingSelection !== null}
-        onClose={() => setRedrivingSelection(null)}
+        onClose={() => {
+          if (!redriveSelectionInFlight.current) setRedrivingSelection(null);
+        }}
         title="Redrive these dead letters"
         centered
+        closeOnClickOutside={redrivingSelection?.running !== true}
+        closeOnEscape={redrivingSelection?.running !== true}
+        withCloseButton={redrivingSelection?.running !== true}
       >
         <Text size="sm" mb="sm">
           Workhorse redrives at most {formatCount(dashboardRedriveBatchDefault)} dead letters at a
           time, oldest failure first, and reports where the next batch starts.{" "}
           {redriveAtLeastOnceWarning}
         </Text>
-        <Code block>{redriveSelection.selected}</Code>
+        <Code block>{redrivingSelection?.selection.selected ?? redriveSelection.selected}</Code>
         {redrivingSelection && redrivingSelection.redriven > 0 ? (
           <Text size="sm" mt="sm">
             {formatCount(redrivingSelection.redriven)} redriven so far, and more still match this
@@ -368,7 +398,12 @@ export const TasksPage = memo(function TasksPage({
                       : `Redrive ${redriveSelection.selected}`)
                   }
                   onClick={() =>
-                    setRedrivingSelection({ cursor: null, redriven: 0, running: false })
+                    setRedrivingSelection({
+                      selection: redriveSelection,
+                      cursor: null,
+                      redriven: 0,
+                      running: false,
+                    })
                   }
                 >
                   Redrive these dead letters

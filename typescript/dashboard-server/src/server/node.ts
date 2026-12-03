@@ -46,13 +46,26 @@ export function normalizeDashboardPublicOrigin(input: string): string {
 }
 
 function requestUrl(request: IncomingMessage, publicOrigin?: string): string {
-  const target = new URL(request.url ?? "/", "http://workhorse.invalid");
-  const path = `${target.pathname}${target.search}`;
-  if (publicOrigin) return new URL(path, `${publicOrigin}/`).toString();
-  const host = request.headers.host ?? "localhost";
-  const encrypted = "encrypted" in request.socket && Boolean(request.socket.encrypted);
-  const protocol = encrypted ? "https" : "http";
-  return new URL(path, `${protocol}://${host}`).toString();
+  const rawUrl = request.url ?? "/";
+  if (rawUrl.startsWith("//") || rawUrl.startsWith("/\\")) {
+    throw new TypeError("Dashboard request target must not start with // or /\\");
+  }
+  const target = new URL(rawUrl, "http://workhorse.invalid");
+  const expectedOrigin = publicOrigin
+    ? publicOrigin
+    : (() => {
+        const host = request.headers.host ?? "localhost";
+        const encrypted = "encrypted" in request.socket && Boolean(request.socket.encrypted);
+        const protocol = encrypted ? "https" : "http";
+        return new URL(`${protocol}://${host}`).origin;
+      })();
+  const resolved = new URL(expectedOrigin);
+  resolved.pathname = target.pathname;
+  resolved.search = target.search;
+  if (resolved.origin !== expectedOrigin) {
+    throw new TypeError("Dashboard request target must stay within the expected origin");
+  }
+  return resolved.toString();
 }
 
 function fetchRequest(request: IncomingMessage, publicOrigin?: string): Request {

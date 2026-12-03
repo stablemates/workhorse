@@ -306,15 +306,17 @@ describe("the origin's negotiation and Markdown type", () => {
   // slash, so the redirect is what keeps the second URL from answering 200.
   it("redirects a trailing slash to the canonical path, and exempts the root", async () => {
     const source = await config();
-    const block = /^  location ~ ([^{]+)\{[^}]*?\breturn 301 \$1\$is_args\$args;\s*\}/m.exec(
+    const block = /^  location ~ ([^{]+)\{[^}]*?\breturn 301 \/\$1\$is_args\$args;\s*\}/m.exec(
       source,
     );
-    expect(block).toBeDefined();
+    expect(block).not.toBeNull();
     const pattern = new RegExp(block![1]!.trim());
     expect(pattern.test("/docs/quickstart/")).toBe(true);
     expect(pattern.test("/docs/")).toBe(true);
     expect(pattern.test("/"), "the root's trailing slash is its canonical form").toBe(false);
     expect(pattern.test("/docs/quickstart")).toBe(false);
+    expect(pattern.test("//evil.com/")).toBe(false);
+    expect(pattern.test("/\\evil.com/")).toBe(false);
   });
 
   // nginx would otherwise rebuild each Location from the Host and the scheme
