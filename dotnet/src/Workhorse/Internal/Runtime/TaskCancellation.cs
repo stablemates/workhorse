@@ -44,8 +44,11 @@ internal sealed class TaskCancellation : IDisposable
     /// they run on the thread pool and never on the caller's thread: a callback that blocks must not
     /// hold up a lease renewal or the drain.
     /// </remarks>
-    internal bool Cancel(CancelReason reason)
+    internal bool Cancel(CancelReason reason) => Cancel(reason, out _);
+
+    internal bool Cancel(CancelReason reason, out Task? cancelTask)
     {
+        cancelTask = null;
         if (Interlocked.CompareExchange(ref _reason, (int)reason, NoReason) != NoReason)
         {
             return false;
@@ -53,7 +56,8 @@ internal sealed class TaskCancellation : IDisposable
 
         try
         {
-            _ = _source.CancelAsync();
+            cancelTask = _source.CancelAsync();
+            ObserveFault(cancelTask);
         }
         catch (ObjectDisposedException)
         {
@@ -61,6 +65,22 @@ internal sealed class TaskCancellation : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>Observes any callback exception so <see cref="TaskScheduler.UnobservedTaskException"/> never fires.</summary>
+    private static void ObserveFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(
+            static faulted => _ = faulted.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     public void Dispose() => _source.Dispose();

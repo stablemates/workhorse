@@ -298,7 +298,11 @@ internal sealed partial class DashboardHost
         var request = context.Request;
         if (!HttpMethods.IsPost(request.Method))
         {
-            return RpcError(405, "METHOD_NOT_SUPPORTED", "Method Not Supported");
+            return RpcError(
+                405,
+                "METHOD_NOT_SUPPORTED",
+                "Method Not Supported",
+                headers: new Dictionary<string, string> { ["Allow"] = "POST" });
         }
 
         var mutation = Mutations.Contains(procedure);
@@ -361,6 +365,11 @@ internal sealed partial class DashboardHost
             if (mutation && OversizedRequestId(document))
             {
                 throw Invalid(["audit", "requestId"], "The request ID must contain at most 512 UTF-8 bytes");
+            }
+
+            if (document is not null && RefinedInputIssue(procedure, document) is { } refinedIssue)
+            {
+                throw Invalid(refinedIssue.Path, refinedIssue.Message);
             }
 
             // The server assigns the audit actor from the principal. It ignores the value that the
@@ -631,6 +640,73 @@ internal sealed partial class DashboardHost
         && value.TryGetValue<string>(out var requestId)
         && Encoding.UTF8.GetByteCount(requestId) > MaxRequestIdBytes;
 
+    /// <summary>
+    /// Refinements that the JSON Schema subset cannot state: non-empty policy override definitions,
+    /// the <c>statisticsRollupIntervalMs</c> gap (<c>1..999</c>), and required trimmed strings.
+    /// </summary>
+    private static (string[] Path, string Message)? RefinedInputIssue(string procedure, JsonObject input)
+    {
+        if (procedure is "overrideMaintenancePolicy" or "overrideRetentionPolicy"
+            && input["definition"] is JsonObject definition)
+        {
+            if (definition.Count == 0)
+            {
+                return (["definition"], "At least one setting is required");
+            }
+
+            if (procedure == "overrideMaintenancePolicy")
+            {
+                if (definition["statisticsRollupIntervalMs"] is JsonValue rollup
+                    && rollup.TryGetValue<long>(out var intervalMs)
+                    && intervalMs is > 0 and < 1_000)
+                {
+                    return (["definition", "statisticsRollupIntervalMs"], "Use 0 to opt out or at least 1000");
+                }
+
+                if (IsBlank(definition["timezone"]))
+                {
+                    return (["definition", "timezone"], "String must not be blank");
+                }
+            }
+        }
+
+        var requiredString = procedure switch
+        {
+            "setQueuePaused" or "purgeQueue" or "setQueueTier" or "setQueueHistory" => IsBlank(input["queue"]) ? "queue" : null,
+            "setWorkerPaused" => IsBlank(input["workerId"]) ? "workerId" : null,
+            "setSchedulePaused" => IsBlank(input["namespace"]) ? "namespace" : IsBlank(input["name"]) ? "name" : null,
+            "signalTask" or "completeHumanWait" or "checkpointValue" => IsBlank(input["name"]) ? "name" : null,
+            _ => null,
+        };
+        if (requiredString is not null)
+        {
+            return ([requiredString], "String must not be blank");
+        }
+
+        if (input["audit"] is JsonObject audit)
+        {
+            if (IsBlank(audit["actor"]))
+            {
+                return (["audit", "actor"], "String must not be blank");
+            }
+
+            if (procedure != "cancelTask" && IsBlank(audit["reason"]))
+            {
+                return (["audit", "reason"], "String must not be blank");
+            }
+
+            if (IsBlank(audit["requestId"]))
+            {
+                return (["audit", "requestId"], "String must not be blank");
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsBlank(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) && string.IsNullOrWhiteSpace(text);
+
     /// <summary>At most <see cref="MaxRequestBytes"/> of the request body, or <c>null</c> when it is larger.</summary>
     private static async Task<byte[]?> ReadBodyAsync(HttpRequest request, CancellationToken cancellationToken)
     {
@@ -778,7 +854,8 @@ internal sealed partial class DashboardHost
     private static Reply Json(int status, JsonNode value) =>
         new(status, new Dictionary<string, string> { ["Content-Type"] = JsonType }, Encoding.UTF8.GetBytes(value.ToJsonString()));
 
-    private static Reply RpcError(int status, string code, string message, JsonNode? data = null)
+    private static Reply RpcError(
+        int status, string code, string message, JsonNode? data = null, IReadOnlyDictionary<string, string>? headers = null)
     {
         var error = new JsonObject
         {
@@ -792,7 +869,16 @@ internal sealed partial class DashboardHost
             error["data"] = data;
         }
 
-        return Json(status, new JsonObject { ["json"] = error });
+        var responseHeaders = new Dictionary<string, string>(StringComparer.Ordinal) { ["Content-Type"] = JsonType };
+        if (headers is not null)
+        {
+            foreach (var (name, value) in headers)
+            {
+                responseHeaders[name] = value;
+            }
+        }
+
+        return new Reply(status, responseHeaders, Encoding.UTF8.GetBytes(new JsonObject { ["json"] = error }.ToJsonString()));
     }
 
     /// <summary><c>""</c> for the root, otherwise <c>"/"</c> followed by the non-empty segments.</summary>

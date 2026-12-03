@@ -86,7 +86,7 @@ internal sealed class Statements(NpgsqlDataSource dataSource, TimeSpan statement
                     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                     return result;
                 }
-                catch (Exception error) when (Canceled(error))
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested && Canceled(error))
                 {
                     throw new DashboardRpcException(408, "TIMEOUT", "This read exceeded its time bound");
                 }
