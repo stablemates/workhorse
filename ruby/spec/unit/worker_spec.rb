@@ -583,6 +583,79 @@ RSpec.describe W::Worker do
       expect { reconcile(worker) }.to raise_error(W::LeaseLostError)
       expect(expiries).to eq(0)
     end
+
+    it "runs heartbeat settlement off the heartbeat thread and coalesces concurrent statuses" do
+      subject = worker
+      members = []
+      heartbeat = Object.new
+      heartbeat.define_singleton_method(:register) { |member| (members << member) && -> {} }
+      subject.instance_variable_set(:@heartbeat, heartbeat)
+      allow(subject).to receive(:watch_expiration)
+      subject.send(:own, task, ownership, arbiter, W::CancellationToken.new)
+
+      expirations << "deadline_exceeded" << "deadline_exceeded"
+      ownership.settlement.lock
+      begin
+        # Returns without blocking even while ownership.settlement is held.
+        members.first.settle.call("deadline_exceeded")
+        expect(ownership.settling.true?).to be(true)
+        # A second status while one settlement is pending coalesces and drops.
+        members.first.settle.call("deadline_exceeded")
+        expect(expiries).to eq(0)
+      ensure
+        ownership.settlement.unlock
+      end
+
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+      while ownership.settling.true?
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          raise "timed out waiting for offloaded heartbeat settlement to clear settling"
+        end
+
+        sleep 0.005
+      end
+      expect([arbiter.outcome, expiries]).to eq([:deadline_exceeded, 1])
+    ensure
+      ownership.release
+    end
+  end
+
+  describe "abandoned attempt cleanup" do
+    let(:active_class) { described_class.const_get(:Active) }
+    let(:task) do
+      W::ClaimedTask.new(
+        id: "00000000-0000-4000-8000-000000000021", queue: "default", type: "t", priority: 0, payload: {},
+        contract_version: nil, result_max_bytes: nil, redact_error_details: false, trace_context: nil,
+        attempt: 1, max_attempts: 3, retry_policy: nil, deadline_at: nil, execution_timeout_ms: nil,
+        attempt_timeout_at: nil, fence_token: 4, lease_expires_at: nil
+      )
+    end
+
+    it "abandons ownership immediately when drain abandoned the task before ownership was published" do
+      subject = worker
+      unregistered = false
+      heartbeat = Object.new
+      heartbeat.define_singleton_method(:register) { |_member| -> { unregistered = true } }
+      subject.instance_variable_set(:@heartbeat, heartbeat)
+      allow(subject).to receive(:watch_expiration)
+
+      active = active_class.new(W::CancellationToken.new, Concurrent::AtomicReference.new, task,
+        Concurrent::AtomicBoolean.new(true))
+      observed_unregistered = nil
+      observed_stop = nil
+      arbiter = W::Arbiter.new
+      arbiter.submit(:deadline_exceeded)
+      handler = lambda do |_payload, _context|
+        observed_unregistered = unregistered
+        observed_stop = active.ownership.get.stop.set?
+        nil
+      end
+      state = {span_outcome: nil, errors: [], raised: nil}
+
+      subject.send(:run_handler, task, handler, subject.send(:monotonic), active, arbiter, state)
+      expect(observed_unregistered).to be(true)
+      expect(observed_stop).to be(true)
+    end
   end
 
   # SM-1676: while a fairness skip waits for its plain claim, a later completion of the same cohort

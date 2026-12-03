@@ -206,6 +206,7 @@ module Stablemates
         when "if" then conditional_valid?(schema, value, instance, depth)
         else
           if number?(instance) then number_valid?(keyword, value, instance)
+          elsif instance.is_a?(Float) then keyword != "multipleOf" && !NUMBERS.include?(keyword)
           elsif instance.is_a?(String) then string_valid?(keyword, value, instance)
           elsif instance.is_a?(Array) then array_valid?(schema, keyword, value, instance, depth)
           elsif instance.is_a?(Hash) then object_valid?(schema, keyword, value, instance, depth)
@@ -293,7 +294,7 @@ module Stablemates
         end
       end
 
-      def number?(instance) = instance.is_a?(Integer) || instance.is_a?(Float)
+      def number?(instance) = instance.is_a?(Integer) || (instance.is_a?(Float) && instance.finite?)
 
       # The decimal that JSON writes to PostgreSQL for a number. Float#to_s gives the shortest
       # decimal that reads back as the same Float, so 2**60 as a Float compares as

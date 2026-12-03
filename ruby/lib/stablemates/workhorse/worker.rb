@@ -94,13 +94,14 @@ module Stablemates
       # One attempt's hold on its lease: the heartbeat membership, the lease watchdog, and the lock
       # that orders settlements. Internal to the SDK.
       class Ownership # :nodoc:
-        attr_reader :stop, :errors, :settlement
+        attr_reader :stop, :errors, :settlement, :settling
 
         def initialize(renewed_at, lease_seconds)
           @renewed_at = renewed_at
           @lease_seconds = lease_seconds
           @renewal = Mutex.new
           @settlement = Mutex.new
+          @settling = Concurrent::AtomicBoolean.new(false)
           @stop = Concurrent::Event.new
           @errors = Concurrent::Array.new
           @released = Concurrent::AtomicBoolean.new(false)
@@ -153,8 +154,8 @@ module Stablemates
       private_constant :Ownership
 
       # One admitted ClaimedTask. +ownership+ is an AtomicReference that holds its Ownership once
-      # its handler starts.
-      Active = Struct.new(:cancellation, :ownership, :task) # :nodoc:
+      # its handler starts. +abandoned+ is set when drain gives up on the attempt.
+      Active = Struct.new(:cancellation, :ownership, :task, :abandoned) # :nodoc:
       private_constant :Active
 
       # The dispatch loop's slot accounting, which fast-tier completions share. Every field changes
@@ -1467,7 +1468,8 @@ module Stablemates
         cohort = slots.roomiest_cohort if cohort.nil? || slots.cohort_free(cohort) <= 0
         slots.cohort_active[cohort] += 1
         slots.thread_cohorts[task.id] = cohort
-        active = Active.new(CancellationToken.new, Concurrent::AtomicReference.new, task)
+        active = Active.new(CancellationToken.new, Concurrent::AtomicReference.new, task,
+          Concurrent::AtomicBoolean.new(false))
         @active[task.id] = active
         slots.handlers.post { run_claimed_task(task, started_at, active, slots.run_errors) }
       rescue Exception # rubocop:disable Lint/RescueException
@@ -1534,7 +1536,10 @@ module Stablemates
           wait_until_idle([monotonic + UNWIND_WINDOW, final_deadline].min)
         end
         abandoned = @active.values
-        abandoned.each { |active| active.ownership.get&.abandon }
+        abandoned.each do |active|
+          active.abandoned.make_true
+          active.ownership.get&.abandon
+        end
         handlers.shutdown
         abandoned.size
       end
@@ -1836,6 +1841,7 @@ module Stablemates
         ownership = Ownership.new(claim_started_at, @lease_ms / 1000.0)
         own(task, ownership, arbiter, cancellation)
         active.ownership.set(ownership)
+        ownership.abandon if active.abandoned.true?
         context = HandlerContext.new(executor: @executor, queue: @queue, task: task, worker_id: @worker_id,
           cancellation: cancellation, arbiter: arbiter, logger: @logger, fast_tier: context_tier(task))
         stopped = false
@@ -1965,7 +1971,7 @@ module Stablemates
       # A heartbeat round that read the membership before the release can still be settling the
       # attempt. The reconciliation waits for it on the settlement lock, and finishes with its
       # outcome if it decided the attempt. A round that takes the lock after the release changes
-      # nothing. The heartbeat thread delivers statuses inline, so the lock is not held during the
+      # nothing. Settlement runs off the heartbeat thread, so the lock is not held during the
       # statements here.
       def reconcile_rejected_completion(task, ownership, arbiter)
         reconcile_refusal(task, ownership, arbiter, "complete")
@@ -2016,18 +2022,35 @@ module Stablemates
           # An accepted heartbeat that arrives after the window ended ends the attempt, as the
           # watchdog does.
           renew: ->(sent_at) { ownership.renew(sent_at) || lose_lease(ownership, arbiter, cancellation) },
+          # Settlement can wait on the attempt's lock and send a statement. The shared heartbeat
+          # thread renews every other lease, so settlement runs off it. A status that arrives while
+          # one settlement is pending adds nothing, so it is dropped.
           settle: lambda do |status|
-            ownership.settlement.synchronize do
-              # After the release, the final write settles the attempt.
-              next if ownership.released?
+            next unless ownership.settling.make_true
 
-              if %w[deadline_exceeded timeout_exceeded].include?(status)
-                # A failed request does not confirm the expiry, so the handler keeps running. The
-                # next round and the expiry watch ask again (SM-1934).
-                request_expiration(task, arbiter, cancellation, parent)
-              else
-                deliver_status(task, status, arbiter, cancellation)
+            begin
+              thread = Thread.new do
+                ownership.settlement.synchronize do
+                  # After the release, the final write settles the attempt.
+                  next if ownership.released?
+
+                  if %w[deadline_exceeded timeout_exceeded].include?(status)
+                    # A failed request does not confirm the expiry, so the handler keeps running.
+                    # The next round and the expiry watch ask again (SM-1934).
+                    request_expiration(task, arbiter, cancellation, parent)
+                  else
+                    deliver_status(task, status, arbiter, cancellation)
+                  end
+                end
+              rescue => e
+                fail_attempt.call(e)
+              ensure
+                ownership.settling.make_false
               end
+              thread.name = "workhorse-settlement-#{task.id}"
+            rescue
+              ownership.settling.make_false
+              raise
             end
           end,
           fail: fail_attempt,

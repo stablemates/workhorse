@@ -34,4 +34,20 @@ RSpec.describe Stablemates::Workhorse::ActiveRecordExecutor do
 
     expect(task_count).to eq(0)
   end
+
+  it "disconnects the Active Record adapter cleanly when discarding the current connection" do
+    executor = described_class.new(ActiveRecord::Base)
+    block_called = false
+
+    executor.with do |_raw|
+      executor.discard_current_connection { block_called = true }
+    end
+
+    expect(block_called).to be(false)
+    value = executor.with do |raw|
+      result = raw.exec("SELECT 1")
+      result.getvalue(0, 0).tap { result.clear }
+    end
+    expect(value.to_i).to eq(1)
+  end
 end

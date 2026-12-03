@@ -22,8 +22,9 @@ module Stablemates
         # The SQLSTATE of a statement that PostgreSQL cancels for its statement_timeout.
         QUERY_CANCELED = "57014"
         SET_STATEMENT_TIMEOUT = "SELECT set_config('statement_timeout', $1, true)"
+        DASHBOARD_QUEUES_WITH_HEALTH = "SELECT workhorse.dashboard_queues_v1($1::jsonb) AS result"
         private_constant :QUEUE_HEALTH_TTL, :MAINTENANCE_SETTINGS, :REFUSED_TIER_STATUSES, :QUERY_CANCELED,
-          :SET_STATEMENT_TIMEOUT
+          :SET_STATEMENT_TIMEOUT, :DASHBOARD_QUEUES_WITH_HEALTH
 
         def initialize(executor, environment:, configured_workers:, maintenance_loops:, read_only:,
           statement_timeout_ms:, redact_error_stacks: false, logger: nil)
@@ -93,7 +94,7 @@ module Stablemates
           result(SqlCatalogue::DASHBOARD_TASK_FACETS_V1, query)
         end
 
-        def queues(_input, _actor) = result(SqlCatalogue::DASHBOARD_QUEUES_V1)
+        def queues(_input, _actor) = result(DASHBOARD_QUEUES_WITH_HEALTH, {"health" => queue_health})
 
         def workers(_input, _actor)
           result(SqlCatalogue::DASHBOARD_WORKERS_V1,
@@ -130,10 +131,11 @@ module Stablemates
         end
 
         def settings(_input, _actor)
-          result(SqlCatalogue::DASHBOARD_SETTINGS_V1, {"writable" => !@read_only, "settingsController" => true})
+          result(SqlCatalogue::DASHBOARD_SETTINGS_V1,
+            {"writable" => !@read_only, "settingsController" => true, "health" => queue_health})
         end
 
-        def system(input, _actor) = result(SqlCatalogue::DASHBOARD_SYSTEM_V1, input)
+        def system(input, _actor) = result(SqlCatalogue::DASHBOARD_SYSTEM_V1, input.merge("health" => queue_health))
 
         def cron(_input, _actor)
           result(SqlCatalogue::DASHBOARD_CRON_V1, {"maintenanceLoops" => @maintenance_loops})
@@ -332,6 +334,13 @@ module Stablemates
 
             bounded_rows(connection, reader, sql, params)
           end
+        rescue PG::Error => e
+          error = Executor.translate(e)
+          if error.is_a?(DatabaseError) && error.sqlstate == QUERY_CANCELED
+            raise RpcError.new(408, "TIMEOUT", "This read exceeded its time bound")
+          end
+
+          raise error
         rescue DatabaseError => e
           raise RpcError.new(408, "TIMEOUT", "This read exceeded its time bound") if e.sqlstate == QUERY_CANCELED
 
@@ -340,17 +349,17 @@ module Stablemates
 
         def bounded_rows(connection, reader, sql, params)
           committed = false
-          connection.exec("BEGIN READ ONLY")
+          connection.exec("BEGIN READ ONLY")&.clear
           begin
             reader.rows(SET_STATEMENT_TIMEOUT, [@statement_timeout_ms])
             rows = reader.rows(sql, params)
-            connection.exec("COMMIT")
+            connection.exec("COMMIT")&.clear
             committed = true
             rows
           ensure
             unless committed
               begin
-                connection.exec("ROLLBACK")
+                connection.exec("ROLLBACK")&.clear
               rescue PG::Error
                 # The connection is broken; the error of the read is the one to report.
                 nil

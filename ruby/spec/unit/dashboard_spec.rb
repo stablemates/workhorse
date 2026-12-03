@@ -111,11 +111,13 @@ RSpec.describe W::Dashboard do
       end
     end
 
-    it "answers 401 when authorize refuses and passes a Rack response through" do
+    it "answers 401 when authorize refuses or returns nil and passes a Rack response through" do
       refused = described_class.new(FakeExecutor.new, authorize: ->(_env) { false })
+      nil_auth = described_class.new(FakeExecutor.new, authorize: ->(_env) {})
       custom = described_class.new(FakeExecutor.new, authorize: ->(_env) { [302, {"location" => "/login"}, []] })
 
       expect(refused.call(env_for("/workhorse/tasks"))[0]).to eq(401)
+      expect(nil_auth.call(env_for("/workhorse/tasks"))[0]).to eq(401)
       expect(custom.call(env_for("/workhorse/tasks"))[0..1]).to eq([302, {"location" => "/login"}])
     end
 
@@ -264,10 +266,11 @@ RSpec.describe W::Dashboard do
       expect(body.dig("json", "message")).to eq("This dashboard is read-only")
     end
 
-    it "answers 405 for a method other than POST" do
-      status, = dashboard.call(env_for("/workhorse/rpc/dashboard/queues"))
+    it "answers 405 with Allow: POST for a method other than POST" do
+      status, headers, = dashboard.call(env_for("/workhorse/rpc/dashboard/queues"))
 
       expect(status).to eq(405)
+      expect(headers["allow"]).to eq("POST")
     end
 
     it "answers 400 for a malformed envelope or an input outside the schema" do
@@ -377,6 +380,150 @@ RSpec.describe W::Dashboard do
       status, body = rpc(dashboard(read_only: true, procedures: {queues: refusing}), "queues", nil)
       expect(status).to eq(409)
       expect(body.dig("json", "message")).to eq("Deliberate refusal")
+    end
+
+    it "enforces events rangeStart and rangeEnd pairing and ordering" do
+      app = dashboard(procedures: {events: ->(input, _actor) { input }})
+      t1 = "2026-08-15T12:00:00.000Z"
+      t2 = "2026-08-15T14:00:00.000Z"
+
+      expect(rpc(app, "events", {"rangeStart" => t1})[0]).to eq(400)
+      expect(rpc(app, "events", {"rangeEnd" => t2})[0]).to eq(400)
+      expect(rpc(app, "events", {"rangeStart" => t2, "rangeEnd" => t1})[0]).to eq(400)
+      expect(rpc(app, "events", {"rangeStart" => t1, "rangeEnd" => t1})[0]).to eq(400)
+      expect(rpc(app, "events", {"rangeStart" => t1, "rangeEnd" => t2})[0]).to eq(200)
+    end
+
+    it "rejects empty policy definitions and invalid statisticsRollupIntervalMs" do
+      app = dashboard(procedures: {
+        overrideMaintenancePolicy: ->(_input, _actor) {},
+        overrideRetentionPolicy: ->(_input, _actor) {},
+        previewRetentionPolicy: ->(_input, _actor) { {} }
+      })
+
+      expect(rpc(app, "overrideMaintenancePolicy", {"definition" => {}, "audit" => audit})[0]).to eq(400)
+      expect(rpc(app, "overrideRetentionPolicy", {"definition" => {}, "audit" => audit})[0]).to eq(400)
+      expect(rpc(app, "previewRetentionPolicy", {"definition" => {}})[0]).to eq(400)
+
+      expect(rpc(app, "overrideMaintenancePolicy",
+        {"definition" => {"statisticsRollupIntervalMs" => 500}, "audit" => audit})[0]).to eq(400)
+      expect(rpc(app, "overrideMaintenancePolicy",
+        {"definition" => {"statisticsRollupIntervalMs" => 0}, "audit" => audit})[0]).to eq(200)
+      expect(rpc(app, "overrideMaintenancePolicy",
+        {"definition" => {"statisticsRollupIntervalMs" => 1000}, "audit" => audit})[0]).to eq(200)
+    end
+
+    it "rejects whitespace-only strings on trimmed fields while keeping idempotencyKey untrimmed" do
+      app = dashboard(procedures: {
+        tasks: ->(_input, _actor) { {} },
+        setQueuePaused: ->(_input, _actor) { {} },
+        overrideMaintenancePolicy: ->(_input, _actor) {},
+        signalTask: ->(_input, _actor) { {} }
+      })
+      uuid = "00000000-0000-4000-8000-000000000001"
+
+      expect(rpc(app, "tasks", {"queue" => "   "})[0]).to eq(400)
+      expect(rpc(app, "tasks", {"queue" => "\u00A0"})[0]).to eq(400)
+      expect(rpc(app, "tasks", {"queue" => "\u2003\uFEFF\u2028"})[0]).to eq(400)
+      expect(rpc(app, "tasks", {"tags" => ["   "]})[0]).to eq(400)
+      expect(rpc(app, "setQueuePaused", {"queue" => "   ", "paused" => true, "audit" => audit})[0]).to eq(400)
+      expect(rpc(app, "setQueuePaused",
+        {"queue" => "mail", "paused" => true, "audit" => audit.merge("reason" => "   ")})[0]).to eq(400)
+      expect(rpc(app, "overrideMaintenancePolicy",
+        {"definition" => {"timezone" => "   "}, "audit" => audit})[0]).to eq(400)
+      expect(rpc(app, "signalTask",
+        {"id" => uuid, "name" => "go", "payload" => {}, "idempotencyKey" => " ", "audit" => audit})[0]).to eq(200)
+    end
+
+    it "short-circuits free JSON in Validator.declared_only without re-validating" do
+      validator = described_class.const_get(:Validator)
+      deep = 80.times.reduce("leaf") { |inner, i| {"k#{i}" => [inner]} }
+      payload = {"id" => "00000000-0000-4000-8000-000000000001", "name" => "sig", "payload" => deep,
+                 "idempotencyKey" => "k", "audit" => audit, "extra" => "dropped"}
+
+      validator.validate("signalTask", payload)
+      expect(validator).not_to receive(:check)
+      cleaned = validator.declared_only("signalTask", payload)
+
+      expect(cleaned["payload"]).to equal(deep)
+      expect(cleaned).not_to have_key("extra")
+    end
+
+    it "passes the cached health snapshot to queues, settings, and system reads" do
+      health = {"status" => "healthy"}
+      health_reads = 0
+      seen = {}
+      make_result = lambda do |rows|
+        result = Object.new
+        result.define_singleton_method(:type_map=) { |_| nil }
+        result.define_singleton_method(:to_a) { rows }
+        result.define_singleton_method(:clear) { nil }
+        result
+      end
+      connection = Object.new
+      connection.define_singleton_method(:with) { |&block| block.call(connection) }
+      connection.define_singleton_method(:transaction_status) { PG::PQTRANS_INTRANS }
+      connection.define_singleton_method(:status) { PG::CONNECTION_OK }
+      connection.define_singleton_method(:exec_params) do |sql, params, *, **|
+        rows = if sql == W::SqlCatalogue::COMPATIBILITY_STATE
+          FakeExecutor::COMPATIBLE
+        elsif sql.include?("queue_health_v1")
+          health_reads += 1
+          [{"result" => JSON.generate(health)}]
+        elsif sql.include?("dashboard_queues_v1")
+          seen["queues"] = JSON.parse(params.first)
+          [{"result" => JSON.generate({})}]
+        elsif sql.include?("dashboard_settings_v1")
+          seen["settings"] = JSON.parse(params.first)
+          [{"result" => JSON.generate({})}]
+        elsif sql.include?("dashboard_system_v1")
+          seen["system"] = JSON.parse(params.first)
+          [{"result" => JSON.generate({})}]
+        else
+          []
+        end
+        make_result.call(rows)
+      end
+      app = dashboard(W::Executor.for(connection))
+
+      expect(rpc(app, "queues", nil)[0]).to eq(200)
+      expect(rpc(app, "settings", nil)[0]).to eq(200)
+      expect(rpc(app, "system", {"window" => "1h"})[0]).to eq(200)
+      expect(health_reads).to eq(1)
+      expect(seen["queues"]).to eq("health" => health)
+      expect(seen["settings"]["health"]).to eq(health)
+      expect(seen["system"]).to eq("window" => "1h", "health" => health)
+    end
+
+    it "clears PG::Result handles in bounded_rows and translates PG::Error" do
+      cleared = []
+      make_result = lambda do |label|
+        result = Object.new
+        result.define_singleton_method(:clear) { cleared << label }
+        result.define_singleton_method(:type_map=) { |_| nil }
+        result.define_singleton_method(:to_a) { [{"result" => "{}"}] }
+        result
+      end
+      connection = Object.new
+      connection.define_singleton_method(:with) { |&block| block.call(connection) }
+      connection.define_singleton_method(:transaction_status) { PG::PQTRANS_IDLE }
+      connection.define_singleton_method(:status) { PG::CONNECTION_OK }
+      connection.define_singleton_method(:exec) { |sql| make_result.call(sql) }
+      connection.define_singleton_method(:exec_params) { |sql, *, **| make_result.call(sql) }
+
+      backend = described_class.const_get(:Backend).new(W::Executor.for(connection), environment: "test",
+        configured_workers: [], maintenance_loops: {}, read_only: false, statement_timeout_ms: 1000)
+      expect(backend.task_counts(nil, "op")).to eq({})
+      expect(cleared).to include("BEGIN READ ONLY", "COMMIT")
+
+      failing = Object.new
+      failing.define_singleton_method(:with) { |&block| block.call(failing) }
+      failing.define_singleton_method(:transaction_status) { PG::PQTRANS_IDLE }
+      failing.define_singleton_method(:status) { PG::CONNECTION_BAD }
+      failing.define_singleton_method(:exec) { |_sql| raise PG::ConnectionBad, "gone" }
+      failing_backend = described_class.const_get(:Backend).new(W::Executor.for(failing), environment: "test",
+        configured_workers: [], maintenance_loops: {}, read_only: false, statement_timeout_ms: 1000)
+      expect { failing_backend.task_counts(nil, "op") }.to raise_error(W::DatabaseError, /gone/)
     end
   end
 end

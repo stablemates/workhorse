@@ -39,10 +39,16 @@ RSpec.describe Stablemates::Workhorse::ContractSchema do
     expect { described_class.new(stored) }.to raise_error(ArgumentError)
   end
 
-  it "refuses a non-finite Float under multipleOf" do
+  it "refuses a non-finite Float under multipleOf, type, and numeric bounds" do
     expect(schema("multipleOf" => 0.1).valid?(Float::INFINITY)).to be(false)
     expect(schema("multipleOf" => 0.1).valid?(Float::NAN)).to be(false)
     expect(schema("multipleOf" => 0.1).valid?(0.3)).to be(true)
+    expect(schema("type" => "number").valid?(Float::INFINITY)).to be(false)
+    expect(schema("type" => "number").valid?(-Float::INFINITY)).to be(false)
+    expect(schema("type" => "number").valid?(Float::NAN)).to be(false)
+    expect(schema("minimum" => 0).valid?(Float::NAN)).to be(false)
+    expect(schema("minimum" => 0).valid?(Float::INFINITY)).to be(false)
+    expect(schema("type" => "number", "minimum" => 0).valid?(Float::NAN)).to be(false)
   end
 
   it "validates draft 2020-12 keywords" do
