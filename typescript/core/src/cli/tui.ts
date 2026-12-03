@@ -235,64 +235,76 @@ export async function runTuiCommand(options: TuiCommandOptions): Promise<void> {
     throw new AdminSafetyError("workhorse tui requires an interactive terminal");
   }
   const pool = new Pool({ connectionString: options.databaseUrl });
-  const client = new WorkhorseAdminClient(pool);
-  const environment =
-    options.environment === undefined ? null : await client.confirmEnvironment(options.environment);
-  const state = createTuiState(await client.targetDatabase(), environment);
+  try {
+    const client = new WorkhorseAdminClient(pool);
+    const environment =
+      options.environment === undefined
+        ? null
+        : await client.confirmEnvironment(options.environment);
+    const state = createTuiState(await client.targetDatabase(), environment);
 
-  const output = process.stdout;
-  output.write("\u001B[?1049h\u001B[?25l");
-  readline.emitKeypressEvents(process.stdin);
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
+    const output = process.stdout;
+    output.write("\u001B[?1049h\u001B[?25l");
+    readline.emitKeypressEvents(process.stdin);
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
 
-  let closed = false;
-  const render = (): void => {
-    if (closed) return;
-    const frame = renderTuiFrame(state, output.columns ?? 120, output.rows ?? 40);
-    output.write(`\u001B[H\u001B[2J${frame}`);
-  };
-  let refreshing = false;
-  const refresh = async (): Promise<void> => {
-    if (refreshing || closed) return;
-    refreshing = true;
-    try {
-      await refreshTuiState(client, state);
-    } catch (error) {
-      state.message = `Refresh failed: ${error instanceof Error ? error.message : String(error)}`;
-    } finally {
-      refreshing = false;
-    }
-    render();
-  };
-  const timer = setInterval(() => void refresh(), TUI_REFRESH_INTERVAL_MS);
-
-  await new Promise<void>((resolve) => {
-    const close = (): void => {
+    let closed = false;
+    const render = (): void => {
       if (closed) return;
-      closed = true;
-      clearInterval(timer);
-      process.stdin.setRawMode(false);
-      process.stdin.pause();
-      output.write("\u001B[?25h\u001B[?1049l");
-      resolve();
+      const frame = renderTuiFrame(state, output.columns ?? 120, output.rows ?? 40);
+      output.write(`\u001B[H\u001B[2J${frame}`);
     };
-    process.stdin.on(
-      "keypress",
-      (text: string | undefined, key: { name?: string; ctrl?: boolean }) => {
+    let refreshing = false;
+    const refresh = async (): Promise<void> => {
+      if (refreshing || closed) return;
+      refreshing = true;
+      try {
+        await refreshTuiState(client, state);
+      } catch (error) {
+        state.message = `Refresh failed: ${error instanceof Error ? error.message : String(error)}`;
+      } finally {
+        refreshing = false;
+      }
+      render();
+    };
+    const timer = setInterval(() => void refresh(), TUI_REFRESH_INTERVAL_MS);
+
+    await new Promise<void>((resolve) => {
+      const onKeypress = (
+        text: string | undefined,
+        key: { name?: string; ctrl?: boolean },
+      ): void => {
         const name = key.ctrl && key.name === "c" ? "ctrl-c" : (key.name ?? text ?? "");
         const outcome = handleTuiKey(state, name);
         if (outcome === "quit") close();
         else if (outcome === "refresh") void refresh();
         else if (outcome === "render") render();
         else if (outcome === "confirm") {
-          void applyTuiPendingAction(client, state).then(refresh);
+          void applyTuiPendingAction(client, state).then(() => {
+            render();
+            return refresh();
+          });
         }
-      },
-    );
-    process.once("SIGINT", close);
-    process.once("SIGTERM", close);
-    void refresh();
-  });
-  await pool.end();
+      };
+      const close = (): void => {
+        if (closed) return;
+        closed = true;
+        clearInterval(timer);
+        process.stdin.off("keypress", onKeypress);
+        process.off("SIGINT", close);
+        process.off("SIGTERM", close);
+        process.stdin.setRawMode(false);
+        process.stdin.pause();
+        output.write("\u001B[?25h\u001B[?1049l");
+        resolve();
+      };
+      process.stdin.on("keypress", onKeypress);
+      process.once("SIGINT", close);
+      process.once("SIGTERM", close);
+      void refresh();
+    });
+  } finally {
+    await pool.end();
+  }
 }

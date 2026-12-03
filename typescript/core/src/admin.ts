@@ -205,6 +205,23 @@ function purgeConflict(error: unknown): PurgeIdempotencyConflictError | null {
  * Operational tooling uses Admin so privileged reads and fleet-wide controls have one contract
  * across the SDKs, CLI, and dashboard.
  */
+const adminSharedState = new WeakMap<
+  Admin,
+  { compatibility: CachedSchemaCompatibilityCheck; options: QueueOptions }
+>();
+let pendingAdminCompatibility: CachedSchemaCompatibilityCheck | undefined;
+
+/** Build an Admin for a transaction while sharing the parent Admin's cached schema check. */
+export function adminForDatabase(admin: Admin, database: Queryable): Admin {
+  const shared = adminSharedState.get(admin)!;
+  pendingAdminCompatibility = shared.compatibility;
+  try {
+    return new Admin(database, admin.defaultQueue, shared.options);
+  } finally {
+    pendingAdminCompatibility = undefined;
+  }
+}
+
 export class Admin {
   private readonly database: Queryable;
   private readonly modules: QueueModules;
@@ -214,9 +231,11 @@ export class Admin {
     readonly defaultQueue = "default",
     options: QueueOptions = {},
   ) {
+    const compatibility = pendingAdminCompatibility ?? new CachedSchemaCompatibilityCheck();
+    adminSharedState.set(this, { compatibility, options });
     // Each statement waits for the compatibility check, so every method checks after it validates
     // its arguments and before its first statement.
-    this.database = schemaCheckedQueryable(database, new CachedSchemaCompatibilityCheck(), "admin");
+    this.database = schemaCheckedQueryable(database, compatibility, "admin");
     this.modules = createQueueModules(
       createQueueModuleContext(this.database, defaultQueue, validateQueueOptions(options)),
     );

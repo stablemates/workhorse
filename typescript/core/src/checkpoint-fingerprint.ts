@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 import type { Json } from "./types.js";
 
 /**
@@ -29,34 +30,28 @@ function wellFormed(text: string): string {
   return text;
 }
 
+function validateCheckpointNumber(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new TypeError("Checkpoint input must contain only finite numbers");
+  }
+  // Each double of 2^53 or more in magnitude is an integer, so this refuses no fraction.
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+    throw new TypeError("Checkpoint input numbers must be at most 2^53 - 1 in magnitude");
+  }
+  return value;
+}
+
 function canonicalJson(input: Json): string {
   // A round trip applies toJSON and drops undefined object members, as a stored value does.
   const encoded = JSON.stringify(input, (_key, nested: unknown) => {
-    const value = unboxedNumber(nested);
-    if (typeof value === "number") {
-      if (!Number.isFinite(value)) {
-        throw new TypeError("Checkpoint input must contain only finite numbers");
-      }
-      // Each double of 2^53 or more in magnitude is an integer, so this refuses no fraction.
-      if (Math.abs(value) > Number.MAX_SAFE_INTEGER) {
-        throw new TypeError("Checkpoint input numbers must be at most 2^53 - 1 in magnitude");
-      }
-    }
-    return nested;
+    const value = types.isNumberObject(nested) ? +nested : nested;
+    if (typeof value === "number") validateCheckpointNumber(value);
+    return value;
   });
   if (encoded === undefined) throw new TypeError("Checkpoint input must be JSON serializable");
-  return canonicalText(encoded, wellFormed, (value) => JSON.stringify(value));
-}
-
-// JSON.stringify gives a boxed Number to the replacer as an object, then writes its value. The
-// valueOf call throws for any other object, in any realm.
-function unboxedNumber(value: unknown): unknown {
-  if (typeof value !== "object" || value === null) return value;
-  try {
-    return Number.prototype.valueOf.call(value);
-  } catch {
-    return value;
-  }
+  return canonicalText(encoded, wellFormed, (value) =>
+    JSON.stringify(validateCheckpointNumber(value)),
+  );
 }
 
 /**
@@ -73,7 +68,7 @@ function unboxedNumber(value: unknown): unknown {
 export function canonicalText(
   text: string,
   checkString: (text: string) => string,
-  writeNumber: (value: number) => string,
+  writeNumber: (value: number, token: string) => string,
 ): string {
   let index = 0;
 
@@ -134,7 +129,7 @@ export function canonicalText(
     const token = text.slice(start, index);
     return token === "true" || token === "false" || token === "null"
       ? token
-      : writeNumber(Number(token));
+      : writeNumber(Number(token), token);
   };
 
   return readValue();

@@ -192,8 +192,18 @@ const positionalValue = "00000000-0000-4000-8000-000000000000";
 const confirmFlags = ["--env", "probe", "--yes"];
 const mutationFlags = [...confirmFlags, "--reason", "probe", "--request-id", "probe"];
 const requiredFlags: Readonly<Record<string, readonly string[]>> = {
-  signal: [...mutationFlags, "--name", "probe", "--payload-json", "{}"],
-  "complete-human": [...mutationFlags, "--name", "probe", "--payload-json", "{}"],
+  // Cancel records no request id, and signal / complete-human record no reason.
+  cancel: [...confirmFlags, "--reason", "probe"],
+  signal: [...confirmFlags, "--request-id", "probe", "--name", "probe", "--payload-json", "{}"],
+  "complete-human": [
+    ...confirmFlags,
+    "--request-id",
+    "probe",
+    "--name",
+    "probe",
+    "--payload-json",
+    "{}",
+  ],
   // The tier change records no request id, and the history change records no audit.
   "set-tier": [...confirmFlags, "--reason", "probe", "--tier", "full"],
   "set-history": [...confirmFlags, "--record-attempts", "on"],

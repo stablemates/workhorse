@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { dropLocalDatabase } from "../drop-local-database.js";
 import {
   assertLocalDatabasePurpose,
+  assertLocalResetHost,
   databaseName,
   isLocalDatabasePurpose,
   localDatabaseUrl,
@@ -24,14 +25,7 @@ const databaseUrl = localDatabaseUrl(purpose);
 const target = new URL(databaseUrl);
 const targetDatabaseName = databaseName(databaseUrl);
 assertLocalDatabasePurpose(databaseUrl, purpose);
-if (
-  target.hostname !== "localhost" &&
-  target.hostname !== "127.0.0.1" &&
-  target.hostname !== "::1" &&
-  process.env.WORKHORSE_ALLOW_REMOTE_RESET !== "1"
-) {
-  throw new Error("Refusing to reset a remote database without WORKHORSE_ALLOW_REMOTE_RESET=1");
-}
+const targetHost = assertLocalResetHost(databaseUrl);
 
 function identifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
@@ -40,7 +34,7 @@ function identifier(value: string): string {
 const adminUrl = new URL(databaseUrl);
 adminUrl.pathname = "/postgres";
 console.log(
-  `Reset ${purpose} target: ${target.username}@${target.hostname}:${target.port || "5432"}/${targetDatabaseName}`,
+  `Reset ${purpose} target: ${target.username}@${targetHost}:${target.port || "5432"}/${targetDatabaseName}`,
 );
 const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 });
 try {

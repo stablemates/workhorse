@@ -1,5 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
-import { checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
+import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { FastTierUnsupportedError } from "./errors.js";
 import { CheckpointInputConflictError } from "./queue/checkpoints-progress-waits.js";
 import { ChildConflictError, validateChildSetOptions } from "./queue/child-tasks.js";
@@ -20,6 +19,32 @@ import type {
   TaskWait,
 } from "./types.js";
 import type { HandlerContext, WorkerQueueApi } from "./worker.js";
+
+const DECIMAL_TOKEN = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
+
+// Normalize a JSON number token without rounding through IEEE-754 double so exact JSON.rawJSON
+// values like 9007199254740992 and 9007199254740993 stay distinct while 1 and 1.0 match.
+function canonicalDecimalToken(token: string): string {
+  const match = DECIMAL_TOKEN.exec(token);
+  if (match === null) return token;
+  const [, sign = "", whole = "", fraction = "", exponent = "0"] = match;
+  const digits = `${whole}${fraction}`.replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (significant === "") return sign === "-" ? "-0" : "0";
+  const scale = Number(exponent) - fraction.length + (digits.length - significant.length);
+  return `${sign}${significant}e${scale}`;
+}
+
+/** Canonical JSON text for comparing overlapping in-flight durable requests. */
+function canonicalJsonKey(value: unknown): string | undefined {
+  const text = JSON.stringify(value);
+  if (text === undefined) return undefined;
+  return canonicalText(
+    text,
+    (decoded) => decoded,
+    (_number, token) => canonicalDecimalToken(token),
+  );
+}
 
 /** Give back child options with a checked plain copy of the retry policy. */
 function checkedChildOptions(options: ChildTaskOptions | undefined): ChildTaskOptions | undefined {
@@ -130,19 +155,37 @@ function createDurableHandlerContext(
   let checkpoints: Map<string, TaskCheckpoint> | undefined;
   let checkpointsLoad: Promise<Map<string, TaskCheckpoint>> | undefined;
   const loadCheckpoints = (): Promise<Map<string, TaskCheckpoint>> => {
-    checkpointsLoad ??= queue.listCheckpoints(task.id).then((items) => {
-      checkpoints = new Map(items.map((item) => [item.name, item]));
-      return checkpoints;
-    });
+    if (checkpointsLoad === undefined) {
+      const pending = queue.listCheckpoints(task.id).then(
+        (items) => {
+          checkpoints = new Map(items.map((item) => [item.name, item]));
+          return checkpoints;
+        },
+        (error: unknown) => {
+          if (checkpointsLoad === pending) checkpointsLoad = undefined;
+          throw error;
+        },
+      );
+      checkpointsLoad = pending;
+    }
     return checkpointsLoad;
   };
   let waits: Map<string, TaskWait> | undefined;
   let waitsLoad: Promise<Map<string, TaskWait>> | undefined;
   const loadWaits = (): Promise<Map<string, TaskWait>> => {
-    waitsLoad ??= queue.listWaits(task.id).then((items) => {
-      waits = new Map(items.map((item) => [item.name, item]));
-      return waits;
-    });
+    if (waitsLoad === undefined) {
+      const pending = queue.listWaits(task.id).then(
+        (items) => {
+          waits = new Map(items.map((item) => [item.name, item]));
+          return waits;
+        },
+        (error: unknown) => {
+          if (waitsLoad === pending) waitsLoad = undefined;
+          throw error;
+        },
+      );
+      waitsLoad = pending;
+    }
     return waitsLoad;
   };
   // No database transaction or row lock spans this call. Handlers are at least once and must
@@ -154,7 +197,13 @@ function createDurableHandlerContext(
     (await loadWaits()).get(name) ?? null;
   let progressLoad: Promise<TaskProgress | null> | undefined;
   const getProgress: HandlerContext["getProgress"] = async <TValue extends Json>() => {
-    progressLoad ??= queue.getProgress(task.id);
+    if (progressLoad === undefined) {
+      const pending = queue.getProgress(task.id).catch((error: unknown) => {
+        if (progressLoad === pending) progressLoad = undefined;
+        throw error;
+      });
+      progressLoad = pending;
+    }
     return (await progressLoad) as TaskProgress<TValue> | null;
   };
   const setProgress: HandlerContext["setProgress"] = async <TValue extends Json>(value: TValue) => {
@@ -259,7 +308,10 @@ function createDurableHandlerContext(
       if (inFlightSignals.get(name) === execution) inFlightSignals.delete(name);
     }
   };
-  const inFlightHumanWaits = new Map<string, { context: Json; execution: Promise<Json> }>();
+  const inFlightHumanWaits = new Map<
+    string,
+    { contextKey: string | undefined; execution: Promise<Json> }
+  >();
   const waitForHuman: HandlerContext["waitForHuman"] = async <
     TContext extends Json,
     TResult extends Json = Json,
@@ -268,9 +320,10 @@ function createDurableHandlerContext(
     context: TContext,
     options: ExternalWaitOptions = {},
   ): Promise<TResult> => {
+    const contextKey = canonicalJsonKey(context);
     const pending = inFlightHumanWaits.get(name);
     if (pending) {
-      if (JSON.stringify(pending.context) !== JSON.stringify(context)) {
+      if (pending.contextKey !== contextKey) {
         throw new Error(`Human wait ${name} is already in flight with different context`);
       }
       return (await pending.execution) as TResult;
@@ -289,7 +342,7 @@ function createDurableHandlerContext(
       }
       return token.payload as TResult;
     })();
-    inFlightHumanWaits.set(name, { context, execution });
+    inFlightHumanWaits.set(name, { contextKey, execution });
     try {
       return await execution;
     } finally {
@@ -297,7 +350,10 @@ function createDurableHandlerContext(
       if (currentWait?.execution === execution) inFlightHumanWaits.delete(name);
     }
   };
-  const inFlightChildren = new Map<string, { request: unknown; execution: Promise<Json> }>();
+  const inFlightChildren = new Map<
+    string,
+    { request: string | undefined; execution: Promise<Json> }
+  >();
   const runChild: HandlerContext["runChild"] = <
     TChildPayload extends Json,
     TResult extends Json = Json,
@@ -307,10 +363,15 @@ function createDurableHandlerContext(
     payload: TChildPayload,
     options?: ChildTaskOptions,
   ): Promise<TResult> => {
-    const request = structuredClone({ type, payload, options: options ?? {} });
+    let request: string | undefined;
+    try {
+      request = canonicalJsonKey({ type, payload, options: options ?? {} });
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const pending = inFlightChildren.get(name);
     if (pending) {
-      if (!isDeepStrictEqual(pending.request, request)) {
+      if (pending.request !== request) {
         return Promise.reject(new ChildConflictError(task.id, name));
       }
       return pending.execution as Promise<TResult>;
@@ -338,14 +399,21 @@ function createDurableHandlerContext(
       .catch(() => undefined);
     return execution;
   };
-  let inFlightChildSet: { request: unknown; execution: Promise<Record<string, Json>> } | undefined;
+  let inFlightChildSet:
+    | { request: string | undefined; execution: Promise<Record<string, Json>> }
+    | undefined;
   const runChildSet = <TJoined extends Record<string, Json>>(
     children: readonly ChildTaskRequest[],
     mode: "settled" | "all_success",
   ): Promise<TJoined> => {
-    const request = { children: structuredClone(children), mode };
+    let request: string | undefined;
+    try {
+      request = canonicalJsonKey({ children, mode });
+    } catch (error) {
+      return Promise.reject(error);
+    }
     if (inFlightChildSet) {
-      if (!isDeepStrictEqual(inFlightChildSet.request, request)) {
+      if (inFlightChildSet.request !== request) {
         return Promise.reject(new ChildConflictError(task.id, "child set"));
       }
       return inFlightChildSet.execution as Promise<TJoined>;
@@ -378,7 +446,13 @@ function createDurableHandlerContext(
       if (queue.findTaskGroup === undefined) {
         return Promise.reject(new TypeError("This worker queue does not support task groups"));
       }
-      taskGroupLoad ??= queue.findTaskGroup(task.id);
+      if (taskGroupLoad === undefined) {
+        const pending = queue.findTaskGroup(task.id).catch((error: unknown) => {
+          if (taskGroupLoad === pending) taskGroupLoad = undefined;
+          throw error;
+        });
+        taskGroupLoad = pending;
+      }
       return taskGroupLoad;
     },
     async add(requests: readonly EnqueueRequest[]) {

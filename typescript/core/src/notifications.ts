@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DatabaseNotification, NotificationClient, Queryable } from "./types.js";
 import { connectionPoolOf, type ConnectionPool } from "./connection-pool.js";
+import { ownErrors } from "./heartbeat-connection.js";
 
 const CHANNEL = "workhorse_tasks";
 const RECONNECT_INITIAL_MS = 100;
@@ -71,7 +72,15 @@ function listeningPool(database: Queryable): ConnectionPool | undefined {
   return pool !== undefined && capacity !== undefined && capacity > 1 ? pool : undefined;
 }
 
-async function connect(pool: ConnectionPool): Promise<NotificationClient> {
+interface OwnedNotificationClient {
+  client: NotificationClient;
+  release: (...error: [] | [Error | boolean | undefined]) => void;
+}
+
+async function connect(
+  pool: ConnectionPool,
+  onError: (error: Error) => void,
+): Promise<OwnedNotificationClient> {
   const client = await pool.connect();
   if (
     typeof client !== "object" ||
@@ -83,17 +92,20 @@ async function connect(pool: ConnectionPool): Promise<NotificationClient> {
   ) {
     throw new TypeError("Database connect() did not return a notification-capable client");
   }
-  return client as NotificationClient;
+  const notificationClient = client as NotificationClient;
+  const release = ownErrors(notificationClient, onError);
+  return { client: notificationClient, release };
 }
 
 async function connectUntilAbort(
   pool: ConnectionPool,
   signal: AbortSignal,
-): Promise<NotificationClient | null> {
-  const pending = connect(pool);
-  const client = await raceAbort(pending, signal);
-  if (client !== ABORTED && !signal.aborted) return client;
-  if (client !== ABORTED) client.release();
+  onError: (error: Error) => void,
+): Promise<OwnedNotificationClient | null> {
+  const pending = connect(pool, onError);
+  const owned = await raceAbort(pending, signal);
+  if (owned !== ABORTED && !signal.aborted) return owned;
+  if (owned !== ABORTED) owned.release();
   else void pending.then((lateClient) => lateClient.release()).catch(() => undefined);
   return null;
 }
@@ -197,6 +209,7 @@ class TaskNotificationHub {
     let reconnectMs = RECONNECT_INITIAL_MS;
     while (!signal.aborted) {
       let client: NotificationClient | null = null;
+      let release: ((...error: [] | [Error | boolean | undefined]) => void) | undefined;
       let connectionError: Error | undefined;
       const disconnected = deferred<Error>();
       const onNotification = (notification: DatabaseNotification): void =>
@@ -206,10 +219,11 @@ class TaskNotificationHub {
         disconnected.resolve(new Error("PostgreSQL notification connection ended"));
 
       try {
-        client = await connectUntilAbort(this.pool, signal);
-        if (!client) return;
+        const owned = await connectUntilAbort(this.pool, signal, onError);
+        if (!owned) return;
+        client = owned.client;
+        release = owned.release;
         client.on("notification", onNotification);
-        client.on("error", onError);
         client.on("end", onEnd);
         if (!(await listenUntilAbort(client, signal))) {
           connectionError = new Error("PostgreSQL notification setup was aborted");
@@ -232,7 +246,8 @@ class TaskNotificationHub {
         if (client) {
           client.removeListener("notification", onNotification);
           client.removeListener("end", onEnd);
-          // The error listener stays until release: an unobserved client error event throws.
+          // The error listener stays owned through release so a destroyed client drops pg-pool's
+          // idle listener and keeps a safe handler until "end".
           if (!connectionError) {
             try {
               await unlistenWithin(client, UNLISTEN_TIMEOUT_MS);
@@ -241,8 +256,7 @@ class TaskNotificationHub {
               this.report(error);
             }
           }
-          client.release(connectionError);
-          client.removeListener("error", onError);
+          release?.(connectionError);
         }
       }
 

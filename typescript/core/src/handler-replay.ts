@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { WorkhorseError } from "./errors.js";
 import type {
@@ -203,8 +202,8 @@ class Replay {
   private readonly newCheckpoints = new Map<string, { value: Json; fingerprint: string | null }>();
   // The first request for each name in this replay. A live handler compares an overlapping call
   // with the call in flight, in the same form as these values.
-  private readonly childRequests = new Map<string, unknown>();
-  private childSetRequest: unknown;
+  private readonly childRequests = new Map<string, string>();
+  private childSetRequest: string | undefined;
   private readonly humanContexts = new Map<string, string>();
   private progress: TaskProgress | null = null;
   private problem: { problem: HandlerReplayProblem; detail: string } | undefined;
@@ -435,10 +434,11 @@ class Replay {
         const at: DurableName = { kind: "humanWait", name };
         // An overlapping call can arrive after the first call suspends, so compare it first.
         this.throwProblem();
+        const encoded = toJson(context);
         const first = this.humanContexts.get(name);
         if (first === undefined) {
-          this.humanContexts.set(name, JSON.stringify(context));
-        } else if (first !== JSON.stringify(context)) {
+          this.humanContexts.set(name, encoded);
+        } else if (first !== encoded) {
           this.fail("conflict", at, "the human decision context differs from an earlier call");
         }
         if (!this.ask("humanWait", name)) return this.suspend(at);
@@ -522,15 +522,11 @@ class Replay {
     // An overlapping call can arrive after the first call suspends, so compare it first. A live
     // handler joins overlapping calls with one name only for an equal request.
     this.throwProblem();
-    const call = structuredClone({
-      type: request.type,
-      payload: request.payload,
-      options: request.options ?? {},
-    });
+    const call = childRequestJson(request);
     const first = this.childRequests.get(request.name);
     if (first === undefined) {
       this.childRequests.set(request.name, call);
-    } else if (!isDeepStrictEqual(first, call)) {
+    } else if (first !== call) {
       this.fail(
         "conflict",
         { kind: "child", name: request.name },
@@ -563,10 +559,10 @@ class Replay {
     this.throwProblem();
     const names = children.map(({ name }) => name);
     if (new Set(names).size !== names.length) throw new TypeError("Child names must be unique");
-    const requested = { children: structuredClone(children), mode };
+    const requested = toJson({ children, mode });
     if (this.childSetRequest === undefined) {
       this.childSetRequest = requested;
-    } else if (!isDeepStrictEqual(this.childSetRequest, requested)) {
+    } else if (this.childSetRequest !== requested) {
       const at: DurableName = { kind: "child", name: names[0] ?? "child set" };
       this.fail("conflict", at, "the child set differs from an earlier child set in this replay");
     }

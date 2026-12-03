@@ -13,6 +13,7 @@ import {
   type Counter,
   type Gauge,
   type Histogram,
+  type MeterProvider,
   type MetricOptions,
   type Observable,
   type Span,
@@ -33,6 +34,7 @@ import {
 } from "@stablemates/workhorse";
 
 const INSTRUMENTATION_NAME = "@stablemates/workhorse";
+const OBSERVATION_PROVIDER_CHECK_MS = 1_000;
 
 function attributes(value: TelemetryAttributes | undefined): Attributes | undefined {
   return value as Attributes | undefined;
@@ -56,6 +58,7 @@ function lazyLogger(): Pick<Logger, "emit"> {
 function lazyMetric<TInstrument>(
   create: () => TInstrument,
   invoke: (instrument: TInstrument, value: number, attributes?: Attributes) => void,
+  onProviderCheck?: () => void,
 ): (value: number, attributes?: TelemetryAttributes) => void {
   let instrument: TInstrument | undefined;
   let provider = metrics.getMeterProvider();
@@ -65,15 +68,21 @@ function lazyMetric<TInstrument>(
       provider = activeProvider;
       instrument = create();
     }
+    onProviderCheck?.();
     invoke(instrument, value, attributes(metricAttributes));
   };
 }
 
-function counter(name: string, options: TelemetryMetricOptions): TelemetryCounter {
+function counter(
+  name: string,
+  options: TelemetryMetricOptions,
+  onProviderCheck?: () => void,
+): TelemetryCounter {
   return {
     add: lazyMetric(
       () => metrics.getMeter(INSTRUMENTATION_NAME).createCounter(name, options as MetricOptions),
       (instrument: Counter, value, metricAttributes) => instrument.add(value, metricAttributes),
+      onProviderCheck,
     ),
   };
 }
@@ -82,6 +91,7 @@ function recorder(
   kind: "histogram" | "gauge",
   name: string,
   options: TelemetryMetricOptions,
+  onProviderCheck?: () => void,
 ): TelemetryRecorder {
   return {
     record: lazyMetric(
@@ -93,6 +103,7 @@ function recorder(
       },
       (instrument: Histogram | Gauge, value, metricAttributes) =>
         instrument.record(value, metricAttributes),
+      onProviderCheck,
     ),
   };
 }
@@ -106,6 +117,19 @@ const carrierGetter: TextMapGetter<Record<string, string | undefined>> = {
   keys: (carrier) => Object.keys(carrier),
   get: (carrier, key) => carrier[key.toLowerCase()],
 };
+
+function safeException(error: unknown): Error | string {
+  try {
+    if (error instanceof Error) return error;
+  } catch {
+    // A revoked Proxy or hostile prototype trap throws on instanceof.
+  }
+  try {
+    return String(error);
+  } catch {
+    return `[unprintable ${typeof error}]`;
+  }
+}
 
 function spanAdapter(span: Span): WorkhorseTelemetrySpan {
   return {
@@ -122,7 +146,7 @@ function spanAdapter(span: Span): WorkhorseTelemetrySpan {
       return this;
     },
     recordException(error) {
-      span.recordException(error instanceof Error ? error : String(error));
+      span.recordException(safeException(error));
     },
   };
 }
@@ -130,34 +154,83 @@ function spanAdapter(span: Span): WorkhorseTelemetrySpan {
 function registerObservations(
   definitions: readonly TelemetryObservationDefinition[],
   collect: () => Promise<readonly TelemetryObservation[]>,
+  activeObservations: Set<() => void>,
+  updateObservationWatch: () => void,
 ): () => void {
-  const meter = metrics.getMeter(INSTRUMENTATION_NAME);
-  const instruments = new Map<string, Observable>();
-  for (const definition of definitions) {
-    instruments.set(
-      definition.name,
-      meter.createObservableGauge(definition.name, {
-        description: definition.description,
-        unit: definition.unit,
-      }),
-    );
-  }
-  const observableInstruments = [...instruments.values()];
-  const callback: BatchObservableCallback = async (result) => {
-    for (const observation of await collect()) {
-      const instrument = instruments.get(observation.name);
-      if (instrument)
-        result.observe(instrument, observation.value, attributes(observation.attributes));
+  let active = true;
+  let boundProvider: MeterProvider | undefined;
+  let detach: (() => void) | undefined;
+
+  const bind = (): void => {
+    if (!active) return;
+    const provider = metrics.getMeterProvider();
+    if (provider === boundProvider) return;
+    detach?.();
+    boundProvider = provider;
+    const meter = provider.getMeter(INSTRUMENTATION_NAME);
+    const instruments = new Map<string, Observable>();
+    for (const definition of definitions) {
+      instruments.set(
+        definition.name,
+        meter.createObservableGauge(definition.name, {
+          description: definition.description,
+          unit: definition.unit,
+        }),
+      );
     }
+    const observableInstruments = [...instruments.values()];
+    const callback: BatchObservableCallback = async (result) => {
+      let observations: readonly TelemetryObservation[];
+      try {
+        observations = await collect();
+      } catch {
+        return;
+      }
+      for (const observation of observations) {
+        const instrument = instruments.get(observation.name);
+        if (instrument) {
+          result.observe(instrument, observation.value, attributes(observation.attributes));
+        }
+      }
+    };
+    meter.addBatchObservableCallback(callback, observableInstruments);
+    detach = () => meter.removeBatchObservableCallback(callback, observableInstruments);
   };
-  meter.addBatchObservableCallback(callback, observableInstruments);
-  return () => meter.removeBatchObservableCallback(callback, observableInstruments);
+
+  bind();
+  activeObservations.add(bind);
+  updateObservationWatch();
+  return () => {
+    active = false;
+    activeObservations.delete(bind);
+    updateObservationWatch();
+    detach?.();
+    detach = undefined;
+    boundProvider = undefined;
+  };
 }
 
 function createOpenTelemetryProvider(): WorkhorseTelemetryProvider {
   const logger = lazyLogger();
+  const activeObservations = new Set<() => void>();
+  let observationWatch: ReturnType<typeof setInterval> | undefined;
+  const syncObservations = (): void => {
+    for (const sync of activeObservations) sync();
+  };
+  const updateObservationWatch = (): void => {
+    if (activeObservations.size > 0) {
+      if (observationWatch === undefined) {
+        observationWatch = setInterval(syncObservations, OBSERVATION_PROVIDER_CHECK_MS);
+        observationWatch.unref?.();
+      }
+    } else if (observationWatch !== undefined) {
+      clearInterval(observationWatch);
+      observationWatch = undefined;
+    }
+  };
   return {
     emitLog(record) {
+      syncObservations();
       const severityNumber = {
         debug: SeverityNumber.DEBUG,
         info: SeverityNumber.INFO,
@@ -171,10 +244,13 @@ function createOpenTelemetryProvider(): WorkhorseTelemetryProvider {
         attributes: attributes(record.attributes) as LogAttributes,
       });
     },
-    createCounter: counter,
-    createHistogram: (name, options) => recorder("histogram", name, options),
-    createGauge: (name, options) => recorder("gauge", name, options),
-    registerObservations,
+    createCounter: (name, options) => counter(name, options, syncObservations),
+    createHistogram: (name, options) => recorder("histogram", name, options, syncObservations),
+    createGauge: (name, options) => recorder("gauge", name, options, syncObservations),
+    registerObservations: (definitions, collect) => {
+      syncObservations();
+      return registerObservations(definitions, collect, activeObservations, updateObservationWatch);
+    },
     activeContext: () => context.active(),
     injectTraceContext() {
       const carrier: Record<string, string> = {};
@@ -198,6 +274,7 @@ function createOpenTelemetryProvider(): WorkhorseTelemetryProvider {
           );
     },
     withSpan(name, spanAttributes, operation, parent, kind) {
+      syncObservations();
       return trace.getTracer(INSTRUMENTATION_NAME).startActiveSpan(
         name,
         {

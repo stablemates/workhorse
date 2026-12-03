@@ -1,5 +1,5 @@
 import type { QueryResult, QueryResultRow } from "pg";
-import { Admin } from "./admin.js";
+import { Admin, adminForDatabase } from "./admin.js";
 import { attachPool } from "./connection-pool.js";
 import { databaseErrorCode, WorkhorseError } from "./errors.js";
 import { heartbeatReservationProblem } from "./heartbeat-connection.js";
@@ -68,11 +68,7 @@ function buildAdapter<TTransaction>(
       return queue.forDatabase(options.adaptTransaction(transaction));
     },
     adminForTransaction(transaction) {
-      return new Admin(
-        options.adaptTransaction(transaction),
-        queue.defaultQueue,
-        options.queueOptions,
-      );
+      return adminForDatabase(admin, options.adaptTransaction(transaction));
     },
     createWorker(workerOptions) {
       rejectRemovedWorkerOptions(workerOptions);

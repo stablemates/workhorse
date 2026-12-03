@@ -7,7 +7,7 @@ import {
   type Queryable,
   type WorkhorseAdapter,
 } from "@stablemates/workhorse";
-import type { QueryResultRow } from "pg";
+import { executeTypeOrm } from "./query.js";
 
 /** Public subset shared by TypeORM DataSource and transactional EntityManager objects. */
 export interface TypeOrmExecutor {
@@ -29,7 +29,7 @@ export function typeOrmQueryable(
   connectionPool?: AdapterConnectionPoolSource,
 ): Queryable {
   return createProviderQueryable({
-    execute: (statement, values) => executor.query<QueryResultRow[]>(statement, [...values]),
+    execute: (statement, values) => executeTypeOrm(executor, statement, values),
     wrapError: (statement, cause) => new TypeOrmQueryError(statement, cause),
     connectionPool,
   });

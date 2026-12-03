@@ -1,3 +1,5 @@
+import { Client } from "pg";
+
 /** Local database roles used by repository tooling. */
 export type LocalDatabasePurpose =
   | "dev_primary"
@@ -72,6 +74,46 @@ export function databaseName(databaseUrl: string): string {
   const name = decodeURIComponent(new URL(databaseUrl).pathname.slice(1));
   if (!name) throw new Error("Database URL must include a database name");
   return name;
+}
+
+const LOCAL_RESET_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+/**
+ * Resolve the effective PostgreSQL host for a connection string using `node-postgres`'s own
+ * connection-string parser (`pg.Client`), falling back to `PGHOST` then `"localhost"`.
+ */
+export function resolveEffectiveDatabaseHost(
+  databaseUrl: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  const target = new URL(databaseUrl);
+  const queryHosts = target.searchParams.getAll("host").filter((value) => value.length > 0);
+  if (queryHosts.length > 1) {
+    throw new Error("Refusing to reset a multi-host database URL");
+  }
+  const hasExplicitHost = queryHosts.length > 0 || target.hostname.length > 0;
+  const rawHost =
+    (hasExplicitHost ? new Client({ connectionString: databaseUrl }).host : undefined) ||
+    environment.PGHOST ||
+    "localhost";
+  if (rawHost.includes(",")) {
+    throw new Error("Refusing to reset a multi-host database URL");
+  }
+  return rawHost.startsWith("[") && rawHost.endsWith("]")
+    ? rawHost.slice(1, -1).toLowerCase()
+    : rawHost.toLowerCase();
+}
+
+/** Refuse destructive database resets against non-loopback hosts unless explicitly opted in. */
+export function assertLocalResetHost(
+  databaseUrl: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): string {
+  const host = resolveEffectiveDatabaseHost(databaseUrl, environment);
+  if (!LOCAL_RESET_HOSTS.has(host) && environment.WORKHORSE_ALLOW_REMOTE_RESET !== "1") {
+    throw new Error("Refusing to reset a remote database without WORKHORSE_ALLOW_REMOTE_RESET=1");
+  }
+  return host;
 }
 
 /**

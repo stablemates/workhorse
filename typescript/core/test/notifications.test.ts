@@ -173,4 +173,44 @@ describe("task notification hub", () => {
     expect(connects).toBe(2);
     await expect(subscription!.close()).resolves.toBeUndefined();
   });
+
+  it("strips pg-pool idle error listeners on a destroyed LISTEN client and keeps a safe handler until end", async () => {
+    const idlePoolErrors: Error[] = [];
+    let destroyedClient: FakeClient | undefined;
+    let connects = 0;
+    const database = fakeDatabase(async () => {
+      connects += 1;
+      const client = new FakeClient(async () => ({ rows: [] }));
+      if (connects === 1) {
+        destroyedClient = client;
+        const originalRelease = client.release.bind(client);
+        client.release = (error?: Error | boolean) => {
+          originalRelease(error);
+          // Simulate pg-pool attaching its idle error listener on release.
+          client.on("error", (err: Error) => idlePoolErrors.push(err));
+        };
+      }
+      return client;
+    });
+    const subscription = await subscribeToTaskNotifications(database, {
+      queueName: "default",
+      wake: () => undefined,
+      error: () => undefined,
+    });
+
+    await vi.waitFor(() => expect(subscription!.isListening?.()).toBe(true));
+    destroyedClient!.emit("error", new Error("connection lost"));
+    await vi.waitFor(() => expect(connects).toBe(2));
+
+    // Late error after release(error) must not reach pg-pool's idle listener or throw uncaught.
+    expect(() => destroyedClient!.emit("error", new Error("late FATAL 25P03"))).not.toThrow();
+    expect(idlePoolErrors).toEqual([]);
+    expect(destroyedClient!.listenerCount("error")).toBe(1);
+
+    // Once the socket ends, the retained error handler detaches cleanly.
+    destroyedClient!.emit("end");
+    expect(destroyedClient!.listenerCount("error")).toBe(0);
+
+    await subscription!.close();
+  });
 });

@@ -180,7 +180,22 @@ function decimal(value: number): Decimal {
   return parseDecimal(String(value));
 }
 
+function decimalOrder(value: Decimal): number {
+  const absDigits = value.digits < 0n ? -value.digits : value.digits;
+  return absDigits.toString().length - 1 + value.exponent;
+}
+
 function compareDecimals(left: Decimal, right: Decimal): number {
+  if (left.digits === 0n) return right.digits === 0n ? 0 : right.digits > 0n ? -1 : 1;
+  if (right.digits === 0n) return left.digits > 0n ? 1 : -1;
+  const leftNegative = left.digits < 0n;
+  const rightNegative = right.digits < 0n;
+  if (leftNegative !== rightNegative) return leftNegative ? -1 : 1;
+  const leftOrder = decimalOrder(left);
+  const rightOrder = decimalOrder(right);
+  if (leftOrder !== rightOrder) {
+    return leftOrder < rightOrder ? (leftNegative ? 1 : -1) : leftNegative ? -1 : 1;
+  }
   const shift = left.exponent - right.exponent;
   const a = shift > 0 ? left.digits * 10n ** BigInt(shift) : left.digits;
   const b = shift < 0 ? right.digits * 10n ** BigInt(-shift) : right.digits;
@@ -228,13 +243,29 @@ function equalsExact(expected: ExactJson, value: Json): boolean {
   return expected === value;
 }
 
+function powMod(base: bigint, exponent: bigint, modulus: bigint): bigint {
+  let result = 1n % modulus;
+  let factor = base % modulus;
+  let remaining = exponent;
+  while (remaining > 0n) {
+    if ((remaining & 1n) === 1n) result = (result * factor) % modulus;
+    factor = (factor * factor) % modulus;
+    remaining >>= 1n;
+  }
+  return result;
+}
+
 function isDecimalMultiple(value: number, unit: Decimal): boolean {
   if (!Number.isFinite(value) || unit.digits <= 0n) return false;
+  if (value === 0) return true;
   const dividend = decimal(value);
   const shift = dividend.exponent - unit.exponent;
-  return shift >= 0
-    ? (dividend.digits * 10n ** BigInt(shift)) % unit.digits === 0n
-    : dividend.digits % (unit.digits * 10n ** BigInt(-shift)) === 0n;
+  // Normalized non-zero digits have no trailing zero, so they are never divisible by 10^(-shift).
+  if (shift < 0) return false;
+  if (decimalOrder(dividend) < decimalOrder(unit)) return false;
+  const remainder = dividend.digits % unit.digits;
+  if (remainder === 0n) return true;
+  return (remainder * powMod(10n, BigInt(shift), unit.digits)) % unit.digits === 0n;
 }
 
 interface SchemaReference {

@@ -411,8 +411,18 @@ export async function runAdminCommand(
     io.out(ADMIN_HELP);
     return;
   }
-  // Never silently ignore a preview or selection flag on a mutating command.
+  // Never silently ignore a preview, mutation, or selection flag on an unsupported command.
+  const mutationCommands = [...MUTATION_COMMANDS];
   const scopedOptions: Record<string, readonly string[]> = {
+    env: mutationCommands,
+    yes: mutationCommands,
+    actor: mutationCommands.filter((entry) => entry !== "set-history"),
+    reason: mutationCommands.filter(
+      (entry) => entry !== "signal" && entry !== "complete-human" && entry !== "set-history",
+    ),
+    "request-id": mutationCommands.filter(
+      (entry) => entry !== "cancel" && entry !== "set-tier" && entry !== "set-history",
+    ),
     cursor: ["tasks", "timeline", "failures", "redrive-many"],
     "created-after": ["tasks"],
     "created-before": ["tasks"],
@@ -842,7 +852,7 @@ export async function runAdminCommand(
     }
     if (command === "redrive") {
       const taskId = requirePositional(positionals, command, "task-id");
-      if (!values.reason) throw new CliUsageError("admin redrive requires --reason <text>");
+      if (!values.reason?.trim()) throw new CliUsageError("admin redrive requires --reason <text>");
       const environment = await confirmMutation(client, io, values, "redrive", taskId);
       if (environment === null) return;
       const result = await client.redrive(environment, taskId, {
@@ -890,7 +900,8 @@ export async function runAdminCommand(
     }
     if (command === "pause-worker" || command === "resume-worker") {
       const workerId = requirePositional(positionals, command, "worker-id");
-      if (!values.reason) throw new CliUsageError(`admin ${command} requires --reason <text>`);
+      if (!values.reason?.trim())
+        throw new CliUsageError(`admin ${command} requires --reason <text>`);
       const environment = await confirmMutation(client, io, values, command, workerId);
       if (environment === null) return;
       const paused = command === "pause-worker";
@@ -914,7 +925,8 @@ export async function runAdminCommand(
     if (command === "set-tier") {
       const queueName = requirePositional(positionals, command, "queue");
       const tier = parseTier(values.tier);
-      if (!values.reason) throw new CliUsageError(`admin ${command} requires --reason <text>`);
+      if (!values.reason?.trim())
+        throw new CliUsageError(`admin ${command} requires --reason <text>`);
       // The tier change records its actor and reason but no request id.
       if (values["request-id"] !== undefined) {
         throw new CliUsageError(`admin ${command} does not support --request-id`);
@@ -980,7 +992,8 @@ export async function runAdminCommand(
       return;
     }
     const queueName = requirePositional(positionals, command, "queue");
-    if (!values.reason) throw new CliUsageError(`admin ${command} requires --reason <text>`);
+    if (!values.reason?.trim())
+      throw new CliUsageError(`admin ${command} requires --reason <text>`);
     const environment = await confirmMutation(client, io, values, command, queueName);
     if (environment === null) return;
     const request = {

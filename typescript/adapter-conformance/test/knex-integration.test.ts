@@ -403,10 +403,11 @@ describe("released Knex native route and Objection recipe", () => {
     },
   );
 
-  it("rejects multi-statement result arrays rather than reporting an empty success", async () => {
-    await expect(adapter.database.query("SELECT 1; SELECT 2")).rejects.toBeInstanceOf(
-      KnexQueryError,
+  it("returns the last statement's rows for multi-statement result arrays", async () => {
+    const result = await adapter.database.query<{ last_value: number }>(
+      "SELECT 1; SELECT 2 AS last_value",
     );
+    expect(result.rows).toEqual([{ last_value: 2 }]);
   });
 
   it("demonstrates why the pool queue must not escape into an application transaction", async () => {

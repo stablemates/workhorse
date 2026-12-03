@@ -7,6 +7,7 @@ import {
   DeadlineExceededError,
   ExecutionTimeoutError,
   FastTierUnsupportedError,
+  safeErrorType,
   WorkhorseError,
 } from "./errors.js";
 import { Queue } from "./queue.js";
@@ -1327,7 +1328,7 @@ export class Worker {
               "workhorse.handler.batch.size": batch.length,
               "workhorse.handler.batch.evidence_phase": phase,
               "workhorse.worker.id": this.workerId,
-              "error.type": error instanceof Error ? error.name : typeof error,
+              "error.type": safeErrorType(error),
             },
           );
         }
@@ -1949,7 +1950,9 @@ export class Worker {
         await this.reconcileRefusedCompletion(span, attempt);
         return;
       }
-      if (!attempt.arbiter.submit("completed")) return;
+      // PostgreSQL accepted the completion, so "succeeded" is authoritative even if a local lease
+      // watchdog raced and submitted "lease_expired" to the arbiter.
+      attempt.arbiter.submit("completed");
       span.setAttribute("workhorse.handler.outcome", "succeeded");
       attempt.recordExecution("succeeded");
       await this.inject("afterComplete", task);
@@ -2068,7 +2071,7 @@ export class Worker {
         ...taskSpanAttributes(task),
         "workhorse.queue.name": task.queue,
         "workhorse.worker.id": this.workerId,
-        "error.type": error instanceof Error ? error.name : typeof error,
+        "error.type": safeErrorType(error),
       },
     );
   }

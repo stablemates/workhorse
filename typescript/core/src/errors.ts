@@ -39,6 +39,42 @@ export class WorkhorseError extends Error {
   }
 }
 
+/** Convert an unknown thrown value to text without throwing on hostile objects or revoked proxies. */
+function safeErrorText(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return `[unprintable ${typeof error}]`;
+  }
+}
+
+/** Return `error` when it is safely an Error instance, otherwise a safe string representation. */
+export function safeException(error: unknown): Error | string {
+  try {
+    if (error instanceof Error) return error;
+  } catch {
+    // A revoked Proxy or hostile prototype trap throws on instanceof.
+  }
+  return safeErrorText(error);
+}
+
+/** Return an error type name without throwing on revoked proxies or hostile `name` getters. */
+export function safeErrorType(error: unknown): string {
+  let isError = false;
+  try {
+    isError = error instanceof Error;
+  } catch {
+    return typeof error;
+  }
+  if (!isError) return typeof error;
+  try {
+    const name = (error as Error).name;
+    return typeof name === "string" && name.length > 0 ? name : "Error";
+  } catch {
+    return "Error";
+  }
+}
+
 /**
  * Visit an error and the errors it wraps, nearest first, at most {@link MAX_ERROR_WRAPPERS}
  * objects. The `seen` set stops a cyclic `cause` from spinning; the queue is breadth-first so a
