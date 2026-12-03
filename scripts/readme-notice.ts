@@ -2,7 +2,7 @@
  * The release notice, owned once.
  *
  * More than one check reads the notice: this repository's Markdown and MDX surfaces are governed by
- * `scripts/public-beta-release.test.ts`, and the README inside each published tarball by
+ * `scripts/readme-notice.test.ts`, and the README inside each published tarball by
  * `typescript/core/test/packed-packages.ts`. Restating the sentence in a second check is how the
  * two came to assert notices that could not both exist, so both read this module instead.
  *

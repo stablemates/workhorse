@@ -10,7 +10,7 @@ import {
   hasReadmeCutoverNotice,
   hasRetiredLabel,
   hasAnyStabilityNotice,
-} from "../../../scripts/public-beta-notice.js";
+} from "../../../scripts/readme-notice.js";
 import {
   MINIMUM_PROTOCOL_VERSION,
   PROTOCOL_VERSION,

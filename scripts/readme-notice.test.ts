@@ -12,7 +12,7 @@ import {
   hasAnyStabilityNotice,
   prose,
   semverNotice,
-} from "./public-beta-notice.js";
+} from "./readme-notice.js";
 
 /** The release this repository cuts next: one version on every registry from one commit. */
 const releaseVersion = "1.0.0";
@@ -307,7 +307,7 @@ describe("the stable line", () => {
    */
   it("keeps the packed smoke a reader of the notice rather than a second author of it", async () => {
     const packedSmoke = await read("typescript/core/test/packed-packages.ts");
-    expect(packedSmoke).toContain('from "../../../scripts/public-beta-notice.js"');
+    expect(packedSmoke).toContain('from "../../../scripts/readme-notice.js"');
     expect(packedSmoke).not.toContain("**Public beta:**");
     expect(prose(packedSmoke)).not.toContain(compatibilityNotice);
   });

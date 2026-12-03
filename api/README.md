@@ -42,13 +42,14 @@ such a change safe.
 
 ## Why the Go file has a different shape
 
-`typescript.txt` and `python.txt` describe the surface. `go.txt` describes the accepted **breaks**
-in it, because Go's standard for a break is what `apidiff` reports and `apidiff` compares two
-module versions rather than reading a description. So the file pins the published tag the comparison
-starts from and lists every incompatible change accepted since it. While the line is `0.x` a minor
-may break, so an accepted list is what honesty looks like; a break that is not listed fails the
-check. Publishing a `go/vX.Y.Z` tag and running the generator re-pins the baseline and empties the
-list.
+`typescript.txt` and `python.txt` describe the surface. `go.txt` records incompatible changes against
+a pinned baseline, because Go's standard for a break is what `apidiff` reports and `apidiff` compares
+two module versions rather than reading a description. The file pins the published tag that the
+comparison starts from and lists each accepted incompatible change since that tag. On the 1.x line,
+a minor release must not break this surface (ADR 0054), so the list stays empty unless a change is
+explicitly accepted (for example, a `Version` constant bump before the new tag is pinned). Any
+unlisted break fails the check. Publishing a `go/vX.Y.Z` tag and running the generator re-pins the
+baseline and empties the list.
 
 The baseline is pinned as data rather than looked up because CI checks out without tags. The
 generator is the only half that reads Git, and it refuses to write a file with no baseline: a
