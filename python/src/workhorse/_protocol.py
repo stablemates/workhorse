@@ -168,6 +168,8 @@ def serialize_schedules(
                 "sensitiveResultKeys": [],
             }
         )
+        # A schedule stores its task the way an enqueue does, so the same values are refused.
+        _check_storable_request(values[-1])
     return values
 
 
@@ -248,6 +250,7 @@ def serialize_child_request(
         value["traceContext"] = parent.trace_context
     if options.run_at is not None:
         value["runAt"] = _timestamp(options.run_at)
+    _check_storable_request(value)
     return value
 
 

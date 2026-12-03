@@ -4,6 +4,7 @@ import inspect
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
+from weakref import WeakSet
 
 import psycopg
 from django.core.exceptions import ImproperlyConfigured
@@ -16,6 +17,7 @@ from django.utils import timezone
 from django.utils.json import normalize_json
 from django.utils.module_loading import import_string
 
+from ._compatibility import CachedCompatibilityCheck as _CachedCompatibilityCheck
 from .client import Queue
 from .types import EnqueueOptions, EnqueueResult, HandlerContext, Json
 from .worker import Worker
@@ -32,6 +34,29 @@ def _validate_json_keys(value: Any) -> None:
     elif isinstance(value, list):
         for child in value:
             _validate_json_keys(child)
+
+
+# The Django connections whose Workhorse schema answered the compatibility query. A reconnect gives
+# a new connection object, which asks again.
+_COMPATIBLE_CONNECTIONS: WeakSet[psycopg.Connection[Any]] = WeakSet()
+
+
+class _ConnectionCompatibility:
+    """Ask a connection for compatibility one time, and remember an answer that accepts it.
+
+    Each ``enqueue_in_atomic`` call makes a new ``Queue``, so the cache of the queue alone asks
+    again on each call. A refusal is not remembered, so the next call reports it again.
+    """
+
+    def __init__(self, connection: psycopg.Connection[Any], check: _CachedCompatibilityCheck):
+        self._connection = connection
+        self._check = check
+
+    def assert_compatible(self, executor: Any = None) -> None:
+        if self._connection in _COMPATIBLE_CONNECTIONS:
+            return
+        self._check.assert_compatible(executor)
+        _COMPATIBLE_CONNECTIONS.add(self._connection)
 
 
 def enqueue_in_atomic(
@@ -54,7 +79,11 @@ def enqueue_in_atomic(
     if connection.closed or database.closed_in_transaction:
         raise TransactionManagementError("Django's atomic connection is closed")
     database.validate_no_broken_transaction()
-    return Queue(connection).enqueue_with_result(task_type, payload, options)
+    queue = Queue(connection)
+    queue._compatibility = cast(
+        _CachedCompatibilityCheck, _ConnectionCompatibility(connection, queue._compatibility)
+    )
+    return queue.enqueue_with_result(task_type, payload, options)
 
 
 class WorkhorseTaskBackend(BaseTaskBackend):

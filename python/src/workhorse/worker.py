@@ -432,6 +432,9 @@ class _HeartbeatMember:
     lease_ends_at: Callable[[], float]
     cancellation: CancellationToken
     errors: list[BaseException]
+    # True while a settlement thread handles a rejection of this lease. A later round does not
+    # start a second one. The worker reads and writes it under its heartbeat lock.
+    settling: bool = False
 
 
 # What this client library is, reported to the registry on every registration refresh. An operator
@@ -755,7 +758,9 @@ class _HandlerDurability:
         # Each running checkpoint call keeps its input fingerprint, so an overlapping call with
         # the same name compares its input before it shares the result.
         self._checkpoint_calls: dict[str, tuple[str | None, Future[Json]]] = {}
-        self._wait_calls: dict[str, Future[None]] = {}
+        # Each running wait call keeps its normalized target, so an overlapping call with the same
+        # name compares its target before it shares the result.
+        self._wait_calls: dict[str, tuple[tuple[str, object], Future[None]]] = {}
         self._signal_calls: dict[str, Future[Json]] = {}
         self._human_calls: dict[str, tuple[str, Future[Json]]] = {}
         self._child_calls: dict[str, tuple[str, Future[Json]]] = {}
@@ -1069,13 +1074,19 @@ class _HandlerDurability:
         duration_ms: int | None,
         wake_at: datetime | None,
     ) -> None:
+        target = _wait_target(wake_at)
         with self._lock:
-            pending = self._wait_calls.get(name)
-            if pending is None:
-                pending = Future()
-                self._wait_calls[name] = pending
+            current = self._wait_calls.get(name)
+            if current is None:
+                pending: Future[None] = Future()
+                self._wait_calls[name] = (target, pending)
                 owns_call = True
             else:
+                if current[0] != target:
+                    # schedule_wait_v2 rejects a second target for one name. An overlapping call
+                    # gets the same answer before PostgreSQL sees it.
+                    raise WaitConflictError(self._task.id, name)
+                pending = current[1]
                 owns_call = False
         if not owns_call:
             return pending.result()
@@ -1134,7 +1145,8 @@ class _HandlerDurability:
             raise
         finally:
             with self._lock:
-                if self._wait_calls.get(name) is pending:
+                current = self._wait_calls.get(name)
+                if current is not None and current[1] is pending:
                     del self._wait_calls[name]
 
     def wait_for_signal(self, name: str, timeout_ms: int | None = None) -> Json:
@@ -1972,7 +1984,10 @@ class Worker:
                         # ownership verdict, so the lease watchdog keeps its window.
                         round_busy.append(member)
                         continue
-                    member.settle_status(status)
+                    if status == "accepted":
+                        # The renewal above is the whole effect of an accepted lease.
+                        continue
+                    self._settle_rejection(member, status)
                 if round_busy:
                     busy = round_busy
                     retry_at = monotonic() + _busy_retry_delay_ms(self.heartbeat_ms) / 1000
@@ -1982,6 +1997,34 @@ class Worker:
                         continue
                     member.errors.append(error)
                     member.cancellation._cancel(error)
+
+    def _settle_rejection(self, member: _HeartbeatMember, status: object) -> None:
+        """Settle a rejected lease on its own thread.
+
+        A settlement takes the settlement lock of the attempt and can send an expiry request on
+        the ordinary pool. The heartbeat thread never waits for either, so a slow settlement of one
+        attempt does not delay the renewal of the other leases.
+        """
+        with self._heartbeat_lock:
+            if member.settling:
+                return
+            member.settling = True
+
+        def settle() -> None:
+            try:
+                member.settle_status(status)
+            except BaseException as error:
+                member.errors.append(error)
+                member.cancellation._cancel(error)
+            finally:
+                with self._heartbeat_lock:
+                    member.settling = False
+
+        Thread(
+            target=settle,
+            name=f"workhorse-heartbeat-settlement-{member.task.id}",
+            daemon=True,
+        ).start()
 
     def _heartbeat_rows(
         self, batches: Sequence[Sequence[Mapping[str, object]]], deadline: float
@@ -2139,12 +2182,18 @@ class Worker:
             if not pending:
                 del pending_queues[queue_name]
 
-        def take_batch(queue_name: str) -> list[_PendingBatchMember]:
+        def take_batch(
+            queue_name: str, member: _PendingBatchMember | None = None
+        ) -> list[_PendingBatchMember]:
             # Callers hold pending_lock, and every member enters through insort, so the waiting
             # list is already in dispatch order. The prefix is both the group and its ordering.
             # Callers drop the cancelled members first, so one check decides each selection.
+            # If `member` is given, the caller takes a batch only for that member. If another
+            # batch already took it, the caller takes nothing and leaves the later members alone.
             pending = pending_queues.get(queue_name)
             if not pending:
+                return []
+            if member is not None and not any(waiting is member for waiting in pending):
                 return []
             batch = pending[:max_size]
             del pending[:max_size]
@@ -2275,27 +2324,24 @@ class Worker:
                 insort(pending, member, key=_batch_member_order)
                 drop_cancelled(context.task.queue)
                 full = len(pending_queues.get(context.task.queue, ())) >= max_size
-                batch = take_batch(context.task.queue) if full else []
+                # With no linger, the arrival takes its batch at once, under the same lock.
+                batch = take_batch(context.task.queue, member) if full or linger_ms == 0 else []
                 first_arrived_at = (
                     min(waiting.arrived_at for waiting in pending) if pending else member.arrived_at
                 )
             context.cancellation._on_cancel(lambda reason: leave_batch(member, reason))
             if batch:
                 dispatch(batch)
-            elif linger_ms == 0:
-                with pending_lock:
-                    drop_cancelled(context.task.queue)
-                    batch = take_batch(context.task.queue)
-                if batch:
-                    dispatch(batch)
-            else:
+            elif linger_ms != 0:
                 remaining = max(0.0, first_arrived_at + linger_ms / 1000 - monotonic())
                 try:
                     return member.result.result(timeout=remaining)
                 except FutureTimeoutError:
                     with pending_lock:
                         drop_cancelled(context.task.queue)
-                        batch = take_batch(context.task.queue)
+                        # A batch that another member dispatched can hold this member. Then the
+                        # members that arrived later wait for their own linger.
+                        batch = take_batch(context.task.queue, member)
                     if batch:
                         dispatch(batch)
             return member.result.result()
@@ -3229,7 +3275,8 @@ class Worker:
     ) -> None:
         """Release a fused claim's reservation and start the tasks it claimed in its cohort.
 
-        claimed is None when the completion failed.
+        claimed is None when the completion failed, or when a closed claim gate let the statement
+        claim nothing. Neither proves the queue empty.
         """
         if reservation.limit == 0:
             return
@@ -3398,7 +3445,10 @@ class Worker:
         remaining = iter(claimed_tasks)
         for pending in chunk:
             pending.accepted = pending.task.id in accepted
-            pending.claimed = [(task, sent_at) for task in islice(remaining, pending.limit)]
+            if sent_limit[0] > 0:
+                pending.claimed = [(task, sent_at) for task in islice(remaining, pending.limit)]
+            # A closed claim gate sent a claim limit of 0. That send proves nothing about the
+            # queue, so `claimed` stays None and the worker does not record an empty claim.
 
     def _due_for_maintenance_routines(self, now_monotonic: float) -> bool:
         """Report whether this pass offers the slow routines, and claim the offer when it does."""
@@ -4121,9 +4171,14 @@ class Worker:
                     renewed_at = max(renewed_at, sent_at)
                     return True
             # An answer that arrives after the window ended does not renew it. It ends the attempt
-            # as the watchdog does.
+            # as the watchdog does. The heartbeat thread calls this, and the end waits for the
+            # settlement lock, so it runs on its own thread.
             if closed:
-                expire_lease_locally()
+                Thread(
+                    target=expire_lease_locally,
+                    name=f"workhorse-lease-end-{task.id}",
+                    daemon=True,
+                ).start()
             return False
 
         def lease_deadline() -> float:
@@ -4154,21 +4209,28 @@ class Worker:
             return status
 
         def settle_heartbeat_status(status: object) -> None:
+            # The heartbeat thread sends only rejections here, on a settlement thread.
             with settlement_lock:
                 if not handler_running:
-                    if status != "accepted":
-                        unregister_heartbeat()
+                    unregister_heartbeat()
                     return
                 if status in {"deadline_exceeded", "timeout_exceeded"}:
                     try:
-                        settle_expiration()
+                        settled = settle_expiration()
                     except Exception as error:
                         # A failed request does not confirm the expiry, and it is not an error of
                         # the other leases of the round. The handler keeps running. The next round
                         # and the expiry watch ask again (SM-1934).
                         self._log_expiration_request_failure(task, error)
+                        return
+                    if settled != "not_due":
+                        # PostgreSQL settled the expiry. No later round can renew this lease.
+                        unregister_heartbeat()
                     return
-                deliver_status(status)
+                if deliver_status(status):
+                    # A stale lease or a cancel request is permanent. No later round can renew
+                    # the lease, so the rounds stop sending it.
+                    unregister_heartbeat()
 
         def expire_lease_locally() -> None:
             with settlement_lock:
@@ -4839,6 +4901,19 @@ def _require_lifecycle_row(rows: list[_Row]) -> _Row:
     if len(rows) != 1:
         raise RuntimeError("PostgreSQL lifecycle transition did not return exactly one row")
     return rows[0]
+
+
+def _wait_target(wake_at: datetime | None) -> tuple[str, object]:
+    """The target of a durable wait, as schedule_wait_v2 compares it.
+
+    The first relative duration fixes the wake time, and a later duration is ignored (ADR 0006), so
+    every relative call is one target. A wake time counts to the millisecond, so two times in the
+    same UTC millisecond are one target. A relative and an absolute call conflict.
+    """
+    if wake_at is None:
+        return ("relative", None)
+    utc = wake_at.astimezone(UTC)
+    return ("wake_at", utc.replace(microsecond=utc.microsecond // 1000 * 1000))
 
 
 def _outcome_for_status(status: object, *, neutral: frozenset[str]) -> _AttemptOutcome | None:

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, cast
+from weakref import WeakKeyDictionary
 
 from psycopg.rows import tuple_row
 
@@ -196,15 +198,41 @@ class AsyncpgExecutor:
         json_columns = _JSON_COLUMNS.intersection(records[0].keys())
         if statement.asyncpg in _TEXT_RESULT_STATEMENTS:
             json_columns -= {"result"}
-        rows: list[Row] = []
-        for record in records:
-            row = dict(record.items())
-            for column in json_columns:
-                value = row[column]
-                if isinstance(value, str):
-                    row[column] = json.loads(value)
-            rows.append(row)
-        return rows
+        rows = [dict(record.items()) for record in records]
+        texts = [
+            (row, column) for row in rows for column in json_columns if isinstance(row[column], str)
+        ]
+        if texts and not await self._jsonb_decoded(rows, json_columns):
+            for row, column in texts:
+                row[column] = json.loads(cast(str, row[column]))
+        return cast(list[Row], rows)
+
+    async def _jsonb_decoded(self, rows: Sequence[Row], json_columns: frozenset[str]) -> bool:
+        """Report whether the connection has a ``jsonb`` codec that decodes each value.
+
+        asyncpg gives ``jsonb`` as JSON text by default. With a decoding codec, a JSON string comes
+        back as its decoded ``str``, and a second decode would fail or change it. A non-text value
+        in the rows proves a codec. Otherwise one query on each connection asks for a JSON string.
+        """
+        if any(
+            row[column] is not None and not isinstance(row[column], str)
+            for row in rows
+            for column in json_columns
+        ):
+            return True
+        key = getattr(self.connection, "_con", None) or self.connection
+        try:
+            known = _JSONB_DECODED.get(key)
+        except TypeError:
+            known = None
+        if known is not None:
+            return known
+        probe = await self.connection.fetch(_JSONB_PROBE)
+        decoded = probe[0]["value"] != _JSONB_PROBE_TEXT
+        # A connection that does not take a weak reference asks again on the next statement.
+        with contextlib.suppress(TypeError):
+            _JSONB_DECODED[key] = decoded
+        return decoded
 
 
 class PooledSyncExecutor:
@@ -315,6 +343,13 @@ class PooledAsyncpgExecutor:
         finally:
             await self.pool.release(connection)
 
+
+# What asyncpg gives for the JSON string "x" with its default ``jsonb`` codec.
+_JSONB_PROBE_TEXT = '"x"'
+_JSONB_PROBE = f"SELECT '{_JSONB_PROBE_TEXT}'::jsonb AS value"
+# For each asyncpg connection, whether its ``jsonb`` codec decodes values. A pool connection is
+# keyed by the connection it wraps, so each physical connection asks one time.
+_JSONB_DECODED: WeakKeyDictionary[object, bool] = WeakKeyDictionary()
 
 _JSON_COLUMNS = frozenset(
     {

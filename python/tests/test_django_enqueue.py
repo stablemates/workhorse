@@ -20,6 +20,7 @@ from django.db import connections, models, transaction
 from django.db.transaction import TransactionManagementError
 from django.db.utils import DatabaseError
 
+import workhorse._compatibility as compatibility
 from workhorse import (
     EnqueueIdempotencyConflictError,
     EnqueueOptions,
@@ -402,3 +403,22 @@ def test_runnable_alias_explicit_example(
     )
     assert len(completed.stdout.strip()) == 36
     assert visible_counts(database_url) == (1, 1)
+
+
+def test_a_connection_answers_the_compatibility_query_one_time(
+    django_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each call makes a new Queue, so only a cache for the connection keeps the query to one.
+    asked: list[object] = []
+    check = compatibility.assert_sync_compatible
+
+    def counted(executor: Any) -> None:
+        asked.append(executor)
+        check(executor)
+
+    monkeypatch.setattr(compatibility, "assert_sync_compatible", counted)
+    with transaction.atomic(using=django_database):
+        for order in range(3):
+            recipe.enqueue_in_atomic("order.fulfill", {"order_id": order}, using=django_database)
+        transaction.set_rollback(True, using=django_database)
+    assert len(asked) == 1

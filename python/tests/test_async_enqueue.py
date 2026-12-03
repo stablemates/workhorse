@@ -169,7 +169,8 @@ async def test_asyncpg_delivers_external_wait_results() -> None:
     assert signal.status == "delivered"
     assert decision.status == "completed"
     assert "$1::uuid" in connection.calls[1][0]
-    assert "$1::uuid" in connection.calls[3][0]
+    # The queue keeps its compatibility answer, so the second call sends only its statement.
+    assert "$1::uuid" in connection.calls[2][0]
 
 
 @pytest.mark.asyncio

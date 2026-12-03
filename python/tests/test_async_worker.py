@@ -608,3 +608,33 @@ async def test_async_worker_heartbeats_never_use_the_core_pool_factory(
 
     assert worker._inner._heartbeat_executor_factory is None
     assert worker._inner._hub_source == worker._core_hub
+
+
+@pytest.mark.asyncio
+async def test_an_async_handler_is_called_on_the_event_loop(
+    database_url: str,
+    async_psycopg_pool,
+    asyncpg_pool,
+) -> None:
+    # A handler that reads the running loop before it returns its awaitable must find the loop of
+    # the worker, as a plain ``await handler(...)`` does.
+    task_id = enqueue(database_url, "async.loop", {})
+    seen: list[asyncio.AbstractEventLoop | None] = []
+
+    def handler(_payload: Any, _context: AsyncHandlerContext) -> Any:
+        try:
+            seen.append(asyncio.get_running_loop())
+        except RuntimeError:
+            seen.append(None)
+
+        async def result() -> dict[str, bool]:
+            return {"ok": True}
+
+        return result()
+
+    worker = AsyncWorker.from_psycopg(async_psycopg_pool, worker_id="python-async-loop").handle(
+        "async.loop", handler
+    )
+    assert await worker.run_once() is True
+    assert seen == [asyncio.get_running_loop()]
+    assert outcome(database_url, task_id) == ("succeeded", {"ok": True})

@@ -385,17 +385,11 @@ async def test_asyncpg_default_json_scalar_codec_discriminator(
             assert await driver.fetchval("SELECT $1::jsonb", json.dumps(payload)) == payload
             task_id = await AsyncQueue.from_asyncpg(driver).enqueue("codec", payload)
             admin = AsyncAdmin.from_asyncpg(driver)
-            if payload == "plain":
-                with pytest.raises(json.JSONDecodeError):
-                    await admin.get_task(task_id)
-            else:
-                snapshot = await admin.get_task(task_id)
-                assert snapshot is not None
-                if isinstance(payload, str):
-                    assert snapshot.payload == json.loads(payload)
-                    assert snapshot.payload != payload
-                else:
-                    assert snapshot.payload == payload
+            # The SQLAlchemy codec already decodes jsonb. Workhorse detects it and does not
+            # decode a JSON string again, so each payload reads back as it was enqueued.
+            snapshot = await admin.get_task(task_id)
+            assert snapshot is not None
+            assert snapshot.payload == payload
     finally:
         await resource.dispose()
 

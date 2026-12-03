@@ -276,3 +276,77 @@ async def test_async_admin_exposes_each_operator_operation_over_psycopg(
         await _assert_async_admin_operations(
             AsyncAdmin.from_psycopg(connection), fixture, "async-psycopg"
         )
+
+
+@pytest.mark.asyncio
+async def test_async_admin_reads_every_cursor_page_over_asyncpg(
+    database_url: str,
+    worker_pool,
+    async_psycopg_pool,
+    asyncpg_pool,
+) -> None:
+    # A cursor holds the PostgreSQL text of its timestamp. asyncpg accepts only a datetime for a
+    # timestamptz parameter, so each page after the first must send the cursor as a datetime.
+    first = _prepare_admin_fixture(database_url)
+    _prepare_admin_fixture(database_url)
+    connection = await asyncpg.connect(database_url)
+    try:
+        admin = AsyncAdmin.from_asyncpg(connection)
+
+        tasks = await admin.list_tasks(TaskListQuery(limit=1))
+        assert tasks.next_cursor is not None
+        following = await admin.list_tasks(TaskListQuery(limit=1, cursor=tasks.next_cursor))
+        assert following.items and following.items[0].id != tasks.items[0].id
+
+        timeline = await admin.get_task_timeline(first.failed_task_ids[0], limit=1)
+        assert timeline.next_cursor is not None
+        later = await admin.get_task_timeline(
+            first.failed_task_ids[0], limit=1, cursor=timeline.next_cursor
+        )
+        assert later.items
+
+        letters = await admin.list_dead_letters(DeadLetterQuery(queue="admin-failure", limit=1))
+        assert letters.next_cursor is not None
+        more = await admin.list_dead_letters(
+            DeadLetterQuery(queue="admin-failure", limit=1, cursor=letters.next_cursor)
+        )
+        assert more.items and more.items[0].task_id != letters.items[0].task_id
+
+        audit = AdminAudit("python-test", "preview a second page", "asyncpg-cursor-page")
+        preview = await admin.redrive_many(
+            DeadLetterFilter(queue="admin-failure"),
+            audit,
+            BulkRedriveOptions(dry_run=True, limit=1),
+        )
+        assert preview.next_cursor is not None
+        next_preview = await admin.redrive_many(
+            DeadLetterFilter(queue="admin-failure"),
+            audit,
+            BulkRedriveOptions(dry_run=True, limit=1, cursor=preview.next_cursor),
+        )
+        assert next_preview.results
+
+        waits = await admin.list_human_waits(limit=1)
+        assert waits.next_cursor is not None
+        next_waits = await admin.list_human_waits(limit=1, cursor=waits.next_cursor)
+        assert next_waits.items
+        assert (await admin.list_signal_waits(limit=1, cursor=waits.next_cursor)).items == ()
+    finally:
+        await connection.close()
+
+
+def test_a_cursor_timestamp_parses_to_an_aware_datetime() -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from workhorse.admin import _cursor_time
+
+    assert _cursor_time("2026-12-03 10:11:12.123456+00") == datetime(
+        2026, 12, 3, 10, 11, 12, 123_456, tzinfo=UTC
+    )
+    assert _cursor_time("2026-12-03 10:11:12.5+05:30").utcoffset() == timedelta(hours=5, minutes=30)
+    assert _cursor_time("2026-12-03T10:11:12Z").tzinfo is not None
+    assert timezone.utc == UTC
+    with pytest.raises(ValueError):
+        _cursor_time("2026-12-03 10:11:12")
+    with pytest.raises(ValueError):
+        _cursor_time("not a time")

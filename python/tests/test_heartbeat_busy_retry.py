@@ -259,7 +259,9 @@ def _worker() -> Worker:
 
 def _register(worker: Worker, lease: Lease) -> Lease:
     def renew(sent_at: float) -> bool:
+        # The scheduler delivers an accepted lease only as a renewal, so the lease records it here.
         lease.renewals.append(sent_at)
+        lease.statuses.append("accepted")
         return True
 
     lease.unregister = worker._register_heartbeat(
@@ -654,3 +656,86 @@ def test_a_round_sends_at_most_100_leases_in_each_batch_of_the_one_statement(
         "COMMIT",
     ]
     assert all(lease.statuses and lease.statuses[0] == "accepted" for lease in leases)
+
+
+def test_a_slow_rejection_settlement_does_not_delay_the_rounds_of_other_leases() -> None:
+    # The settlement of a rejected lease can wait on the settlement lock of its attempt or on an
+    # expiry request. The heartbeat thread must not wait for it, or every other lease of the worker
+    # stops being renewed.
+    worker = _worker()
+    release = Event()
+    settled: list[object] = []
+    rounds = FakeRounds(
+        worker,
+        lambda _index, task_ids: {
+            task_id: "timeout_exceeded" if task_id == "slow" else "accepted" for task_id in task_ids
+        },
+    )
+
+    def settle(status: object) -> None:
+        settled.append(status)
+        release.wait(10)
+
+    slow = Lease("slow")
+    slow.unregister = worker._register_heartbeat(
+        _task("slow"), settle, lambda _sent_at: True, slow.lease_ends_at, CancellationToken(), []
+    )
+    free = _register(worker, Lease("free"))
+    try:
+        eventually(lambda: len(free.renewals) >= 3, "the settlement blocked the other leases")
+        # Later rounds reject the lease again, but one settlement at a time runs for it.
+        assert settled == ["timeout_exceeded"]
+    finally:
+        release.set()
+        _stop(worker, slow, free)
+    assert len(rounds.snapshot()) >= 3
+
+
+def test_an_accepted_lease_is_not_sent_to_the_settlement() -> None:
+    worker = _worker()
+    FakeRounds(worker, lambda _index, task_ids: dict.fromkeys(task_ids, "accepted"))
+    settled: list[object] = []
+    renewals: list[float] = []
+
+    def renew(sent_at: float) -> bool:
+        renewals.append(sent_at)
+        return True
+
+    lease = Lease("accepted")
+    lease.unregister = worker._register_heartbeat(
+        _task("accepted"), settled.append, renew, lease.lease_ends_at, CancellationToken(), []
+    )
+    try:
+        eventually(lambda: len(renewals) >= 2, "no round renewed the lease")
+    finally:
+        _stop(worker, lease)
+    assert settled == []
+
+
+def test_an_error_of_a_settlement_cancels_only_its_own_attempt() -> None:
+    worker = _worker()
+    FakeRounds(
+        worker,
+        lambda _index, task_ids: {
+            task_id: "stale" if task_id == "broken" else "accepted" for task_id in task_ids
+        },
+    )
+    failure = RuntimeError("settlement failed")
+    errors: list[BaseException] = []
+    cancellation = CancellationToken()
+
+    def settle(_status: object) -> None:
+        raise failure
+
+    broken = Lease("broken")
+    broken.unregister = worker._register_heartbeat(
+        _task("broken"), settle, lambda _sent_at: True, broken.lease_ends_at, cancellation, errors
+    )
+    free = _register(worker, Lease("free"))
+    try:
+        eventually(lambda: errors != [], "the settlement error was not delivered")
+        eventually(lambda: len(free.renewals) >= 2, "the other lease stopped renewing")
+    finally:
+        _stop(worker, broken, free)
+    assert errors[0] is failure
+    assert cancellation.cancelled

@@ -11,8 +11,6 @@ from ._compatibility import (
     AsyncCachedCompatibilityCheck as _AsyncCachedCompatibilityCheck,
     CachedCompatibilityCheck as _CachedCompatibilityCheck,
     SyncRowExecutor as _SyncRowExecutor,
-    assert_async_compatible as _assert_async_compatible,
-    assert_sync_compatible as _assert_sync_compatible,
 )
 from ._contracts import (
     CONTRACT_DEFINITION as _CONTRACT_DEFINITION,
@@ -136,7 +134,7 @@ class Queue:
 
     def health(self) -> QueueHealth:
         """Read PostgreSQL's database-authoritative queue health snapshot."""
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         row = _one_row(
             self._executor.rows(_STATEMENTS.health, (_health_window_start(),)),
             "workhorse.queue_health_v1",
@@ -151,7 +149,7 @@ class Queue:
         reason: str | None = None,
     ) -> CancelResult:
         """Request cooperative cancellation with optional audit attribution."""
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         row = _one_row(
             self._executor.rows(_STATEMENTS.cancel, (task_id, requested_by, reason)),
             "workhorse.cancel_v1",
@@ -273,8 +271,9 @@ class Queue:
         *,
         prune: bool = True,
     ) -> None:
-        _assert_sync_compatible(self._executor)
+        # A value that JSON cannot hold fails here, before any statement.
         values = _serialize_schedules(definitions, self.default_queue)
+        self._compatibility.assert_compatible()
         # Each type's current contract comes from PostgreSQL, not the cache: firing an occurrence
         # never checks the contract policy, so a stale version would persist on every occurrence.
         contracts: dict[str, _Row | None] = {}
@@ -298,7 +297,7 @@ class Queue:
         *,
         prune: bool = True,
     ) -> list[ConcurrencyPolicy]:
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         rows = _fenced_write_rows(
             self._executor,
             _STATEMENTS.sync_concurrency_policies,
@@ -317,7 +316,7 @@ class Queue:
         *,
         prune: bool = True,
     ) -> list[RateLimitPolicy]:
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         rows = self._executor.rows(
             _STATEMENTS.sync_rate_limit_policies,
             (namespace, _rate_limit_policy_payload(definitions), prune),
@@ -336,7 +335,7 @@ class Queue:
         *,
         prune: bool = True,
     ) -> list[Budget]:
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         rows = self._executor.rows(
             _STATEMENTS.sync_budgets,
             (namespace, _budget_payload(definitions), prune),
@@ -348,8 +347,11 @@ class Queue:
         return [_budget(row) for row in rows]
 
     def sync_contracts(self, contracts: Mapping[str, TaskTypeContracts]) -> None:
-        _assert_sync_compatible(self._executor)
-        payload = json.dumps(_serialize_contracts(contracts), separators=(",", ":"))
+        # A schema number that JSON cannot hold fails here, before any statement.
+        payload = json.dumps(
+            _serialize_contracts(contracts), separators=(",", ":"), allow_nan=False
+        )
+        self._compatibility.assert_compatible()
         self._executor.rows(_STATEMENTS.sync_contracts, (payload,))
         self._contracts.clear()
         self._contracts_enabled = True
@@ -364,7 +366,7 @@ class Queue:
         requested_by: str,
     ) -> SignalDeliveryResult:
         parameters = _signal_parameters(task_id, name, payload, idempotency_key, requested_by)
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         row = _one_row(
             self._executor.rows(_STATEMENTS.send_signal, parameters),
             "workhorse.send_signal_v2",
@@ -381,7 +383,7 @@ class Queue:
         requested_by: str,
     ) -> HumanWaitCompletionResult:
         parameters = _human_parameters(task_id, name, result, idempotency_key, requested_by)
-        _assert_sync_compatible(self._executor)
+        self._compatibility.assert_compatible()
         row = _one_row(
             self._executor.rows(_STATEMENTS.complete_human_wait, parameters),
             "workhorse.complete_human_wait_v1",
@@ -542,7 +544,7 @@ class AsyncQueue:
 
     async def health(self) -> QueueHealth:
         """Read PostgreSQL's database-authoritative queue health snapshot."""
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         row = _one_row(
             await self._executor.rows(_STATEMENTS.health, (_health_window_start(),)),
             "workhorse.queue_health_v1",
@@ -557,7 +559,7 @@ class AsyncQueue:
         reason: str | None = None,
     ) -> CancelResult:
         """Request cooperative cancellation with optional audit attribution."""
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         row = _one_row(
             await self._executor.rows(_STATEMENTS.cancel, (task_id, requested_by, reason)),
             "workhorse.cancel_v1",
@@ -683,8 +685,9 @@ class AsyncQueue:
         *,
         prune: bool = True,
     ) -> None:
-        await _assert_async_compatible(self._executor)
+        # A value that JSON cannot hold fails here, before any statement.
         values = _serialize_schedules(definitions, self.default_queue)
+        await self._compatibility.assert_compatible()
         # Each type's current contract comes from PostgreSQL, not the cache: firing an occurrence
         # never checks the contract policy, so a stale version would persist on every occurrence.
         contracts: dict[str, _Row | None] = {}
@@ -708,7 +711,7 @@ class AsyncQueue:
         *,
         prune: bool = True,
     ) -> list[ConcurrencyPolicy]:
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         rows = await _async_fenced_write_rows(
             self._executor,
             _STATEMENTS.sync_concurrency_policies,
@@ -730,7 +733,7 @@ class AsyncQueue:
         *,
         prune: bool = True,
     ) -> list[RateLimitPolicy]:
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         rows = await self._executor.rows(
             _STATEMENTS.sync_rate_limit_policies,
             (namespace, _rate_limit_policy_payload(definitions), prune),
@@ -751,7 +754,7 @@ class AsyncQueue:
         *,
         prune: bool = True,
     ) -> list[Budget]:
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         rows = await self._executor.rows(
             _STATEMENTS.sync_budgets,
             (namespace, _budget_payload(definitions), prune),
@@ -764,8 +767,11 @@ class AsyncQueue:
         return [_budget(row) for row in rows]
 
     async def sync_contracts(self, contracts: Mapping[str, TaskTypeContracts]) -> None:
-        await _assert_async_compatible(self._executor)
-        payload = json.dumps(_serialize_contracts(contracts), separators=(",", ":"))
+        # A schema number that JSON cannot hold fails here, before any statement.
+        payload = json.dumps(
+            _serialize_contracts(contracts), separators=(",", ":"), allow_nan=False
+        )
+        await self._compatibility.assert_compatible()
         await self._executor.rows(_STATEMENTS.sync_contracts, (payload,))
         self._contracts.clear()
         self._contracts_enabled = True
@@ -780,7 +786,7 @@ class AsyncQueue:
         requested_by: str,
     ) -> SignalDeliveryResult:
         parameters = _signal_parameters(task_id, name, payload, idempotency_key, requested_by)
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         row = _one_row(
             await self._executor.rows(_STATEMENTS.send_signal, parameters),
             "workhorse.send_signal_v2",
@@ -797,7 +803,7 @@ class AsyncQueue:
         requested_by: str,
     ) -> HumanWaitCompletionResult:
         parameters = _human_parameters(task_id, name, result, idempotency_key, requested_by)
-        await _assert_async_compatible(self._executor)
+        await self._compatibility.assert_compatible()
         row = _one_row(
             await self._executor.rows(_STATEMENTS.complete_human_wait, parameters),
             "workhorse.complete_human_wait_v1",
