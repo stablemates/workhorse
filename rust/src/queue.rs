@@ -362,7 +362,7 @@ impl<E: Executor> Queue<E> {
         payload: &P,
         options: DeliveryOptions,
     ) -> Result<SignalDeliveryResult, Error> {
-        let payload = serde_json::to_value(payload)?;
+        let payload = crate::context::finite_json(payload, "signal payload")?;
         validate_delivery("signal", "signal payload", name, &payload, &options)?;
         let row = self
             .deliver(sql::SEND_SIGNAL_V2, "send_signal_v2", task_id, name, &payload, &options)
@@ -390,7 +390,7 @@ impl<E: Executor> Queue<E> {
         result: &R,
         options: DeliveryOptions,
     ) -> Result<HumanWaitCompletionResult, Error> {
-        let result = serde_json::to_value(result)?;
+        let result = crate::context::finite_json(result, "human wait result")?;
         validate_delivery("human wait", "human wait result", name, &result, &options)?;
         let row = self
             .deliver(

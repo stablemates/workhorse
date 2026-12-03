@@ -55,7 +55,7 @@ impl ChildTaskRequest {
         Ok(Self {
             name: name.into(),
             task_type: task_type.into(),
-            payload: serde_json::to_value(payload)?,
+            payload: crate::context::finite_json(payload, "child task payload")?,
             options: EnqueueOptions::default(),
         })
     }
@@ -109,7 +109,7 @@ impl HandlerContext {
         let child = ChildTaskRequest {
             name: name.into(),
             task_type: task_type.into(),
-            payload: serde_json::to_value(payload)?,
+            payload: crate::context::finite_json(payload, "child task payload")?,
             options,
         };
         let children = std::slice::from_ref(&child);

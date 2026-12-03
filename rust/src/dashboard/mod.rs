@@ -27,7 +27,7 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
-use http::header::{CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION, ORIGIN};
+use http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HOST, LOCATION, ORIGIN};
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use serde_json::{json, Map, Value};
@@ -335,9 +335,9 @@ impl<E: Executor> Host<E> {
         let (parts, body) = request.into_parts();
         let path = self.resolve(parts.uri.path());
         let scheme = match parts.uri.scheme_str() {
-            Some(scheme) => scheme,
-            None if self.https => "https",
-            None => "http",
+            Some(scheme) => scheme.to_ascii_lowercase(),
+            None if self.https => "https".into(),
+            None => "http".into(),
         };
         let host = parts
             .headers
@@ -348,7 +348,7 @@ impl<E: Executor> Host<E> {
         // A name the dashboard does not answer to may resolve to this listener, so its requests
         // are refused before any credential or session is consulted.
         if !self.allowed_hosts.is_empty()
-            && !self.allowed_hosts.contains(&canonical_host(host, scheme))
+            && !self.allowed_hosts.contains(&canonical_host(host, &scheme))
         {
             return json_response(421, &json!({ "error": "Misdirected Request" }));
         }
@@ -364,7 +364,7 @@ impl<E: Executor> Host<E> {
         }
 
         let rpc = path.starts_with(&format!("{}/rpc/dashboard/", self.base_path));
-        if !rpc && cross_origin_read(&parts, scheme, host) {
+        if !rpc && cross_origin_read(&parts, &scheme, host) {
             return cross_origin_refusal();
         }
         let mount_root = if self.base_path.is_empty() { "/" } else { &self.base_path };
@@ -382,7 +382,7 @@ impl<E: Executor> Host<E> {
             return asset(relative);
         }
         if let Some(procedure) = relative.strip_prefix("rpc/dashboard/") {
-            let request = RpcRequest { parts: &parts, scheme, host, procedure, actor };
+            let request = RpcRequest { parts: &parts, scheme: &scheme, host, procedure, actor };
             return self.rpc(request, body).await;
         }
         self.application(&actor)
@@ -419,7 +419,10 @@ impl<E: Executor> Host<E> {
     {
         let name = request.procedure;
         if request.parts.method != Method::POST {
-            return rpc_error(RpcError::new(405, "METHOD_NOT_SUPPORTED", "Method Not Supported"));
+            let mut response =
+                rpc_error(RpcError::new(405, "METHOD_NOT_SUPPORTED", "Method Not Supported"));
+            response.headers_mut().insert(ALLOW, http::HeaderValue::from_static("POST"));
+            return response;
         }
         if !MUTATIONS.contains(&name)
             && cross_origin_read(request.parts, request.scheme, request.host)
@@ -549,7 +552,7 @@ where
     };
     let input = envelope.remove("json").unwrap_or(Value::Null);
     if let Err(message) = validate_input(name, &input) {
-        let page = input.get("page").and_then(Value::as_i64);
+        let page = input.get("page").and_then(json_i64);
         if name == "tasks" && page.is_some_and(|page| page < 1) {
             let issue = json!({
                 "origin": "number",
@@ -578,15 +581,175 @@ where
     let request_id = input.pointer("/audit/requestId").and_then(Value::as_str);
     let oversized = request_id.is_some_and(|request_id| request_id.len() > MAX_REQUEST_ID_BYTES);
     if MUTATIONS.contains(&name) && oversized {
-        let issue = json!({
-            "code": "custom",
-            "path": ["audit", "requestId"],
-            "message": "The request ID must contain at most 512 UTF-8 bytes",
-        });
-        let error = RpcError::bad_request("Input validation failed");
-        return Err(error.with_data(json!({ "issues": [issue] })));
+        return Err(validation_issue(
+            json!(["audit", "requestId"]),
+            "The request ID must contain at most 512 UTF-8 bytes",
+        ));
     }
+    validate_semantic_input(name, &input)?;
     Ok(input)
+}
+
+/// Reads an integer JSON number, including whole-number floating-point forms such as `500.0` or
+/// `5e2` that satisfy JSON Schema `integer`.
+pub(super) fn json_i64(value: &Value) -> Option<i64> {
+    if let Some(integer) = value.as_i64() {
+        return Some(integer);
+    }
+    if let Some(unsigned) = value.as_u64() {
+        return i64::try_from(unsigned).ok();
+    }
+    let float = value.as_f64()?;
+    if !float.is_finite() || float.fract() != 0.0 {
+        return None;
+    }
+    // `i64::MAX as f64` rounds up to 2^63, so require strictly less than 2^63.
+    if float < (i64::MIN as f64) || float >= 9_223_372_036_854_775_808.0 {
+        return None;
+    }
+    Some(float as i64)
+}
+
+fn validation_issue(path: Value, message: &str) -> RpcError {
+    let issue = json!({
+        "code": "custom",
+        "path": path,
+        "message": message,
+    });
+    RpcError::bad_request("Input validation failed").with_data(json!({ "issues": [issue] }))
+}
+
+fn check_non_blank(value: Option<&Value>, path: &[&str]) -> Result<(), RpcError> {
+    if value.and_then(Value::as_str).is_some_and(|text| text.trim().is_empty()) {
+        return Err(validation_issue(
+            json!(path),
+            "Too small: expected string to have >=1 characters",
+        ));
+    }
+    Ok(())
+}
+
+fn check_non_blank_array(value: Option<&Value>, field: &str) -> Result<(), RpcError> {
+    if let Some(Value::Array(items)) = value {
+        for (index, item) in items.iter().enumerate() {
+            if item.as_str().is_some_and(|text| text.trim().is_empty()) {
+                return Err(validation_issue(
+                    json!([field, index]),
+                    "Too small: expected string to have >=1 characters",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Enforces cross-field, non-blank, and policy-range rules that JSON Schema does not express.
+fn validate_semantic_input(name: &str, input: &Value) -> Result<(), RpcError> {
+    if MUTATIONS.contains(&name) {
+        check_non_blank(input.pointer("/audit/actor"), &["audit", "actor"])?;
+        check_non_blank(input.pointer("/audit/requestId"), &["audit", "requestId"])?;
+        if name != "cancelTask" {
+            check_non_blank(input.pointer("/audit/reason"), &["audit", "reason"])?;
+        }
+    }
+    match name {
+        "events" => {
+            let range_start = input.get("rangeStart").and_then(Value::as_str);
+            let range_end = input.get("rangeEnd").and_then(Value::as_str);
+            match (range_start, range_end) {
+                (Some(_), None) => {
+                    return Err(validation_issue(
+                        json!(["rangeEnd"]),
+                        "rangeStart and rangeEnd must be supplied together",
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(validation_issue(
+                        json!(["rangeStart"]),
+                        "rangeStart and rangeEnd must be supplied together",
+                    ));
+                }
+                (Some(start), Some(end)) => {
+                    let start = chrono::DateTime::parse_from_rfc3339(start).map_err(|_| {
+                        validation_issue(json!(["rangeStart"]), "Invalid ISO datetime")
+                    })?;
+                    let end = chrono::DateTime::parse_from_rfc3339(end).map_err(|_| {
+                        validation_issue(json!(["rangeEnd"]), "Invalid ISO datetime")
+                    })?;
+                    if start >= end {
+                        return Err(validation_issue(
+                            json!(["rangeEnd"]),
+                            "rangeEnd must be later than rangeStart",
+                        ));
+                    }
+                }
+                (None, None) => {}
+            }
+            for field in ["queue", "taskType", "worker", "search"] {
+                check_non_blank(input.get(field), &[field])?;
+            }
+        }
+        "tasks" | "tasksCursor" => {
+            for field in ["queue", "worker", "taskType"] {
+                check_non_blank(input.get(field), &[field])?;
+            }
+            check_non_blank_array(input.get("tags"), "tags")?;
+        }
+        "activity" => {
+            for field in ["queue", "worker"] {
+                check_non_blank(input.get(field), &[field])?;
+            }
+            check_non_blank_array(input.get("tags"), "tags")?;
+        }
+        "checkpointValue" | "signalTask" | "completeHumanWait" => {
+            check_non_blank(input.get("name"), &["name"])?;
+        }
+        "setSchedulePaused" => {
+            check_non_blank(input.get("namespace"), &["namespace"])?;
+            check_non_blank(input.get("name"), &["name"])?;
+        }
+        "setQueuePaused" | "purgeQueue" | "setQueueTier" | "setQueueHistory" => {
+            check_non_blank(input.get("queue"), &["queue"])?;
+        }
+        "redriveDeadLetters" => {
+            for field in ["queue", "taskType"] {
+                check_non_blank(input.get(field), &[field])?;
+            }
+            check_non_blank_array(input.get("tags"), "tags")?;
+        }
+        "setWorkerPaused" => {
+            check_non_blank(input.get("workerId"), &["workerId"])?;
+        }
+        "overrideMaintenancePolicy" => {
+            if input.get("definition").and_then(Value::as_object).is_some_and(Map::is_empty) {
+                return Err(validation_issue(
+                    json!(["definition"]),
+                    "At least one setting is required",
+                ));
+            }
+            check_non_blank(input.pointer("/definition/timezone"), &["definition", "timezone"])?;
+            if let Some(interval) =
+                input.pointer("/definition/statisticsRollupIntervalMs").and_then(json_i64)
+            {
+                if interval != 0 && interval < 1_000 {
+                    return Err(validation_issue(
+                        json!(["definition", "statisticsRollupIntervalMs"]),
+                        "Use 0 to opt out or at least 1000",
+                    ));
+                }
+            }
+        }
+        "overrideRetentionPolicy" | "previewRetentionPolicy" => {
+            if input.get("definition").and_then(Value::as_object).is_some_and(Map::is_empty) {
+                return Err(validation_issue(
+                    json!(["definition"]),
+                    "At least one setting is required",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Returns a valid input without the object keys that its request schema does not declare, as
@@ -811,8 +974,9 @@ fn normalize_path(value: &str) -> String {
 /// Lowercases a `host[:port]` and drops the scheme's default port, so one address has one
 /// spelling.
 fn canonical_host(host: &str, scheme: &str) -> String {
+    let scheme = scheme.to_ascii_lowercase();
     let host = host.to_ascii_lowercase();
-    let default_port = match scheme {
+    let default_port = match scheme.as_str() {
         "http" => "80",
         "https" => "443",
         _ => "",
@@ -901,8 +1065,10 @@ mod tests {
     #[test]
     fn canonical_host_drops_only_the_default_port() {
         assert_eq!(canonical_host("Example.COM:80", "http"), "http://example.com");
+        assert_eq!(canonical_host("Example.COM:80", "HTTP"), "http://example.com");
         assert_eq!(canonical_host("example.com:443", "http"), "http://example.com:443");
         assert_eq!(canonical_host("[::1]:443", "https"), "https://[::1]");
+        assert_eq!(canonical_host("[::1]:443", "HTTPS"), "https://[::1]");
         assert_eq!(canonical_host("[::1]:8443", "https"), "https://[::1]:8443");
         assert_eq!(canonical_host("example.com", "https"), "https://example.com");
     }
@@ -952,5 +1118,119 @@ mod tests {
                 Err(format!("unknown dashboard procedure {name:?}"))
             );
         }
+    }
+
+    #[test]
+    fn semantic_validation_enforces_range_policy_and_non_blank_rules() {
+        let audit = json!({ "actor": "ops", "reason": "maintenance", "requestId": "req-1" });
+
+        // events rangeStart / rangeEnd pairing and ordering
+        assert!(validate_semantic_input(
+            "events",
+            &json!({ "rangeStart": "2026-08-15T12:00:00.000Z" })
+        )
+        .is_err());
+        assert!(validate_semantic_input(
+            "events",
+            &json!({ "rangeEnd": "2026-08-15T12:00:00.000Z" })
+        )
+        .is_err());
+        assert!(validate_semantic_input(
+            "events",
+            &json!({
+                "rangeStart": "2026-08-15T12:00:00.000Z",
+                "rangeEnd": "2026-08-15T12:00:00.000Z",
+            })
+        )
+        .is_err());
+        assert!(validate_semantic_input(
+            "events",
+            &json!({
+                "rangeStart": "2026-08-15T13:00:00.000Z",
+                "rangeEnd": "2026-08-15T12:00:00.000Z",
+            })
+        )
+        .is_err());
+        assert!(validate_semantic_input(
+            "events",
+            &json!({
+                "rangeStart": "2026-08-15T12:00:00.000Z",
+                "rangeEnd": "2026-08-15T13:00:00.000Z",
+            })
+        )
+        .is_ok());
+
+        // Empty definition rejection
+        for procedure in
+            ["overrideMaintenancePolicy", "overrideRetentionPolicy", "previewRetentionPolicy"]
+        {
+            assert!(
+                validate_semantic_input(procedure, &json!({ "definition": {}, "audit": audit }))
+                    .is_err(),
+                "{procedure} must reject empty definition"
+            );
+        }
+
+        // statisticsRollupIntervalMs must be 0 or >= 1000 (including whole-number floats/exponents)
+        assert!(validate_semantic_input(
+            "overrideMaintenancePolicy",
+            &json!({ "definition": { "statisticsRollupIntervalMs": 500 }, "audit": audit })
+        )
+        .is_err());
+        for raw in [
+            r#"{"definition":{"statisticsRollupIntervalMs":500.0},"audit":{"actor":"ops","reason":"m","requestId":"r1"}}"#,
+            r#"{"definition":{"statisticsRollupIntervalMs":5e2},"audit":{"actor":"ops","reason":"m","requestId":"r1"}}"#,
+        ] {
+            let parsed: Value = serde_json::from_str(raw).unwrap();
+            assert!(validate_input("overrideMaintenancePolicy", &parsed).is_ok());
+            assert!(
+                validate_semantic_input("overrideMaintenancePolicy", &parsed).is_err(),
+                "{raw} must be rejected"
+            );
+        }
+        for raw in [
+            r#"{"definition":{"statisticsRollupIntervalMs":0.0},"audit":{"actor":"ops","reason":"m","requestId":"r1"}}"#,
+            r#"{"definition":{"statisticsRollupIntervalMs":1e3},"audit":{"actor":"ops","reason":"m","requestId":"r1"}}"#,
+        ] {
+            let parsed: Value = serde_json::from_str(raw).unwrap();
+            assert!(validate_input("overrideMaintenancePolicy", &parsed).is_ok());
+            assert!(
+                validate_semantic_input("overrideMaintenancePolicy", &parsed).is_ok(),
+                "{raw} must be accepted"
+            );
+        }
+        assert!(validate_semantic_input(
+            "overrideMaintenancePolicy",
+            &json!({ "definition": { "statisticsRollupIntervalMs": 0 }, "audit": audit })
+        )
+        .is_ok());
+        assert!(validate_semantic_input(
+            "overrideMaintenancePolicy",
+            &json!({ "definition": { "statisticsRollupIntervalMs": 1000 }, "audit": audit })
+        )
+        .is_ok());
+
+        // Whitespace-only strings are rejected
+        assert!(validate_semantic_input(
+            "setQueuePaused",
+            &json!({ "queue": "   ", "paused": true, "audit": audit })
+        )
+        .is_err());
+        assert!(validate_semantic_input(
+            "setQueuePaused",
+            &json!({
+                "queue": "default",
+                "paused": true,
+                "audit": { "actor": "ops", "reason": "   ", "requestId": "req-1" },
+            })
+        )
+        .is_err());
+        assert!(validate_semantic_input(
+            "overrideMaintenancePolicy",
+            &json!({ "definition": { "timezone": "  " }, "audit": audit })
+        )
+        .is_err());
+        assert!(validate_semantic_input("tasks", &json!({ "tags": ["ok", "   "] })).is_err());
+        assert!(validate_semantic_input("events", &json!({ "search": " \t " })).is_err());
     }
 }

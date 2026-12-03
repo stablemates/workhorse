@@ -182,6 +182,7 @@ impl Inner {
                         rejected.get_or_insert(status);
                         watchdog_armed = false;
                         token.cancel(cancel_reason(status));
+                        membership.leave();
                     }
                     None => beats_open = false,
                 },
@@ -234,6 +235,7 @@ impl Inner {
                         }
                         Some(Beat::Rejected(status)) => {
                             rejected.get_or_insert(status);
+                            membership.leave();
                             break;
                         }
                         None => beats_open = false,
@@ -1103,5 +1105,85 @@ mod tests {
                 "{refused:?} must be refused"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_beat_unregisters_task_from_heartbeat_loop_while_handler_runs() {
+        use std::sync::Arc;
+
+        use chrono::Utc;
+        use futures_util::FutureExt;
+        use tokio::sync::{oneshot, Notify};
+        use tokio::time::Instant;
+        use tokio_util::sync::CancellationToken as StopToken;
+        use uuid::Uuid;
+
+        use super::super::heartbeat::Beat;
+        use super::super::{OwnershipStatus, Worker};
+        use crate::{ClaimedTask, WorkerOptions};
+
+        let mut config = deadpool_postgres::Config::new();
+        config.host = Some("/nonexistent-workhorse-socket".into());
+        config.dbname = Some("unused".into());
+        config.pool = Some(deadpool_postgres::PoolConfig::new(3));
+        let pool = config
+            .create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls)
+            .unwrap();
+        let worker = Worker::new(pool, WorkerOptions::default()).unwrap();
+        let inner = Arc::clone(&worker.0);
+        let task_id = Uuid::new_v4();
+        let task = ClaimedTask {
+            id: task_id,
+            task_type: "work".into(),
+            queue: "default".into(),
+            priority: 0,
+            payload: json!({}),
+            contract_version: None,
+            result_max_bytes: None,
+            redact_error_details: false,
+            trace_context: None,
+            attempt: 1,
+            max_attempts: 1,
+            retry_policy: json!({}),
+            deadline_at: None,
+            execution_timeout: None,
+            attempt_timeout_at: None,
+            fence_token: 1,
+            lease_expires_at: Utc::now(),
+            claim_sent_at: Instant::now(),
+            fast_tier: false,
+        };
+        let (started_tx, started_rx) = oneshot::channel();
+        let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+        let release = Arc::new(Notify::new());
+        let held = Arc::clone(&release);
+        let handler = Arc::new(move |_payload, _context| {
+            let started_tx = Arc::clone(&started_tx);
+            let held = Arc::clone(&held);
+            async move {
+                if let Some(tx) = started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                held.notified().await;
+                Ok(json!(null))
+            }
+            .boxed()
+        });
+        let run = tokio::spawn({
+            let inner = Arc::clone(&inner);
+            async move { inner.execute(task, handler, StopToken::new(), None).await }
+        });
+        started_rx.await.unwrap();
+
+        let beats = inner.heartbeats.member_beats(task_id).expect("task registered for heartbeat");
+        beats.send(Beat::Rejected(OwnershipStatus::Stale)).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            inner.heartbeats.member_beats(task_id).is_none(),
+            "rejected task must leave the heartbeat loop before the handler exits"
+        );
+
+        release.notify_one();
+        run.await.unwrap().unwrap();
     }
 }

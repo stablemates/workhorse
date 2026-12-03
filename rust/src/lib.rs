@@ -63,5 +63,5 @@ pub use types::*;
 pub use waits::{HumanOutcome, SignalOutcome};
 pub use worker::{
     run_worker_process, BatchItem, BatchOptions, BatchResult, CancellationToken, ClaimedTask,
-    HandlerError, RegistrationErrorHook, RetryDelay, Worker, WorkerOptions,
+    HandlerError, ListenTls, RegistrationErrorHook, RetryDelay, Worker, WorkerOptions,
 };

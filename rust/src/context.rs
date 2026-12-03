@@ -444,62 +444,67 @@ fn named(error: Error) -> HandlerError {
     }
 }
 
-/// Encodes a checkpoint or progress value, refusing `NaN` and the infinities at any depth.
+/// Encodes a value to `serde_json::Value` in a single pass, refusing `NaN` and the infinities at
+/// any depth.
 ///
 /// `serde_json` encodes a non-finite float as `null`, so a value typed as a number would read
 /// back as `null` and fail to decode on every replay.
 pub(crate) fn finite_json<T: Serialize + ?Sized>(value: &T, label: &str) -> Result<Value, Error> {
-    if let Err(Walk::NonFinite) = value.serialize(FiniteNumbers) {
-        return Err(Error::invalid(format!("{label} value must contain only finite numbers")));
-    }
-    Ok(serde_json::to_value(value)?)
+    value.serialize(FiniteValueSerializer).map_err(|error| match error {
+        FiniteError::NonFinite => {
+            Error::invalid(format!("{label} value must contain only finite numbers"))
+        }
+        FiniteError::Json(error) => Error::from(error),
+    })
 }
 
-/// Why the walk over a value stopped. `serde_json` reports any reason but a non-finite number.
+/// Why single-pass finite JSON serialization stopped.
 #[derive(Debug)]
-enum Walk {
+enum FiniteError {
     NonFinite,
-    Custom,
+    Json(serde_json::Error),
 }
 
-impl fmt::Display for Walk {
+impl fmt::Display for FiniteError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::NonFinite => "non-finite number",
-            Self::Custom => "value refused to serialize",
-        })
+        match self {
+            Self::NonFinite => formatter.write_str("non-finite number"),
+            Self::Json(error) => fmt::Display::fmt(error, formatter),
+        }
     }
 }
 
-impl std::error::Error for Walk {}
+impl std::error::Error for FiniteError {}
 
-impl ser::Error for Walk {
-    fn custom<T: fmt::Display>(_: T) -> Self {
-        Self::Custom
+impl ser::Error for FiniteError {
+    fn custom<T: fmt::Display>(message: T) -> Self {
+        Self::Json(ser::Error::custom(message))
     }
 }
 
-/// A serializer that writes nothing and stops at the first non-finite float, key or value.
-struct FiniteNumbers;
+/// Single-pass `serde_json::Value` serializer that rejects non-finite floats at any depth.
+struct FiniteValueSerializer;
 
-macro_rules! accept {
+macro_rules! delegate_primitive {
     ($($method:ident: $type:ty),* $(,)?) => {
-        $(fn $method(self, _: $type) -> Result<(), Walk> { Ok(()) })*
+        $(fn $method(self, value: $type) -> Result<Value, FiniteError> {
+            serde_json::value::Serializer.$method(value).map_err(FiniteError::Json)
+        })*
     };
 }
 
-impl ser::Serializer for FiniteNumbers {
-    type Ok = ();
-    type Error = Walk;
-    type SerializeSeq = Self;
-    type SerializeTuple = Self;
-    type SerializeTupleStruct = Self;
-    type SerializeTupleVariant = Self;
-    type SerializeMap = Self;
-    type SerializeStruct = Self;
-    type SerializeStructVariant = Self;
+impl ser::Serializer for FiniteValueSerializer {
+    type Ok = Value;
+    type Error = FiniteError;
+    type SerializeSeq = FiniteSeq;
+    type SerializeTuple = FiniteSeq;
+    type SerializeTupleStruct = FiniteSeq;
+    type SerializeTupleVariant = FiniteTupleVariant;
+    type SerializeMap = FiniteMap;
+    type SerializeStruct = FiniteStruct;
+    type SerializeStructVariant = FiniteStructVariant;
 
-    accept!(
+    delegate_primitive!(
         serialize_bool: bool,
         serialize_i8: i8,
         serialize_i16: i16,
@@ -514,46 +519,370 @@ impl ser::Serializer for FiniteNumbers {
         serialize_char: char,
         serialize_str: &str,
         serialize_bytes: &[u8],
-        serialize_unit_struct: &'static str,
     );
 
-    fn serialize_f32(self, value: f32) -> Result<(), Walk> {
-        if value.is_finite() {
-            Ok(())
-        } else {
-            Err(Walk::NonFinite)
+    fn serialize_f32(self, value: f32) -> Result<Value, FiniteError> {
+        if !value.is_finite() {
+            return Err(FiniteError::NonFinite);
         }
+        serde_json::value::Serializer.serialize_f32(value).map_err(FiniteError::Json)
     }
 
-    fn serialize_f64(self, value: f64) -> Result<(), Walk> {
-        if value.is_finite() {
-            Ok(())
-        } else {
-            Err(Walk::NonFinite)
+    fn serialize_f64(self, value: f64) -> Result<Value, FiniteError> {
+        if !value.is_finite() {
+            return Err(FiniteError::NonFinite);
         }
+        serde_json::value::Serializer.serialize_f64(value).map_err(FiniteError::Json)
     }
 
-    fn serialize_none(self) -> Result<(), Walk> {
-        Ok(())
+    fn serialize_none(self) -> Result<Value, FiniteError> {
+        Ok(Value::Null)
     }
 
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<(), Walk> {
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Value, FiniteError> {
         value.serialize(self)
     }
 
-    fn serialize_unit(self) -> Result<(), Walk> {
-        Ok(())
+    fn serialize_unit(self) -> Result<Value, FiniteError> {
+        Ok(Value::Null)
     }
 
-    fn serialize_unit_variant(self, _: &'static str, _: u32, _: &'static str) -> Result<(), Walk> {
-        Ok(())
+    fn serialize_unit_struct(self, _: &'static str) -> Result<Value, FiniteError> {
+        Ok(Value::Null)
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<Value, FiniteError> {
+        Ok(Value::String(variant.to_owned()))
     }
 
     fn serialize_newtype_struct<T: Serialize + ?Sized>(
         self,
         _: &'static str,
         value: &T,
-    ) -> Result<(), Walk> {
+    ) -> Result<Value, FiniteError> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<Value, FiniteError> {
+        let mut map = serde_json::Map::with_capacity(1);
+        map.insert(variant.to_owned(), value.serialize(self)?);
+        Ok(Value::Object(map))
+    }
+
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, FiniteError> {
+        Ok(FiniteSeq(Vec::with_capacity(len.unwrap_or(0))))
+    }
+
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, FiniteError> {
+        Ok(FiniteSeq(Vec::with_capacity(len)))
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleStruct, FiniteError> {
+        Ok(FiniteSeq(Vec::with_capacity(len)))
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, FiniteError> {
+        Ok(FiniteTupleVariant { name: variant.to_owned(), vec: Vec::with_capacity(len) })
+    }
+
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, FiniteError> {
+        Ok(FiniteMap { map: serde_json::Map::with_capacity(len.unwrap_or(0)), next_key: None })
+    }
+
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, FiniteError> {
+        if name == "$serde_json::private::RawValue" || name == "$serde_json::private::Number" {
+            return Ok(FiniteStruct::Raw(None));
+        }
+        Ok(FiniteStruct::Object(serde_json::Map::with_capacity(len)))
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, FiniteError> {
+        Ok(FiniteStructVariant {
+            name: variant.to_owned(),
+            map: serde_json::Map::with_capacity(len),
+        })
+    }
+
+    fn collect_str<T: fmt::Display + ?Sized>(self, value: &T) -> Result<Value, FiniteError> {
+        Ok(Value::String(value.to_string()))
+    }
+}
+
+struct FiniteSeq(Vec<Value>);
+
+impl ser::SerializeSeq for FiniteSeq {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), FiniteError> {
+        self.0.push(value.serialize(FiniteValueSerializer)?);
+        Ok(())
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        Ok(Value::Array(self.0))
+    }
+}
+
+impl ser::SerializeTuple for FiniteSeq {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), FiniteError> {
+        self.0.push(value.serialize(FiniteValueSerializer)?);
+        Ok(())
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        Ok(Value::Array(self.0))
+    }
+}
+
+impl ser::SerializeTupleStruct for FiniteSeq {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), FiniteError> {
+        self.0.push(value.serialize(FiniteValueSerializer)?);
+        Ok(())
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        Ok(Value::Array(self.0))
+    }
+}
+
+struct FiniteTupleVariant {
+    name: String,
+    vec: Vec<Value>,
+}
+
+impl ser::SerializeTupleVariant for FiniteTupleVariant {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), FiniteError> {
+        self.vec.push(value.serialize(FiniteValueSerializer)?);
+        Ok(())
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        let mut map = serde_json::Map::with_capacity(1);
+        map.insert(self.name, Value::Array(self.vec));
+        Ok(Value::Object(map))
+    }
+}
+
+struct FiniteMap {
+    map: serde_json::Map<String, Value>,
+    next_key: Option<String>,
+}
+
+impl ser::SerializeMap for FiniteMap {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), FiniteError> {
+        self.next_key = Some(key.serialize(FiniteKeySerializer)?);
+        Ok(())
+    }
+
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), FiniteError> {
+        let key = self.next_key.take().expect("serialize_value called before serialize_key");
+        self.map.insert(key, value.serialize(FiniteValueSerializer)?);
+        Ok(())
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        Ok(Value::Object(self.map))
+    }
+}
+
+enum FiniteStruct {
+    Object(serde_json::Map<String, Value>),
+    Raw(Option<Value>),
+}
+
+impl ser::SerializeStruct for FiniteStruct {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), FiniteError> {
+        match self {
+            Self::Object(map) => {
+                map.insert(key.to_owned(), value.serialize(FiniteValueSerializer)?);
+                Ok(())
+            }
+            Self::Raw(slot) => {
+                let raw = value.serialize(FiniteKeySerializer)?;
+                let parsed: Value = serde_json::from_str(&raw).map_err(FiniteError::Json)?;
+                *slot = Some(parsed);
+                Ok(())
+            }
+        }
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        match self {
+            Self::Object(map) => Ok(Value::Object(map)),
+            Self::Raw(Some(value)) => Ok(value),
+            Self::Raw(None) => Err(FiniteError::Json(ser::Error::custom("empty raw value"))),
+        }
+    }
+}
+
+struct FiniteStructVariant {
+    name: String,
+    map: serde_json::Map<String, Value>,
+}
+
+impl ser::SerializeStructVariant for FiniteStructVariant {
+    type Ok = Value;
+    type Error = FiniteError;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), FiniteError> {
+        self.map.insert(key.to_owned(), value.serialize(FiniteValueSerializer)?);
+        Ok(())
+    }
+
+    fn end(self) -> Result<Value, FiniteError> {
+        let mut outer = serde_json::Map::with_capacity(1);
+        outer.insert(self.name, Value::Object(self.map));
+        Ok(Value::Object(outer))
+    }
+}
+
+struct FiniteKeySerializer;
+
+fn key_must_be_string() -> FiniteError {
+    FiniteError::Json(ser::Error::custom("key must be a string"))
+}
+
+macro_rules! key_to_string {
+    ($($method:ident: $type:ty),* $(,)?) => {
+        $(fn $method(self, value: $type) -> Result<String, FiniteError> {
+            Ok(value.to_string())
+        })*
+    };
+}
+
+impl ser::Serializer for FiniteKeySerializer {
+    type Ok = String;
+    type Error = FiniteError;
+    type SerializeSeq = ser::Impossible<String, FiniteError>;
+    type SerializeTuple = ser::Impossible<String, FiniteError>;
+    type SerializeTupleStruct = ser::Impossible<String, FiniteError>;
+    type SerializeTupleVariant = ser::Impossible<String, FiniteError>;
+    type SerializeMap = ser::Impossible<String, FiniteError>;
+    type SerializeStruct = ser::Impossible<String, FiniteError>;
+    type SerializeStructVariant = ser::Impossible<String, FiniteError>;
+
+    key_to_string!(
+        serialize_bool: bool,
+        serialize_i8: i8,
+        serialize_i16: i16,
+        serialize_i32: i32,
+        serialize_i64: i64,
+        serialize_i128: i128,
+        serialize_u8: u8,
+        serialize_u16: u16,
+        serialize_u32: u32,
+        serialize_u64: u64,
+        serialize_u128: u128,
+        serialize_char: char,
+    );
+
+    fn serialize_str(self, value: &str) -> Result<String, FiniteError> {
+        Ok(value.to_owned())
+    }
+
+    fn serialize_f32(self, value: f32) -> Result<String, FiniteError> {
+        if !value.is_finite() {
+            return Err(FiniteError::NonFinite);
+        }
+        serde_json::to_string(&value).map_err(FiniteError::Json)
+    }
+
+    fn serialize_f64(self, value: f64) -> Result<String, FiniteError> {
+        if !value.is_finite() {
+            return Err(FiniteError::NonFinite);
+        }
+        serde_json::to_string(&value).map_err(FiniteError::Json)
+    }
+
+    fn serialize_bytes(self, _: &[u8]) -> Result<String, FiniteError> {
+        Err(key_must_be_string())
+    }
+
+    fn serialize_none(self) -> Result<String, FiniteError> {
+        Err(key_must_be_string())
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, _: &T) -> Result<String, FiniteError> {
+        Err(key_must_be_string())
+    }
+
+    fn serialize_unit(self) -> Result<String, FiniteError> {
+        Err(key_must_be_string())
+    }
+
+    fn serialize_unit_struct(self, _: &'static str) -> Result<String, FiniteError> {
+        Err(key_must_be_string())
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        variant: &'static str,
+    ) -> Result<String, FiniteError> {
+        Ok(variant.to_owned())
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        value: &T,
+    ) -> Result<String, FiniteError> {
         value.serialize(self)
     }
 
@@ -562,21 +891,25 @@ impl ser::Serializer for FiniteNumbers {
         _: &'static str,
         _: u32,
         _: &'static str,
-        value: &T,
-    ) -> Result<(), Walk> {
-        value.serialize(self)
+        _: &T,
+    ) -> Result<String, FiniteError> {
+        Err(key_must_be_string())
     }
 
-    fn serialize_seq(self, _: Option<usize>) -> Result<Self, Walk> {
-        Ok(self)
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, FiniteError> {
+        Err(key_must_be_string())
     }
 
-    fn serialize_tuple(self, _: usize) -> Result<Self, Walk> {
-        Ok(self)
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, FiniteError> {
+        Err(key_must_be_string())
     }
 
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, Walk> {
-        Ok(self)
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, FiniteError> {
+        Err(key_must_be_string())
     }
 
     fn serialize_tuple_variant(
@@ -585,16 +918,20 @@ impl ser::Serializer for FiniteNumbers {
         _: u32,
         _: &'static str,
         _: usize,
-    ) -> Result<Self, Walk> {
-        Ok(self)
+    ) -> Result<Self::SerializeTupleVariant, FiniteError> {
+        Err(key_must_be_string())
     }
 
-    fn serialize_map(self, _: Option<usize>) -> Result<Self, Walk> {
-        Ok(self)
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, FiniteError> {
+        Err(key_must_be_string())
     }
 
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, Walk> {
-        Ok(self)
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStruct, FiniteError> {
+        Err(key_must_be_string())
     }
 
     fn serialize_struct_variant(
@@ -603,74 +940,14 @@ impl ser::Serializer for FiniteNumbers {
         _: u32,
         _: &'static str,
         _: usize,
-    ) -> Result<Self, Walk> {
-        Ok(self)
-    }
-}
-
-macro_rules! walk_elements {
-    ($($trait:ident :: $method:ident),* $(,)?) => {
-        $(impl ser::$trait for FiniteNumbers {
-            type Ok = ();
-            type Error = Walk;
-
-            fn $method<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Walk> {
-                value.serialize(FiniteNumbers)
-            }
-
-            fn end(self) -> Result<(), Walk> {
-                Ok(())
-            }
-        })*
-    };
-}
-
-walk_elements!(
-    SerializeSeq::serialize_element,
-    SerializeTuple::serialize_element,
-    SerializeTupleStruct::serialize_field,
-    SerializeTupleVariant::serialize_field,
-);
-
-impl ser::SerializeMap for FiniteNumbers {
-    type Ok = ();
-    type Error = Walk;
-
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Walk> {
-        key.serialize(FiniteNumbers)
+    ) -> Result<Self::SerializeStructVariant, FiniteError> {
+        Err(key_must_be_string())
     }
 
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Walk> {
-        value.serialize(FiniteNumbers)
-    }
-
-    fn end(self) -> Result<(), Walk> {
-        Ok(())
+    fn collect_str<T: fmt::Display + ?Sized>(self, value: &T) -> Result<String, FiniteError> {
+        Ok(value.to_string())
     }
 }
-
-macro_rules! walk_fields {
-    ($($trait:ident),* $(,)?) => {
-        $(impl ser::$trait for FiniteNumbers {
-            type Ok = ();
-            type Error = Walk;
-
-            fn serialize_field<T: Serialize + ?Sized>(
-                &mut self,
-                _: &'static str,
-                value: &T,
-            ) -> Result<(), Walk> {
-                value.serialize(FiniteNumbers)
-            }
-
-            fn end(self) -> Result<(), Walk> {
-                Ok(())
-            }
-        })*
-    };
-}
-
-walk_fields!(SerializeStruct, SerializeStructVariant);
 
 pub(crate) fn status(row: &Row) -> Result<String, Error> {
     Ok(row.try_get::<_, Option<String>>("status")?.unwrap_or_default())
@@ -1068,8 +1345,66 @@ mod tests {
         lease_lost(run_child.map(|result| result.map(drop)), Operation::RunChild);
         let set = tokio::time::timeout(bound, context.run_children(vec![child()])).await;
         lease_lost(set.map(|result| result.map(drop)), Operation::RunChildren);
-        let all = tokio::time::timeout(bound, context.run_children_all(vec![child()])).await;
+        let all = context.run_children_all(vec![child()]);
+        let all = tokio::time::timeout(bound, all).await;
         lease_lost(all.map(|result| result.map(drop)), Operation::RunChildren);
         server.abort();
+    }
+
+    #[test]
+    fn finite_json_serializes_each_value_in_a_single_pass() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Counting(AtomicUsize);
+
+        impl Serialize for Counting {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                json!({ "ok": 1.5, "nested": [1, 2, 3] }).serialize(serializer)
+            }
+        }
+
+        let value = Counting(AtomicUsize::new(0));
+        let encoded = finite_json(&value, "test").unwrap();
+        assert_eq!(encoded, json!({ "ok": 1.5, "nested": [1, 2, 3] }));
+        assert_eq!(value.0.load(Ordering::SeqCst), 1, "finite_json must serialize once");
+    }
+
+    #[test]
+    fn finite_json_preserves_arbitrary_precision_numbers_and_finite_float_map_keys() {
+        use serde::ser::{SerializeMap, SerializeStruct};
+
+        struct ArbitraryPrecisionNumber(&'static str);
+
+        impl Serialize for ArbitraryPrecisionNumber {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut state = serializer.serialize_struct("$serde_json::private::Number", 1)?;
+                state.serialize_field("$serde_json::private::Number", self.0)?;
+                state.end()
+            }
+        }
+
+        let number = finite_json(&ArbitraryPrecisionNumber("42.5"), "test").unwrap();
+        assert_eq!(number, json!(42.5));
+
+        struct FloatKeyMap(f64, f32);
+
+        impl Serialize for FloatKeyMap {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry(&self.0, "a")?;
+                map.serialize_entry(&self.1, "b")?;
+                map.end()
+            }
+        }
+
+        let finite = finite_json(&FloatKeyMap(1.5, 0.25), "test").unwrap();
+        assert_eq!(finite, json!({ "1.5": "a", "0.25": "b" }));
+
+        let non_finite_f64 = finite_json(&FloatKeyMap(f64::NAN, 0.25), "test");
+        assert!(matches!(non_finite_f64, Err(Error::InvalidArgument(_))));
+
+        let non_finite_f32 = finite_json(&FloatKeyMap(1.5, f32::INFINITY), "test");
+        assert!(matches!(non_finite_f32, Err(Error::InvalidArgument(_))));
     }
 }

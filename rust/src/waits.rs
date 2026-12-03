@@ -135,7 +135,7 @@ impl HandlerContext {
         self.fast_tier_guard("human waits")?;
         validate_wait_name(name, "human wait")?;
         let timeout = wait_timeout(timeout)?;
-        let context = serde_json::to_value(context)?;
+        let context = crate::context::finite_json(context, "human wait context")?;
         check_human_context(&context)?;
         let encoded = context.to_string();
         let key = format!("human:{name}");

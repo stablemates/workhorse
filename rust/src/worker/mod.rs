@@ -40,6 +40,7 @@ use uuid::Uuid;
 pub use handler::{
     BatchItem, BatchOptions, BatchResult, CancellationToken, ClaimedTask, HandlerError,
 };
+pub use notifications::ListenTls;
 pub use process::run_worker_process;
 
 use crate::contracts::ContractSchema;
@@ -195,6 +196,8 @@ pub struct WorkerOptions {
     /// polls. All workers on clones of one pool share one listener, so a worker whose value
     /// differs from that of a running worker on the same pool refuses to start.
     pub listen_config: Option<tokio_postgres::Config>,
+    /// The TLS connector the notification listener uses for `listen_config`. Defaults to `NoTls`.
+    pub listen_tls: Option<ListenTls>,
     pub on_registration_error: Option<RegistrationErrorHook>,
     pub retry_delay: Option<RetryDelay>,
 }
@@ -218,6 +221,7 @@ impl Default for WorkerOptions {
             shutdown_grace_period: Duration::from_secs(25),
             polling_only: false,
             listen_config: None,
+            listen_tls: None,
             on_registration_error: None,
             retry_delay: None,
         }
@@ -1216,6 +1220,7 @@ impl Inner {
         let listen = wake.filter(|_| self.listener_expected).and_then(|wake| {
             Some(shared::Listen {
                 config: self.options.listen_config.clone()?,
+                tls: self.options.listen_tls.clone(),
                 queues: self.options.queues.clone(),
                 wake,
             })
@@ -1992,9 +1997,6 @@ impl Inner {
         let allowed = || gate.permit();
         let mut probe_due =
             lock(&self.full_tier_until).get(queue).is_none_or(|until| probed_at >= *until);
-        if probe_due && fast_limit == 0 {
-            return Ok(Some((Vec::new(), true, probed_at)));
-        }
         if probe_due && !lock(&self.fast_tier_queues).contains(queue) {
             let gated = self.statements().gated(&allowed);
             let read = self
@@ -2021,7 +2023,13 @@ impl Inner {
             if !fast_tier {
                 self.record_tier(queue, false, probed_at);
                 probe_due = false;
+            } else if fast_limit == 0 {
+                self.record_tier(queue, true, probed_at);
+                return Ok(Some((Vec::new(), true, probed_at)));
             }
+        }
+        if probe_due && fast_limit == 0 {
+            return Ok(Some((Vec::new(), true, probed_at)));
         }
         // The lease of a claimed task starts at its claim, not at the tier read. Thus a slow read
         // cannot make a task that the claim just leased look expired.
@@ -2833,5 +2841,35 @@ mod tests {
         assert_eq!(ran.load(Ordering::SeqCst), 1);
         let snapshot = admin.get_task(task.task_id).await.unwrap().unwrap();
         assert_eq!(snapshot.state, crate::TaskState::Succeeded);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claim_probes_queue_tier_before_returning_early_when_fast_limit_is_zero() {
+        let Some(database) = scratch::scratch_database("tier_probe_fast_limit_zero").await else {
+            return;
+        };
+        let queue = crate::Queue::connect(database.url(), "full-queue").await.unwrap();
+        let manager =
+            deadpool_postgres::Manager::new(database.url().parse().unwrap(), tokio_postgres::NoTls);
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(6).build().unwrap();
+        let options = WorkerOptions {
+            queues: vec!["full-queue".into()],
+            polling_only: true,
+            ..WorkerOptions::default()
+        };
+        let worker = Worker::new(pool, options).unwrap();
+        let options = crate::EnqueueOptions::default();
+        let task = queue.enqueue("work", &serde_json::json!({}), options).await.unwrap();
+        let stop = StopToken::new();
+        assert!(worker.0.start(stop.clone(), None).await.unwrap());
+        let (claimed, error) = worker.0.claim(1, 0).await;
+        assert!(error.is_none(), "claim returned error: {error:?}");
+        assert_eq!(claimed.len(), 1, "full-tier task must be claimed even when fast_limit is 0");
+        assert_eq!(claimed[0].id, task.task_id);
+        assert!(lock(&worker.0.full_tier_until).contains_key("full-queue"));
+        assert!(lock(&worker.0.claim_statements).contains(&sql::QUEUE_TIER));
+        assert!(lock(&worker.0.claim_statements).contains(&sql::CLAIM_MANY_V1));
+        assert!(!lock(&worker.0.claim_statements).contains(&sql::COMPLETE_MANY_AND_CLAIM_V1));
+        worker.0.release_subscription(None).await;
     }
 }

@@ -72,6 +72,10 @@ const QUEUE_HEALTH_WINDOW: chrono::Duration = chrono::Duration::hours(24);
 /// The SQLSTATE of a statement that PostgreSQL cancels for its `statement_timeout`.
 const QUERY_CANCELED: &str = "57014";
 
+/// `dashboard_queues_v1` with a JSONB input carrying the cached `queue_health_v1` snapshot.
+const DASHBOARD_QUEUES_V1_WITH_INPUT: &str =
+    r#"SELECT workhorse.dashboard_queues_v1($1::jsonb) AS result"#;
+
 /// The `result` column of the one row of a dashboard statement.
 fn json_result(rows: &[Row]) -> Result<Option<Value>, ProcedureError> {
     Ok(exactly_one(rows, "dashboard JSON projection")?.try_get("result").map_err(Error::from)?)
@@ -129,7 +133,7 @@ impl<E: Executor> Backend<E> {
                 }
                 self.json_query(sql::DASHBOARD_TASK_FACETS_V1, Some(query)).await
             }
-            "queues" => self.json_query(sql::DASHBOARD_QUEUES_V1, None).await,
+            "queues" => self.queues().await,
             "tasks" => self.tasks(input).await,
             "tasksCursor" => {
                 let mut value = document(input);
@@ -165,14 +169,8 @@ impl<E: Executor> Backend<E> {
                 self.json_query(sql::DASHBOARD_RETENTION_PREVIEW_V1, Some(input)).await
             }
             "taskDetail" => self.task_detail(input).await,
-            "settings" => {
-                let input = json!({ "writable": writable, "settingsController": true });
-                self.json_query(sql::DASHBOARD_SETTINGS_V1, Some(input)).await
-            }
-            "system" => match input {
-                Value::Object(_) => self.json_query(sql::DASHBOARD_SYSTEM_V1, Some(input)).await,
-                _ => Err(Error::invalid("dashboard input is not an object").into()),
-            },
+            "settings" => self.settings(writable).await,
+            "system" => self.system(input).await,
             "checkpointValue" => {
                 let result = self.optional_query(sql::DASHBOARD_CHECKPOINT_VALUE_V1, input).await;
                 found(result, "Checkpoint not found")
@@ -329,6 +327,27 @@ impl<E: Executor> Backend<E> {
         self.json_query(sql::DASHBOARD_TASKS_V1, Some(value.into())).await
     }
 
+    async fn queues(&self) -> Procedure {
+        let health = self.queue_health().await?;
+        let input = json!({ "health": health });
+        self.json_query(DASHBOARD_QUEUES_V1_WITH_INPUT, Some(input)).await
+    }
+
+    async fn settings(&self, writable: bool) -> Procedure {
+        let health = self.queue_health().await?;
+        let input = json!({ "writable": writable, "settingsController": true, "health": health });
+        self.json_query(sql::DASHBOARD_SETTINGS_V1, Some(input)).await
+    }
+
+    async fn system(&self, input: Value) -> Procedure {
+        let Value::Object(mut value) = input else {
+            return Err(Error::invalid("dashboard input is not an object").into());
+        };
+        let health = self.queue_health().await?;
+        value.insert("health".into(), health);
+        self.json_query(sql::DASHBOARD_SYSTEM_V1, Some(value.into())).await
+    }
+
     async fn human_waits(&self) -> Procedure {
         let health = self.queue_health().await?;
         let writable = !self.read_only;
@@ -436,8 +455,12 @@ impl<E: Executor> Backend<E> {
         let number = |name: &str| -> Result<Option<i32>, Error> {
             definition
                 .get(name)
-                .and_then(Value::as_i64)
-                .map(|value| integer(value, name))
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    super::json_i64(value)
+                        .ok_or_else(|| Error::invalid(format!("{name} is out of range")))
+                        .and_then(|value| integer(value, name))
+                })
                 .transpose()
         };
         let timezone = definition.get("timezone").and_then(Value::as_str);
@@ -612,8 +635,10 @@ impl<E: Executor> Backend<E> {
             tags,
             ..Default::default()
         };
-        let limit =
-            value.get("limit").and_then(Value::as_u64).and_then(|limit| u32::try_from(limit).ok());
+        let limit = value
+            .get("limit")
+            .and_then(super::json_i64)
+            .and_then(|limit| u32::try_from(limit).ok());
         let mut options = BulkRedriveOptions { limit: limit.unwrap_or(100), ..Default::default() };
         if let Some(Value::Object(cursor)) = value.get("cursor") {
             let finished_at = cursor

@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::handler::{self, CancellationToken, ErasedHandler};
+use super::handler::{self, ErasedHandler};
 use super::{lock, sql, Inner, Worker};
 use crate::fenced_write::fenced_rows;
 use crate::telemetry::{Attribute, Histogram};
@@ -33,8 +33,12 @@ struct Member<P, R> {
     arrival: u64,
     arrived: Instant,
     item: BatchItem<P>,
-    /// Dropped once the outcome of the member is in `returned`, which wakes the member.
+    /// Dropped once the dispatch finishes (including any failure evidence write), waking normal
+    /// members.
     result: oneshot::Sender<()>,
+    /// Dropped as soon as the callback outcome is saved in `returned`, before any failure evidence
+    /// write, so a cancelled member does not wait for a blocked evidence write during shutdown.
+    saved: oneshot::Sender<()>,
     /// The outcome of the callback for this member. The dispatch saves it, with the cancellation
     /// reason when the callback returned, under this lock and before the failure evidence write.
     /// Only the dispatch and this member take the lock (ADR 0117).
@@ -47,18 +51,6 @@ type Returned<R> = Arc<Mutex<Option<Result<R, HandlerError>>>>;
 /// abandoned error if the dispatch ended without one.
 fn delivered<R>(returned: &Returned<R>) -> Result<R, HandlerError> {
     lock(returned).take().unwrap_or_else(|| Err(abandoned()))
-}
-
-/// The outcome of a member that its cancellation woke. If the callback returned first, the member
-/// settles with its saved outcome. Otherwise the member records the cancellation as the reason at
-/// its return, under the same lock, and settles with the cancellation.
-fn woken<R>(returned: &Returned<R>, token: &CancellationToken) -> Result<R, HandlerError> {
-    let mut saved = lock(returned);
-    if let Some(outcome) = saved.take() {
-        return outcome;
-    }
-    token.mark_returned();
-    Err(cancelled())
 }
 
 struct Pending<P, R> {
@@ -78,7 +70,7 @@ struct Registration<'a, P, R> {
 
 impl<P, R> Drop for Registration<'_, P, R> {
     fn drop(&mut self) {
-        self.coordinator.remove(self.queue, self.arrival);
+        let _ = self.coordinator.remove(self.queue, self.arrival);
     }
 }
 
@@ -165,14 +157,19 @@ impl Worker {
 }
 
 impl<P, R> Coordinator<P, R> {
-    fn remove(&self, queue: &str, arrival: u64) {
+    /// Removes `arrival` from `queue` if it is still pending, returning whether it was present.
+    fn remove(&self, queue: &str, arrival: u64) -> bool {
         let mut pending = lock(&self.pending);
-        if let Some(members) = pending.queues.get_mut(queue) {
-            members.retain(|member| member.arrival != arrival);
-            if members.is_empty() {
-                pending.queues.remove(queue);
-            }
+        let Some(members) = pending.queues.get_mut(queue) else {
+            return false;
+        };
+        let before = members.len();
+        members.retain(|member| member.arrival != arrival);
+        let removed = members.len() != before;
+        if members.is_empty() {
+            pending.queues.remove(queue);
         }
+        removed
     }
 }
 
@@ -181,6 +178,7 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
         let queue = context.task().queue.clone();
         let cancellation = context.cancellation().clone();
         let (sender, mut receiver) = oneshot::channel::<()>();
+        let (saved_tx, mut saved_rx) = oneshot::channel::<()>();
         let returned: Returned<R> = Arc::new(Mutex::new(None));
         // The arrival that fills the batch takes it under the same lock that added it. A separate
         // take would let a concurrent arrival take this member's batch and leave its own behind.
@@ -194,6 +192,7 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
                 arrived: Instant::now(),
                 item: BatchItem { payload, context: BatchHandlerContext::new(context) },
                 result: sender,
+                saved: saved_tx,
                 returned: Arc::clone(&returned),
             });
             let first_arrival = members[0].arrived;
@@ -210,6 +209,7 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
         (self.arrived)(arrival);
         // The member that dispatches runs the callback in its own execution, so the callback holds
         // that slot and the shutdown drain counts it, whatever happens to the member's cancellation.
+        let mut cancelled_after_select = false;
         if let Some(batch) = batch {
             self.dispatch(batch).await;
         } else {
@@ -222,13 +222,29 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
                         self.dispatch(batch).await;
                     }
                 }
-                () = cancellation.cancelled() => return woken(&returned, &cancellation),
+                () = cancellation.cancelled() => {
+                    if self.remove(&queue, arrival) {
+                        cancellation.mark_returned();
+                        return Err(cancelled());
+                    }
+                    cancelled_after_select = true;
+                }
+            }
+        }
+        // Once selected for dispatch, the callback owns this member's outcome until it returns.
+        // A cancelled member takes its saved outcome as soon as the callback finishes, even if a
+        // failure evidence write blocks during shutdown.
+        if !cancelled_after_select {
+            tokio::select! {
+                biased;
+                _ = &mut receiver => return delivered(&returned),
+                () = cancellation.cancelled() => {}
             }
         }
         tokio::select! {
             biased;
             _ = &mut receiver => delivered(&returned),
-            () = cancellation.cancelled() => woken(&returned, &cancellation),
+            _ = &mut saved_rx => delivered(&returned),
         }
     }
 
@@ -292,11 +308,13 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
         let batch_id = Uuid::new_v4();
         let mut items = Vec::with_capacity(batch.len());
         let mut senders = Vec::with_capacity(batch.len());
+        let mut saved_senders = Vec::with_capacity(batch.len());
         let mut returns = Vec::with_capacity(batch.len());
         for member in batch {
             let task = member.item_task();
             returns.push((member.item.context.cancellation().clone(), member.returned));
             senders.push((member.result, task));
+            saved_senders.push(member.saved);
             items.push(member.item);
         }
         let tasks: Vec<_> = senders.iter().map(|(_, task)| *task).collect();
@@ -332,6 +350,7 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
                         BatchResult::Failed(error) => Err(error),
                     });
                 }
+                drop(saved_senders);
                 drop(senders);
             }
             Err(error) => {
@@ -340,6 +359,7 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
                     token.mark_returned();
                     *saved = Some(Err(error.clone()));
                 }
+                drop(saved_senders);
                 evidence.record(&worker, "failure", &tasks).await;
                 drop(senders);
             }
@@ -712,6 +732,108 @@ mod tests {
         let error = erased(json!({}), context()).await.unwrap_err();
         assert_eq!(error, abandoned());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selected_member_waits_for_the_callback_when_cancelled_during_dispatch() {
+        let gate = Arc::new(Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        let (started_tx, started_rx) = oneshot::channel();
+        let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+        let coordinator = coordinator(move |items: Vec<BatchItem<i64>>| {
+            let results = times_ten(&items);
+            let gate = Arc::clone(&held);
+            let started_tx = Arc::clone(&started_tx);
+            async move {
+                if let Some(tx) = lock(&started_tx).take() {
+                    let _ = tx.send(());
+                }
+                let _permit = gate.acquire().await.unwrap();
+                results
+            }
+        });
+        let token = CancellationToken::default();
+        let first = tokio::spawn(joined(&coordinator, 1, token.clone()));
+        tokio::task::yield_now().await;
+        let second = tokio::spawn(joined(&coordinator, 2, CancellationToken::default()));
+        started_rx.await.unwrap();
+
+        // Cancel the non-dispatcher member while the callback is still running.
+        token.cancel(CancelReason::Shutdown);
+        tokio::task::yield_now().await;
+        assert!(
+            !first.is_finished(),
+            "selected batch member must wait for the running callback instead of settling early"
+        );
+
+        gate.add_permits(1);
+        assert_eq!(second.await.unwrap().map_err(|error| error.to_string()), Ok(20));
+        assert_eq!(first.await.unwrap().map_err(|error| error.to_string()), Ok(10));
+        assert_eq!(token.reason_at_return(), Some(CancelReason::Shutdown));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_member_cancelled_before_dispatch_leaves_the_batch_immediately() {
+        let (called, mut calls) = mpsc::unbounded_channel();
+        let coordinator = coordinator(move |items: Vec<BatchItem<i64>>| {
+            let _ = called.send(items.iter().map(|item| item.payload).collect::<Vec<_>>());
+            let results = times_ten(&items);
+            async move { results }
+        });
+        let token = CancellationToken::default();
+        let first = tokio::spawn(joined(&coordinator, 1, token.clone()));
+        tokio::task::yield_now().await;
+        assert_eq!(pending(&coordinator), 1);
+
+        token.cancel(CancelReason::Shutdown);
+        let error = first.await.unwrap().unwrap_err();
+        assert_eq!(error, cancelled());
+        assert_eq!(token.reason_at_return(), Some(CancelReason::Shutdown));
+        assert_eq!(pending(&coordinator), 0);
+
+        let second = join(&coordinator, 2);
+        assert_eq!(tokio::time::timeout(LINGER * 5, second).await.unwrap().unwrap(), 20);
+        assert_eq!(calls.recv().await.unwrap(), vec![2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_member_takes_its_saved_error_while_failure_evidence_blocks() {
+        let coordinator =
+            coordinator(|items: Vec<BatchItem<i64>>| async move { times_ten(&items) });
+        let token = CancellationToken::default();
+        let first = tokio::spawn(joined(&coordinator, 1, token.clone()));
+        tokio::task::yield_now().await;
+
+        // Simulate dispatch taking the member, saving its batch-wide failure, and dropping `saved`
+        // while keeping `result` alive (as when `record_batch_failure_v1` blocks during shutdown).
+        let mut batch = {
+            let mut pending = lock(&coordinator.pending);
+            coordinator.take(&mut pending, "queue", 0).expect("member was pending")
+        };
+        let member = batch.pop().unwrap();
+        let Member { result: held_result, saved, returned, item, .. } = member;
+        let expected_error = HandlerError::new("batch callback failed");
+        {
+            let mut slot = lock(&returned);
+            item.context.cancellation().mark_returned();
+            *slot = Some(Err(expected_error.clone()));
+        }
+        drop(saved);
+        tokio::task::yield_now().await;
+        assert!(
+            !first.is_finished(),
+            "uncancelled member should wait for failure evidence to finish"
+        );
+
+        // Shutdown cancels the non-dispatching member while `held_result` is still blocked.
+        token.cancel(CancelReason::Shutdown);
+        let outcome = tokio::time::timeout(Duration::from_millis(100), first)
+            .await
+            .expect("cancelled member hung while failure evidence blocked")
+            .unwrap();
+        assert_eq!(outcome.unwrap_err(), expected_error);
+        assert_eq!(token.reason_at_return(), None);
+        drop(held_result);
     }
 
     fn lock_handlers(
