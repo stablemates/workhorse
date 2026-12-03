@@ -702,6 +702,8 @@ class AsyncAdmin(_AdminOperations):
     async def _async_rows(
         self, statement: _DriverStatement, parameters: tuple[object, ...] = ()
     ) -> list[_Row]:
+        if getattr(self._executor, "dialect", "psycopg") == "asyncpg":
+            parameters = _asyncpg_cursor_parameters(statement, parameters)
         return await self._executor.rows(statement, parameters)
 
     async def list_tasks(self, query: TaskListQuery | None = None) -> TaskListPage:
@@ -1027,6 +1029,45 @@ def _dependency_policy(row: _Row) -> DependencyPolicy | None:
         on_failure=cast(Any, row["dependency_on_failure"]),
         on_cancellation=cast(Any, row["dependency_on_cancellation"]),
     )
+
+
+# The position of the cursor timestamp in the parameters of each paginated statement.
+_CURSOR_TIME_PARAMETERS: dict[_DriverStatement, int] = {
+    _LIST_TASKS: 2,
+    _LIST_TIMELINE: 2,
+    _LIST_DEAD_LETTERS: 2,
+    _REDRIVE_MANY: 6,
+    _LIST_SIGNAL_WAITS: 1,
+    _LIST_HUMAN_WAITS: 1,
+}
+
+
+def _asyncpg_cursor_parameters(
+    statement: _DriverStatement, parameters: tuple[object, ...]
+) -> tuple[object, ...]:
+    """Give asyncpg the cursor timestamp of a paginated statement as a datetime.
+
+    A cursor holds the PostgreSQL text of its timestamp. psycopg sends that text, and PostgreSQL
+    casts it. asyncpg encodes a ``timestamptz`` parameter itself and accepts only a datetime.
+    """
+    index = _CURSOR_TIME_PARAMETERS.get(statement)
+    if index is None or index >= len(parameters):
+        return parameters
+    value = parameters[index]
+    if not isinstance(value, str):
+        return parameters
+    return (*parameters[:index], _cursor_time(value), *parameters[index + 1 :])
+
+
+def _cursor_time(value: str) -> datetime:
+    """Parse the PostgreSQL text of a cursor timestamp to a timezone-aware datetime."""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(f"cursor timestamp {value!r} is not a valid timestamp") from error
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"cursor timestamp {value!r} must include a time zone offset")
+    return parsed
 
 
 def _task_parameters(query: TaskListQuery) -> tuple[object, ...]:

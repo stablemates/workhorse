@@ -15,6 +15,7 @@ from psycopg_pool import ConnectionPool
 from reservations import Compatible, ScriptedHeartbeats, ScriptedPool
 from test_worker_dispatch import FullTierRejection, task_row
 
+import workhorse.worker as worker_module
 from workhorse import AsyncWorker, EnqueueOptions, Queue, Worker
 from workhorse._drivers import SyncExecutor
 from workhorse._statements import STATEMENTS, DriverStatement
@@ -630,3 +631,102 @@ def test_a_delayed_completion_keeps_the_claimed_lease(
             (task_id,),
         ).fetchone()
     assert outcome == (want_state, claimed_fence[0], 1)
+
+
+class RejectedWhileRunning(HeldSettlement):
+    """Reject every heartbeat with `verdict` while the handler still runs."""
+
+    def heartbeat_status(self, _task_id: str) -> str:
+        with self._lock:
+            self.heartbeat_rounds += 1
+        return self.verdict
+
+
+@pytest.mark.parametrize("verdict", ["stale", "cancel_requested"])
+def test_a_permanent_rejection_while_the_handler_runs_stops_renewing(verdict: str) -> None:
+    # A stale lease or a cancel request is permanent. The rounds must stop sending the lease at
+    # once, also while the handler continues to run after its cancellation.
+    executor = RejectedWhileRunning(fast=False, verdict=verdict)
+    executor.release.set()
+    unregistered_while_running: list[bool] = []
+
+    def handle(_payload: object, _context: object) -> object:
+        # The lease is ten times longer than this wait, so the lease watchdog cannot stop the
+        # renewal first.
+        deadline = monotonic() + REFUSAL_LEASE_MS * 3 / 1000
+        while task_is_renewing(worker) and monotonic() < deadline:
+            sleep(HEARTBEAT_MS / 4000)
+        unregistered_while_running.append(not task_is_renewing(worker))
+        rounds = executor.rounds()
+        sleep(HEARTBEAT_MS * 3 / 1000)
+        unregistered_while_running.append(executor.rounds() == rounds)
+        return {"ok": True}
+
+    worker = sync_worker(executor, REFUSAL_LEASE_MS * 10).handle(TASK, handle)
+    run = Thread(target=worker.run_once)
+    run.start()
+    run.join(EVENT_SECONDS * 2)
+
+    assert not run.is_alive()
+    assert unregistered_while_running == [True, True]
+
+
+class HeldExpiry(RejectedWhileRunning):
+    """Report timeout_exceeded, and hold the expiry request until the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__(fast=False, verdict="timeout_exceeded")
+        self.expiring = Event()
+        self.release_expiry = Event()
+
+    def rows(self, statement: DriverStatement, parameters: Sequence[object] = ()) -> list[Any]:
+        if statement is STATEMENTS.expire_owned:
+            self.expiring.set()
+            assert self.release_expiry.wait(EVENT_SECONDS), "the test never released the expiry"
+            return [{"status": "timeout_exceeded", "retry_state": None}]
+        return super().rows(statement, parameters)
+
+
+def test_a_late_accepted_renewal_does_not_wait_for_a_held_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An expiry request holds the settlement lock of the attempt. An accepted answer that arrives
+    # after the local lease window ended must not wait for that lock on the heartbeat thread.
+    executor = HeldExpiry()
+    executor.release.set()
+    offset = [0.0]
+    monkeypatch.setattr(worker_module, "monotonic", lambda: monotonic() + offset[0])
+    renewals: list[Callable[[float], bool]] = []
+    handler_done = Event()
+
+    def handle(_payload: object, _context: Any) -> object:
+        handler_done.wait(EVENT_SECONDS)
+        return {"ok": True}
+
+    worker = sync_worker(executor, LEASE_MS).handle(TASK, handle)
+    register = worker._register_heartbeat
+
+    def capture(task: Any, settle: Any, renew: Any, *rest: Any) -> Callable[[], None]:
+        renewals.append(renew)
+        return register(task, settle, renew, *rest)
+
+    monkeypatch.setattr(worker, "_register_heartbeat", capture)
+    run = Thread(target=worker.run_once)
+    run.start()
+    try:
+        assert executor.expiring.wait(EVENT_SECONDS), "no round sent the expiry request"
+        # The local lease window ends. The watchdog sleeps for the whole lease in real time, so
+        # the late renewal is the first to find the end.
+        offset[0] = LEASE_MS / 1000 + 1
+        (renew,) = renewals
+        answered: list[bool] = []
+        late = Thread(target=lambda: answered.append(renew(monotonic() - 1)))
+        late.start()
+        late.join(2)
+        assert not late.is_alive(), "the late renewal waited for the held expiry"
+        assert answered == [False]
+    finally:
+        executor.release_expiry.set()
+        handler_done.set()
+        run.join(EVENT_SECONDS)
+    assert not run.is_alive()

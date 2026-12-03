@@ -45,6 +45,9 @@ def test_production_sql_literals_live_in_the_generated_catalogue() -> None:
         Path("_heartbeat_round.py"),
         # The contract read wraps get_contract_definition_v1 to select its schema as jsonb text.
         Path("_contracts.py"),
+        # The asyncpg executor asks once per connection whether its jsonb codec decodes values.
+        # The probe calls no protocol function.
+        Path("_drivers.py"),
     }
     violations: list[str] = []
 

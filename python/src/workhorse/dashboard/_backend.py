@@ -278,7 +278,10 @@ class DashboardBackend:
         )
 
     def queues(self, _input: object, _actor: str) -> object:
-        return self._json_result("SELECT workhorse.dashboard_queues_v1('{}'::jsonb) AS result")
+        return self._json_result(
+            "SELECT workhorse.dashboard_queues_v1(%s::jsonb) AS result",
+            (json.dumps({"health": self._queue_health()}),),
+        )
 
     def workers(self, _input: object, _actor: str) -> object:
         return self._json_result(
@@ -382,14 +385,26 @@ class DashboardBackend:
     def settings(self, _input: object, _actor: str) -> object:
         value = self._read_rows(
             "SELECT workhorse.dashboard_settings_v1(%s::jsonb) AS result",
-            (json.dumps({"writable": not self._read_only, "settingsController": True}),),
+            (
+                json.dumps(
+                    {
+                        "writable": not self._read_only,
+                        "settingsController": True,
+                        "health": self._queue_health(),
+                    }
+                ),
+            ),
         )[0]["result"]
         return _iso(json.loads(value) if isinstance(value, str | bytes) else value)
 
     def system(self, input: object, _actor: str) -> object:
         value = self._read_rows(
             "SELECT workhorse.dashboard_system_v1(%s::jsonb) AS result",
-            (json.dumps(input),),
+            (
+                json.dumps(
+                    {**cast(Mapping[str, object], input or {}), "health": self._queue_health()}
+                ),
+            ),
         )[0]["result"]
         return _iso(json.loads(value) if isinstance(value, str | bytes) else value)
 

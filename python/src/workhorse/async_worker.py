@@ -72,8 +72,13 @@ _T = TypeVar("_T")
 _BridgeCall = tuple["Future[Any]", Callable[[], Any]]
 
 
-async def _await_value[T](value: Awaitable[T]) -> T:
-    return await value
+async def _call_on_loop[T](call: Callable[[], Awaitable[T]]) -> T:
+    """Call an async handler inside a coroutine on the event loop, and await its result.
+
+    The handler call runs on the loop, so code in it before its first ``await`` finds the running
+    loop and the context of the loop, as in a plain ``await handler(...)``.
+    """
+    return await call()
 
 
 async def _await_bridge_call[T](
@@ -601,7 +606,7 @@ class AsyncWorker:
             loop = self._require_loop()
             async_context = _AsyncContextAdapter(context, loop, self._threads).context()
             return asyncio.run_coroutine_threadsafe(
-                _await_value(handler(payload, async_context)), loop
+                _call_on_loop(lambda: handler(payload, async_context)), loop
             ).result()
 
         self._inner.handle(type, invoke)
@@ -621,7 +626,7 @@ class AsyncWorker:
                 _AsyncBatchContextAdapter(item, loop, self._threads).item for item in items
             )
             return asyncio.run_coroutine_threadsafe(
-                _await_value(handler(async_items)), loop
+                _call_on_loop(lambda: handler(async_items)), loop
             ).result()
 
         self._inner.handle_batch(type, invoke, max_size=max_size, linger_ms=linger_ms)

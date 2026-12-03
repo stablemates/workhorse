@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -10,6 +11,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from workhorse import (
+    AsyncAdmin,
     AsyncQueue,
     Debounce,
     Dependencies,
@@ -299,3 +301,31 @@ async def test_asyncpg_asserts_schema_compatibility_at_startup(database_url: str
         await assert_schema_compatible_asyncpg(connection)
     finally:
         await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("codec", [False, True])
+async def test_asyncpg_reads_json_values_with_and_without_a_jsonb_codec(
+    database_url: str, codec: bool
+) -> None:
+    # A JSON string payload is the hard case. With a decoding codec, asyncpg already gives the
+    # decoded str. A second decode fails for "hello" and changes "[1]" to a list.
+    payloads: list[object] = ["hello", "[1]", {"nested": ["x"]}, 7]
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        task_ids = [Queue(connection).enqueue("json.codec", payload) for payload in payloads]
+    reader = await asyncpg.connect(database_url)
+    try:
+        if codec:
+            await reader.set_type_codec(
+                "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+            )
+        admin = AsyncAdmin.from_asyncpg(reader)
+        read = []
+        for task_id in task_ids:
+            snapshot = await admin.get_task(task_id)
+            assert snapshot is not None
+            read.append(snapshot.payload)
+    finally:
+        await reader.close()
+
+    assert read == payloads

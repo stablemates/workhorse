@@ -398,7 +398,9 @@ async def test_a_queued_completion_claims_nothing_with_the_gate_closed(domain: s
     (parameters,) = gated.database.sent(STATEMENTS.complete_many_and_claim)
     assert parameters[1] == ["task-1"]
     assert parameters[5] == 0
-    assert pending.accepted is True and pending.claimed == []
+    # A closed gate proves nothing about the queue, so the completion reports no claim at all.
+    # An empty list would tell a worker with one queue that the queue is empty.
+    assert pending.accepted is True and pending.claimed is None
 
 
 @pytest.mark.asyncio
@@ -425,7 +427,7 @@ async def test_a_deadlock_resend_of_a_completion_claims_nothing_with_the_gate_cl
     first, resend = gated.database.sent(STATEMENTS.complete_many_and_claim)
     assert first[5] == 2
     assert resend[5] == 0
-    assert pending.accepted is True
+    assert pending.accepted is True and pending.claimed is None
 
 
 @pytest.mark.asyncio

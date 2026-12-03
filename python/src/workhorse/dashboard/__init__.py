@@ -6,10 +6,12 @@ import dis
 import importlib.resources
 import json
 import logging
+import math
 import mimetypes
 import tarfile
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from html import escape
 from http import HTTPStatus
 from io import BytesIO
@@ -24,7 +26,6 @@ from .._version import WORKHORSE_VERSION as _WORKHORSE_VERSION
 from ..dashboard_v1 import (
     _INPUT_SCHEMAS,
     DashboardInputValidationError,
-    _validate_schema,
     validate_input,
 )
 from ..errors import ProtocolCompatibilityError as _ProtocolCompatibilityError
@@ -159,20 +160,83 @@ def _declared_only(procedure: str, value: object) -> object:
     return value if not isinstance(schema, dict) else _declared(schema, schema, value)
 
 
+# The JSON types of the free JSON schema, which accepts every JSON value.
+_FREE_JSON_TYPES = frozenset({"string", "number", "boolean", "null", "array", "object"})
+
+
+def _resolved(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any] | None:
+    """Follow the ``$ref`` chain of `schema` to the schema that it names."""
+    seen = 0
+    while isinstance(schema.get("$ref"), str):
+        seen += 1
+        resolved = root.get("$defs", {}).get(schema["$ref"].removeprefix("#/$defs/"))
+        if not isinstance(resolved, dict) or seen > len(root.get("$defs", {})):
+            return None
+        schema = resolved
+    return schema
+
+
+def _free_json(schema: dict[str, Any]) -> bool:
+    """Whether `schema` accepts every JSON value, such as a signal payload.
+
+    Such a schema declares no keys, so every key of the value stays.
+    """
+    branches = schema.get("anyOf")
+    return (
+        isinstance(branches, list)
+        and len(branches) == len(_FREE_JSON_TYPES)
+        and {branch.get("type") for branch in branches if isinstance(branch, dict)}
+        == _FREE_JSON_TYPES
+    )
+
+
+def _json_type_matches(schema: dict[str, Any], root: dict[str, Any], value: object) -> bool:
+    """Whether the JSON type of `value` is a type that `schema` accepts, without its children.
+
+    validate_input already accepted the whole value, so the type picks the branch of an
+    ``anyOf``. The check reads only the top of the value, so a nested value costs one check.
+    """
+    resolved = _resolved(schema, root)
+    if resolved is None:
+        return False
+    branches = resolved.get("anyOf")
+    if isinstance(branches, list):
+        return any(
+            isinstance(branch, dict) and _json_type_matches(branch, root, value)
+            for branch in branches
+        )
+    kind = resolved.get("type")
+    if kind is None:
+        return True
+    if kind == "null":
+        return value is None
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, int | float) and not isinstance(value, bool)
+    if kind == "array":
+        return isinstance(value, list)
+    if kind == "object":
+        return isinstance(value, dict)
+    return False
+
+
 def _declared(schema: dict[str, Any], root: dict[str, Any], value: object) -> object:
-    reference = schema.get("$ref")
-    if isinstance(reference, str):
-        resolved = root.get("$defs", {}).get(reference.removeprefix("#/$defs/"))
-        return _declared(resolved, root, value) if isinstance(resolved, dict) else value
+    resolved = _resolved(schema, root)
+    if resolved is None or _free_json(resolved):
+        return value
+    schema = resolved
     branches = schema.get("anyOf")
     if isinstance(branches, list):
-        # The first branch that accepts the value owns it, as in the validator.
+        # The first branch whose JSON type matches owns the value. The validator already accepted
+        # the whole value, and no anyOf of a request schema has two branches of one container type.
         for branch in branches:
-            try:
-                _validate_schema(branch, root, value, "$")
-            except DashboardInputValidationError:
-                continue
-            return _declared(branch, root, value)
+            if isinstance(branch, dict) and _json_type_matches(branch, root, value):
+                return _declared(branch, root, value)
         return value
     if isinstance(value, dict):
         additional = schema.get("additionalProperties")
@@ -190,6 +254,225 @@ def _declared(schema: dict[str, Any], root: dict[str, Any], value: object) -> ob
     if isinstance(value, list) and isinstance(items, dict):
         return [_declared(items, root, item) for item in value]
     return value
+
+
+# The deepest nesting of arrays and objects that a request body can have. The input checks walk
+# a value by recursion, so a deeper body would exhaust the Python stack.
+_MAX_JSON_DEPTH = 128
+
+
+def _reject_constant(name: str) -> object:
+    raise DashboardInputValidationError(
+        f"request body is not valid JSON: {name} is not a JSON value"
+    )
+
+
+def _parse_body(body: bytes) -> object:
+    """Parse a request body as strict JSON, with a bounded depth and only finite numbers."""
+    try:
+        value = json.loads(body or b"{}", parse_constant=_reject_constant)
+    except RecursionError:
+        raise DashboardInputValidationError(
+            f"request body is nested deeper than {_MAX_JSON_DEPTH} levels"
+        ) from None
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, float) and not math.isfinite(item):
+            # A number such as 1e999 parses to infinity, which JSON cannot hold.
+            raise DashboardInputValidationError("request body has a number that is not finite")
+        if isinstance(item, dict | list):
+            if depth > _MAX_JSON_DEPTH:
+                raise DashboardInputValidationError(
+                    f"request body is nested deeper than {_MAX_JSON_DEPTH} levels"
+                )
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, depth + 1) for child in children)
+    return value
+
+
+def _input_issue(path: list[str | int], message: str, **fields: object) -> _DashboardRPCError:
+    issue: dict[str, object] = {**fields, "path": path, "message": message}
+    issue.setdefault("code", "custom")
+    return _DashboardRPCError(400, "BAD_REQUEST", "Input validation failed", {"issues": [issue]})
+
+
+def _blank(path: list[str | int]) -> _DashboardRPCError:
+    return _input_issue(
+        path,
+        "Too small: expected string to have >=1 characters",
+        origin="string",
+        code="too_small",
+        minimum=1,
+        inclusive=True,
+    )
+
+
+# The characters that ECMAScript String.prototype.trim removes: WhiteSpace and LineTerminator.
+# Python's str.strip uses another set, for example it keeps U+FEFF and removes U+0085.
+_ECMA_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _trim(value: str) -> str:
+    return value.strip(_ECMA_WHITESPACE)
+
+
+# The top-level string inputs that the reference router trims and then requires to be non-empty.
+_TRIMMED_KEYS = frozenset({"queue", "worker", "taskType", "workerId", "namespace", "name"})
+
+
+def _declares(procedure: str, *path: str) -> bool:
+    """Whether the request schema of `procedure` declares the object property at `path`.
+
+    The router drops an undeclared key without a check, so only a declared field is trimmed.
+    """
+    root = _INPUT_SCHEMAS.get(procedure)
+    if not isinstance(root, dict):
+        return False
+    schema: dict[str, Any] | None = root
+    for name in path:
+        schema = _object_schema(schema, root) if schema is not None else None
+        properties = schema.get("properties") if schema is not None else None
+        child = properties.get(name) if isinstance(properties, dict) else None
+        if not isinstance(child, dict):
+            return False
+        schema = child
+    return True
+
+
+def _object_schema(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any] | None:
+    """The object schema that `schema` names directly, through a ``$ref``, or in an ``anyOf``."""
+    resolved = _resolved(schema, root)
+    if resolved is None:
+        return None
+    branches = resolved.get("anyOf")
+    if isinstance(branches, list):
+        for branch in branches:
+            found = _object_schema(branch, root) if isinstance(branch, dict) else None
+            if found is not None and isinstance(found.get("properties"), dict):
+                return found
+        return None
+    return resolved
+
+
+def _trimmed(procedure: str, value: object) -> object:
+    """Trim the string inputs that the reference router trims, and refuse an empty result.
+
+    The request schemas state only a minimum length, so a string of spaces passes them. The
+    TypeScript router trims these strings before it checks their bounds, so this runs before the
+    schema check. It changes only strings, so a value of another type reaches the schema check.
+    """
+    if not isinstance(value, dict):
+        return value
+    result = dict(value)
+    for key in _TRIMMED_KEYS & result.keys():
+        if isinstance(result[key], str) and _declares(procedure, key):
+            result[key] = _trim(result[key])
+            if not result[key]:
+                raise _blank([key])
+    search = result.get("search")
+    if isinstance(search, str) and _declares(procedure, "search"):
+        search = _trim(search)
+        if procedure in {"tasks", "tasksCursor"}:
+            # A task search can be empty. _empty_text_is_none turns it into no search after the
+            # schema check.
+            result["search"] = search
+        elif not search:
+            raise _blank(["search"])
+        else:
+            result["search"] = search
+    tags = result.get("tags")
+    if isinstance(tags, list) and _declares(procedure, "tags"):
+        trimmed_tags = [_trim(tag) if isinstance(tag, str) else tag for tag in tags]
+        for index, tag in enumerate(trimmed_tags):
+            if tag == "":
+                raise _blank(["tags", index])
+        result["tags"] = trimmed_tags
+    definition = result.get("definition")
+    if (
+        isinstance(definition, dict)
+        and isinstance(definition.get("timezone"), str)
+        and _declares(procedure, "definition", "timezone")
+    ):
+        timezone = _trim(definition["timezone"])
+        if not timezone:
+            raise _blank(["definition", "timezone"])
+        result["definition"] = {**definition, "timezone": timezone}
+    audit = result.get("audit")
+    if isinstance(audit, dict):
+        audit = dict(audit)
+        for field in ("actor", "reason", "requestId"):
+            text = audit.get(field)
+            if not isinstance(text, str) or not _declares(procedure, "audit", field):
+                continue
+            text = _trim(text)
+            if field == "reason" and procedure == "cancelTask":
+                # A cancellation reason is optional. _empty_text_is_none turns an empty one into
+                # no reason after the schema check.
+                audit[field] = text
+            elif not text:
+                raise _blank(["audit", field])
+            else:
+                audit[field] = text
+        result["audit"] = audit
+    return result
+
+
+def _empty_text_is_none(procedure: str, value: object) -> object:
+    """Give an empty task search or cancellation reason the value None, as the router does."""
+    if not isinstance(value, dict):
+        return value
+    if procedure in {"tasks", "tasksCursor"} and value.get("search") == "":
+        return {**value, "search": None}
+    audit = value.get("audit")
+    if procedure == "cancelTask" and isinstance(audit, dict) and audit.get("reason") == "":
+        return {**value, "audit": {**audit, "reason": None}}
+    return value
+
+
+def _instant(text: str) -> datetime:
+    """An instant that the request pattern accepted, to the millisecond as JavaScript reads it."""
+    head, dot, fraction = text.removesuffix("Z").partition(".")
+    return datetime.fromisoformat(
+        f"{head}.{(fraction[:3]).ljust(3, '0')}+00:00" if dot else f"{head}+00:00"
+    )
+
+
+def _check_procedure_input(procedure: str, value: object) -> None:
+    """Refuse the inputs that the reference router refuses and the request schemas cannot state."""
+    if not isinstance(value, dict):
+        return
+    if procedure == "events":
+        start, end = value.get("rangeStart"), value.get("rangeEnd")
+        if (start is None) != (end is None):
+            raise _input_issue(
+                ["rangeStart" if start is None else "rangeEnd"],
+                "rangeStart and rangeEnd must be supplied together",
+            )
+        if isinstance(start, str) and isinstance(end, str) and _instant(start) >= _instant(end):
+            raise _input_issue(["rangeEnd"], "rangeEnd must be later than rangeStart")
+    if procedure in {
+        "overrideMaintenancePolicy",
+        "overrideRetentionPolicy",
+        "previewRetentionPolicy",
+    }:
+        definition = value.get("definition")
+        if definition == {}:
+            raise _input_issue(["definition"], "At least one setting is required")
+        if isinstance(definition, dict):
+            interval = definition.get("statisticsRollupIntervalMs")
+            if (
+                isinstance(interval, int)
+                and not isinstance(interval, bool)
+                and 0 < interval < 1_000
+            ):
+                raise _input_issue(
+                    ["definition", "statisticsRollupIntervalMs"],
+                    "Use 0 to opt out or at least 1000",
+                )
 
 
 def _oversized_request_id(input_value: object) -> bool:
@@ -352,10 +635,14 @@ class DashboardHost:
         authorization = self._authorize(environ)
         if isinstance(authorization, DashboardResponse):
             return authorization
-        if authorization is False:
-            return self._json(401, {"error": "Unauthorized"})
         # A verified principal names the actor; the audit actor stands in only for a bare True.
-        actor = (self._audit_actor or "dashboard") if authorization is True else authorization.actor
+        if authorization is True:
+            actor = self._audit_actor or "dashboard"
+        elif isinstance(authorization, DashboardPrincipal):
+            actor = authorization.actor
+        else:
+            # False, None, or any other value grants nothing, so the request fails closed.
+            return self._json(401, {"error": "Unauthorized"})
         try:
             self._assert_compatible()
         except _ProtocolCompatibilityError as error:
@@ -389,7 +676,10 @@ class DashboardHost:
 
     def _rpc(self, environ: dict[str, object], procedure: str, actor: str) -> DashboardResponse:
         if str(environ.get("REQUEST_METHOD", "GET")) != "POST":
-            return self._rpc_error(405, "METHOD_NOT_SUPPORTED", "Method Not Supported")
+            refused = self._rpc_error(405, "METHOD_NOT_SUPPORTED", "Method Not Supported")
+            return DashboardResponse(
+                refused.status, refused.body, (*refused.headers, ("Allow", "POST"))
+            )
         if procedure not in _MUTATIONS and self._cross_origin_read(environ):
             return self._json(403, {"error": "A same-origin request is required"})
         if procedure in _MUTATIONS:
@@ -410,12 +700,15 @@ class DashboardHost:
         input_value: object = None
         calling = False
         try:
-            envelope = json.loads(body or b"{}")
+            envelope = _parse_body(body)
             if not isinstance(envelope, dict):
                 raise DashboardInputValidationError("request envelope must be an object")
             input_value = envelope.get("json")
+            # The request ID bound counts the bytes as sent, before the trim, as in the router.
+            oversized_request_id = procedure in _MUTATIONS and _oversized_request_id(input_value)
+            input_value = _trimmed(procedure, input_value)
             validate_input(procedure, input_value)
-            input_value = _declared_only(procedure, input_value)
+            input_value = _empty_text_is_none(procedure, _declared_only(procedure, input_value))
             if (
                 procedure == "enqueueTest"
                 and isinstance(input_value, dict)
@@ -436,7 +729,7 @@ class DashboardHost:
                         ]
                     },
                 )
-            if procedure in _MUTATIONS and _oversized_request_id(input_value):
+            if oversized_request_id:
                 raise _DashboardRPCError(
                     400,
                     "BAD_REQUEST",
@@ -451,12 +744,15 @@ class DashboardHost:
                         ]
                     },
                 )
+            _check_procedure_input(procedure, input_value)
             if isinstance(input_value, dict) and isinstance(input_value.get("audit"), dict):
                 input_value = dict(input_value)
                 input_value["audit"] = {**input_value["audit"], "actor": actor}
             calling = True
             with self._connection_lock:
                 result = handler(input_value, actor)
+            # A result that JSON cannot hold, such as NaN, fails here and gets the fixed 500 answer.
+            response = self._json(200, {} if result is None else {"json": result})
         except DashboardInputValidationError as error:
             if (
                 procedure == "tasks"
@@ -495,7 +791,7 @@ class DashboardHost:
             # The exception text can name a path or a database address, so it stays in the log.
             _LOGGER.exception("workhorse dashboard: procedure %s failed", procedure)
             return self._rpc_error(500, "INTERNAL_SERVER_ERROR", "Internal server error")
-        return self._json(200, {} if result is None else {"json": result})
+        return response
 
     @staticmethod
     def _read_body(environ: dict[str, object]) -> bytes | None:
@@ -607,7 +903,7 @@ class DashboardHost:
     def _json(status: int, value: object) -> DashboardResponse:
         return DashboardResponse(
             status,
-            json.dumps(value, separators=(",", ":"), default=str).encode(),
+            json.dumps(value, separators=(",", ":"), default=str, allow_nan=False).encode(),
             (("Content-Type", "application/json; charset=utf-8"),),
         )
 

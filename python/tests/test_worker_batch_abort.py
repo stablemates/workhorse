@@ -7,7 +7,8 @@ worker no longer owned, and the member settled only after the linger ended.
 from __future__ import annotations
 
 from collections.abc import Callable
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
+from time import sleep
 from types import SimpleNamespace
 from typing import Any
 
@@ -184,3 +185,70 @@ def test_a_selection_skips_a_canceled_member_whose_callback_has_not_run(
 
     assert canceled.error is reason
     assert recorder.batches == [["first", "last"]]
+
+
+class _ThreadRecorder(_Recorder):
+    """Record the thread of each dispatch, and hold the batch that holds `held` until released."""
+
+    def __init__(self, held: str | None = None) -> None:
+        super().__init__()
+        self.held = held
+        self.release = Event()
+        # The task IDs of each batch, with the thread that dispatched it, in dispatch order.
+        self.dispatches: list[tuple[list[str], Thread]] = []
+
+    def handler(self, items: Any) -> list[dict[str, object]]:
+        ids = [item.context.task.id for item in items]
+        with self.lock:
+            self.dispatches.append((ids, current_thread()))
+        if self.held in ids:
+            self.release.wait(timeout=30)
+        return super().handler(items)
+
+
+def test_a_member_whose_batch_is_running_does_not_take_a_later_member(
+    worker_pool: ConnectionPool,
+) -> None:
+    # The first two members fill a batch, and the callback of that batch is still running when the
+    # linger of the first member ends. The first member must not take the later member, which
+    # waits for its own linger and dispatches it on its own thread.
+    recorder = _ThreadRecorder(held="first")
+    adapter = _adapter(worker_pool, recorder, linger_ms=300, max_size=2)
+    first = _Member("first", priority=2)
+    second = _Member("second", priority=1)
+    later = _Member("later", priority=0)
+    first.start(adapter)
+    second.start(adapter, waits=False)
+    sleep(0.15)
+    later.start(adapter)
+    later.thread.join(timeout=30)
+    recorder.release.set()
+    for member in (first, second, later):
+        member.thread.join(timeout=30)
+        assert not member.thread.is_alive()
+
+    assert recorder.dispatches == [(["first", "second"], second.thread), (["later"], later.thread)]
+    assert (later.result, later.error) == ("later", None)
+    assert (first.result, second.result) == ("first", "second")
+
+
+def test_each_member_with_no_linger_dispatches_its_own_batch(
+    worker_pool: ConnectionPool,
+) -> None:
+    recorder = _ThreadRecorder()
+    adapter = _adapter(worker_pool, recorder, linger_ms=0)
+    members = [_Member(f"member-{index}", priority=0) for index in range(16)]
+    for member in members:
+        member.start(adapter, waits=False)
+    for member in members:
+        member.thread.join(timeout=30)
+        assert not member.thread.is_alive()
+
+    # Each arrival takes its batch under the lock that adds it. No arrival takes a member that
+    # arrived after it, so no thread waits for a batch that another thread dispatched.
+    assert len(recorder.dispatches) == len(members)
+    for batch, thread in recorder.dispatches:
+        owners = [member for member in members if member.thread is thread]
+        assert len(owners) == 1
+        assert owners[0].context.task.id in batch
+    assert all(member.error is None for member in members)

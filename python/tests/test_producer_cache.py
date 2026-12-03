@@ -58,8 +58,9 @@ def contract_version(call: tuple[str, tuple[object, ...]]) -> object:
 
 
 def test_warm_enqueue_issues_only_the_enqueue_statement() -> None:
+    # The queue asks for compatibility one time, before sync_contracts, and keeps the answer.
     connection = Connection(
-        [COMPATIBLE, [], COMPATIBLE, [definition("v1")], accepted("first"), accepted("second")]
+        [COMPATIBLE, [], [definition("v1")], accepted("first"), accepted("second")]
     )
     queue = Queue(connection)
     queue.sync_contracts(contracts("v1"))
@@ -79,7 +80,6 @@ def test_contract_mismatch_refreshes_the_cache_and_retries_once() -> None:
         [
             COMPATIBLE,
             [],
-            COMPATIBLE,
             [definition("v1")],
             accepted("first"),
             mismatch("email.send"),
@@ -109,7 +109,6 @@ def test_a_second_contract_mismatch_is_refused() -> None:
         [
             COMPATIBLE,
             [],
-            COMPATIBLE,
             [definition("v1")],
             mismatch("email.send"),
             [definition("v2")],
@@ -130,10 +129,9 @@ def test_sync_contracts_invalidates_cached_definitions() -> None:
         [
             COMPATIBLE,
             [],
-            COMPATIBLE,
             [definition("v1")],
             accepted("first"),
-            COMPATIBLE,
+            # The queue keeps its compatibility answer, so the second sync asks nothing first.
             [],
             [definition("v2")],
             accepted("second"),
@@ -194,7 +192,6 @@ async def test_async_queue_caches_and_refreshes_on_mismatch() -> None:
         [
             COMPATIBLE,
             [],
-            COMPATIBLE,
             [definition("v1")],
             accepted("first"),
             accepted("second"),
@@ -223,14 +220,12 @@ async def test_async_queue_caches_and_refreshes_on_mismatch() -> None:
 COLD_BATCH: list[list[dict[str, Any]]] = [
     COMPATIBLE,
     [],
-    COMPATIBLE,
     [definition("v1")],
     [definition("v1")],
 ]
 MISMATCH_THEN_REJECT: list[list[dict[str, Any]]] = [
     COMPATIBLE,
     [],
-    COMPATIBLE,
     [definition("v1")],
     mismatch("email.send"),
     [definition("v2", required="other")],

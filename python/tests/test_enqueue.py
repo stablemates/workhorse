@@ -334,7 +334,7 @@ def test_contracted_batches_look_each_task_type_up_once() -> None:
         [
             compatibility,
             [{"synced": True}],
-            compatibility,
+            # The queue keeps the compatibility answer, so the enqueue does not ask again.
             [definition],
             [],
             [
@@ -358,8 +358,8 @@ def test_contracted_batches_look_each_task_type_up_once() -> None:
     assert [result.task_id for result in results] == ["first", "second", "third"]
     lookups = [sql for sql, _ in connection.calls if "get_contract_definition_v1" in sql]
     assert len(lookups) == 2
-    assert len(connection.calls) == 6
-    serialized = json.loads(str(connection.calls[5][1][0]))
+    assert len(connection.calls) == 5
+    serialized = json.loads(str(connection.calls[4][1][0]))
     assert serialized[0]["contractVersion"] == "v1"
     assert serialized[1]["contractVersion"] == "v1"
     assert serialized[0]["payloadMaxBytes"] == 2048
