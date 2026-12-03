@@ -4142,6 +4142,11 @@ public final class Worker implements AutoCloseable {
       stop.countDown();
     }
 
+    /** Whether {@link #release} ran, so the attempt no longer owns its lease. */
+    boolean released() {
+      return released.get();
+    }
+
     /** Stops renewing and waits for the watchdog. Only the first call acts. */
     void release() {
       if (!released.compareAndSet(false, true)) {
@@ -4289,24 +4294,24 @@ public final class Worker implements AutoCloseable {
             Thread.ofVirtual()
                 .name("workhorse-settlement-" + task.id())
                 .start(
-                    () -> {
-                      ownership.settlement.lock();
-                      try {
-                        if (status.equals("deadline_exceeded")
-                            || status.equals("timeout_exceeded")) {
-                          // A failed request does not confirm the expiry, so the handler keeps
-                          // running. The next round and the expiry watch ask again (SM-1934).
-                          requestExpiration(task, arbiter, cancellation);
-                        } else {
-                          deliverStatus(status, arbiter, cancellation);
-                        }
-                      } catch (RuntimeException error) {
-                        failAttempt.accept(error);
-                      } finally {
-                        ownership.settlement.unlock();
-                        ownership.settling.set(false);
-                      }
-                    });
+                    () ->
+                        settleOwned(
+                            ownership,
+                            () -> {
+                              try {
+                                if (status.equals("deadline_exceeded")
+                                    || status.equals("timeout_exceeded")) {
+                                  // A failed request does not confirm the expiry, so the handler
+                                  // keeps running. The next round and the expiry watch ask again
+                                  // (SM-1934).
+                                  requestExpiration(task, arbiter, cancellation);
+                                } else {
+                                  deliverStatus(status, arbiter, cancellation);
+                                }
+                              } catch (RuntimeException error) {
+                                failAttempt.accept(error);
+                              }
+                            }));
           }
 
           @Override
@@ -4321,6 +4326,24 @@ public final class Worker implements AutoCloseable {
             .unstarted(() -> watchExpiration(task, ownership, arbiter, cancellation, failAttempt));
     ownership.start(unregister, watchdog);
     watchdog.start();
+  }
+
+  /**
+   * Runs {@code settle} for a heartbeat status under the settlement lock of {@code ownership}. An
+   * attempt that ended while the settlement waited for the lock has released its ownership. Then
+   * the settlement does nothing, so a finished attempt sends no expiry request.
+   */
+  static void settleOwned(Ownership ownership, Runnable settle) {
+    ownership.settlement.lock();
+    try {
+      if (ownership.released()) {
+        return;
+      }
+      settle.run();
+    } finally {
+      ownership.settlement.unlock();
+      ownership.settling.set(false);
+    }
   }
 
   /**

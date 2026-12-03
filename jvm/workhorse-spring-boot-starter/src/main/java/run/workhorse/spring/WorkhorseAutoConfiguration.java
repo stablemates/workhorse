@@ -518,6 +518,8 @@ public final class WorkhorseAutoConfiguration {
               .browserModules(List.copyOf(options.getBrowserModules()))
               .configuredWorkers(List.copyOf(options.getConfiguredWorkers()))
               .allowedHosts(List.copyOf(options.getAllowedHosts()))
+              .statementTimeout(options.getStatementTimeout())
+              .redactErrorStacks(options.isRedactErrorStacks())
               // The worker's tick interval, so the cron page shows the configured value.
               .maintenanceLoops(
                   Map.of(

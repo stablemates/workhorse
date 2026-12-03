@@ -15,6 +15,8 @@ import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLTimeoutException;
@@ -1004,5 +1006,126 @@ class HeartbeatTest {
           () -> second.sendBatches(at, System.nanoTime() + millis(20), lateRound));
       assertEquals(Map.of("timeout", 1L), roundFailures(late));
     }
+  }
+
+  /**
+   * A fake heartbeat connection. Each call in {@code failures} throws its exception. The call
+   * {@code heartbeat} is the prepare of the heartbeat statement, and {@code settings} is the
+   * prepare of the round settings.
+   */
+  private static Connection heldConnection(
+      List<String> calls, Map<String, Exception> failures, Runnable onCommit) {
+    PreparedStatement settings =
+        (PreparedStatement)
+            Proxy.newProxyInstance(
+                PreparedStatement.class.getClassLoader(),
+                new Class<?>[] {PreparedStatement.class},
+                (proxy, method, arguments) ->
+                    switch (method.getName()) {
+                      case "execute" -> false;
+                      default -> null;
+                    });
+    boolean[] autoCommit = {true};
+    return (Connection)
+        Proxy.newProxyInstance(
+            Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (proxy, method, arguments) -> {
+              String name = method.getName();
+              String call =
+                  switch (name) {
+                    case "setAutoCommit" -> name + " " + arguments[0];
+                    case "prepareStatement" ->
+                        SqlCatalogue.COMPATIBILITY_STATE.sql().equals(arguments[0])
+                            ? "heartbeat"
+                            : "settings";
+                    default -> name;
+                  };
+              calls.add(call);
+              Exception failure = failures.get(call);
+              if (failure != null) {
+                throw failure;
+              }
+              return switch (name) {
+                case "getAutoCommit" -> autoCommit[0];
+                case "setAutoCommit" -> {
+                  autoCommit[0] = (Boolean) arguments[0];
+                  yield null;
+                }
+                case "getNetworkTimeout" -> 0;
+                case "isClosed" -> false;
+                case "prepareStatement" -> settings;
+                case "commit" -> {
+                  onCommit.run();
+                  yield null;
+                }
+                default -> null;
+              };
+            });
+  }
+
+  /**
+   * A COMMIT that ends after the round deadline throws {@link Heartbeat.RoundDeadline}. A failed
+   * abort during the cleanup must not replace it, so the heartbeat still names the round {@code
+   * timeout}.
+   */
+  @Test
+  void keepsTheRoundDeadlineWhenTheRollbackAndTheAbortFail() throws Exception {
+    List<String> calls = new CopyOnWriteArrayList<>();
+    SQLException abortFailure = new SQLException("the abort failed");
+    Connection connection =
+        heldConnection(
+            calls,
+            Map.of("abort", abortFailure),
+            () -> {
+              try {
+                Thread.sleep(60);
+              } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+              }
+            });
+    Heartbeat.Held held = new Heartbeat.Held(connection);
+
+    SQLException thrown =
+        assertThrows(
+            SQLException.class, () -> held.round(millis(40), SqlCatalogue.COMPATIBILITY_STATE));
+
+    assertTrue(thrown instanceof Heartbeat.RoundDeadline, "thrown: " + thrown);
+    assertTrue(
+        List.of(thrown.getSuppressed()).contains(abortFailure),
+        "the abort failure is suppressed into the round deadline");
+    assertTrue(calls.contains("abort"), "calls: " + calls);
+    assertFalse(
+        calls.contains("setAutoCommit true"),
+        "an aborted connection gets no autocommit reset: " + calls);
+    assertFalse(held.usable());
+  }
+
+  /**
+   * A failed autocommit reset after a failed round must not replace the failure of the round. The
+   * round discards the connection, because its state is not known.
+   */
+  @Test
+  void keepsTheRoundFailureWhenTheAutocommitResetFails() throws Exception {
+    List<String> calls = new CopyOnWriteArrayList<>();
+    SQLException reset = new SQLException("This connection has been closed.", "08003");
+    SQLException statementFailure = new SQLException("canceling statement", "57014");
+    Connection connection =
+        heldConnection(
+            calls, Map.of("heartbeat", statementFailure, "setAutoCommit true", reset), () -> {});
+    Heartbeat.Held held = new Heartbeat.Held(connection);
+
+    RuntimeException thrown =
+        assertThrows(
+            RuntimeException.class,
+            () -> held.round(millis(500), SqlCatalogue.COMPATIBILITY_STATE));
+
+    assertSame(statementFailure, thrown.getCause());
+    assertTrue(
+        List.of(thrown.getSuppressed()).contains(reset),
+        "the reset failure is suppressed into the round failure");
+    assertTrue(calls.contains("abort"), "calls: " + calls);
+    assertTrue(calls.contains("rollback"), "calls: " + calls);
+    assertFalse(held.usable());
   }
 }

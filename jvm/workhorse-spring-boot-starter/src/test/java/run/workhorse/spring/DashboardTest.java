@@ -2,8 +2,11 @@ package run.workhorse.spring;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.assertj.AssertableWebApplicationContext;
@@ -68,5 +71,55 @@ class DashboardTest {
             DashboardCustomizer.class,
             () -> builder -> builder.maintenanceLoops(Map.of("tickIntervalMs", 5000L)))
         .run(context -> assertThat(tickIntervalMs(filter(context))).isEqualTo(5000));
+  }
+
+  /** The value of one option of {@code builder}, which has no getters. */
+  private static Object option(Dashboard.Builder builder, String name) {
+    try {
+      Field field = Dashboard.Builder.class.getDeclaredField(name);
+      field.setAccessible(true);
+      return field.get(builder);
+    } catch (ReflectiveOperationException error) {
+      throw new LinkageError("the dashboard builder has no option " + name, error);
+    }
+  }
+
+  @Test
+  void theStarterPassesTheReadBoundAndTheStackRedaction() {
+    Map<String, Object> seen = new ConcurrentHashMap<>();
+    dashboard()
+        .withPropertyValues(
+            "workhorse.dashboard.statement-timeout=2s",
+            "workhorse.dashboard.redact-error-stacks=true")
+        .withBean(
+            DashboardCustomizer.class,
+            () ->
+                builder -> {
+                  seen.put("statementTimeout", option(builder, "statementTimeout"));
+                  seen.put("redactErrorStacks", option(builder, "redactErrorStacks"));
+                })
+        .run(
+            context ->
+                assertThat(seen)
+                    .containsEntry("statementTimeout", Duration.ofSeconds(2))
+                    .containsEntry("redactErrorStacks", true));
+  }
+
+  @Test
+  void theStarterKeepsTheDefaultReadBoundAndStacks() {
+    Map<String, Object> seen = new ConcurrentHashMap<>();
+    dashboard()
+        .withBean(
+            DashboardCustomizer.class,
+            () ->
+                builder -> {
+                  seen.put("statementTimeout", option(builder, "statementTimeout"));
+                  seen.put("redactErrorStacks", option(builder, "redactErrorStacks"));
+                })
+        .run(
+            context ->
+                assertThat(seen)
+                    .containsEntry("statementTimeout", Duration.ofSeconds(15))
+                    .containsEntry("redactErrorStacks", false));
   }
 }

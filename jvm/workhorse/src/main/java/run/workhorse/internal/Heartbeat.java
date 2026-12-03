@@ -1286,7 +1286,7 @@ public final class Heartbeat {
    * started can still finish later. Both settings end with the transaction, so the connection keeps
    * no session state.
    */
-  private static final class Held implements AutoCloseable {
+  static final class Held implements AutoCloseable {
     private final Connection connection;
     private final boolean restoreAutoCommit;
     private final int previousTimeout;
@@ -1333,6 +1333,11 @@ public final class Heartbeat {
       connection.setAutoCommit(false);
       // Becomes true just before BEGIN goes out with the settings statement.
       boolean begun = false;
+      // The failure that the round throws, so the cleanup can suppress its own failure into it.
+      @Nullable Throwable failure = null;
+      // The rows of a round that committed in time. Only such a round leaves the try block.
+      List<Row> renewed = List.of();
+      boolean committed = false;
       try {
         long setAt = System.nanoTime();
         long remaining = deadline - setAt;
@@ -1365,31 +1370,36 @@ public final class Heartbeat {
         if (System.nanoTime() - deadline >= 0) {
           throw new RoundDeadline("Heartbeat round reached its deadline");
         }
-        return rows;
+        renewed = rows;
+        committed = true;
       } catch (RoundExpired expired) {
         if (begun) {
           try {
             // The rollback keeps the round's deadline, so no command goes out after it.
             boundUntil(deadline);
             connection.rollback();
-          } catch (SQLException rollback) {
+          } catch (SQLException | RuntimeException rollback) {
             // The heartbeat statement did not go out, but the transaction state is not known.
-            abort();
             SQLTimeoutException failed = new RoundDeadline(expired.getMessage(), rollback);
             failed.addSuppressed(expired);
+            abort(failed);
+            failure = failed;
             throw failed;
           }
           // A rollback that ends after the deadline did not end in the round's bound, so the
           // connection is discarded, as in every SDK.
           if (System.nanoTime() - deadline >= 0) {
-            abort();
             SQLTimeoutException late = new RoundDeadline(expired.getMessage());
             late.addSuppressed(expired);
+            abort(late);
+            failure = late;
             throw late;
           }
         }
+        failure = expired;
         throw expired;
       } catch (SQLException | RuntimeException error) {
+        failure = error;
         if (error instanceof SQLException sql) {
           String state = sql.getSQLState();
           if (state != null && state.startsWith("08")) {
@@ -1401,17 +1411,41 @@ public final class Heartbeat {
             boundUntil(deadline);
             connection.rollback();
           }
-        } catch (SQLException rollback) {
+        } catch (SQLException | RuntimeException rollback) {
           // The rollback keeps the round's deadline. A connection that cannot finish it in time
-          // has a state the round cannot know.
-          abort();
+          // has a state the round cannot know. The round's own failure, for example a
+          // RoundDeadline, stays the one that the caller sees.
+          error.addSuppressed(rollback);
+          abort(error);
         }
         throw error;
       } finally {
+        // A cleanup failure must not replace the failure of the round, so it is suppressed into
+        // that failure, and the connection is discarded.
+        if (!committed) {
+          try {
+            if (!broken && !connection.isClosed()) {
+              connection.setAutoCommit(true);
+            }
+          } catch (SQLException | RuntimeException cleanup) {
+            if (failure != null) {
+              failure.addSuppressed(cleanup);
+            }
+            abort(failure != null ? failure : cleanup);
+          }
+        }
+      }
+      // The round renewed its leases. A failed reset leaves the connection in an unknown mode, so
+      // the round discards it and reports the failure.
+      try {
         if (!connection.isClosed()) {
           connection.setAutoCommit(true);
         }
+      } catch (SQLException | RuntimeException cleanup) {
+        abort(cleanup);
+        throw cleanup;
       }
+      return renewed;
     }
 
     /**
@@ -1429,10 +1463,17 @@ public final class Heartbeat {
       }
     }
 
-    /** Aborts the connection, whose state the round cannot know, and marks it broken. */
-    private void abort() throws SQLException {
+    /**
+     * Aborts the connection, whose state the round cannot know, and marks it broken. A failure of
+     * the abort is suppressed into {@code failure}, which stays the failure of the round.
+     */
+    private void abort(Throwable failure) {
       broken = true;
-      connection.abort(Runnable::run);
+      try {
+        connection.abort(Runnable::run);
+      } catch (SQLException | RuntimeException error) {
+        failure.addSuppressed(error);
+      }
     }
 
     /** Bounds the next read by the time left before {@code deadline}, a nanoTime value. */

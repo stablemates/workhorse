@@ -30,6 +30,12 @@ final class Validator {
       Objects.requireNonNull(Json.object(Json.parse(V1.INPUT_SCHEMAS)));
   private static final Map<String, Pattern> PATTERNS = new ConcurrentHashMap<>();
 
+  /**
+   * The one string property with a minimum length that the reference router does not trim. Each
+   * other one refuses a string of white space only.
+   */
+  private static final String UNTRIMMED = "idempotencyKey";
+
   private Validator() {}
 
   /** The request schemas by procedure, as the core's JSON tree. */
@@ -69,28 +75,24 @@ final class Validator {
     return schema == null ? value : declared(schema, schema, value);
   }
 
+  /**
+   * The value without the keys that {@code schema} does not declare. The value is valid, because
+   * {@link #validate} ran first.
+   *
+   * <p>Each level of the walk costs time in proportion to its own keys, so the whole walk is linear
+   * in the size of the value. A schema for free JSON keeps the value as it is.
+   */
   private static @Nullable Object declared(
       Map<String, @Nullable Object> schema,
       Map<String, @Nullable Object> root,
       @Nullable Object value) {
     if (schema.get("$ref") instanceof String reference) {
-      return declared(definition(root, reference, "$"), root, value);
+      Map<String, @Nullable Object> definition = definition(root, reference, "$");
+      return freeJson(definition, reference) ? value : declared(definition, root, value);
     }
     if (schema.get("anyOf") instanceof List<?> branches) {
-      // The first branch that accepts the value owns it, as in anyOf.
-      for (Object raw : branches) {
-        Map<String, @Nullable Object> branch = Json.object(raw);
-        if (branch == null) {
-          continue;
-        }
-        try {
-          check(branch, root, value, "$");
-        } catch (InputValidationException rejected) {
-          continue;
-        }
-        return declared(branch, root, value);
-      }
-      return value;
+      Map<String, @Nullable Object> branch = owner(branches, root, value);
+      return branch == null ? value : declared(branch, root, value);
     }
     Map<String, @Nullable Object> object = Json.object(value);
     if (object != null) {
@@ -124,13 +126,104 @@ final class Validator {
     return value;
   }
 
+  /**
+   * The first branch of an {@code anyOf} that accepts {@code value}, as in {@code anyOf}, or {@code
+   * null} for none. A branch whose {@code type} cannot hold the JSON type of the value is skipped
+   * without a check. When only one branch is left, it owns the valid value without a check. Thus
+   * the choice does not validate the subtree again at each level.
+   */
+  private static @Nullable Map<String, @Nullable Object> owner(
+      List<?> branches, Map<String, @Nullable Object> root, @Nullable Object value) {
+    List<Map<String, @Nullable Object>> candidates = new ArrayList<>(branches.size());
+    for (Object raw : branches) {
+      Map<String, @Nullable Object> branch = Json.object(raw);
+      if (branch != null && mayHold(branch, value)) {
+        candidates.add(branch);
+      }
+    }
+    if (candidates.size() == 1) {
+      return candidates.get(0);
+    }
+    for (Map<String, @Nullable Object> branch : candidates) {
+      try {
+        check(branch, root, value, "$");
+      } catch (InputValidationException rejected) {
+        continue;
+      }
+      return branch;
+    }
+    return null;
+  }
+
+  /**
+   * Whether the {@code type} of {@code schema} can hold the JSON type of {@code value}. It reads
+   * only the top of the value. A schema with no {@code type} can hold every value.
+   */
+  private static boolean mayHold(Map<String, @Nullable Object> schema, @Nullable Object value) {
+    if (!(schema.get("type") instanceof String type)) {
+      return true;
+    }
+    return switch (type) {
+      case "null" -> value == null;
+      case "boolean" -> value instanceof Boolean;
+      case "string" -> value instanceof String;
+      case "integer" -> value instanceof Long || value instanceof BigInteger;
+      case "number" ->
+          value instanceof Long || value instanceof BigInteger || value instanceof Double;
+      case "array" -> value instanceof List<?>;
+      case "object" -> value instanceof Map<?, ?>;
+      default -> true;
+    };
+  }
+
+  /**
+   * Whether {@code definition}, which {@code reference} names, is free JSON, such as {@code
+   * __schema0} of a signal payload. Each branch of its {@code anyOf} is a scalar type, an array of
+   * the same definition, or an object with no declared properties whose values are the same
+   * definition. Such a value keeps every key.
+   */
+  private static boolean freeJson(Map<String, @Nullable Object> definition, String reference) {
+    if (!(definition.get("anyOf") instanceof List<?> branches)) {
+      return false;
+    }
+    for (Object raw : branches) {
+      Map<String, @Nullable Object> branch = Json.object(raw);
+      if (branch == null || !(branch.get("type") instanceof String type)) {
+        return false;
+      }
+      boolean free =
+          switch (type) {
+            case "null", "boolean", "string", "number", "integer" -> true;
+            case "array" -> refersTo(branch.get("items"), reference);
+            case "object" ->
+                !branch.containsKey("properties")
+                    && refersTo(branch.get("additionalProperties"), reference);
+            default -> false;
+          };
+      if (!free) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean refersTo(@Nullable Object schema, String reference) {
+    Map<String, @Nullable Object> object = Json.object(schema);
+    return object != null && reference.equals(object.get("$ref"));
+  }
+
   private static void check(
       Map<String, @Nullable Object> schema,
       Map<String, @Nullable Object> root,
       @Nullable Object value,
       String path) {
     if (schema.get("$ref") instanceof String reference) {
-      check(definition(root, reference, path), root, value, path);
+      Map<String, @Nullable Object> definition = definition(root, reference, path);
+      // Each tree of the JSON parser is valid free JSON, so the walk stops here. Thus a deep
+      // payload adds no recursion to the check.
+      if (!freeJson(definition, reference)) {
+        check(definition, root, value, path);
+      }
       return;
     }
     if (schema.get("anyOf") instanceof List<?> branches) {
@@ -205,6 +298,12 @@ final class Validator {
     if (schema.get("minLength") instanceof Long minimum && length < minimum) {
       throw fail(path, "string is too short");
     }
+    if (schema.get("minLength") instanceof Long minimum
+        && minimum > 0
+        && !path.endsWith("." + UNTRIMMED)
+        && blank(text)) {
+      throw fail(path, "string is too short");
+    }
     if (schema.get("maxLength") instanceof Long maximum && length > maximum) {
       throw fail(path, "string is too long");
     }
@@ -212,6 +311,26 @@ final class Validator {
         && !PATTERNS.computeIfAbsent(source, EcmaPattern::compile).matcher(text).find()) {
       throw fail(path, "string does not match " + source);
     }
+  }
+
+  /**
+   * Whether {@code text} holds only the white space that JavaScript's {@code String.trim} removes.
+   * The reference router trims each required string before it checks the length, so a string of
+   * white space only is too short.
+   */
+  static boolean blank(String text) {
+    for (int index = 0; index < text.length(); index++) {
+      char character = text.charAt(index);
+      boolean space =
+          switch (character) {
+            case '\t', '\n', '\013', '\f', '\r', '\uFEFF', '\u2028', '\u2029' -> true;
+            default -> Character.getType(character) == Character.SPACE_SEPARATOR;
+          };
+      if (!space) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static void number(

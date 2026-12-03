@@ -142,10 +142,27 @@ public final class Json {
    *     number token that is too long
    */
   public static @Nullable Object parse(String text, int maxNumberLength) {
+    return parse(text, maxNumberLength, MAX_DEPTH);
+  }
+
+  /**
+   * Parses {@code text} into a tree, as {@link #parse(String, int)} does, and refuses a value at a
+   * depth of more than {@code maxDepth}. The top value has depth 0, and each array or object puts
+   * its items one level deeper. A caller that walks the tree with recursion, such as the dashboard
+   * request validator, sets a low bound. Then a deep request gets a refusal and not a {@link
+   * StackOverflowError}.
+   *
+   * @throws IllegalArgumentException if the text is not one strict JSON value, if it holds a number
+   *     token that is too long, or if it nests deeper than {@code maxDepth}
+   */
+  public static @Nullable Object parse(String text, int maxNumberLength, int maxDepth) {
     if (maxNumberLength < 1) {
       throw new IllegalArgumentException("maxNumberLength must be at least 1");
     }
-    return new Parser(text, maxNumberLength, Numbers.TREE).document();
+    if (maxDepth < 1 || maxDepth > MAX_DEPTH) {
+      throw new IllegalArgumentException("maxDepth must be between 1 and " + MAX_DEPTH);
+    }
+    return new Parser(text, maxNumberLength, Numbers.TREE, maxDepth).document();
   }
 
   /**
@@ -272,12 +289,21 @@ public final class Json {
     private final String text;
     private final int maxNumberLength;
     private final Numbers numbers;
+
+    /** The most nested arrays and objects that the text can hold. */
+    private final int maxDepth;
+
     private int position;
 
     Parser(String text, int maxNumberLength, Numbers numbers) {
+      this(text, maxNumberLength, numbers, MAX_DEPTH);
+    }
+
+    Parser(String text, int maxNumberLength, Numbers numbers, int maxDepth) {
       this.text = text;
       this.maxNumberLength = maxNumberLength;
       this.numbers = numbers;
+      this.maxDepth = maxDepth;
     }
 
     @Nullable Object document() {
@@ -291,8 +317,8 @@ public final class Json {
     }
 
     @Nullable Object value(int depth) {
-      if (depth > MAX_DEPTH) {
-        throw error("value nests deeper than " + MAX_DEPTH + " levels");
+      if (depth > maxDepth) {
+        throw error("value nests deeper than " + maxDepth + " levels");
       }
       if (position >= text.length()) {
         throw error("unexpected end of text");

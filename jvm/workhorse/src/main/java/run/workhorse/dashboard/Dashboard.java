@@ -18,6 +18,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -95,6 +96,14 @@ public final class Dashboard implements Filter {
    * completeHumanWait.result}. The Go, Ruby, and Python hosts accept a longer number there.
    */
   private static final int MAX_REQUEST_NUMBER_LENGTH = 1000;
+
+  /**
+   * The deepest value in a request body. The request validator walks the body with recursion, so a
+   * deeper body gets the 400 answer before validation, and not a {@link StackOverflowError}. The
+   * .NET host parses a request with the same bound. It also applies to {@code signalTask.payload}
+   * and {@code completeHumanWait.result}.
+   */
+  private static final int MAX_REQUEST_DEPTH = 256;
 
   private static final String UNVERIFIED_COMPATIBILITY =
       "Unable to verify Workhorse schema compatibility because the database query failed.";
@@ -291,7 +300,10 @@ public final class Dashboard implements Filter {
 
   private Reply rpc(HttpServletRequest request, String procedure, String actor) throws IOException {
     if (!"POST".equals(request.getMethod())) {
-      return rpcError(405, "METHOD_NOT_SUPPORTED", "Method Not Supported", null);
+      Reply refused = rpcError(405, "METHOD_NOT_SUPPORTED", "Method Not Supported", null);
+      // RFC 9110 requires the Allow header on a 405 answer, as the TypeScript host sends it.
+      return new Reply(
+          refused.status, Map.of("Content-Type", JSON_TYPE, "Allow", "POST"), refused.body);
     }
     if (!MUTATIONS.contains(procedure) && crossOriginRead(request)) {
       return json(403, Map.of("error", "A same-origin request is required"));
@@ -329,7 +341,7 @@ public final class Dashboard implements Filter {
     try {
       String text = body.length == 0 ? "{}" : utf8(body);
       Map<String, @Nullable Object> envelope =
-          Json.object(Json.parse(text, MAX_REQUEST_NUMBER_LENGTH));
+          Json.object(Json.parse(text, MAX_REQUEST_NUMBER_LENGTH, MAX_REQUEST_DEPTH));
       if (envelope == null) {
         throw new Validator.InputValidationException("request envelope must be an object");
       }
@@ -343,6 +355,9 @@ public final class Dashboard implements Filter {
           && !object.containsKey("feature")) {
         throw invalid(
             "custom", List.of("feature"), "The feature demo kind requires a feature family");
+      }
+      if (builtIn != null && object != null) {
+        refine(procedure, object);
       }
       if (MUTATIONS.contains(procedure) && oversizedRequestId(object)) {
         throw invalid(
@@ -435,6 +450,65 @@ public final class Dashboard implements Filter {
     ApplicationProcedureException(IllegalArgumentException cause) {
       super(cause);
     }
+  }
+
+  /**
+   * The custom checks of the reference router that the request schemas cannot state. They run on
+   * the declared keys of a valid request:
+   *
+   * <ul>
+   *   <li>{@code events}: both range endpoints or neither, and an end later than the start.
+   *   <li>A policy override or preview: a {@code definition} with at least one setting.
+   *   <li>{@code overrideMaintenancePolicy}: a {@code statisticsRollupIntervalMs} of 0, which opts
+   *       out, or of at least 1000.
+   * </ul>
+   */
+  private static void refine(String procedure, Map<String, @Nullable Object> input) {
+    switch (procedure) {
+      case "events" -> {
+        Object start = input.get("rangeStart");
+        Object end = input.get("rangeEnd");
+        if ((start == null) != (end == null)) {
+          throw invalid(
+              "custom",
+              List.of(start == null ? "rangeStart" : "rangeEnd"),
+              "rangeStart and rangeEnd must be supplied together");
+        }
+        if (start instanceof String from
+            && end instanceof String to
+            && instant(from).compareTo(instant(to)) >= 0) {
+          throw invalid("custom", List.of("rangeEnd"), "rangeEnd must be later than rangeStart");
+        }
+      }
+      case "overrideMaintenancePolicy", "overrideRetentionPolicy", "previewRetentionPolicy" -> {
+        Map<String, @Nullable Object> definition = Json.object(input.get("definition"));
+        if (definition != null && definition.isEmpty()) {
+          throw invalid("custom", List.of("definition"), "At least one setting is required");
+        }
+        if (procedure.equals("overrideMaintenancePolicy")
+            && definition != null
+            && definition.get("statisticsRollupIntervalMs") instanceof Long interval
+            && interval > 0
+            && interval < 1000) {
+          throw invalid(
+              "custom",
+              List.of("definition", "statisticsRollupIntervalMs"),
+              "Use 0 to opt out or at least 1000");
+        }
+      }
+      default -> {}
+    }
+  }
+
+  /**
+   * The instant of a range endpoint that the request pattern accepted. The pattern allows any
+   * number of fraction digits, and JavaScript's {@code Date.parse} keeps three, so the comparison
+   * keeps three too, as the .NET host does.
+   */
+  static Instant instant(String text) {
+    int dot = text.indexOf('.');
+    String kept = dot < 0 ? text : text.substring(0, Math.min(text.length() - 1, dot + 4)) + "Z";
+    return Instant.parse(kept);
   }
 
   private static DashboardRpcException invalid(String code, List<String> path, String message) {

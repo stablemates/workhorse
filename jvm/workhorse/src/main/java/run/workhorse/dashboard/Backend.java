@@ -210,13 +210,20 @@ final class Backend {
         "taskValue",
         (input, actor) ->
             found(result(SqlCatalogue.DASHBOARD_TASK_VALUE_V1, input), "Task not found"));
+    // The settings and system reads accept the shared health snapshot, as the TypeScript host
+    // gives it, so a page that reads several procedures pays for one pass over live queue state.
+    // The queues read has no input in the protocol contract, so it reads its own health.
     procedures.put(
         "settings",
         (input, actor) ->
             result(
                 SqlCatalogue.DASHBOARD_SETTINGS_V1,
-                orderedMap("writable", !readOnly, "settingsController", true)));
-    procedures.put("system", (input, actor) -> result(SqlCatalogue.DASHBOARD_SYSTEM_V1, input));
+                orderedMap(
+                    "writable", !readOnly, "settingsController", true, "health", queueHealth())));
+    procedures.put(
+        "system",
+        (input, actor) ->
+            result(SqlCatalogue.DASHBOARD_SYSTEM_V1, with(input, "health", queueHealth())));
     // The function merges the definition into the current policy and caps each count.
     procedures.put(
         "previewRetentionPolicy",
@@ -685,8 +692,15 @@ final class Backend {
     try {
       result = work.apply(connection);
     } catch (SQLException error) {
-      release(connection);
-      throw Sql.translate(error);
+      // The original failure reaches the caller, so a canceled read still answers TIMEOUT. A
+      // release failure is suppressed into it.
+      RuntimeException translated = Sql.translate(error);
+      try {
+        release(connection);
+      } catch (RuntimeException | Error releaseError) {
+        translated.addSuppressed(releaseError);
+      }
+      throw translated;
     } catch (RuntimeException | Error error) {
       // An Error, such as OutOfMemoryError, gives the connection back too (SM-1948).
       try {
