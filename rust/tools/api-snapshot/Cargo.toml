@@ -11,4 +11,4 @@ description = "Renders the workhorse crate's rustdoc JSON as the lines api/rust.
 # Pinned exactly: 0.48 is the last release that reads rustdoc JSON format 53, which is what the
 # pinned 1.89 toolchain writes. A newer release reads a newer format, so re-pin only alongside a
 # toolchain bump.
-public-api = "=0.48.0"
+public-api = "=0.52.2"
