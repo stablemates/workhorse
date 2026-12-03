@@ -664,45 +664,70 @@ describe("identity order against a resolver at read committed", () => {
     throw new Error("No set of random identities sorted in the requested order");
   }
 
-  it.each<SetCall>(["purge", "group cancel"])(
-    "ends one transaction with a deadlock when a %s holds the dependent below its prerequisite",
-    async (call) => {
-      const arranged = await arrange(call);
-      const holder = await openSession();
-      const setCaller = await openSession();
-      const canceler = await openSession();
-      try {
-        await holder.client.query("BEGIN");
-        await holder.client.query(
-          "SELECT 1 FROM workhorse.task_runtime WHERE task_id = $1 FOR SHARE",
-          [arranged.between],
-        );
-        // The set call locks the dependent and waits for X.
-        const setResult = settle(arranged.run(setCaller));
-        await waitForLock(setCaller.pid, "transactionid");
-        // The cancel locks the prerequisite. Its resolver then waits for the dependent.
-        const cancel = settle(
-          canceler.client.query("SELECT workhorse.cancel_v1($1, 'operator', 'stop') AS canceled", [
-            arranged.prerequisite,
-          ]),
-        );
-        await waitForLock(canceler.pid, "transactionid");
-        // The set call locks X and then waits for the prerequisite.
-        await holder.client.query("ROLLBACK");
-        const results = [await setResult, await cancel];
-        expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, code: "40P01" }]);
-        // PostgreSQL rolled back the transaction that ended with 40P01. If the cancel won, X is
-        // still ready. If the set call won, it removed or canceled X.
-        const between = await pool.query<{ state: string }>(
-          "SELECT state FROM workhorse.task_runtime WHERE task_id = $1",
-          [arranged.between],
-        );
-        expect(between.rows).toEqual(results[1]!.ok ? [{ state: "ready" }] : []);
-      } finally {
-        await closeSessions([holder, setCaller, canceler]);
-      }
-    },
-  );
+  it("ends one transaction with a deadlock when a purge holds the dependent below its prerequisite", async () => {
+    const arranged = await arrange("purge");
+    const holder = await openSession();
+    const setCaller = await openSession();
+    const canceler = await openSession();
+    try {
+      await holder.client.query("BEGIN");
+      await holder.client.query(
+        "SELECT 1 FROM workhorse.task_runtime WHERE task_id = $1 FOR SHARE",
+        [arranged.between],
+      );
+      // The purge locks the dependent and waits for X.
+      const setResult = settle(arranged.run(setCaller));
+      await waitForLock(setCaller.pid, "transactionid");
+      // The cancel locks the prerequisite. Its resolver then waits for the dependent.
+      const cancel = settle(
+        canceler.client.query("SELECT workhorse.cancel_v1($1, 'operator', 'stop') AS canceled", [
+          arranged.prerequisite,
+        ]),
+      );
+      await waitForLock(canceler.pid, "transactionid");
+      // The purge locks X and then waits for the prerequisite.
+      await holder.client.query("ROLLBACK");
+      const results = [await setResult, await cancel];
+      expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, code: "40P01" }]);
+      // PostgreSQL rolled back the transaction that ended with 40P01. If the cancel won, X is
+      // still ready. If the purge won, it removed X.
+      const between = await pool.query<{ state: string }>(
+        "SELECT state FROM workhorse.task_runtime WHERE task_id = $1",
+        [arranged.between],
+      );
+      expect(between.rows).toEqual(results[1]!.ok ? [{ state: "ready" }] : []);
+    } finally {
+      await closeSessions([holder, setCaller, canceler]);
+    }
+  });
+
+  it("lets a group cancel and a prerequisite cancel finish when the dependent sorts below its prerequisite", async () => {
+    const arranged = await arrange("group cancel");
+    const holder = await openSession();
+    const setCaller = await openSession();
+    const canceler = await openSession();
+    try {
+      await holder.client.query("BEGIN");
+      await holder.client.query(
+        "SELECT 1 FROM workhorse.task_runtime WHERE task_id = $1 FOR SHARE",
+        [arranged.between],
+      );
+      // Migration 0108 locks non-blocked members before blocked dependents, so the group cancel
+      // waits on X without holding the blocked dependent.
+      const setResult = settle(arranged.run(setCaller));
+      await waitForLock(setCaller.pid, "transactionid");
+      const cancel = settle(
+        canceler.client.query("SELECT workhorse.cancel_v1($1, 'operator', 'stop') AS canceled", [
+          arranged.prerequisite,
+        ]),
+      );
+      await expect(cancel).resolves.toMatchObject({ ok: true });
+      await holder.client.query("ROLLBACK");
+      await expect(setResult).resolves.toMatchObject({ ok: true });
+    } finally {
+      await closeSessions([holder, setCaller, canceler]);
+    }
+  });
 });
 
 describe("enqueue lock order at read committed", () => {
@@ -886,7 +911,9 @@ describe("enqueue lock order at read committed", () => {
           idempotency: { key: "read-committed-group-key" },
         },
       ],
-      calls: { key: 2, tier: 3 },
+      // Migration 0108 takes the idempotency key lock and the per-group advisory lock in
+      // add_task_group_members_v1 before row locks, adding two advisory lock calls.
+      calls: { key: 4, tier: 3 },
       group: true,
     },
   ])(

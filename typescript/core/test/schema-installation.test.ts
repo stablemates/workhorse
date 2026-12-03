@@ -796,6 +796,11 @@ describe("schema installation", () => {
         version: 106,
         description: "read each task filter on its own and read the workers of the fast tier once",
       },
+      {
+        version: 107,
+        description:
+          "fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(
