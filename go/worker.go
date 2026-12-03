@@ -2037,14 +2037,16 @@ func (worker *Worker) recordRecovery(ctx context.Context, row Row) {
 		worker.metrics.expiredLeases.Add(ctx, int64(expired))
 	}
 	if worker.metrics.enabled && retriedOK && retried > 0 {
-		worker.metrics.retried.Add(
-			ctx,
-			int64(retried),
-			metric.WithAttributes(
-				attribute.String(queueNameAttribute, telemetryUnknownValue),
-				attribute.String(taskTypeAttribute, telemetryUnknownValue),
-			),
-		)
+		for _, retry := range recoveryRetries(retried, row[rowRetryDimensionsField]) {
+			worker.metrics.retried.Add(
+				ctx,
+				retry.count,
+				metric.WithAttributes(
+					attribute.String(queueNameAttribute, retry.queue),
+					attribute.String(taskTypeAttribute, retry.taskType),
+				),
+			)
+		}
 	}
 	if rowsOK && rowsAffected > 0 {
 		logWorkerEvent(
@@ -2062,6 +2064,50 @@ func (worker *Worker) recordRecovery(ctx context.Context, row Row) {
 			},
 		)
 	}
+}
+
+// recoveryRetry is one workhorse.tasks.retried addition of a recovery result.
+type recoveryRetry struct {
+	queue    string
+	taskType string
+	count    int64
+}
+
+// recoveryRetries gives the workhorse.tasks.retried additions for one recovery result: one for each
+// queue and task type of retry_dimensions, and unknown for both when retried is larger than the
+// list. A missing queue or task type is unknown. Every SDK counts recovery retries this way.
+func recoveryRetries(retried int, value any) []recoveryRetry {
+	switch encoded := value.(type) {
+	case string:
+		value = []byte(encoded)
+	}
+	decoded, err := decodedJSON(value)
+	if err != nil {
+		decoded = nil
+	}
+	dimensions, _ := decoded.([]any)
+	text := func(dimension map[string]any, key string) string {
+		if value, ok := dimension[key].(string); ok {
+			return value
+		}
+		return telemetryUnknownValue
+	}
+	var retries []recoveryRetry
+	index := make(map[[2]string]int)
+	for _, raw := range dimensions {
+		dimension, _ := raw.(map[string]any)
+		key := [2]string{text(dimension, retryDimensionQueueKey), text(dimension, retryDimensionTypeKey)}
+		if position, seen := index[key]; seen {
+			retries[position].count++
+			continue
+		}
+		index[key] = len(retries)
+		retries = append(retries, recoveryRetry{queue: key[0], taskType: key[1], count: 1})
+	}
+	if unlisted := int64(retried) - int64(len(dimensions)); unlisted > 0 {
+		retries = append(retries, recoveryRetry{queue: telemetryUnknownValue, taskType: telemetryUnknownValue, count: unlisted})
+	}
+	return retries
 }
 
 // A nil evaluation instant asks the database for its own clock, so schedules, budgets, and rate
@@ -2595,9 +2641,8 @@ func (worker *Worker) claimQueue(
 ) ([]Row, bool, time.Time, error) {
 	leaseMS := int(worker.leaseDuration / time.Millisecond)
 	if worker.probesFastTier(queue) {
-		if fastLimit <= 0 {
-			return nil, false, time.Time{}, nil
-		}
+		// The tier read comes first. A full-tier queue does not use the fast limit, so a fast limit
+		// of zero must not stop its claim.
 		fast, err := worker.readsFastTier(ctx, executor, queue)
 		if err != nil {
 			return nil, false, time.Time{}, err
@@ -2605,6 +2650,9 @@ func (worker *Worker) claimQueue(
 		if !fast {
 			worker.markFullTier(queue)
 			return worker.claimFullTier(ctx, executor, queue, limit)
+		}
+		if fastLimit <= 0 {
+			return nil, false, time.Time{}, nil
 		}
 		var sentAt time.Time
 		rows, err := func() ([]Row, error) {

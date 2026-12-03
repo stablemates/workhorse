@@ -261,7 +261,7 @@ func (queue *Queue) WithLogger(logger *slog.Logger) *Queue {
 
 // Health reads PostgreSQL's database-authoritative queue health snapshot.
 func (queue *Queue) Health(ctx context.Context) (QueueHealth, error) {
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := queue.executor.Query(
@@ -284,7 +284,7 @@ func (queue *Queue) Cancel(
 	taskID string,
 	request CancellationRequest,
 ) (CancelResult, error) {
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return CancelResult{}, err
 	}
 	rows, err := queue.executor.Query(
@@ -840,7 +840,7 @@ func (queue *Queue) SyncSchedules(
 	if err != nil {
 		return err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return err
 	}
 	if err := queue.applyScheduleContracts(ctx, inputs); err != nil {

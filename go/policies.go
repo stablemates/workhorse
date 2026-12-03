@@ -95,7 +95,7 @@ func (queue *Queue) SyncConcurrencyPolicies(
 	if err != nil {
 		return nil, err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := queryFencedWrite(
@@ -151,7 +151,7 @@ func (queue *Queue) SyncRateLimitPolicies(
 	if err != nil {
 		return nil, err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := queue.executor.Query(
@@ -206,7 +206,7 @@ func (queue *Queue) SyncBudgets(
 	if err != nil {
 		return nil, err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := queue.executor.Query(

@@ -175,11 +175,15 @@ func (service *backend) taskValue(ctx context.Context, input any, _ string) (any
 }
 
 func (service *backend) settings(ctx context.Context, _ any, _ string) (any, error) {
+	health, err := service.queueHealth(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return service.jsonQuery(
 		ctx,
 		"SELECT workhorse.dashboard_settings_v1($1::jsonb) AS result",
 		string(mustJSON(map[string]any{
-			"writable": !service.readOnly, "settingsController": true,
+			"writable": !service.readOnly, "settingsController": true, "health": health,
 		})),
 	)
 }

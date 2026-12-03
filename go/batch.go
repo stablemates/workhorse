@@ -178,29 +178,26 @@ func (coordinator *batchCoordinator) handle(
 	coordinator.pending[queue] = append(coordinator.pending[queue], member)
 	firstArrival := coordinator.pending[queue][0].arrived
 	var batch []*batchMember
-	if len(coordinator.pending[queue]) >= coordinator.options.MaxSize {
-		batch = coordinator.take(queue)
+	// With no linger, the batch dispatches at once. The take occurs under the lock of the arrival, so
+	// no other member can take the batch of this member between the arrival and the take.
+	if len(coordinator.pending[queue]) >= coordinator.options.MaxSize || coordinator.options.Linger == 0 {
+		batch = coordinator.take(queue, member)
 	}
 	coordinator.mu.Unlock()
 
 	if len(batch) > 0 {
 		coordinator.dispatch(batch)
-	} else if coordinator.options.Linger == 0 {
-		coordinator.mu.Lock()
-		batch = coordinator.take(queue)
-		coordinator.mu.Unlock()
-		if len(batch) > 0 {
-			coordinator.dispatch(batch)
-		}
-	} else {
+	} else if coordinator.options.Linger > 0 {
 		timer := time.NewTimer(max(time.Millisecond, time.Until(firstArrival.Add(coordinator.options.Linger))))
 		defer timer.Stop()
 		select {
 		case result := <-member.result:
 			return result.value, result.err
 		case <-timer.C:
+			// If another member already took the batch of this member, take returns nil. Thus the
+			// timer of this member never takes a later batch before its linger ends.
 			coordinator.mu.Lock()
-			batch = coordinator.take(queue)
+			batch = coordinator.take(queue, member)
 			coordinator.mu.Unlock()
 			if len(batch) > 0 {
 				coordinator.dispatch(batch)
@@ -220,7 +217,9 @@ func (coordinator *batchCoordinator) handle(
 
 // leave ends the wait of a member whose context ended. If the batch handler already returned, the
 // member settles with its result, so a stop during the evidence write keeps the failure of the
-// handler and its error (ADR 0117). Otherwise the member leaves its queue with the cause.
+// handler and its error (ADR 0117). If the member still waits in its queue, it leaves the queue with
+// the cause. If the coordinator already selected the member for a batch, the batch callback owns
+// its outcome, and the member waits for that outcome.
 func (coordinator *batchCoordinator) leave(
 	ctx context.Context,
 	queue string,
@@ -228,24 +227,34 @@ func (coordinator *batchCoordinator) leave(
 ) (any, error) {
 	member.returnLock.Lock()
 	returned := member.returned
-	if returned == nil {
-		// The batch handler has not returned for this member, so the cancellation came first.
-		member.item.Context.handler.markReturned()
-	}
 	member.returnLock.Unlock()
 	if returned != nil {
 		return returned.value, returned.err
 	}
-	coordinator.remove(queue, member)
-	return nil, context.Cause(ctx)
+	if coordinator.remove(queue, member) {
+		// The coordinator did not select the member, so the batch handler never gets it.
+		member.item.Context.handler.markReturned()
+		return nil, context.Cause(ctx)
+	}
+	result := <-member.result
+	return result.value, result.err
 }
 
-func (coordinator *batchCoordinator) take(queue string) []*batchMember {
+// take removes the next batch of queue that contains member. If member is not pending, another
+// member already took its batch, and take returns nil.
+func (coordinator *batchCoordinator) take(queue string, member *batchMember) []*batchMember {
 	pending := coordinator.pending[queue]
-	if len(pending) == 0 {
+	size := min(coordinator.options.MaxSize, len(pending))
+	found := false
+	for _, candidate := range pending[:size] {
+		if candidate == member {
+			found = true
+			break
+		}
+	}
+	if !found {
 		return nil
 	}
-	size := min(coordinator.options.MaxSize, len(pending))
 	batch := append([]*batchMember(nil), pending[:size]...)
 	if size == len(pending) {
 		delete(coordinator.pending, queue)
@@ -263,7 +272,9 @@ func (coordinator *batchCoordinator) take(queue string) []*batchMember {
 	return batch
 }
 
-func (coordinator *batchCoordinator) remove(queue string, target *batchMember) {
+// remove removes target from the pending members of queue. It returns false if target is not
+// pending, because the coordinator already selected it for a batch.
+func (coordinator *batchCoordinator) remove(queue string, target *batchMember) bool {
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
 	pending := coordinator.pending[queue]
@@ -277,8 +288,9 @@ func (coordinator *batchCoordinator) remove(queue string, target *batchMember) {
 		} else {
 			coordinator.pending[queue] = pending
 		}
-		return
+		return true
 	}
+	return false
 }
 
 func (coordinator *batchCoordinator) dispatch(batch []*batchMember) {
@@ -308,7 +320,15 @@ func (coordinator *batchCoordinator) dispatch(batch []*batchMember) {
 	}()
 	queue := batch[0].item.Context.Task.Queue
 	full := len(batch) == coordinator.options.MaxSize
-	linger := time.Since(batch[0].arrived)
+	// The sort by priority changes the order of the batch, so the linger starts at the earliest
+	// arrival in the batch, not at the arrival of its first member.
+	firstArrived := batch[0].arrived
+	for _, member := range batch[1:] {
+		if member.arrived.Before(firstArrived) {
+			firstArrived = member.arrived
+		}
+	}
+	linger := time.Since(firstArrived)
 	if coordinator.worker.metrics.enabled {
 		attributes := metric.WithAttributes(
 			attribute.String(queueNameAttribute, queue),

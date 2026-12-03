@@ -157,10 +157,17 @@ func (service *backend) taskFacets(ctx context.Context, input any, _ string) (an
 	)
 }
 
+// queues passes the shared health document, so the queue page and the other pages agree on one
+// health read.
 func (service *backend) queues(ctx context.Context, _ any, _ string) (any, error) {
+	health, err := service.queueHealth(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return service.jsonQuery(
 		ctx,
-		"SELECT workhorse.dashboard_queues_v1('{}'::jsonb) AS result",
+		"SELECT workhorse.dashboard_queues_v1($1::jsonb) AS result",
+		string(mustJSON(map[string]any{"health": health})),
 	)
 }
 

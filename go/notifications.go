@@ -228,18 +228,7 @@ func (hub *taskNotificationHub) listen(ctx context.Context) {
 		}
 		hub.listening.Store(false)
 		if connection != nil {
-			if listenSucceeded && ctx.Err() != nil {
-				cleanupContext, cancelCleanup := context.WithTimeout(context.Background(), notificationCleanupTimeout)
-				cleanupError := recoverQueryPanic(func() error {
-					_, err := connection.Exec(cleanupContext, unlistenForTasksStatement)
-					return err
-				})
-				cancelCleanup()
-				if cleanupError != nil {
-					hub.report(cleanupError)
-				}
-			}
-			connection.Release()
+			hub.releaseListenConnection(ctx, connection, listenSucceeded, err)
 		}
 		if ctx.Err() != nil {
 			return
@@ -258,4 +247,36 @@ func (hub *taskNotificationHub) listen(ctx context.Context) {
 		}
 		reconnectDelay = min(notificationReconnectMaximum, reconnectDelay*2)
 	}
+}
+
+// releaseListenConnection returns the listen connection to the pool. A connection that may still
+// listen must not serve another statement, so the listener runs UNLISTEN after each successful
+// LISTEN, also when the wait failed. If UNLISTEN fails, or if LISTEN failed with an unknown result,
+// the listener closes the connection, and the pool discards it.
+func (hub *taskNotificationHub) releaseListenConnection(
+	ctx context.Context,
+	connection *pgxpool.Conn,
+	listenSucceeded bool,
+	listenErr error,
+) {
+	cleanupContext, cancelCleanup := context.WithTimeout(context.Background(), notificationCleanupTimeout)
+	defer cancelCleanup()
+	discard := !listenSucceeded && listenErr != nil
+	if listenSucceeded {
+		cleanupError := recoverQueryPanic(func() error {
+			_, err := connection.Exec(cleanupContext, unlistenForTasksStatement)
+			return err
+		})
+		if cleanupError != nil {
+			discard = true
+			// While the listener runs, the loop reports the failure of the wait itself.
+			if ctx.Err() != nil {
+				hub.report(cleanupError)
+			}
+		}
+	}
+	if discard {
+		_ = recoverQueryPanic(func() error { return connection.Conn().Close(cleanupContext) })
+	}
+	connection.Release()
 }
