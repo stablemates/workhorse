@@ -162,9 +162,12 @@ func (err *HumanWaitIdempotencyConflictError) Error() string {
 }
 
 type externalWaitCall struct {
-	done  chan struct{}
-	value any
-	err   error
+	done chan struct{}
+	// joiners counts the duplicate calls that joined this entry, for the internal tests only. The
+	// lock of the call guards it, and no production code reads it.
+	joiners int
+	value   any
+	err     error
 }
 
 type humanWaitCall struct {
@@ -186,19 +189,33 @@ func (handler *HandlerContext) WaitForSignal(name string, options ...ExternalWai
 		handler.signals = make(map[string]*externalWaitCall)
 	}
 	if pending := handler.signals[name]; pending != nil {
+		pending.joiners++
 		handler.signal.Unlock()
-		<-pending.done
-		return pending.value, pending.err
+		select {
+		case <-pending.done:
+			return pending.value, pending.err
+		case <-handler.context.Done():
+			return nil, context.Cause(handler.context)
+		}
 	}
 	pending := &externalWaitCall{done: make(chan struct{})}
 	handler.signals[name] = pending
 	handler.signal.Unlock()
 
+	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
+	// receive an error, and the panic continues to the worker.
+	completed := false
+	defer func() {
+		if !completed {
+			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, signalLabelValue, name)
+		}
+		handler.signal.Lock()
+		delete(handler.signals, name)
+		close(pending.done)
+		handler.signal.Unlock()
+	}()
 	pending.value, pending.err = handler.runSignalWait(name, timeoutMS)
-	handler.signal.Lock()
-	delete(handler.signals, name)
-	close(pending.done)
-	handler.signal.Unlock()
+	completed = true
 	return pending.value, pending.err
 }
 
@@ -271,9 +288,14 @@ func (handler *HandlerContext) WaitForHuman(
 			handler.human.Unlock()
 			return nil, &HumanWaitConflictError{TaskID: handler.Task.ID, WaitName: name}
 		}
+		pending.joiners++
 		handler.human.Unlock()
-		<-pending.done
-		return pending.value, pending.err
+		select {
+		case <-pending.done:
+			return pending.value, pending.err
+		case <-handler.context.Done():
+			return nil, context.Cause(handler.context)
+		}
 	}
 	pending := &humanWaitCall{
 		externalWaitCall: externalWaitCall{done: make(chan struct{})},
@@ -282,11 +304,20 @@ func (handler *HandlerContext) WaitForHuman(
 	handler.humanWaits[name] = pending
 	handler.human.Unlock()
 
+	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
+	// receive an error, and the panic continues to the worker.
+	completed := false
+	defer func() {
+		if !completed {
+			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, humanWaitLabelValue, name)
+		}
+		handler.human.Lock()
+		delete(handler.humanWaits, name)
+		close(pending.done)
+		handler.human.Unlock()
+	}()
 	pending.value, pending.err = handler.runHumanWait(name, encodedContext, timeoutMS)
-	handler.human.Lock()
-	delete(handler.humanWaits, name)
-	close(pending.done)
-	handler.human.Unlock()
+	completed = true
 	return pending.value, pending.err
 }
 
@@ -353,7 +384,7 @@ func (queue *Queue) SendSignal(
 	if err != nil {
 		return SignalDeliveryResult{}, err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return SignalDeliveryResult{}, err
 	}
 	rows, err := queue.executor.Query(
@@ -420,7 +451,7 @@ func (queue *Queue) CompleteHumanWait(
 	if err != nil {
 		return HumanWaitCompletionResult{}, err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return HumanWaitCompletionResult{}, err
 	}
 	rows, err := queue.executor.Query(

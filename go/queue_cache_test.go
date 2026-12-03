@@ -68,7 +68,7 @@ func syncEmailContract(t *testing.T, queue *workhorse.Queue, version string) {
 func TestQueueWarmEnqueueIssuesOnlyTheEnqueueStatement(t *testing.T) {
 	executor := &queueExecutor{responses: [][]workhorse.Row{
 		compatibleRows(), {},
-		compatibleRows(), {contractDefinitionRow("v1")}, acceptedRow("first"),
+		{contractDefinitionRow("v1")}, acceptedRow("first"),
 		acceptedRow("second"),
 	}}
 	queue := workhorse.NewQueue(executor, "default")
@@ -95,7 +95,7 @@ func TestQueueWarmEnqueueIssuesOnlyTheEnqueueStatement(t *testing.T) {
 func TestQueueRefreshesContractsOnMismatchAndRetriesOnce(t *testing.T) {
 	executor := &queueExecutor{responses: [][]workhorse.Row{
 		compatibleRows(), {},
-		compatibleRows(), {contractDefinitionRow("v1")}, acceptedRow("first"),
+		{contractDefinitionRow("v1")}, acceptedRow("first"),
 		contractMismatchRow("email.send"), {contractDefinitionRow("v2")}, acceptedRow("second"),
 		acceptedRow("third"),
 	}}
@@ -134,7 +134,7 @@ func TestQueueRefreshesContractsOnMismatchAndRetriesOnce(t *testing.T) {
 func TestQueueRefusesASecondContractMismatch(t *testing.T) {
 	executor := &queueExecutor{responses: [][]workhorse.Row{
 		compatibleRows(), {},
-		compatibleRows(), {contractDefinitionRow("v1")},
+		{contractDefinitionRow("v1")},
 		contractMismatchRow("email.send"), {contractDefinitionRow("v2")},
 		contractMismatchRow("email.send"), {contractDefinitionRow("v3")},
 	}}
@@ -153,8 +153,8 @@ func TestQueueRefusesASecondContractMismatch(t *testing.T) {
 func TestQueueSyncContractsInvalidatesCachedDefinitions(t *testing.T) {
 	executor := &queueExecutor{responses: [][]workhorse.Row{
 		compatibleRows(), {},
-		compatibleRows(), {contractDefinitionRow("v1")}, acceptedRow("first"),
-		compatibleRows(), {},
+		{contractDefinitionRow("v1")}, acceptedRow("first"),
+		{},
 		{contractDefinitionRow("v2")}, acceptedRow("second"),
 	}}
 	queue := workhorse.NewQueue(executor, "default")

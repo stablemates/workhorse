@@ -1011,10 +1011,10 @@ func TestQueueLooksEachContractedTaskTypeUpOncePerBatch(t *testing.T) {
 		"payload_redact_keys": []string{"secret"},
 		"result_redact_keys":  []string{},
 	}
+	// The queue caches the compatibility answer, so SyncContracts reads it for both calls.
 	executor := &queueExecutor{responses: [][]workhorse.Row{
 		compatibility,
 		{},
-		compatibility,
 		{definition},
 		{},
 		{
@@ -1052,13 +1052,13 @@ func TestQueueLooksEachContractedTaskTypeUpOncePerBatch(t *testing.T) {
 	if lookups != 2 {
 		t.Fatalf("expected one contract lookup per distinct task type, recorded %d", lookups)
 	}
-	if len(executor.calls) != 6 {
-		t.Fatalf("expected six statements, recorded %d", len(executor.calls))
+	if len(executor.calls) != 5 {
+		t.Fatalf("expected five statements, recorded %d", len(executor.calls))
 	}
 	var request []map[string]any
-	encoded, ok := executor.calls[5].arguments[0].([]byte)
+	encoded, ok := executor.calls[4].arguments[0].([]byte)
 	if !ok {
-		t.Fatalf("enqueue argument is %T, expected []byte", executor.calls[5].arguments[0])
+		t.Fatalf("enqueue argument is %T, expected []byte", executor.calls[4].arguments[0])
 	}
 	if err := json.Unmarshal(encoded, &request); err != nil {
 		t.Fatal(err)

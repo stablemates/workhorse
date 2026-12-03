@@ -174,7 +174,10 @@ func (service *backend) runTaskNow(ctx context.Context, input any, actor string)
 	if err != nil {
 		return nil, err
 	}
-	row := rows[0]
+	row, err := oneRow(rows, "run_task_now_v1")
+	if err != nil {
+		return nil, err
+	}
 	if row["status"] == "not_found" {
 		return nil, &RPCError{Status: 404, Code: "NOT_FOUND", Message: "Task not found"}
 	}
@@ -188,7 +191,10 @@ func (service *backend) cancelTask(ctx context.Context, input any, actor string)
 	if err != nil {
 		return nil, err
 	}
-	row := rows[0]
+	row, err := oneRow(rows, "cancel_v1")
+	if err != nil {
+		return nil, err
+	}
 	state := row["state"]
 	if state == nil {
 		state = "not_found"
@@ -324,7 +330,10 @@ func (service *backend) signalTask(ctx context.Context, input any, actor string)
 	if err != nil {
 		return nil, err
 	}
-	row := rows[0]
+	row, err := oneRow(rows, "send_signal_v2")
+	if err != nil {
+		return nil, err
+	}
 	if row["status"] != "conflict" {
 		logOperation(ctx, "workhorse.task.signal_processed", "Task signal processed",
 			slog.Any("workhorse.task.id", value["id"]), slog.Any("workhorse.signal.name", value["name"]),
@@ -347,7 +356,10 @@ func (service *backend) completeHumanWait(ctx context.Context, input any, actor 
 	if err != nil {
 		return nil, err
 	}
-	row := rows[0]
+	row, err := oneRow(rows, "complete_human_wait_v1")
+	if err != nil {
+		return nil, err
+	}
 	if row["status"] != "conflict" {
 		logOperation(ctx, "workhorse.task.human_wait_processed", "Human wait completion processed",
 			slog.Any("workhorse.task.id", value["id"]), slog.Any("workhorse.human_wait.name", value["name"]),

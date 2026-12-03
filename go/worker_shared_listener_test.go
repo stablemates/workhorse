@@ -227,3 +227,71 @@ func closedResult() <-chan error {
 	result <- nil
 	return result
 }
+
+// If UNLISTEN fails on a connection that is still open, the listener closes that connection, so the
+// pool never gives a listening connection to another caller.
+func TestListenerDiscardsAConnectionWhoseUnlistenFailed(t *testing.T) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "worker-discarded-listener")
+	ctx := context.Background()
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracer := &panicOnUnlisten{listened: make(chan struct{})}
+	config.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue: "go-discarded-listener", WorkerID: "go-discarded-listener-worker",
+		Logger: slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runContext, stop := context.WithCancel(ctx)
+	defer stop()
+	result := make(chan error, 1)
+	go func() { result <- worker.Run(runContext) }()
+	awaitSignal(t, tracer.listened, "the LISTEN of the notification listener to succeed", stop)
+	stop()
+	if err := awaitSignal(t, result, "Run to return after the stop"); err != nil {
+		t.Fatal(err)
+	}
+	for _, connection := range pool.AcquireAllIdle(ctx) {
+		var channels []string
+		err := connection.QueryRow(ctx, "SELECT coalesce(array_agg(channel), '{}') FROM pg_listening_channels() AS channel").Scan(&channels)
+		connection.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(channels) != 0 {
+			t.Fatalf("an idle pool connection still listens on %v", channels)
+		}
+	}
+}
+
+// panicOnUnlisten panics as UNLISTEN starts, so the statement fails and its connection stays open.
+type panicOnUnlisten struct {
+	listened     chan struct{}
+	listenedOnce sync.Once
+}
+
+func (tracer *panicOnUnlisten) TraceQueryStart(
+	ctx context.Context,
+	_ *pgx.Conn,
+	data pgx.TraceQueryStartData,
+) context.Context {
+	if strings.HasPrefix(data.SQL, "UNLISTEN") {
+		panic("the tracer failed")
+	}
+	return ctx
+}
+
+func (tracer *panicOnUnlisten) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err == nil && data.CommandTag.String() == "LISTEN" {
+		tracer.listenedOnce.Do(func() { close(tracer.listened) })
+	}
+}

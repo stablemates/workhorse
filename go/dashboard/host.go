@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -288,6 +289,7 @@ func (host *handler) assertCompatible(ctx context.Context) error {
 
 func (host *handler) serveRPC(response http.ResponseWriter, request *http.Request, name, actor string) {
 	if request.Method != http.MethodPost {
+		response.Header().Set("Allow", http.MethodPost)
 		writeRPCError(response, http.StatusMethodNotAllowed, "METHOD_NOT_SUPPORTED", "Method Not Supported")
 		return
 	}
@@ -314,21 +316,21 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 		writeRPCError(response, http.StatusNotFound, "NOT_FOUND", "Procedure not found")
 		return
 	}
-	var envelope struct {
-		JSON any `json:"json"`
+	body, err := io.ReadAll(io.LimitReader(request.Body, maxRequestBytes+1))
+	if err != nil {
+		// The reader of the request body failed. Its text can name a path or an address, so it
+		// stays in the log.
+		slog.WarnContext(request.Context(), "dashboard request body could not be read", "error", err)
+		writeRPCError(response, http.StatusBadRequest, "BAD_REQUEST", malformedRequest)
+		return
 	}
-	body := &recordingReader{reader: io.LimitReader(request.Body, 2<<20)}
-	decoder := json.NewDecoder(body)
-	decoder.UseNumber()
-	if err := decoder.Decode(&envelope); err != nil {
-		message := err.Error()
-		if body.err != nil {
-			// The reader of the request body failed. Its text can name a path or an address, so it
-			// stays in the log.
-			slog.WarnContext(request.Context(), "dashboard request body could not be read", "error", body.err)
-			message = malformedRequest
-		}
-		writeRPCError(response, http.StatusBadRequest, "BAD_REQUEST", message)
+	if len(body) > maxRequestBytes {
+		writeRPCError(response, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Payload Too Large")
+		return
+	}
+	envelope, err := decodeEnvelope(body)
+	if err != nil {
+		writeRPCError(response, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
 	}
 	if err := ValidateInput(name, envelope.JSON); err != nil {
@@ -344,6 +346,10 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	envelope.JSON = dropUndeclaredKeys(name, envelope.JSON)
+	if issue := inputIssue(name, envelope.JSON); issue != nil {
+		writeRPCErrorData(response, http.StatusBadRequest, "BAD_REQUEST", "Input validation failed", map[string]any{"issues": []any{issue}})
+		return
+	}
 	if name == "enqueueTest" {
 		if input, ok := envelope.JSON.(map[string]any); ok && input["kind"] == "feature" && input["feature"] == nil {
 			writeRPCErrorData(response, http.StatusBadRequest, "BAD_REQUEST", "Input validation failed", map[string]any{"issues": []any{map[string]any{"code": "custom", "path": []any{"feature"}, "message": "The feature demo kind requires a feature family"}}})
@@ -380,20 +386,69 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 // TypeScript host gives the same message.
 const malformedRequest = "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
 
-// recordingReader keeps the first error of the request body reader other than io.EOF. A decoder
-// error then shows whether the reader or the JSON decoder failed.
-type recordingReader struct {
-	reader io.Reader
-	err    error
+// maxRequestBytes bounds the body of one RPC request.
+const maxRequestBytes = 2 << 20
+
+// maxRequestDepth bounds the nesting of arrays and objects in one RPC request body, as the .NET
+// host does. The validator and the key filter recurse once for each level.
+const maxRequestDepth = 256
+
+type rpcEnvelope struct {
+	JSON any `json:"json"`
 }
 
-func (body *recordingReader) Read(buffer []byte) (int, error) {
-	count, err := body.reader.Read(buffer)
-	// An io.Reader returns io.EOF itself at the end of its data. A wrapped io.EOF is a failure.
-	if err != nil && err != io.EOF && body.err == nil {
-		body.err = err
+// decodeEnvelope decodes one RPC request body. An empty body is the envelope {}. A body that nests
+// deeper than maxRequestDepth, or that has data after its JSON value, is malformed.
+func decodeEnvelope(body []byte) (rpcEnvelope, error) {
+	var envelope rpcEnvelope
+	if len(body) == 0 {
+		return envelope, nil
 	}
-	return count, err
+	if jsonDepthExceeds(body, maxRequestDepth) {
+		return envelope, fmt.Errorf("request body nests deeper than %d levels", maxRequestDepth)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&envelope); err != nil {
+		return envelope, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return envelope, errors.New("invalid character after top-level value")
+	}
+	return envelope, nil
+}
+
+// jsonDepthExceeds reports whether the arrays and objects of data nest deeper than limit. It reads
+// each byte one time and skips the brackets inside strings.
+func jsonDepthExceeds(data []byte, limit int) bool {
+	depth := 0
+	inString := false
+	escaped := false
+	for _, character := range data {
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case character == '\\':
+				escaped = true
+			case character == '"':
+				inString = false
+			}
+			continue
+		}
+		switch character {
+		case '"':
+			inString = true
+		case '[', '{':
+			depth++
+			if depth > limit {
+				return true
+			}
+		case ']', '}':
+			depth--
+		}
+	}
+	return false
 }
 
 // maxRequestIDBytes is the audit request ID bound of the SQL audit functions, in UTF-8 bytes.
@@ -461,7 +516,9 @@ func sameOrigin(request *http.Request) bool {
 func (host *handler) serveApplication(response http.ResponseWriter, actor string) {
 	assets, err := host.bundle()
 	if err != nil {
-		writeJSON(response, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		// The error can name a file of the bundle, so it stays in the log.
+		slog.Error("dashboard bundle could not be read", "error", err)
+		writeJSON(response, http.StatusInternalServerError, map[string]any{"error": "Internal server error"})
 		return
 	}
 	template := string(assets["app/index.html"])
@@ -495,7 +552,9 @@ func (host *handler) serveAsset(response http.ResponseWriter, name string) {
 	}
 	assets, err := host.bundle()
 	if err != nil {
-		writeJSON(response, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		// The error can name a file of the bundle, so it stays in the log.
+		slog.Error("dashboard bundle could not be read", "error", err)
+		writeJSON(response, http.StatusInternalServerError, map[string]any{"error": "Internal server error"})
 		return
 	}
 	data, ok := assets["app/"+name]

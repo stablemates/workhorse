@@ -157,6 +157,9 @@ func (err *ChildResultLimitExceededError) Error() string {
 type childCall struct {
 	done    chan struct{}
 	request string
+	// joiners counts the duplicate calls that joined this entry, for the internal tests only. The
+	// lock of the call guards it, and no production code reads it.
+	joiners int
 	value   any
 	err     error
 }
@@ -164,6 +167,9 @@ type childCall struct {
 type childrenCall struct {
 	done    chan struct{}
 	request string
+	// joiners counts the duplicate calls that joined this entry, for the internal tests only. The
+	// lock of the call guards it, and no production code reads it.
+	joiners int
 	value   any
 	err     error
 }
@@ -212,19 +218,33 @@ func (handler *HandlerContext) RunChild(
 			handler.child.Unlock()
 			return nil, &ChildConflictError{ParentTaskID: handler.Task.ID, ChildName: name}
 		}
+		pending.joiners++
 		handler.child.Unlock()
-		<-pending.done
-		return pending.value, pending.err
+		select {
+		case <-pending.done:
+			return pending.value, pending.err
+		case <-handler.context.Done():
+			return nil, context.Cause(handler.context)
+		}
 	}
 	pending := &childCall{done: make(chan struct{}), request: canonical}
 	handler.children[name] = pending
 	handler.child.Unlock()
 
+	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
+	// receive an error, and the panic continues to the worker.
+	completed := false
+	defer func() {
+		if !completed {
+			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, childLabelValue, name)
+		}
+		handler.child.Lock()
+		delete(handler.children, name)
+		close(pending.done)
+		handler.child.Unlock()
+	}()
 	pending.value, pending.err = handler.createChild(name, encoded, build)
-	handler.child.Lock()
-	delete(handler.children, name)
-	close(pending.done)
-	handler.child.Unlock()
+	completed = true
 	return pending.value, pending.err
 }
 
@@ -370,19 +390,33 @@ func (handler *HandlerContext) createChildSet(children []ChildTaskRequest, mode 
 			// A task holds one child set, so a second set in the same activation is a limit.
 			return nil, &ChildLimitExceededError{ParentTaskID: handler.Task.ID}
 		}
+		pending.joiners++
 		handler.childSet.Unlock()
-		<-pending.done
-		return pending.value, pending.err
+		select {
+		case <-pending.done:
+			return pending.value, pending.err
+		case <-handler.context.Done():
+			return nil, context.Cause(handler.context)
+		}
 	}
 	pending := &childrenCall{done: make(chan struct{}), request: canonical}
 	handler.childSetCall = pending
 	handler.childSet.Unlock()
 
+	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
+	// receive an error, and the panic continues to the worker.
+	completed := false
+	defer func() {
+		if !completed {
+			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, childSetLabelValue, string(mode))
+		}
+		handler.childSet.Lock()
+		handler.childSetCall = nil
+		close(pending.done)
+		handler.childSet.Unlock()
+	}()
 	pending.value, pending.err = handler.createChildren(encoded, mode, build)
-	handler.childSet.Lock()
-	handler.childSetCall = nil
-	close(pending.done)
-	handler.childSet.Unlock()
+	completed = true
 	return pending.value, pending.err
 }
 

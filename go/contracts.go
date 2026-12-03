@@ -240,7 +240,7 @@ func (queue *Queue) SyncContracts(ctx context.Context, contracts map[string]Task
 	if err != nil {
 		return err
 	}
-	if err := AssertSchemaCompatible(ctx, queue.executor); err != nil {
+	if err := queue.compatibility.Assert(ctx); err != nil {
 		return err
 	}
 	_, err = queue.executor.Query(ctx, protocolStatementRegistry[syncContractDefinitionsStatementName], payload)

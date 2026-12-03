@@ -148,12 +148,31 @@ type checkpointCall struct {
 
 type waitCall struct {
 	done chan struct{}
-	err  error
+	// target is the wait target of the first call, so a concurrent duplicate with another target
+	// gets a WaitConflictError, as PostgreSQL gives for a stored wait.
+	target waitTarget
+	// joiners counts the duplicate calls that joined this entry, for the internal tests only. The
+	// lock of the call guards it, and no production code reads it.
+	joiners int
+	err     error
 }
 
 type waitRequest struct {
 	durationMS *int64
 	wakeAt     *time.Time
+}
+
+// waitTarget is the mode and the millisecond target of one wait request.
+type waitTarget struct {
+	wakeAt   bool
+	targetMS int64
+}
+
+func (request waitRequest) target() waitTarget {
+	if request.wakeAt != nil {
+		return waitTarget{wakeAt: true, targetMS: request.wakeAt.UnixMilli()}
+	}
+	return waitTarget{targetMS: *request.durationMS}
 }
 
 // HandlerContext exposes fenced durable operations for one claimed handler activation.
@@ -565,20 +584,40 @@ func (handler *HandlerContext) scheduleWait(name string, request waitRequest) er
 	if handler.waits == nil {
 		handler.waits = make(map[string]*waitCall)
 	}
+	target := request.target()
 	if pending := handler.waits[name]; pending != nil {
+		if pending.target != target {
+			handler.wait.Unlock()
+			return &WaitConflictError{TaskID: handler.Task.ID, WaitName: name}
+		}
+		pending.joiners++
 		handler.wait.Unlock()
-		<-pending.done
-		return pending.err
+		// The first call can panic, so a duplicate stops waiting for it once the handler context
+		// ends, as a Checkpoint duplicate does.
+		select {
+		case <-pending.done:
+			return pending.err
+		case <-handler.context.Done():
+			return context.Cause(handler.context)
+		}
 	}
-	pending := &waitCall{done: make(chan struct{})}
+	pending := &waitCall{done: make(chan struct{}), target: target}
 	handler.waits[name] = pending
 	handler.wait.Unlock()
 
+	// A panic still releases every duplicate and removes the in-flight entry.
+	completed := false
+	defer func() {
+		if !completed {
+			pending.err = fmt.Errorf(durableCallPanickedFormat, durableWaitKindValue, name)
+		}
+		handler.wait.Lock()
+		delete(handler.waits, name)
+		close(pending.done)
+		handler.wait.Unlock()
+	}()
 	pending.err = handler.runWait(name, request)
-	handler.wait.Lock()
-	delete(handler.waits, name)
-	close(pending.done)
-	handler.wait.Unlock()
+	completed = true
 	return pending.err
 }
 
