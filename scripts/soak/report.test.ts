@@ -202,13 +202,35 @@ describe("soak report", () => {
     expect(renderSoakReport(report)).toContain("4.3 MiB");
   });
 
-  it("reports no vacuum passes rather than a negative count after a statistics reset", () => {
+  it("counts vacuum passes across a statistics reset", () => {
     const report = buildSoakReport([
       observation("2026-01-01T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 40 } }),
       observation("2026-01-02T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 2 } }),
     ]);
 
-    expect(report.runtimeStorage.autovacuumPasses).toBe(0);
+    expect(report.runtimeStorage.autovacuumPasses).toBe(2);
+  });
+
+  it("accumulates vacuum passes before, during, and after one or more statistics resets", () => {
+    const singleReset = buildSoakReport([
+      observation("2026-01-01T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 10 } }),
+      observation("2026-01-02T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 40 } }),
+      observation("2026-01-03T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 2 } }),
+      observation("2026-01-04T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 7 } }),
+    ]);
+
+    expect(singleReset.runtimeStorage.autovacuumPasses).toBe(37);
+
+    const multipleResets = buildSoakReport([
+      observation("2026-01-01T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 10 } }),
+      observation("2026-01-02T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 25 } }),
+      observation("2026-01-03T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 3 } }),
+      observation("2026-01-04T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 8 } }),
+      observation("2026-01-05T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 0 } }),
+      observation("2026-01-06T00:10:00.000Z", { runtimeStorage: { autovacuumCount: 4 } }),
+    ]);
+
+    expect(multipleResets.runtimeStorage.autovacuumPasses).toBe(27);
   });
 
   it("reads a dropped partition as a retention pass", () => {

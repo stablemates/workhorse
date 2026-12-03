@@ -449,12 +449,15 @@ export function buildSoakReport(observations: SoakObservation[]): SoakReport {
     };
   });
   const heapSizes = observations.map((observation) => observation.runtimeStorage.heapBytes);
-  // A statistics reset would make the difference negative, and a negative count of passes is not a
-  // fact about vacuum. Zero says the same thing without asserting one.
-  const autovacuumPasses = Math.max(
-    0,
-    last.runtimeStorage.autovacuumCount - first.runtimeStorage.autovacuumCount,
-  );
+  // PostgreSQL resets cumulative table statistics to zero on a stats reset. Accumulating deltas
+  // across consecutive observations counts passes before and after each reset instead of
+  // subtracting first from last.
+  let autovacuumPasses = 0;
+  for (let index = 1; index < observations.length; index += 1) {
+    const previous = observations[index - 1]!.runtimeStorage.autovacuumCount;
+    const current = observations[index]!.runtimeStorage.autovacuumCount;
+    autovacuumPasses += current >= previous ? current - previous : current;
+  }
 
   return {
     generatedAt,
