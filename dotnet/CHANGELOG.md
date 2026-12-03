@@ -10,6 +10,22 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### An EF Core strategy can run the block again after a transient enqueue failure
+
+The caller form of `Queue` throws `DatabaseException` for a driver error, with the
+`NpgsqlException` as `InnerException`. The retrying execution strategy of EF Core does not read
+that `InnerException`. Thus a transient failure during `EnqueueAsync`, such as a
+`serialization_failure`, did not make the strategy run the block again (SM-2055).
+
+- `DatabaseException.IsTransient` is new. It is `true` when the `InnerException` is an
+  `NpgsqlException` that Npgsql marks as transient.
+- An application can derive a strategy from `NpgsqlRetryingExecutionStrategy` and accept a
+  `DatabaseException` with `IsTransient` in `ShouldRetryOn`. `dotnet/README.md` and guide 200 show
+  the snippet.
+- The wrap of the driver error does not change.
+
 ## 1.0.0 — 2026-11-25
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

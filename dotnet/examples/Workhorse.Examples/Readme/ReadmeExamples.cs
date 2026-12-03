@@ -1,13 +1,27 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
+using Npgsql.EntityFrameworkCore.PostgreSQL;
 using Workhorse.EntityFrameworkCore;
 using Workhorse.Examples.Enqueue;
 using Workhorse.Hosting;
 
 namespace Workhorse.Examples.Readme;
+
+/// <summary>
+/// The Npgsql retrying strategy that also runs the block again after a transient Workhorse error.
+/// </summary>
+// docs:start csharp-readme-ef-core-transient
+public sealed class WorkhorseRetryingExecutionStrategy(ExecutionStrategyDependencies dependencies)
+    : NpgsqlRetryingExecutionStrategy(dependencies)
+{
+    protected override bool ShouldRetryOn(Exception? exception) =>
+        exception is DatabaseException { IsTransient: true } || base.ShouldRetryOn(exception);
+}
+// docs:end
 
 /// <summary>The C# fences of dotnet/README.md.</summary>
 public static class ReadmeExamples
@@ -63,5 +77,17 @@ public static class ReadmeExamples
             await transaction.CommitAsync(cancellationToken);
         });
         // docs:end
+    }
+
+    /// <summary>The context options that use <see cref="WorkhorseRetryingExecutionStrategy"/>.</summary>
+    public static DbContextOptions<AccountsDbContext> WorkhorseRetryOptions(NpgsqlDataSource dataSource)
+    {
+        // docs:start csharp-readme-ef-core-transient-options
+        var options = new DbContextOptionsBuilder<AccountsDbContext>()
+            .UseNpgsql(dataSource, npgsql => npgsql.ExecutionStrategy(
+                dependencies => new WorkhorseRetryingExecutionStrategy(dependencies)))
+            .Options;
+        // docs:end
+        return options;
     }
 }

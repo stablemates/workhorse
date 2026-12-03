@@ -98,6 +98,27 @@ public sealed partial class ExceptionTests
         Assert.Equal("repeatable read", error.IsolationLevel);
     }
 
+    [Theory]
+    [InlineData("40001", true)]
+    [InlineData("40P01", true)]
+    [InlineData("57P03", true)]
+    [InlineData("23505", false)]
+    [InlineData("0A000", false)]
+    public void ADatabaseExceptionReadsIsTransientFromTheDriverError(string sqlState, bool transient)
+    {
+        var driver = Postgres(sqlState, "message", null);
+        var error = Assert.IsAssignableFrom<DatabaseException>(SqlStates.Translate(driver));
+        Assert.Equal(driver.IsTransient, error.IsTransient);
+        Assert.Equal(transient, error.IsTransient);
+    }
+
+    [Fact]
+    public void ADatabaseExceptionWithNoDriverErrorIsNotTransient()
+    {
+        Assert.False(new DatabaseException("message", null, null).IsTransient);
+        Assert.False(new DatabaseException("message", null, new TimeoutException()).IsTransient);
+    }
+
     [Fact]
     public void TranslatesTheFastTierDetails()
     {

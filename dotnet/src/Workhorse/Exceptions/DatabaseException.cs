@@ -16,6 +16,14 @@ public class DatabaseException : WorkhorseException
 
     /// <summary>The SQLSTATE, or <c>null</c> when the driver reported none.</summary>
     public string? SqlState { get; }
+
+    /// <summary>
+    /// <c>true</c> when the original is an <see cref="Npgsql.NpgsqlException"/> that Npgsql marks
+    /// as transient, such as a <c>serialization_failure</c> or a lost connection. A second run of
+    /// the same work can then succeed. A retrying EF Core execution strategy can read this value
+    /// in its <c>ShouldRetryOn</c> (SM-2055).
+    /// </summary>
+    public bool IsTransient => InnerException is Npgsql.NpgsqlException { IsTransient: true };
 }
 
 /// <summary>

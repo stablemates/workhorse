@@ -262,6 +262,7 @@ Workhorse.ContractValidationException: public string Version { get; }
 
 public class Workhorse.DatabaseException : Workhorse.WorkhorseException
 Workhorse.DatabaseException: public DatabaseException(string message, string? sqlState, System.Exception? innerException)
+Workhorse.DatabaseException: public bool IsTransient { get; }
 Workhorse.DatabaseException: public string? SqlState { get; }
 
 public sealed record Workhorse.DeadLetter

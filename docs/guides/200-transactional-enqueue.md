@@ -680,9 +680,31 @@ public async Task CreateAccountWithRetriesAsync(
 The strategy runs the block again only for an exception that it classifies as transient. It reads
 the `InnerException` of a `DbUpdateException` from `SaveChangesAsync`, but not of other exceptions.
 If the enqueue fails, `EnqueueAsync` throws `DatabaseException`,
-with the `NpgsqlException` as `InnerException`. Thus a transient failure during `EnqueueAsync` does
-not make the strategy run the block again. The transaction rolls back, and your code gets the
-`DatabaseException`.
+with the `NpgsqlException` as `InnerException`. Thus the default strategy does not run the block
+again after a transient failure during `EnqueueAsync`. The transaction rolls back, and your code
+gets the `DatabaseException`.
+
+`DatabaseException.IsTransient` is `true` when Npgsql marks the `InnerException` as transient. To
+run the block again after a transient enqueue failure, derive a strategy from
+`NpgsqlRetryingExecutionStrategy` and accept that exception in `ShouldRetryOn`:
+
+```csharp
+public sealed class WorkhorseRetryingExecutionStrategy(ExecutionStrategyDependencies dependencies)
+    : NpgsqlRetryingExecutionStrategy(dependencies)
+{
+    protected override bool ShouldRetryOn(Exception? exception) =>
+        exception is DatabaseException { IsTransient: true } || base.ShouldRetryOn(exception);
+}
+```
+
+Then give the strategy to the context in place of `EnableRetryOnFailure()`:
+
+```csharp
+var options = new DbContextOptionsBuilder<AccountsDbContext>()
+    .UseNpgsql(dataSource, npgsql => npgsql.ExecutionStrategy(
+        dependencies => new WorkhorseRetryingExecutionStrategy(dependencies)))
+    .Options;
+```
 
 If PostgreSQL refuses an enqueue, it aborts your transaction, also when you catch the error. Read
 [Catch an enqueue error outside the transaction](#catch-an-enqueue-error-outside-the-transaction).
@@ -706,9 +728,10 @@ If PostgreSQL refuses an enqueue, it aborts your transaction, also when you catc
 - Under a retrying execution strategy, a transaction that begins outside
   `CreateExecutionStrategy().ExecuteAsync` makes `SaveChangesAsync` throw
   `InvalidOperationException`.
-- Under a retrying execution strategy, a transient failure during `EnqueueAsync` does not make the
-  strategy run the block again. `DatabaseException` derives from `WorkhorseException`, not from
-  `NpgsqlException`.
+- Under the default retrying execution strategy, a transient failure during `EnqueueAsync` does
+  not make the strategy run the block again. `DatabaseException` derives from `WorkhorseException`,
+  not from `NpgsqlException`. A strategy that accepts `DatabaseException.IsTransient` in
+  `ShouldRetryOn` runs the block again.
 - The source form opens each connection inside a suppressed `TransactionScope`, so an ambient scope
   never changes its autocommit call.
 - The caller form passes the `CancellationToken` of the caller to Npgsql. A cancellation fails the
