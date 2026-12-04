@@ -66,7 +66,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 deadpool-postgres = "0.14"
 jsonschema = { version = "0.63", default-features = false }
-opentelemetry = { version = "0.32", optional = true, default-features = false, features = [
+opentelemetry = { version = "0.33", optional = true, default-features = false, features = [
   "trace",
   "metrics",
 ] }
