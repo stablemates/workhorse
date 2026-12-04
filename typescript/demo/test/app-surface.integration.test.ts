@@ -5,8 +5,7 @@
  * One piece of the demo integration suite. Every piece owns a scratch database, so the pieces run
  * in parallel; see ./support/demo-integration.ts for the harness they share.
  */
-import { setTimeout as sleep } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { seedStagingData, syncStagingSchedules } from "../src/staging.js";
 import { Queue, type Json } from "@stablemates/workhorse";
 import { createDrizzleAdapter } from "@stablemates/workhorse-drizzle";
@@ -1399,7 +1398,6 @@ describe("Workhorse demo", () => {
   });
 
   it("materializes the representative execution-timeout example", async () => {
-    const { workhorse } = createTestApplication({ maintenanceIntervalMs: 100 });
     await seedDemoData(database);
     const seeded = await pool.query<{ id: string }>(
       `SELECT id::text FROM workhorse.task
@@ -1407,14 +1405,37 @@ describe("Workhorse demo", () => {
           AND payload->>'source' = 'execution-timeout-seed'`,
     );
     const taskId = seeded.rows[0]!.id;
-    workhorse.start();
+    // Run one demo worker rather than the full seven-worker fleet on this file's four-connection
+    // pool so maintenance, registration, and draining do not starve the timeout check under load.
+    const adapter = createDrizzleAdapter(database, {
+      defaultQueue: DEMO_QUEUE,
+      queueOptions: DEMO_QUEUE_OPTIONS,
+    });
+    const definition = createDemoWorkerDefinition(database, adapter.queue, {
+      concurrency: 6,
+      workerId: "test-execution-timeout",
+      pollMs: 20,
+      registryIntervalMs: 0,
+      maintenanceIntervalMs: 100,
+      durableStepMs: 0,
+      durableTimerWaitMs: 1,
+      longRunningTaskMs: 25,
+      reportExportMs: 25,
+      scheduleNamespaces: [],
+    });
+    const worker = adapter.createWorker(definition.options);
+    definition.configure(worker);
+    const run = worker.run();
 
     try {
-      let task = await workhorse.context.admin.getTask(taskId);
-      for (let attempt = 0; attempt < 240 && task?.state !== "failed"; attempt += 1) {
-        await sleep(25);
-        task = await workhorse.context.admin.getTask(taskId);
-      }
+      let task = await adapter.admin.getTask(taskId);
+      await vi.waitFor(
+        async () => {
+          task = await adapter.admin.getTask(taskId);
+          expect(task?.state).toBe("failed");
+        },
+        { timeout: 25_000, interval: 50 },
+      );
       expect(task).toMatchObject({
         state: "failed",
         currentAttempt: 1,
@@ -1428,9 +1449,10 @@ describe("Workhorse demo", () => {
         ),
       ).resolves.toMatchObject({ rows: [{ outcome: "timeout" }] });
     } finally {
-      await workhorse.stop();
+      worker.stop();
+      await run;
     }
-  });
+  }, 45_000);
 
   it("keeps seeded durable failures pinned to their persistent boundary across retries", async () => {
     const workerErrors: unknown[] = [];

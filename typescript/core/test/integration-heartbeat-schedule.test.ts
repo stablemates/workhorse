@@ -48,13 +48,14 @@ async function blockHeartbeats(): Promise<() => Promise<void>> {
 
 /**
  * Record each call of `heartbeatMany` on `target`, with its start, end, and result. The first call
- * waits `firstDelayMs` before it sends its statement, and every call waits `everyDelayMs`.
+ * waits `firstDelay` (a duration in ms or a gate promise) before it sends its statement, and every
+ * call waits `everyDelayMs`.
  */
 function recordRounds(
   target: {
     heartbeatMany: (...args: never[]) => Promise<Map<string, HeartbeatBatchStatus>>;
   },
-  firstDelayMs = 0,
+  firstDelay: number | Promise<void> = 0,
   everyDelayMs = 0,
   slot?: () => number | undefined,
 ): Round[] {
@@ -66,7 +67,13 @@ function recordRounds(
     const round: Round = { startedAt: performance.now(), slot: slot?.() };
     rounds.push(round);
     try {
-      if (rounds.length === 1 && firstDelayMs > 0) await sleep(firstDelayMs);
+      if (rounds.length === 1) {
+        if (typeof firstDelay === "number") {
+          if (firstDelay > 0) await sleep(firstDelay);
+        } else {
+          await firstDelay;
+        }
+      }
       if (everyDelayMs > 0) await sleep(everyDelayMs);
       return await original(...args);
     } catch (error) {
@@ -266,18 +273,19 @@ describe("heartbeat schedule", () => {
   }, 60_000);
 
   it("keeps the slot of a lease that registers while the round of an earlier lease is in flight", async () => {
-    // The first task finishes during a slow round, so no lease remains. The second task registers
-    // during that round. Its slot is one interval after it registered, which is before the slow
-    // round ends, so its round starts when the slow round ends.
-    //
-    // The first task must finish, and the second task must register, by 0.5 intervals before the
-    // slow round ends. The slow round waits 5 intervals, so that window is 900 ms, not 300 ms. At a
-    // 1-minute load of 35 on 32 cores, the second task registered up to 100 ms after the slow round
-    // started (SM-1479).
+    // The first task finishes while its round is held in flight, so no lease remains. The second
+    // task registers before the gate releases that round. Its slot is one interval after it
+    // registered; once that slot passes, releasing the first round makes the worker arm an
+    // immediate timer for that slot. Holding the round on a gate and checking the armed timer keeps
+    // a slow host from racing the round or measuring wall-clock gaps (SM-1605).
     const heartbeatMs = 200;
+    let releaseFirstRound!: () => void;
+    const firstRoundGate = new Promise<void>((resolve) => {
+      releaseFirstRound = resolve;
+    });
     const rounds = recordRounds(
       queue as unknown as Parameters<typeof recordRounds>[0],
-      5 * heartbeatMs,
+      firstRoundGate,
     );
     let finishFirst!: () => void;
     const firstFinished = new Promise<void>((resolve) => {
@@ -306,28 +314,49 @@ describe("heartbeat schedule", () => {
         await released;
         return null;
       });
+    const schedule = worker as unknown as HeartbeatSchedule;
+    const timers = recordHeartbeatTimers(worker);
     const controller = new AbortController();
     const run = worker.run(controller.signal);
     try {
       const first = await queue.enqueue("first", {}, { queue: "heartbeat-schedule-replacement" });
-      await vi.waitFor(() => expect(rounds.length).toBe(1), { timeout: 5_000, interval: 5 });
+      await vi.waitFor(() => expect(rounds.length).toBe(1), { timeout: 15_000, interval: 5 });
       finishFirst();
-      await vi.waitFor(async () => expect(await outcomeState(first)).toBe("succeeded"), {
-        timeout: 5_000,
+      await vi.waitFor(
+        async () => {
+          expect(await outcomeState(first)).toBe("succeeded");
+          expect(schedule.heartbeatLeases.size).toBe(0);
+        },
+        { timeout: 15_000, interval: 10 },
+      );
+      await queue.enqueue("second", {}, { queue: "heartbeat-schedule-replacement" });
+      await vi.waitFor(() => expect(registered.length).toBe(1), { timeout: 15_000, interval: 5 });
+      expect(rounds[0]!.endedAt).toBeUndefined();
+      expect(schedule.heartbeatInFlight).toBe(true);
+      expect(schedule.heartbeatTimer).toBeUndefined();
+      const secondSlot = schedule.nextHeartbeatAt;
+      expect(secondSlot).toBeDefined();
+      await vi.waitFor(() => expect(performance.now()).toBeGreaterThan(secondSlot!), {
+        timeout: 15_000,
         interval: 10,
       });
-      await queue.enqueue("second", {}, { queue: "heartbeat-schedule-replacement" });
-      await vi.waitFor(() => expect(registered.length).toBe(1), { timeout: 5_000, interval: 5 });
-      expect(rounds[0]!.endedAt).toBeUndefined();
-      await vi.waitFor(() => expect(rounds.length).toBe(2), { timeout: 5_000, interval: 5 });
-      expect(rounds[1]!.startedAt - rounds[0]!.endedAt!).toBeLessThan(heartbeatMs / 2);
+      releaseFirstRound();
+      await vi.waitFor(() => expect(rounds.length).toBe(2), { timeout: 15_000, interval: 10 });
+      expect(rounds[0]!.endedAt).toBeDefined();
+      const afterFirst = timers.find((timer) => timer.at >= rounds[0]!.endedAt!);
+      expect(afterFirst).toMatchObject({ dueAt: secondSlot, delayMs: 0, retry: false });
+      expect(rounds[1]!.startedAt).toBeGreaterThanOrEqual(rounds[0]!.endedAt!);
     } finally {
+      releaseFirstRound();
       release();
       controller.abort();
-      await run;
-      vi.restoreAllMocks();
+      try {
+        await run;
+      } finally {
+        vi.restoreAllMocks();
+      }
     }
-  });
+  }, 60_000);
 
   it("starts one round at a time when each round uses a whole interval", async () => {
     // Up to an interval of 50 ms, the round bound equals the interval. A round that uses all of it

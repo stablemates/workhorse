@@ -137,7 +137,7 @@ It rejects request timestamps more than 300 seconds from the receiver's clock. K
 Signature comparison uses equal-length buffers and `timingSafeEqual`.
 
 Acceptance locks the application row with `FOR UPDATE`.
-It applies a 100 ms lock timeout and a 350 ms statement timeout, then rechecks the current Workhorse task and wait.
+It applies a 1,000 ms lock timeout and a 1,000 ms statement timeout, then rechecks the current Workhorse task and wait.
 It compares the real wait deadline with PostgreSQL's clock, not merely with the stored reference expiry.
 An overdue wait can remain visible until maintenance closes it; visibility alone is not permission to accept it.
 
