@@ -3807,7 +3807,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 107;
+const MAXIMUM_SCHEMA_VERSION = 108;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4449,7 +4449,11 @@ interface QueueHealth {
   retentionPolicy: RetentionPolicy;
   /** Delay beyond each enabled policy cutoff. Null means disabled or no retained data. */
   retentionLagMs: RetentionCategoryValues<number | null>;
-  /** Oldest retained timestamp used to compute category lag. */
+  /**
+  * Oldest retained timestamp of each category. `taskIdentity` comes from the first five rows of
+  * each terminal retention index, so it can be later than the oldest terminal task, and no lag or
+  * reason reads it.
+  */
   oldestRetainedAt: RetentionCategoryValues<Date | null>;
   /**
   * Start of the first terminal cleanup pass that ended with a full batch and left eligible rows
@@ -5611,7 +5615,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 107;
+const WORKHORSE_SCHEMA_VERSION = 108;
 
 const WORKHORSE_VERSION = "1.0.0";
 

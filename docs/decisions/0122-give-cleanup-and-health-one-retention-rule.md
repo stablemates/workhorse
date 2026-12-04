@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-11
 - **Issues:** SM-1935, SM-1936, SM-1852, SM-1990, SM-1992; amended for SM-2019, SM-2020, SM-2021,
-  SM-2022, SM-2023, and SM-2024
+  SM-2022, SM-2023, and SM-2024, and for SM-2051
 - **Related:** [ADR 0007](0007-automated-retention.md),
   [ADR 0118](0118-isolate-each-schedule-definition-in-a-schedule-pass.md),
   [ADR 0011](0011-daily-retention-and-split-maintenance.md),
@@ -544,3 +544,110 @@ poll.
   in `queue_health_v1`. The earlier function stays, and no function calls it.
 - A dashboard package of an earlier release does not know `terminal-cleanup-stalled`, so it skips
   the code, as for the earlier codes.
+
+## Amendment: bound two more reads and keep each hold end (2026-12-03)
+
+Pull request 1256 left three defects. This amendment closes them with migration 0109 (schema
+version 108). The rules above stay: no path waits for a lock that it did not wait for before, and
+each path that removes a hold records its end.
+
+### The key phase examines at most its limit of keys
+
+**Example.** A paused queue holds 1,000 debounced tasks. The key of each one expired, and the key
+phase keeps it while its task is ready or scheduled. One expired key of a finished task follows
+them. With a limit of 100, the key phase read each of the 1,000 kept keys and probed the runtime row
+of each, about 2,100 rows, before it found the key that it can delete. The read grew with the kept
+keys, not with the limit.
+
+`prune_enqueue_idempotency_v1` now examines at most `p_limit` expired keys in each call, in the
+order of `enqueue_idempotency_expiry_idx`. The new table `enqueue_key_prune_position` stores two
+walks, as `terminal_prune_position` does for terminal cleanup:
+
+- The main walk starts after its position. If fewer keys follow, it continues from the oldest
+  expired key up to that position. A main call that examines `p_limit` keys stores its last key, and
+  a main call that examines fewer keys removes the position.
+- While the main walk has a position, a sweep call follows each main call. A sweep starts at the
+  oldest key and stops at the main position of the moment when it started. Each sweep call stores
+  its last key. When a sweep call reaches that stop, or examines fewer than `p_limit` keys, the next
+  sweep starts again from the oldest key. A sweep call that examines fewer than `p_limit` keys gives
+  the rest of the limit to the main walk, which does not wrap in that call.
+
+If the walk starts at the oldest key and K kept keys come first, the main walk reaches the key after
+them in its call `ceil((K + 1) / p_limit)`, so in call `2 * ceil((K + 1) / p_limit) - 1`.
+
+The sweep is necessary because the main walk passes a key that it cannot delete yet, for example a
+debounce key whose task then finishes. The review of the first version found that later expired
+keys filled each main call, so the main walk never came round to such a key. The second review found
+that a sweep that stopped at the moving main position could follow the main walk forever while new
+kept keys arrived. The stop of a sweep is therefore fixed when it starts. A new key expires after
+that stop, so each sweep examines a set of keys that only becomes smaller, and it ends. The next
+sweep then examines each key that the main walk passed. "deletes a key that it passed while later keys fill
+each main call" and "deletes a key that both walks passed while new kept keys follow each pair of
+calls" check these cases.
+
+The call reads each key of its slice once in the index and once by primary key, and the debounce
+test is one primary-key lookup of `task_runtime`. An `EXISTS` test let the planner scan the whole
+of a small `task_runtime` table, so the test is a scalar subquery. "reads the same rows in the key
+phase behind 100 or 1,000 debounce keys that it keeps" checks that one call reads the same rows at
+both sizes.
+
+A call that examined kept keys only deletes nothing and records no backlog. The Greptile review
+found that a sweep call after a main call that deleted its whole batch found no key behind the main
+position. That pass deleted nothing, so it ended the backlog while expired keys remained, and the
+next pass came after the full interval. The sweep call now gives the rest of its limit to the main
+walk, so such a pass deletes the next batch. "keeps a key backlog through the passes that follow a
+full key phase" checks this through `prune_terminal_storage_v1`. Each pass runs one call,
+so the walk goes round at the speed of the passes. A backlog for kept keys would make each pass a
+follow-up pass while a queue stays paused.
+
+Only a maintenance call writes the position. It takes the row `FOR UPDATE`, so two direct calls of
+the function wait for each other. An enqueue, a purge, a redrive, and a health poll do not read the
+table.
+
+### The oldest terminal identity comes from a fixed sample
+
+`queue_health_v1` found `oldest_task_identity_at` with a join of `task` and the terminal outcomes
+before its `LIMIT 1`. It read one row of `task_created_retention_idx` for each live task before the
+first finished task. On a busy queue the live tasks come first, so the read grew with the live
+work.
+
+The value now comes from `terminal_row_sample_internal_v1`. That function reads the first five rows
+of `task_created_retention_idx` with the outcome of each, and the first five rows of each outcome
+retention index with the task of each. `terminal_cleanup_owed_since` already read the same sample,
+and both values now read it once. The value is exact when a terminal task is among the first five
+rows of `task_created_retention_idx`, or when the oldest terminal task is among the first five rows
+of its outcome retention index. Otherwise the value is a later instant.
+
+The value is an observation in the snapshot and on the dashboard. No reason and no lag reads it, so
+a later instant changes no verdict. An exact value needs an index on the creation instant of the
+terminal tasks, and `task_outcome` does not keep that instant.
+
+### A hold end that the current windows make irrelevant still goes to a table
+
+**Example.** The row windows are 60 days. A key of a task that finished 30 days ago expires, and
+the key phase deletes it. The expiry ends inside both windows, so it does not move a due instant,
+and the save wrote nothing. An operator then sets both windows to one day. The task is now past its
+windows, and health counted it from its windows, 29 days too early.
+
+`record_terminal_hold_ends_internal_v1` now saves each end that a window of 24 hours makes
+relevant. That is the shortest window that `retention_policy` accepts. An end that the current
+windows make relevant goes to `task_outcome.held_until`, as before, and only that write takes the
+outcome lock. Any other such end goes to a row of `terminal_hold_end`. That insert takes no row lock,
+so the save adds no lock wait to an enqueue, a purge, a redrive, or a health poll. Health already
+applies the current windows when it reads an end in either place.
+
+Each path that removes a held reference now writes a row for a hold that ends more than 24 hours
+after the creation of its task, also when the current windows hide that end. The row stays until the
+cleanup batch that deletes the task. "keeps the end of a key that the key phase removed under long
+windows" checks the example.
+
+### Consequences of the 2026-12-03 amendment
+
+- One call of the key phase reads a number of rows that its limit bounds. A key behind many kept
+  debounce keys can wait for more than one pass.
+- A health poll reads a fixed number of rows for `oldest_task_identity_at`, and the value can be
+  later than the oldest terminal identity.
+- `terminal_hold_end` keeps more rows: one for each removed reference whose end only a shorter
+  window makes relevant.
+- The migration adds the table `enqueue_key_prune_position` and the internal function
+  `terminal_row_sample_internal_v1`, and it rewrites no row.

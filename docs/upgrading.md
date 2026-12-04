@@ -11,16 +11,24 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 1.1.0 fixes SQL protocol lock orders, admission shard borrowing, child enqueue validation guards,
 `dashboard_task_facets_v1` JIT settings, cold export segment cleanup, and terminal timestamp
-consistency. The upgrade is a rolling deployment, and a mixed fleet is supported while it runs.
+consistency. It also bounds two retention reads and keeps each hold end that the current row
+windows make irrelevant. The upgrade is a rolling deployment, and a mixed fleet is supported while
+it runs.
 
 1. Run `workhorse schema migrate` from the deployment pipeline before any 1.1.0 process starts. The
-   command applies migration 0108 and leaves the schema at version 107. This release
+   command applies migrations 0108 through 0109 and leaves the schema at version 108. This release
    does not raise the floor, so it stays 99.
 2. Roll out the new processes in any order.
 
-| Migration                                                 | Schema version | Purpose                                                                                                                                                                  |
-| --------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `0108-fix-sql-lock-orders-shard-borrowing-and-bounds.sql` | 107            | Fix SQL protocol lock orders, admission shard borrowing, child validation guards, `dashboard_task_facets_v1` JIT settings, cold export cleanup, and terminal timestamps. |
+| Migration                                                 | Schema version | Purpose                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0108-fix-sql-lock-orders-shard-borrowing-and-bounds.sql` | 107            | Fix SQL protocol lock orders, admission shard borrowing, child validation guards, `dashboard_task_facets_v1` JIT settings, cold export cleanup, and terminal timestamps.                                                                                                                   |
+| `0109-bound-retention-reads-and-keep-each-hold-end.sql`   | 108            | The new table `enqueue_key_prune_position` lets `prune_enqueue_idempotency_v1` examine at most its limit of keys in each call, `queue_health_v1` reads `oldest_task_identity_at` from a fixed sample, and a hold end that only a shorter window makes relevant goes to `terminal_hold_end` |
+
+After the upgrade, `oldestRetainedAt.taskIdentity` in the health snapshot comes from the first five
+rows of each retention index. If more than five live tasks come before the oldest terminal task in
+`task_created_retention_idx`, and that task is not among the first five finished tasks of its tier,
+the value is a later instant than the oldest terminal identity.
 
 ## Upgrade from 0.17.x to 1.0.0
 

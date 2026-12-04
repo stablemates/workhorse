@@ -515,7 +515,9 @@ Removing the edge lets the prerequisite and dependent follow their own identity 
 dependency lineage is not a separate retention category. In the statement that deletes the edges,
 the function writes the latest finish of their dependents to `task_outcome.held_until` of each
 prerequisite, when `terminal_hold_end_internal_v1` gives that finish for one lag of the
-prerequisite. It takes the outcome with `FOR NO KEY UPDATE SKIP LOCKED`, so it never waits. If
+prerequisite. It takes the outcome with `FOR NO KEY UPDATE SKIP LOCKED`, so it never waits. Since
+migration 0109, a finish that only a shorter row window makes relevant goes to a row of
+`terminal_hold_end`, with no outcome lock. If
 another transaction holds the outcome, the edges of that prerequisite stay for a later pass. Queue
 health then counts the prerequisite from that instant after the edge is gone
 ([ADR 0122](../decisions/0122-give-cleanup-and-health-one-retention-rule.md)).
@@ -1580,7 +1582,9 @@ cancellation deletes runtime and inserts the outcome in one transaction.
   column ([ADR 0122](../decisions/0122-give-cleanup-and-health-one-retention-rule.md)). Since
   migration 0104, an end that this column cannot take, because the task is fast-tier or another
   transaction locks the outcome, goes to `terminal_hold_end`, and it stays there until the cleanup
-  batch that deletes the task.
+  batch that deletes the task. Since migration 0109, an end that the current windows make
+  irrelevant, but that a window of 24 hours makes relevant, also goes to `terminal_hold_end`. If an
+  operator later makes a window shorter, health counts the task from that end.
 
 #### Dispatch and retention
 

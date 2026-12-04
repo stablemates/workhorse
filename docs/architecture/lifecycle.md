@@ -246,7 +246,9 @@ definition. It appends `debounce_rejected` with the same bounded reason.
   task has a `task_runtime` row in `ready` or `scheduled`. Thus a late request on a paused queue gets
   `window_elapsed_pending` after any number of maintenance passes. A later pass deletes the key when
   the task is active or terminal
-  ([Data model: Key exposure and expiry](data-model.md#key-exposure-and-expiry)).
+  ([Data model: Key exposure and expiry](data-model.md#key-exposure-and-expiry)). Each call
+  examines at most its limit of expired keys and continues after the last key that the call before
+  it examined, so the kept keys do not make one call read more keys.
 
 These rules keep one runtime or outcome for each accepted identity. They also prevent promotion lag
 from creating two pending tasks for one elapsed key.
@@ -647,7 +649,9 @@ of these phases writes the end of the hold to `task_outcome.held_until`: the lat
 deleted keys, or the latest finish of the dependents of the deleted edges. A phase writes the value
 only when `terminal_hold_end_internal_v1` gives it for one lag: when the hold ends after `created_at`
 plus the identity window or after `finished_at` plus the outcome window. Queue health uses the same
-function for the due instant of each lag. A phase finds the outcome and the task of each candidate
+function for the due instant of each lag. Since migration 0109, an end that only a shorter window
+makes relevant goes to a row of `terminal_hold_end`, with no outcome lock, so a later shorter window
+still counts it. A phase finds the outcome and the task of each candidate
 by primary key and takes the outcome with `FOR NO KEY UPDATE SKIP LOCKED`. It deletes the reference
 of an identity that needs the write only in the statement that holds that lock. If another
 transaction holds the outcome, the reference stays for a later pass, and health counts the identity
@@ -663,7 +667,8 @@ cannot take in a row of `terminal_hold_end`:
 
 | Held task                                            | Where the end goes                                                              |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Full tier, outcome locked by this call               | `task_outcome.held_until`                                                       |
+| Full tier, end relevant under the current windows    | `task_outcome.held_until`, when this call locks the outcome                     |
+| Full tier, end relevant only under a shorter window  | A `terminal_hold_end` row with `tier = 'full'`, with no outcome lock            |
 | Full tier, outcome locked by another transaction     | A `terminal_hold_end` row with `tier = 'full'`, only when `keep_locked` is true |
 | Fast tier                                            | A `terminal_hold_end` row with `tier = 'fast'`                                  |
 | No `task_outcome` row and no `fast_task_outcome` row | Nowhere, because the task is not terminal                                       |
@@ -702,6 +707,20 @@ sees a row version that an update committed while the lock statement ran. Before
 then read the whole `enqueue_idempotency` or `task_dependency` table to delete one row. "reads the
 same table rows in the key and edge phases behind 2,000 or 3,000 kept tasks" checks the rows that
 the two phases read.
+
+`enqueue_key_prune_position` stores two walks of the key phase. Each call of
+`prune_enqueue_idempotency_v1` examines at most its limit of expired keys, in the order of
+`enqueue_idempotency_expiry_idx`. A debounce key of a pending task counts as an examined key, so
+such keys do not make one call read more keys. The main walk starts after its position. If fewer
+keys follow, it continues from the oldest expired key up to that position. A main call that examines
+its limit stores its last key, and a main call that examines fewer keys removes the position. While
+the main walk has a position, a sweep call follows each main call. A sweep starts at the oldest key
+and stops at the main position of the moment when it started. When a sweep call reaches that stop,
+or examines fewer keys than its limit, the next sweep starts again from the oldest key. A sweep call
+that examines fewer keys than its limit gives the rest of the limit to the main walk, so a backlog
+of keys that the phase can delete keeps each pass full. Thus a key
+that the main walk passed goes in the next whole sweep, also while later keys fill each call. If the walk starts at the oldest key and K kept keys come first, the key after them goes
+in call `2 * ceil((K + 1) / L) - 1`, where L is the limit.
 
 `terminal_prune_position` stores two walks for each tier. The main walk starts after its position.
 If fewer rows follow, it continues from the oldest row up to its position. It stores the position
