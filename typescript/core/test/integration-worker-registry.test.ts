@@ -1277,12 +1277,11 @@ describe("worker registry", () => {
         runSettled = true;
       });
       releases[0]!.resolve();
-      await vi.waitFor(
-        async () => expect((await admin.getTask(ids[0]!))?.state).toBe("succeeded"),
-        stallWait,
-      );
+      await vi.waitFor(async () => {
+        expect((await admin.getTask(ids[0]!))?.state).toBe("succeeded");
+        expect(worker.runtimeState().activeSlots).toBe(1);
+      }, stallWait);
       expect(runSettled).toBe(false);
-      expect(worker.runtimeState().activeSlots).toBe(1);
 
       const secondCountAfterFirstRelease = heartbeatCount(ids[1]!);
       await vi.waitFor(

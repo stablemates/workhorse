@@ -360,8 +360,8 @@ async function acceptDecision(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query("SET LOCAL statement_timeout = '350ms'");
-    await client.query("SET LOCAL lock_timeout = '100ms'");
+    await client.query("SET LOCAL statement_timeout = '1s'");
+    await client.query("SET LOCAL lock_timeout = '1s'");
     const result = await client.query<ApprovalRow>(
       "SELECT * FROM slack_recipe.approval WHERE reference = $1 FOR UPDATE",
       [click.reference],
