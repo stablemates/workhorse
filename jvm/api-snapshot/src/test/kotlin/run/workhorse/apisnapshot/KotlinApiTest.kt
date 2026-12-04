@@ -249,6 +249,37 @@ class KotlinApiTest {
   }
 
   @Test
+  fun `evaluates parentheses, string concatenation, and templates in JvmName`() {
+    fun named(expression: String, extra: String = ""): List<String> =
+      files(
+        "Stable.kt" to
+          "@file:JvmName($expression)\n\npackage sample\n\n${extra}public fun read(): Unit = Unit\n",
+      )
+    val plain = named("\"Stable\"")
+    val constant = "private const val PREFIX: String = \"Sta\"\n\n"
+
+    assertEquals(plain, named("(\"Stable\")"))
+    assertEquals(plain, named("\"Sta\" + \"ble\""))
+    assertEquals(plain, named("(\"S\" + (\"ta\")) + \"ble\""))
+    assertEquals(plain, named("PREFIX + \"ble\"", constant))
+    assertEquals(plain, named("\"\${PREFIX}ble\"", constant))
+    assertEquals(plain, named("\"\$PREFIX\" + \"ble\"", constant))
+  }
+
+  @Test
+  fun `evaluates a number and a Boolean in a JvmName template`() {
+    fun named(expression: String): List<String> =
+      files(
+        "Stable.kt" to
+          "@file:JvmName($expression)\n\npackage sample\n\nprivate const val VERSION = 1_0\n\nprivate const val ON = true\n\npublic fun read(): Unit = Unit\n",
+      )
+
+    assertTrue("sample.Stable10: fun read()" in named("\"Stable\${VERSION}\""))
+    assertTrue("sample.Stable10true: fun read()" in named("\"Stable\" + VERSION + ON"))
+    assertThrows<IllegalStateException> { named("\"Stable\" + (VERSION + 1)") }
+  }
+
+  @Test
   fun `reads JvmName through an import alias`() {
     val aliased =
       files(
@@ -261,12 +292,14 @@ class KotlinApiTest {
 
   @Test
   fun `says that a JvmName expression is a limit of the reader, and where to read next`() {
-    // Known limit K: the reader evaluates a string literal or a const val, not an expression.
+    // Known limit: the reader does not read a const val of another file.
     val error =
       assertThrows<IllegalStateException> {
         files(
           "Stable.kt" to
-            "@file:JvmName(\"Sta\" + \"ble\")\n\npackage sample\n\npublic fun read(): Unit = Unit\n",
+            "@file:JvmName(Names.FACADE)\n\npackage sample\n\npublic fun read(): Unit = Unit\n",
+          "Names.kt" to
+            "package sample\n\npublic object Names {\n  public const val FACADE: String = \"Stable\"\n}\n",
         )
       }
 

@@ -1,15 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   classifyDashboardSurface,
   describeDashboardSurface,
+  matchesEachString,
   mergeDashboardSurface,
   type DashboardSurface,
   type SurfaceFinding,
 } from "../spec/compatibility.js";
-import { routerCustomValidation } from "../spec/generate.js";
+import { routerCustomValidation, routerCustomValidationValues } from "../spec/generate.js";
 
 const artifactDirectory = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -23,6 +24,12 @@ const artifactDirectory = join(
 function surface(procedures: DashboardSurface["procedures"]): DashboardSurface {
   return { formatVersion: 1, procedures };
 }
+
+// The first read of the router values builds a TypeScript program of the server source. That takes
+// seconds on a loaded CI host, so it runs once here, with its own time limit.
+beforeAll(() => {
+  routerCustomValidationValues();
+}, 120_000);
 
 describe("describing the dashboard/v1 wire surface", () => {
   const described = describeDashboardSurface({
@@ -179,7 +186,11 @@ it("promises every procedure the committed dashboard/v1 contract serves", async 
   const promised = JSON.parse(
     await readFile(join(artifactDirectory, "governed-surface.json"), "utf8"),
   ) as DashboardSurface;
-  const current = describeDashboardSurface(contract, routerCustomValidation());
+  const current = describeDashboardSurface(
+    contract,
+    routerCustomValidation(),
+    routerCustomValidationValues(),
+  );
   expect(classifyDashboardSurface(promised, current)).toEqual([]);
   expect(
     mergeDashboardSurface(promised, current),
@@ -220,7 +231,7 @@ describe("a validation bound that a request field changes (SM-2047)", () => {
     edit(taskProperties(contract));
     return classifyDashboardSurface(
       promised,
-      describeDashboardSurface(contract, routerCustomValidation()),
+      describeDashboardSurface(contract, routerCustomValidation(), routerCustomValidationValues()),
     ).map((finding) => `${finding.subject} ${finding.change}`);
   }
 
@@ -286,7 +297,11 @@ describe("a validation bound that a request field changes (SM-2047)", () => {
     expect(
       classifyDashboardSurface(
         unbounded,
-        describeDashboardSurface(contract, routerCustomValidation()),
+        describeDashboardSurface(
+          contract,
+          routerCustomValidation(),
+          routerCustomValidationValues(),
+        ),
       ),
     ).toEqual([]);
   });
@@ -601,16 +616,40 @@ describe("integer bounds that allow the same values (SM-2047)", () => {
   });
 });
 
-describe("a change that the checker cannot prove (SM-2047, known limit M)", () => {
+describe("a change that the checker cannot prove (SM-2047)", () => {
   it("says what the checker does not read, that it is not a judged break, and where to read next", () => {
-    // A new pattern `^` refuses no value, but the checker does not evaluate a pattern.
     const [finding] = classifyDashboardSurface(
       labelled({ type: "string" }),
-      labelled({ type: "string", pattern: "^" }),
+      labelled({ type: "string", pattern: "^a" }),
     );
     expect(finding?.classification).toBe("unproven");
     expect(finding?.change).toMatch(
       /does not evaluate a pattern.*not a judged break of dashboard\/v1.*"Known limits" in api\/README\.md.*--accept-breaking/s,
     );
+  });
+});
+
+describe("a check that accepts each value (SM-2053)", () => {
+  it("accepts a new pattern that matches each string", () => {
+    for (const pattern of ["^", "", ".*", "^.*", "^[\\s\\S]*", "^a?b*", "x{0,3}"]) {
+      expect(labelChanges({ type: "string" }, { type: "string", pattern })).toEqual([]);
+      expect(
+        labelChanges({ type: "string", pattern: "^[a-z]+$" }, { type: "string", pattern }),
+      ).toEqual([]);
+    }
+  });
+
+  it("still reports a pattern that can refuse a string", () => {
+    for (const pattern of ["^a", "^$", "a|", "(?:a)?b", "^(?=a)", "\\b?", "^.+"]) {
+      expect(labelClasses({ type: "string" }, { type: "string", pattern })).toEqual(["unproven"]);
+    }
+  });
+
+  it("reads only a pattern that matches each string as one", () => {
+    expect(matchesEachString("^")).toBe(true);
+    expect(matchesEachString("[^a]*")).toBe(true);
+    expect(matchesEachString("^\\d*\\.?")).toBe(true);
+    expect(matchesEachString("^\\d")).toBe(false);
+    expect(matchesEachString("[")).toBe(false);
   });
 });

@@ -28,9 +28,11 @@ import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.lexer.KtModifierKeywordToken
 import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtCallableDeclaration
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtClassOrObject
+import org.jetbrains.kotlin.psi.KtConstantExpression
 import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtEnumEntry
 import org.jetbrains.kotlin.psi.KtEscapeStringTemplateEntry
@@ -45,10 +47,12 @@ import org.jetbrains.kotlin.psi.KtNamedFunction
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtObjectDeclaration
 import org.jetbrains.kotlin.psi.KtParameter
+import org.jetbrains.kotlin.psi.KtParenthesizedExpression
 import org.jetbrains.kotlin.psi.KtProjectionKind
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.psi.KtSecondaryConstructor
+import org.jetbrains.kotlin.psi.KtStringTemplateEntryWithExpression
 import org.jetbrains.kotlin.psi.KtStringTemplateExpression
 import org.jetbrains.kotlin.psi.KtTypeAlias
 import org.jetbrains.kotlin.psi.KtTypeElement
@@ -205,10 +209,10 @@ private fun jvmFileClass(file: KtFile): String {
     val argument = entry.valueArguments.singleOrNull()?.getArgumentExpression()
     checkNotNull(constantString(file, argument)) {
       "${file.name} sets @file:JvmName with an expression that the snapshot reader cannot read. " +
-        "The reader reads a string literal without a template, or the name of a const val of " +
-        "the same file. This is a limit of the snapshot reader, not a judged break of the " +
-        "Kotlin API. See \"Known limits\" in api/README.md: write the name as a string " +
-        "literal, such as @file:JvmName(\"QueueSuspend\")."
+        "The reader reads string literals, templates, parentheses, the + of two constants, " +
+        "decimal numbers, Booleans, and the name of a const val of the same file. This is a limit of the snapshot reader, not " +
+        "a judged break of the Kotlin API. See \"Known limits\" in api/README.md: write the " +
+        "name as a string literal, such as @file:JvmName(\"QueueSuspend\")."
     }
   }
   val simple =
@@ -221,24 +225,61 @@ private fun jvmFileClass(file: KtFile): String {
 }
 
 /**
- * The value of a constant string: a literal without a template, with each escape read as its
- * character, or the name of a `const val` of the same file that holds one. The compiler names the
- * JVM class by this value, so `"St\u0061ble"` and `"Stable"` name one class.
+ * The value of a constant string, as the compiler evaluates it. The reader reads a literal, with
+ * each escape read as its character, the name of a `const val` of the same file, parentheses, the
+ * `+` of a constant string and another constant, and a template of constants. The compiler names
+ * the JVM class by this value, so `"St\u0061ble"`, `("Stable")`, and `"Sta" + "ble"` name one
+ * class.
  */
 private fun constantString(file: KtFile, expression: KtExpression?): String? =
+  constantValue(file, expression)?.takeIf { it.string }?.text
+
+/** The text of a constant as a template writes it, and whether the constant is a string. */
+private data class Constant(val text: String, val string: Boolean)
+
+/**
+ * The value of a constant. A decimal `Int` or `Long` and a `Boolean` are constants too, because a
+ * template can hold one. The reader does not evaluate arithmetic, so `1 + 2` has no value here.
+ */
+private fun constantValue(file: KtFile, expression: KtExpression?): Constant? =
   when (expression) {
-    is KtStringTemplateExpression ->
-      if (expression.hasInterpolation()) null
-      else
-        expression.entries.joinToString("") { entry ->
-          (entry as? KtEscapeStringTemplateEntry)?.unescapedValue ?: entry.text
+    is KtStringTemplateExpression -> {
+      val parts =
+        expression.entries.map { entry ->
+          when (entry) {
+            is KtEscapeStringTemplateEntry -> entry.unescapedValue
+            is KtStringTemplateEntryWithExpression -> constantValue(file, entry.expression)?.text
+            else -> entry.text
+          }
         }
+      if (parts.any { it == null }) null else Constant(parts.joinToString(""), true)
+    }
+    is KtConstantExpression -> {
+      val text = expression.text
+      val digits = text.replace("_", "").removeSuffix("L").removeSuffix("l")
+      when {
+        text == "true" || text == "false" -> Constant(text, false)
+        digits.isNotEmpty() && digits.all { it.isDigit() } ->
+          digits.toBigInteger().toString().let { Constant(it, false) }
+        else -> null
+      }
+    }
+    is KtParenthesizedExpression -> constantValue(file, expression.expression)
+    is KtBinaryExpression ->
+      if (expression.operationToken != KtTokens.PLUS) null
+      else {
+        // `String.plus` takes any value. A `+` of two numbers is arithmetic.
+        val left = constantValue(file, expression.left)
+        val right = constantValue(file, expression.right)
+        if (left == null || right == null || !left.string) null
+        else Constant(left.text + right.text, true)
+      }
     is KtNameReferenceExpression -> {
       val constant =
         file.declarations.filterIsInstance<KtProperty>().singleOrNull {
           it.name == expression.getReferencedName() && it.hasModifier(KtTokens.CONST_KEYWORD)
         }
-      constant?.let { constantString(file, it.initializer) }
+      constant?.let { constantValue(file, it.initializer) }
     }
     else -> null
   }
