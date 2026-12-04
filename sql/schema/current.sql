@@ -2397,8 +2397,8 @@ CREATE TABLE IF NOT EXISTS workhorse.terminal_prune_position (
 
 -- The end of a hold that a removed reference ended, when task_outcome.held_until cannot keep it
 -- (ADR 0122). record_terminal_hold_ends_internal_v1 writes a row for a fast-tier task, whose outcome
--- has no held_until, and for a full-tier task whose outcome another transaction locks while an
--- enqueue or a purge removes the reference. The table has no unique key on the task and no foreign
+-- has no held_until, for a full-tier task whose outcome another transaction locks while an enqueue
+-- or a purge removes the reference, and for an end that only a shorter row window makes relevant. The table has no unique key on the task and no foreign
 -- key, so an insert never waits for a row lock. A row stays until the cleanup batch that deletes its
 -- task deletes it too. Queue health reads the latest end of a task here and in held_until.
 CREATE TABLE IF NOT EXISTS workhorse.terminal_hold_end (
@@ -2428,6 +2428,33 @@ CREATE TABLE IF NOT EXISTS workhorse.terminal_retention_walk_start (
   history_before timestamptz,
   CHECK ((anchor_at IS NULL) = (task_id IS NULL)),
   CHECK (anchor_at IS NULL OR valid_until IS NOT NULL)
+);
+
+-- Where the key phase continues its two walks of the expired enqueue keys (ADR 0122). expires_at,
+-- idempotency_scope, and idempotency_key_hash name the last key that the main walk of
+-- prune_enqueue_idempotency_v1 examined. The sweep columns name the last key that the sweep walk
+-- examined behind that key, and the sweep_until columns name the main position when that sweep
+-- started. A sweep stops there, also when the main walk moves on. A null key means the oldest expired
+-- key. sweep_next makes the next call a sweep call. Each call examines at most its limit of expired
+-- keys, so a run of debounce keys that the phase must keep does not make one call read more keys.
+CREATE TABLE IF NOT EXISTS workhorse.enqueue_key_prune_position (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  expires_at timestamptz,
+  idempotency_scope text,
+  idempotency_key_hash bytea,
+  sweep_expires_at timestamptz,
+  sweep_idempotency_scope text,
+  sweep_idempotency_key_hash bytea,
+  sweep_until_expires_at timestamptz,
+  sweep_until_idempotency_scope text,
+  sweep_until_idempotency_key_hash bytea,
+  sweep_next boolean NOT NULL DEFAULT false,
+  CHECK ((expires_at IS NULL) = (idempotency_scope IS NULL)),
+  CHECK ((expires_at IS NULL) = (idempotency_key_hash IS NULL)),
+  CHECK ((sweep_expires_at IS NULL) = (sweep_idempotency_scope IS NULL)),
+  CHECK ((sweep_expires_at IS NULL) = (sweep_idempotency_key_hash IS NULL)),
+  CHECK ((sweep_until_expires_at IS NULL) = (sweep_until_idempotency_scope IS NULL)),
+  CHECK ((sweep_until_expires_at IS NULL) = (sweep_until_idempotency_key_hash IS NULL))
 );
 
 -- Routine history is deliberately small and operational. Slow routines retain every execution;
@@ -3497,11 +3524,17 @@ $$;
 -- Saves the end of each hold that a removed reference ends, for the task that the reference held
 -- (ADR 0122). Each statement that removes a reference that a health gate skips calls it before the
 -- removal. p_task_ids and p_hold_ends are pairs, and a task can repeat. The function saves the latest
--- end of a task only when terminal_hold_end_internal_v1 gives it for one lag and the stored value is
--- earlier. A task with no outcome row needs no write.
+-- end of a task only when the stored value is earlier and the end can move a due instant. A task
+-- with no outcome row needs no write.
 --
--- A full-tier end goes to task_outcome.held_until. The function takes each outcome with FOR NO KEY
--- UPDATE SKIP LOCKED, so it never waits. A fast-tier outcome has no held_until, so its end goes to a
+-- An end can move a due instant when terminal_hold_end_internal_v1 gives it for one lag under the
+-- shortest row window, 24 hours. Health applies the current windows when it reads the end. Thus an
+-- end that the current windows make irrelevant still counts after an operator makes a window
+-- shorter (SM-2051). Such an end goes to a row of terminal_hold_end, which takes no row lock, so the
+-- function takes an outcome lock only for an end that the current windows make relevant.
+--
+-- A full-tier end that the current windows make relevant goes to task_outcome.held_until. The
+-- function takes each such outcome with FOR NO KEY UPDATE SKIP LOCKED, so it never waits. A fast-tier outcome has no held_until, so its end goes to a
 -- row of terminal_hold_end. That insert locks no row.
 --
 -- The function returns the full-tier tasks whose outcome another transaction locks. A maintenance
@@ -3518,10 +3551,14 @@ LANGUAGE plpgsql
 AS $$
 DECLARE v_identity_window interval;
 DECLARE v_outcome_window interval;
+-- The shortest row window that retention_policy accepts: one day of 24 hours.
+DECLARE v_shortest_window interval := make_interval(hours => 24);
 DECLARE v_full uuid[];
 DECLARE v_full_ends timestamptz[];
 DECLARE v_fast uuid[];
 DECLARE v_fast_ends timestamptz[];
+DECLARE v_later uuid[];
+DECLARE v_later_ends timestamptz[];
 DECLARE v_locked uuid[];
 DECLARE v_locked_ends jsonb;
 DECLARE v_skipped uuid[];
@@ -3534,17 +3571,32 @@ BEGIN
          make_interval(hours => 24 * policy.terminal_outcome_retention_days)
     INTO v_identity_window, v_outcome_window
     FROM workhorse.retention_policy policy WHERE policy.singleton;
-  SELECT COALESCE(array_agg(needed.task_id ORDER BY needed.task_id) FILTER (WHERE NOT needed.fast),
-                  '{}'::uuid[]),
-         COALESCE(array_agg(needed.at ORDER BY needed.task_id) FILTER (WHERE NOT needed.fast),
-                  '{}'::timestamptz[]),
+  -- v_full: the full-tier ends that the current windows make relevant. They go to held_until.
+  -- v_fast: each fast-tier end. v_later: the full-tier ends that only a shorter window makes
+  -- relevant. These two go to terminal_hold_end.
+  SELECT COALESCE(array_agg(needed.task_id ORDER BY needed.task_id)
+                    FILTER (WHERE NOT needed.fast AND needed.relevant_now), '{}'::uuid[]),
+         COALESCE(array_agg(needed.at ORDER BY needed.task_id)
+                    FILTER (WHERE NOT needed.fast AND needed.relevant_now), '{}'::timestamptz[]),
          COALESCE(array_agg(needed.task_id ORDER BY needed.task_id) FILTER (WHERE needed.fast),
                   '{}'::uuid[]),
          COALESCE(array_agg(needed.at ORDER BY needed.task_id) FILTER (WHERE needed.fast),
-                  '{}'::timestamptz[])
-    INTO v_full, v_full_ends, v_fast, v_fast_ends
+                  '{}'::timestamptz[]),
+         COALESCE(array_agg(needed.task_id ORDER BY needed.task_id)
+                    FILTER (WHERE NOT needed.fast AND NOT needed.relevant_now), '{}'::uuid[]),
+         COALESCE(array_agg(needed.at ORDER BY needed.task_id)
+                    FILTER (WHERE NOT needed.fast AND NOT needed.relevant_now), '{}'::timestamptz[])
+    INTO v_full, v_full_ends, v_fast, v_fast_ends, v_later, v_later_ends
     FROM (
-      SELECT ended.task_id, ended.at, terminal.fast
+      SELECT ended.task_id, ended.at, terminal.fast,
+             COALESCE(
+               workhorse.terminal_hold_end_internal_v1(
+                 ended.at, identity.created_at + v_identity_window
+               ),
+               workhorse.terminal_hold_end_internal_v1(
+                 ended.at, terminal.finished_at + v_outcome_window
+               )
+             ) IS NOT NULL AS relevant_now
         FROM (
           SELECT hold.task_id, max(hold.at) AS at
             FROM unnest(p_task_ids, p_hold_ends) AS hold(task_id, at)
@@ -3565,15 +3617,18 @@ BEGIN
        WHERE (terminal.held_until IS NULL OR terminal.held_until < ended.at)
          AND COALESCE(
                workhorse.terminal_hold_end_internal_v1(
-                 ended.at, identity.created_at + v_identity_window
+                 ended.at, identity.created_at + v_shortest_window
                ),
                workhorse.terminal_hold_end_internal_v1(
-                 ended.at, terminal.finished_at + v_outcome_window
+                 ended.at, terminal.finished_at + v_shortest_window
                )
              ) IS NOT NULL
     ) needed;
   IF cardinality(v_fast) > 0 THEN
     PERFORM workhorse.keep_terminal_hold_ends_internal_v1(v_fast, v_fast_ends, 'fast');
+  END IF;
+  IF cardinality(v_later) > 0 THEN
+    PERFORM workhorse.keep_terminal_hold_ends_internal_v1(v_later, v_later_ends, 'full');
   END IF;
   IF cardinality(v_full) = 0 THEN
     RETURN '{}'::uuid[];
@@ -3708,6 +3763,47 @@ AS $$
        JOIN workhorse.task_outcome child_outcome ON child_outcome.task_id = edge.child_task_id
       WHERE edge.parent_task_id = p_task_id)
   );
+$$;
+
+-- The terminal rows at the start of the retention indexes (ADR 0122): the terminal tasks among the
+-- first five rows of task_created_retention_idx, and the tasks of the first five rows of each
+-- outcome retention index. Each part takes five index rows first and then looks up the other side,
+-- so a live task without an outcome is one of the five rows and does not make the part read further.
+-- queue_health_v1 reads its oldest terminal identity and its terminal_cleanup_owed_since here, so
+-- neither read grows with the live tasks before the first terminal task (SM-2051).
+CREATE OR REPLACE FUNCTION workhorse.terminal_row_sample_internal_v1()
+RETURNS TABLE (created_at timestamptz, finished_at timestamptz)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT first.created_at, terminal.finished_at
+    FROM (
+      SELECT task.id, task.created_at FROM workhorse.task task
+       ORDER BY task.created_at, task.id LIMIT 5
+    ) first
+    CROSS JOIN LATERAL (
+      SELECT outcome.finished_at FROM workhorse.task_outcome outcome
+       WHERE outcome.task_id = first.id
+      UNION ALL
+      SELECT fast.finished_at FROM workhorse.fast_task_outcome fast
+       WHERE fast.task_id = first.id
+      LIMIT 1
+    ) terminal
+  UNION ALL
+  SELECT identity.created_at, first.finished_at
+    FROM (
+      (SELECT outcome.task_id, outcome.finished_at
+         FROM workhorse.task_outcome outcome
+        ORDER BY outcome.finished_at, outcome.task_id LIMIT 5)
+      UNION ALL
+      (SELECT outcome.task_id, outcome.finished_at
+         FROM workhorse.fast_task_outcome outcome
+        ORDER BY outcome.finished_at, outcome.task_id LIMIT 5)
+    ) first
+    CROSS JOIN LATERAL (
+      SELECT task.created_at FROM workhorse.task task
+       WHERE task.id = first.task_id LIMIT 1
+    ) identity;
 $$;
 
 -- How many index rows each retention walk of queue_health_v1 examines at most (ADR 0122). A health
@@ -4348,12 +4444,17 @@ BEGIN
             SELECT task_id, finished_at, history_through_at FROM workhorse.task_outcome
             UNION ALL
             SELECT task_id, finished_at, finished_at FROM workhorse.fast_task_outcome
+          ), terminal_sample AS MATERIALIZED (
+            SELECT sample.created_at, sample.finished_at
+              FROM workhorse.terminal_row_sample_internal_v1() sample
           ), boundaries AS (
             SELECT
-              (SELECT task.created_at
-                 FROM workhorse.task task
-                 JOIN terminal_outcome outcome ON outcome.task_id = task.id
-                ORDER BY task.created_at, task.id LIMIT 1)
+              -- The oldest creation among the sampled terminal rows. It is exact when a terminal
+              -- task is among the first five rows of task_created_retention_idx, or when the oldest
+              -- terminal task is among the first five rows of its outcome retention index.
+              -- Otherwise it is a later instant, and the read still examines a fixed number of rows
+              -- (SM-2051).
+              (SELECT min(sample.created_at) FROM terminal_sample sample)
                 AS oldest_task_identity_at,
               (SELECT finished_at FROM terminal_outcome ORDER BY finished_at, task_id LIMIT 1)
                 AS oldest_terminal_outcome_at,
@@ -4540,39 +4641,7 @@ BEGIN
                                  owed.finished_at
                                    + make_interval(hours => 24 * policy.terminal_outcome_retention_days)
                                ))
-                          FROM (
-                            -- Each part takes five index rows first and then looks up the other
-                            -- side, so a live task without an outcome is one of the five rows and
-                            -- does not make the part read further.
-                            SELECT first.created_at, terminal.finished_at
-                              FROM (
-                                SELECT task.id, task.created_at FROM workhorse.task task
-                                 ORDER BY task.created_at, task.id LIMIT 5
-                              ) first
-                              CROSS JOIN LATERAL (
-                                SELECT outcome.finished_at FROM workhorse.task_outcome outcome
-                                 WHERE outcome.task_id = first.id
-                                UNION ALL
-                                SELECT fast.finished_at FROM workhorse.fast_task_outcome fast
-                                 WHERE fast.task_id = first.id
-                                LIMIT 1
-                              ) terminal
-                            UNION ALL
-                            SELECT identity.created_at, first.finished_at
-                              FROM (
-                                (SELECT outcome.task_id, outcome.finished_at
-                                   FROM workhorse.task_outcome outcome
-                                  ORDER BY outcome.finished_at, outcome.task_id LIMIT 5)
-                                UNION ALL
-                                (SELECT outcome.task_id, outcome.finished_at
-                                   FROM workhorse.fast_task_outcome outcome
-                                  ORDER BY outcome.finished_at, outcome.task_id LIMIT 5)
-                              ) first
-                              CROSS JOIN LATERAL (
-                                SELECT task.created_at FROM workhorse.task task
-                                 WHERE task.id = first.task_id LIMIT 1
-                              ) identity
-                          ) owed
+                          FROM terminal_sample owed
                       ) END AS terminal_cleanup_owed_since,
                  eligible.*, default_rows.*
             FROM policy CROSS JOIN maintenance CROSS JOIN boundaries CROSS JOIN eligible
@@ -18683,10 +18752,25 @@ $$;
 -- window_elapsed_pending. A later pass deletes the key when the task is active or terminal. When the
 -- expiry moves the due instant of a full-tier terminal task, as terminal_hold_end_internal_v1
 -- decides, the statement records it in task_outcome.held_until, through
--- save_terminal_hold_ends_internal_v1. Queue health then counts the task from the end of that hold
+-- record_terminal_hold_ends_internal_v1. Queue health then counts the task from the end of that hold
 -- after the key is gone (ADR 0122). The statement takes the keys and those outcomes with SKIP LOCKED,
--- so it never waits. It deletes the keys of such a task only after the write. If another transaction holds the outcome, the keys stay for a later pass, and
--- health counts the task from their expiry. A key whose task needs no write goes as before.
+-- so it never waits. It deletes the keys of such a task only after the write. If another transaction
+-- holds the outcome, the keys stay for a later pass, and health counts the task from their expiry. A
+-- key whose task needs no write goes as before.
+--
+-- Each call examines at most p_limit expired keys, in the order of enqueue_idempotency_expiry_idx
+-- (SM-2051). enqueue_key_prune_position keeps two walks. The main walk starts after its position. If
+-- fewer keys follow, it continues from the oldest expired key up to that position. A main call that
+-- examines p_limit keys stores its last key, and a main call that examines fewer keys removes the
+-- position. While the main walk has a position, the calls alternate: a main call, then a sweep call.
+-- A sweep starts at the oldest key and stops at the main position of the moment when it started. A
+-- sweep call stores its last key. When a sweep call reaches that stop, or examines fewer than p_limit
+-- keys, the next sweep starts again from the oldest key. A sweep call that examines fewer than p_limit
+-- keys gives the rest of the limit to the main walk, so a sweep that finds few keys does not end a
+-- backlog of keys that the phase can delete. Thus a run of debounce keys that the phase keeps does
+-- not make one call read more keys. A key that the main walk passed, for example a
+-- debounce key whose task finished later, goes in the next whole sweep, also while later keys fill
+-- each main call.
 CREATE OR REPLACE FUNCTION workhorse.prune_enqueue_idempotency_v1(
   p_before timestamptz, p_limit integer
 ) RETURNS integer
@@ -18696,6 +18780,25 @@ DECLARE v_count integer := 0;
 DECLARE v_rows tid[];
 DECLARE v_purge_count integer := 0;
 DECLARE v_purge_retention_days integer;
+DECLARE v_after_at timestamptz;
+DECLARE v_after_scope text;
+DECLARE v_after_hash bytea;
+DECLARE v_sweep_at timestamptz;
+DECLARE v_sweep_scope text;
+DECLARE v_sweep_hash bytea;
+DECLARE v_until_at timestamptz;
+DECLARE v_until_scope text;
+DECLARE v_until_hash bytea;
+DECLARE v_sweep boolean;
+DECLARE v_wrapped boolean;
+DECLARE v_examined integer;
+DECLARE v_swept integer;
+DECLARE v_sweep_last_at timestamptz;
+DECLARE v_sweep_last_scope text;
+DECLARE v_sweep_last_hash bytea;
+DECLARE v_last_at timestamptz;
+DECLARE v_last_scope text;
+DECLARE v_last_hash bytea;
 BEGIN
   IF p_before IS NULL OR NOT isfinite(p_before) THEN
     RAISE EXCEPTION 'idempotency cutoff is required';
@@ -18703,22 +18806,96 @@ BEGIN
   IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100000 THEN
     RAISE EXCEPTION 'idempotency prune limit must be between 1 and 100000';
   END IF;
-  WITH candidates AS MATERIALIZED (
-    SELECT idempotency.ctid AS row_address, idempotency.task_id, idempotency.expires_at
+  -- Only a maintenance call writes the position, so two calls wait only for each other.
+  INSERT INTO workhorse.enqueue_key_prune_position(singleton) VALUES (true)
+  ON CONFLICT (singleton) DO NOTHING;
+  SELECT position.expires_at, position.idempotency_scope, position.idempotency_key_hash,
+         position.sweep_expires_at, position.sweep_idempotency_scope,
+         position.sweep_idempotency_key_hash,
+         position.sweep_until_expires_at, position.sweep_until_idempotency_scope,
+         position.sweep_until_idempotency_key_hash,
+         position.sweep_next AND position.expires_at IS NOT NULL
+    INTO v_after_at, v_after_scope, v_after_hash, v_sweep_at, v_sweep_scope, v_sweep_hash,
+         v_until_at, v_until_scope, v_until_hash, v_sweep
+    FROM workhorse.enqueue_key_prune_position position WHERE position.singleton FOR UPDATE;
+  IF v_sweep AND (v_sweep_at IS NULL OR v_until_at IS NULL) THEN
+    -- A new sweep starts at the oldest key and stops at the current main position.
+    v_sweep_at := NULL;
+    v_sweep_scope := NULL;
+    v_sweep_hash := NULL;
+    v_until_at := v_after_at;
+    v_until_scope := v_after_scope;
+    v_until_hash := v_after_hash;
+  END IF;
+  WITH sweep AS MATERIALIZED (
+    -- The sweep walk: the keys after the sweep position, up to the stop of this sweep.
+    SELECT idempotency.expires_at, idempotency.idempotency_scope AS scope,
+           idempotency.idempotency_key_hash AS key_hash, true AS swept, false AS wrapped
       FROM workhorse.enqueue_idempotency idempotency
-     WHERE idempotency.expires_at <= p_before
-       AND NOT (
-         idempotency.coalescing_mode = 'debounce'
-         AND EXISTS (
-           SELECT 1 FROM workhorse.task_runtime runtime
-            WHERE runtime.task_id = idempotency.task_id
-              AND runtime.state IN ('ready', 'scheduled')
-         )
-       )
+     WHERE v_sweep
+       AND idempotency.expires_at <= p_before
+       AND (idempotency.expires_at, idempotency.idempotency_scope, idempotency.idempotency_key_hash)
+           > (COALESCE(v_sweep_at, '-infinity'::timestamptz), COALESCE(v_sweep_scope, ''),
+              COALESCE(v_sweep_hash, ''::bytea))
+       AND (idempotency.expires_at, idempotency.idempotency_scope, idempotency.idempotency_key_hash)
+           <= (v_until_at, v_until_scope, v_until_hash)
      ORDER BY idempotency.expires_at, idempotency.idempotency_scope,
               idempotency.idempotency_key_hash
-     FOR UPDATE OF idempotency SKIP LOCKED
      LIMIT p_limit
+  ), after_position AS MATERIALIZED (
+    -- The main walk takes the part of the limit that the sweep left. A null position starts at the
+    -- oldest key. A stored key has a finite expiry and a scope that is not empty, so each stored key
+    -- follows the lowest values.
+    SELECT idempotency.expires_at, idempotency.idempotency_scope AS scope,
+           idempotency.idempotency_key_hash AS key_hash, false AS swept, false AS wrapped
+      FROM workhorse.enqueue_idempotency idempotency
+     WHERE idempotency.expires_at <= p_before
+       AND (idempotency.expires_at, idempotency.idempotency_scope, idempotency.idempotency_key_hash)
+           > (COALESCE(v_after_at, '-infinity'::timestamptz), COALESCE(v_after_scope, ''),
+              COALESCE(v_after_hash, ''::bytea))
+     ORDER BY idempotency.expires_at, idempotency.idempotency_scope,
+              idempotency.idempotency_key_hash
+     LIMIT p_limit - (SELECT count(*) FROM sweep)
+  ), before_position AS MATERIALIZED (
+    -- Only a main call wraps. In a sweep call, the sweep already examined the oldest keys.
+    SELECT idempotency.expires_at, idempotency.idempotency_scope AS scope,
+           idempotency.idempotency_key_hash AS key_hash, false AS swept, true AS wrapped
+      FROM workhorse.enqueue_idempotency idempotency
+     WHERE NOT v_sweep AND v_after_at IS NOT NULL
+       AND idempotency.expires_at <= p_before
+       AND (idempotency.expires_at, idempotency.idempotency_scope, idempotency.idempotency_key_hash)
+           <= (v_after_at, v_after_scope, v_after_hash)
+     ORDER BY idempotency.expires_at, idempotency.idempotency_scope,
+              idempotency.idempotency_key_hash
+     LIMIT p_limit - (SELECT count(*) FROM after_position)
+  ), slice AS MATERIALIZED (
+    SELECT * FROM sweep
+    UNION ALL
+    SELECT * FROM after_position
+    UNION ALL
+    SELECT * FROM before_position
+  ), candidates AS MATERIALIZED (
+    -- One primary-key lookup and one lock attempt for each key of the slice. The lock tests the
+    -- debounce condition again on the current row version. The scalar subquery stays one lookup of
+    -- task_runtime for each debounce key. The planner can make an EXISTS test a scan of that table.
+    SELECT locked.row_address, locked.task_id, locked.expires_at
+      FROM slice
+      CROSS JOIN LATERAL (
+        SELECT idempotency.ctid AS row_address, idempotency.task_id, idempotency.expires_at
+          FROM workhorse.enqueue_idempotency idempotency
+         WHERE idempotency.idempotency_scope = slice.scope
+           AND idempotency.idempotency_key_hash = slice.key_hash
+           AND idempotency.expires_at <= p_before
+           AND NOT (
+             idempotency.coalescing_mode = 'debounce'
+             AND COALESCE((
+               SELECT runtime.state IN ('ready', 'scheduled')
+                 FROM workhorse.task_runtime runtime
+                WHERE runtime.task_id = idempotency.task_id
+             ), false)
+           )
+           FOR UPDATE OF idempotency SKIP LOCKED
+      ) locked
   ), blocked AS MATERIALIZED (
     -- The tasks whose outcome needs the write but another transaction locks.
     SELECT workhorse.record_terminal_hold_ends_internal_v1(
@@ -18741,7 +18918,83 @@ BEGIN
       ) marked
      WHERE marked.key AND NOT marked.blocked
   )
-  SELECT COALESCE(array_agg(removable.row_address), '{}'::tid[]) INTO v_rows FROM removable;
+  SELECT (SELECT COALESCE(array_agg(removable.row_address), '{}'::tid[]) FROM removable),
+         (SELECT count(*)::integer FROM slice WHERE slice.swept),
+         (SELECT count(*)::integer FROM slice WHERE NOT slice.swept),
+         COALESCE((SELECT bool_or(slice.wrapped) FROM slice), false),
+         swept_last.expires_at, swept_last.scope, swept_last.key_hash,
+         main_last.expires_at, main_last.scope, main_last.key_hash
+    INTO v_rows, v_swept, v_examined, v_wrapped, v_sweep_last_at, v_sweep_last_scope,
+         v_sweep_last_hash, v_last_at, v_last_scope, v_last_hash
+    FROM (SELECT 1) one
+    LEFT JOIN LATERAL (
+      SELECT slice.expires_at, slice.scope, slice.key_hash
+        FROM slice WHERE slice.swept
+       ORDER BY slice.expires_at DESC, slice.scope DESC, slice.key_hash DESC
+       LIMIT 1
+    ) swept_last ON true
+    LEFT JOIN LATERAL (
+      -- The last key of the main walk: the last wrapped key, or else the last key after the
+      -- position.
+      SELECT slice.expires_at, slice.scope, slice.key_hash
+        FROM slice WHERE NOT slice.swept
+       ORDER BY slice.wrapped DESC, slice.expires_at DESC, slice.scope DESC, slice.key_hash DESC
+       LIMIT 1
+    ) main_last ON true;
+  IF v_sweep THEN
+    -- A sweep that reached its stop, or examined fewer keys than the limit, is whole. The next
+    -- sweep starts again from the oldest key.
+    IF v_swept < p_limit OR (v_sweep_last_at, v_sweep_last_scope, v_sweep_last_hash)
+                            >= (v_until_at, v_until_scope, v_until_hash) THEN
+      v_sweep_last_at := NULL;
+      v_sweep_last_scope := NULL;
+      v_sweep_last_hash := NULL;
+      v_until_at := NULL;
+      v_until_scope := NULL;
+      v_until_hash := NULL;
+    END IF;
+  END IF;
+  IF p_limit - v_swept > 0 THEN
+    -- The main walk ran with the rest of the limit. If it examined fewer keys than that rest, it
+    -- reached the last expired key, so it starts again at the oldest key. A main walk that wrapped
+    -- or removed its position examined the keys behind it, so the sweep starts again. While the main
+    -- walk has a position, the next call is a sweep call.
+    IF v_examined < p_limit - v_swept THEN
+      v_last_at := NULL;
+      v_last_scope := NULL;
+      v_last_hash := NULL;
+    END IF;
+    IF v_last_at IS NULL OR v_wrapped THEN
+      v_sweep_last_at := NULL;
+      v_sweep_last_scope := NULL;
+      v_sweep_last_hash := NULL;
+      v_until_at := NULL;
+      v_until_scope := NULL;
+      v_until_hash := NULL;
+    ELSIF NOT v_sweep THEN
+      -- A main call keeps the sweep where the last sweep call left it.
+      SELECT position.sweep_expires_at, position.sweep_idempotency_scope,
+             position.sweep_idempotency_key_hash, position.sweep_until_expires_at,
+             position.sweep_until_idempotency_scope, position.sweep_until_idempotency_key_hash
+        INTO v_sweep_last_at, v_sweep_last_scope, v_sweep_last_hash, v_until_at, v_until_scope,
+             v_until_hash
+        FROM workhorse.enqueue_key_prune_position position WHERE position.singleton;
+    END IF;
+  ELSE
+    -- The sweep used the whole limit, so the main walk keeps its position.
+    v_last_at := v_after_at;
+    v_last_scope := v_after_scope;
+    v_last_hash := v_after_hash;
+  END IF;
+  UPDATE workhorse.enqueue_key_prune_position
+     SET expires_at = v_last_at, idempotency_scope = v_last_scope,
+         idempotency_key_hash = v_last_hash, sweep_expires_at = v_sweep_last_at,
+         sweep_idempotency_scope = v_sweep_last_scope,
+         sweep_idempotency_key_hash = v_sweep_last_hash, sweep_until_expires_at = v_until_at,
+         sweep_until_idempotency_scope = v_until_scope,
+         sweep_until_idempotency_key_hash = v_until_hash,
+         sweep_next = v_last_at IS NOT NULL AND (NOT v_sweep OR p_limit - v_swept > 0)
+   WHERE singleton;
   -- The delete finds the locked keys by ctid, so its reads grow with the batch, not with the
   -- table. A join on the key let a generic plan read the whole table. The lock keeps each ctid
   -- until the delete. The delete is a separate statement. An update can commit after the snapshot
@@ -26683,10 +26936,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (104, 'let an event detail read seek the task of its record'),
   (105, 'delete the expired keys and released edges of a cleanup pass by their row address'),
   (106, 'read each task filter on its own and read the workers of the fast tier once'),
-  (107, 'fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds')
+  (107, 'fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds'),
+  (108, 'bound two retention reads and keep each hold end that a window makes irrelevant')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (107) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (108) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

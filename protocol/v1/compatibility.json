@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 107,
+    "installedSchemaVersion": 108,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 108,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,7 +16,7 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 107,
+    "installedSchemaVersion": 108,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,

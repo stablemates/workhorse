@@ -801,6 +801,11 @@ describe("schema installation", () => {
         description:
           "fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds",
       },
+      {
+        version: 108,
+        description:
+          "bound two retention reads and keep each hold end that a window makes irrelevant",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

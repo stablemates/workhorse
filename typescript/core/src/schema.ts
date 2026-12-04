@@ -772,6 +772,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
       "fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds",
     kind: "additive",
   },
+  {
+    fromVersion: 107,
+    toVersion: 108,
+    file: "0109-bound-retention-reads-and-keep-each-hold-end.sql",
+    description: "bound two retention reads and keep each hold end that a window makes irrelevant",
+    kind: "additive",
+  },
 ];
 
 /**

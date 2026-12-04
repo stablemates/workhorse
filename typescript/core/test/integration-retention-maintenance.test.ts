@@ -794,6 +794,142 @@ const pollReads = async () => {
   }
 };
 
+// The tables of the key phase and their indexes. A count of the rows that it returns from them
+// includes each index row and each table row that a scan reads.
+const keyPhaseRelations = `
+  SELECT relation FROM unnest(ARRAY[
+    'workhorse.task'::regclass, 'workhorse.task_outcome'::regclass,
+    'workhorse.task_runtime'::regclass, 'workhorse.enqueue_idempotency'::regclass
+  ]) relation
+  UNION ALL
+  SELECT entry.indexrelid::regclass FROM pg_index entry
+   WHERE entry.indrelid = ANY(ARRAY[
+     'workhorse.task'::regclass, 'workhorse.task_outcome'::regclass,
+     'workhorse.task_runtime'::regclass, 'workhorse.enqueue_idempotency'::regclass
+   ])`;
+
+// Writes `pending` expired debounce keys of scheduled tasks, which the key phase keeps, and then
+// one expired key of a terminal task, which it can delete. Each debounce key expires first. 2,000
+// other live tasks have no key, as in a deployment. A table of a few rows lets the planner scan the
+// whole table for each lookup, because the scan then costs less.
+const writeDebounceKeysBeforeOneKey = async (pending: number) => {
+  await pool.query("TRUNCATE workhorse.task, workhorse.enqueue_key_prune_position CASCADE");
+  await pool.query(
+    `WITH task AS (
+       INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+       SELECT 'retention-debounce-other', 'other', '{}'::jsonb, 1 FROM generate_series(1, 2000)
+       RETURNING id
+     )
+     INSERT INTO workhorse.task_runtime(task_id, queue_name, state, run_at)
+     SELECT id, 'retention-debounce-other', 'scheduled', clock_timestamp() + interval '1 hour'
+       FROM task`,
+  );
+  await pool.query(
+    `WITH task AS (
+       INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts, created_at)
+       SELECT 'retention-debounce', 'pending', '{}'::jsonb, 1, clock_timestamp() - interval '1 day'
+         FROM generate_series(1, $1::integer)
+       RETURNING id
+     ), runtime AS (
+       INSERT INTO workhorse.task_runtime(task_id, queue_name, state, run_at)
+       SELECT id, 'retention-debounce', 'scheduled', clock_timestamp() + interval '1 hour' FROM task
+     )
+     INSERT INTO workhorse.enqueue_idempotency(
+       idempotency_scope, idempotency_key_hash, request_fingerprint, task_id, expires_at,
+       coalescing_mode
+     )
+     SELECT 'retention-debounce', sha256(convert_to(id::text, 'UTF8')), '{}'::jsonb, id,
+            clock_timestamp() - interval '2 hours', 'debounce'
+       FROM task`,
+    [pending],
+  );
+  const finished = await insertTerminalTask("retention-debounce-finished", 30 * 24);
+  await pool.query(
+    `INSERT INTO workhorse.enqueue_idempotency(
+       idempotency_scope, idempotency_key_hash, request_fingerprint, task_id, expires_at
+     ) VALUES ('retention-debounce', sha256(convert_to($1::text, 'UTF8')), '{}'::jsonb, $1::uuid,
+               clock_timestamp() - interval '1 hour')`,
+    [finished],
+  );
+  await pool.query(
+    "ANALYZE workhorse.task, workhorse.task_outcome, workhorse.task_runtime, workhorse.enqueue_idempotency",
+  );
+  return finished;
+};
+
+// The rows that one key phase with a limit of 100 reads under a generic plan, behind `pending`
+// debounce keys that it keeps.
+const debounceKeyPhaseReads = async (pending: number) => {
+  await writeDebounceKeysBeforeOneKey(pending);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL plan_cache_mode = force_generic_plan");
+    const tuples = async () =>
+      Number(
+        (
+          await client.query<{ tuples: string }>(
+            `SELECT sum(pg_stat_get_xact_tuples_returned(relation)
+                        + pg_stat_get_xact_tuples_fetched(relation)) AS tuples
+               FROM (${keyPhaseRelations}) relations`,
+          )
+        ).rows[0]!.tuples,
+      );
+    const before = await tuples();
+    await client.query("SELECT workhorse.prune_enqueue_idempotency_v1(clock_timestamp(), 100)");
+    const read = (await tuples()) - before;
+    await client.query("ROLLBACK");
+    return read;
+  } finally {
+    await client.query("ROLLBACK").catch(() => undefined);
+    client.release();
+  }
+};
+
+// The rows of task_created_retention_idx that the read of the oldest terminal identity reads, with
+// `live` tasks that have no outcome before one finished task. It also gives the value that health
+// reports.
+const oldestIdentityReads = async (live: number) => {
+  await pool.query("TRUNCATE workhorse.task, workhorse.terminal_retention_walk_start CASCADE");
+  await pool.query(
+    `INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts, created_at)
+     SELECT 'retention-walk-live', 'live', '{}'::jsonb, 1,
+            clock_timestamp() - interval '40 days' + make_interval(secs => position)
+       FROM generate_series(1, $1::integer) position`,
+    [live],
+  );
+  const finished = await insertTerminalTask("retention-walk-finished", 30 * 24);
+  await pool.query("ANALYZE workhorse.task, workhorse.task_outcome");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const reads = async () =>
+      Number(
+        (
+          await client.query<{ tuples: string }>(
+            `SELECT pg_stat_get_xact_tuples_returned(
+                      'workhorse.task_created_retention_idx'::regclass) AS tuples`,
+          )
+        ).rows[0]!.tuples,
+      );
+    const before = await reads();
+    await client.query("SELECT * FROM workhorse.terminal_row_sample_internal_v1()");
+    const read = (await reads()) - before;
+    const reported = (
+      await client.query<{ oldest: Date | null; created: Date }>(
+        `SELECT (workhorse.queue_health_v1()->>'oldest_task_identity_at')::timestamptz AS oldest,
+                (SELECT created_at FROM workhorse.task WHERE id = $1) AS created`,
+        [finished],
+      )
+    ).rows[0]!;
+    await client.query("ROLLBACK");
+    return { read, oldest: reported.oldest?.getTime(), created: reported.created.getTime() };
+  } finally {
+    await client.query("ROLLBACK").catch(() => undefined);
+    client.release();
+  }
+};
+
 const stalledReason = async () =>
   (await queue.health()).status.reasons.find(
     (reason) => (reason.code as string) === "terminal-cleanup-stalled",
@@ -4511,6 +4647,36 @@ describe("retention maintenance", () => {
       expectRowLagNear(await rowLag(), 2 * hourMs);
     });
 
+    it("keeps the end of a key that the key phase removed under long windows", async () => {
+      // The key expired 2 hours ago. With 60-day windows its expiry ends inside both windows of the
+      // task, so it does not move a due instant, and the key phase takes no outcome lock for it.
+      // Shorter windows make that end relevant, so health must count the task from it (SM-2051).
+      await useOneDayRowWindows();
+      await queue.overrideRetentionPolicy({
+        taskIdentityRetentionDays: 60,
+        terminalOutcomeRetentionDays: 60,
+      });
+      const old = await agedKeyedTask("retention-long-window");
+      await pool.query("SELECT workhorse.prune_enqueue_idempotency_v1(clock_timestamp(), 100)");
+      expect(
+        (await pool.query("SELECT 1 FROM workhorse.enqueue_idempotency WHERE task_id = $1", [old]))
+          .rowCount,
+      ).toBe(0);
+      expect(
+        (
+          await pool.query<{ held_until: Date | null }>(
+            "SELECT held_until FROM workhorse.task_outcome WHERE task_id = $1",
+            [old],
+          )
+        ).rows[0]!.held_until,
+      ).toBeNull();
+      await queue.overrideRetentionPolicy({
+        taskIdentityRetentionDays: 1,
+        terminalOutcomeRetentionDays: 1,
+      });
+      expectRowLagNear(await rowLag(), 2 * hourMs);
+    });
+
     it("saves no end for each blocked retry of a cleanup batch", async () => {
       // A redrive holds the outcome of the source. Each batch keeps the target that holds the
       // source, so the reference stays and the batch saves nothing for the source.
@@ -4836,10 +5002,21 @@ describe("retention maintenance", () => {
       // Live tasks with no outcome come first in task_created_retention_idx, before one finished
       // task. The probe that finds when cleanup had work reads five index rows, whatever follows.
       await useOneDayRowWindows();
-      // The identity walk steps over each live task, up to its cap, and the read of the oldest
-      // finished task skips each live task, as on main. The probe adds no read for each live task.
+      // The identity walk steps over each live task, up to its cap. The probe and the read of the
+      // oldest finished task add no read for each live task (SM-2051).
       const small = await identityReads(40);
-      expect((await identityReads(120)) - small).toBeLessThanOrEqual(2 * 80);
+      expect((await identityReads(120)) - small).toBeLessThanOrEqual(80);
+    });
+
+    it("reads the same identity rows for the oldest terminal identity behind 40 or 120 live tasks", async () => {
+      // The read takes five rows of task_created_retention_idx and the tasks of the first outcome
+      // rows, so the live tasks before the finished task do not add reads (SM-2051).
+      await useOneDayRowWindows();
+      const small = await oldestIdentityReads(40);
+      const large = await oldestIdentityReads(120);
+      expect(large.read).toBe(small.read);
+      expect(small.oldest).toBe(small.created);
+      expect(large.oldest).toBe(large.created);
     });
 
     it("answers for a role that can only read the stored start", async () => {
@@ -5057,6 +5234,195 @@ describe("retention maintenance", () => {
         await client.query("ROLLBACK").catch(() => undefined);
         client.release();
       }
+    });
+
+    it("reads the same rows in the key phase behind 100 or 1,000 debounce keys that it keeps", async () => {
+      // Each call examines at most its limit of expired keys (SM-2051). The pending debounce keys
+      // fill the first call at both sizes, so the call reads the same rows.
+      const small = await debounceKeyPhaseReads(100);
+      const large = await debounceKeyPhaseReads(1000);
+      expect(large).toBe(small);
+      expect(small).toBeLessThanOrEqual(100 * 6);
+    });
+
+    it("reaches a key behind 1,000 debounce keys that it keeps as the walk goes round", async () => {
+      // Each main call continues after the last key that the main call before it examined, and a
+      // sweep call follows each main call. The main walk reaches the key in its call
+      // ceil(1,001 / 100), which is call 21.
+      const finished = await writeDebounceKeysBeforeOneKey(1000);
+      const keyOf = async () =>
+        (
+          await pool.query("SELECT 1 FROM workhorse.enqueue_idempotency WHERE task_id = $1", [
+            finished,
+          ])
+        ).rowCount;
+      let calls = 0;
+      while ((await keyOf()) === 1 && calls < 40) {
+        await pool.query("SELECT workhorse.prune_enqueue_idempotency_v1(clock_timestamp(), 100)");
+        calls += 1;
+      }
+      expect(calls).toBe(21);
+      expect(
+        (await pool.query("SELECT count(*)::integer AS keys FROM workhorse.enqueue_idempotency"))
+          .rows[0]!.keys,
+      ).toBe(1000);
+    });
+
+    it("deletes a key that it passed while later keys fill each main call", async () => {
+      // The main walk passes a debounce key while its task is scheduled. The task then leaves the
+      // runtime, and a new expired key follows before each call, so each main call fills its limit
+      // of 1. The sweep walk reaches the passed key behind the main position.
+      const [passed] = (
+        await pool.query<{ id: string }>(
+          `WITH task AS (
+             INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+             VALUES ('retention-debounce', 'pending', '{}'::jsonb, 1)
+             RETURNING id
+           ), runtime AS (
+             INSERT INTO workhorse.task_runtime(task_id, queue_name, state, run_at)
+             SELECT id, 'retention-debounce', 'scheduled', clock_timestamp() + interval '1 hour'
+               FROM task
+           ), key AS (
+             INSERT INTO workhorse.enqueue_idempotency(
+               idempotency_scope, idempotency_key_hash, request_fingerprint, task_id, expires_at,
+               coalescing_mode
+             )
+             SELECT 'retention-debounce', sha256(convert_to(id::text, 'UTF8')), '{}'::jsonb, id,
+                    clock_timestamp() - interval '2 hours', 'debounce'
+               FROM task
+           )
+           SELECT id FROM task`,
+        )
+      ).rows;
+      const prune = () =>
+        pool.query("SELECT workhorse.prune_enqueue_idempotency_v1(clock_timestamp(), 1)");
+      await prune();
+      await pool.query("DELETE FROM workhorse.task_runtime WHERE task_id = $1", [passed!.id]);
+      const keyOf = async () =>
+        (
+          await pool.query("SELECT 1 FROM workhorse.enqueue_idempotency WHERE task_id = $1", [
+            passed!.id,
+          ])
+        ).rowCount;
+      let calls = 0;
+      while ((await keyOf()) === 1 && calls < 10) {
+        const later = await insertTerminalTask("retention-debounce-later", 30 * 24);
+        await pool.query(
+          `INSERT INTO workhorse.enqueue_idempotency(
+             idempotency_scope, idempotency_key_hash, request_fingerprint, task_id, expires_at
+           ) VALUES ('retention-debounce', sha256(convert_to($1::text, 'UTF8')), '{}'::jsonb,
+                     $1::uuid, clock_timestamp() - interval '1 second')`,
+          [later],
+        );
+        await prune();
+        calls += 1;
+      }
+      expect(calls).toBeLessThanOrEqual(2);
+    });
+
+    it("deletes a key that both walks passed while new kept keys follow each pair of calls", async () => {
+      // Both walks pass the first key while its task is scheduled. The task then finishes, and a
+      // new kept debounce key follows before each main call and sweep call, so both walks fill each
+      // call. A sweep stops at the main position of the moment when it started, so the next sweep
+      // starts again from the oldest key and reaches the first key.
+      for (const limit of [1, 2, 100]) {
+        await pool.query("TRUNCATE workhorse.task, workhorse.enqueue_key_prune_position CASCADE");
+        let written = 0;
+        const addKept = async (count: number) => {
+          const first = written;
+          written += count;
+          return (
+            await pool.query<{ task_id: string }>(
+              `WITH task AS (
+                 INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+                 SELECT 'retention-debounce', 'pending', '{}'::jsonb, 1
+                   FROM generate_series(1, $1::integer)
+                 RETURNING id
+               ), runtime AS (
+                 INSERT INTO workhorse.task_runtime(task_id, queue_name, state, run_at)
+                 SELECT id, 'retention-debounce', 'scheduled', clock_timestamp() + interval '1 hour'
+                   FROM task
+               )
+               INSERT INTO workhorse.enqueue_idempotency(
+                 idempotency_scope, idempotency_key_hash, request_fingerprint, task_id, expires_at,
+                 coalescing_mode
+               )
+               SELECT 'retention-debounce', sha256(convert_to(id::text, 'UTF8')), '{}'::jsonb, id,
+                      clock_timestamp() - interval '2 hours'
+                        + make_interval(secs => $2::integer + row_number() OVER ()),
+                      'debounce'
+                 FROM task
+               RETURNING task_id`,
+              [count, first],
+            )
+          ).rows.map((row) => row.task_id);
+        };
+        const prune = () =>
+          pool.query("SELECT workhorse.prune_enqueue_idempotency_v1(clock_timestamp(), $1)", [
+            limit,
+          ]);
+        const [target] = await addKept(2 * limit);
+        await prune();
+        await prune();
+        await pool.query("DELETE FROM workhorse.task_runtime WHERE task_id = $1", [target]);
+        for (let pair = 0; pair < 20; pair += 1) {
+          await addKept(limit);
+          await prune();
+          await prune();
+        }
+        expect({
+          limit,
+          kept: (
+            await pool.query("SELECT 1 FROM workhorse.enqueue_idempotency WHERE task_id = $1", [
+              target,
+            ])
+          ).rowCount,
+        }).toEqual({ limit, kept: 0 });
+      }
+    });
+
+    it("keeps a key backlog through the passes that follow a full key phase", async () => {
+      // 300 expired keys of live tasks can go, and the limit is 100. Each pass must delete 100 keys
+      // and keep the backlog. A sweep call after a full main call finds no key behind the main
+      // position, so it gives its limit to the main walk.
+      await queue.syncRetentionPolicy({ ...defaultRetentionPolicy, terminalTaskPruneLimit: 100 });
+      await pool.query(
+        `WITH task AS (
+           INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+           SELECT 'retention-key-backlog', 'live', '{}'::jsonb, 1 FROM generate_series(1, 300)
+           RETURNING id
+         ), runtime AS (
+           INSERT INTO workhorse.task_runtime(task_id, queue_name, state, run_at)
+           SELECT id, 'retention-key-backlog', 'scheduled', clock_timestamp() + interval '1 hour'
+             FROM task
+         )
+         INSERT INTO workhorse.enqueue_idempotency(
+           idempotency_scope, idempotency_key_hash, request_fingerprint, task_id, expires_at
+         )
+         SELECT 'retention-key-backlog', sha256(convert_to(id::text, 'UTF8')), '{}'::jsonb, id,
+                clock_timestamp() - interval '1 hour'
+           FROM task`,
+      );
+      const passes: { keys: number; backlog: boolean }[] = [];
+      for (let pass = 0; pass < 4; pass += 1) {
+        const phases = await pool.query<{ phase: string; rows_affected: number }>(
+          "SELECT phase, rows_affected FROM workhorse.prune_terminal_storage_v1(true)",
+        );
+        const backlog = await pool.query<{ backlog: boolean }>(
+          `SELECT terminal_cleanup_backlog_since IS NOT NULL AS backlog
+             FROM workhorse.maintenance_state WHERE routine_name = 'terminal_storage'`,
+        );
+        passes.push({
+          keys: phases.rows.find((row) => row.phase === "enqueue_idempotency")!.rows_affected,
+          backlog: backlog.rows[0]!.backlog,
+        });
+      }
+      expect(passes).toEqual([
+        { keys: 100, backlog: true },
+        { keys: 100, backlog: true },
+        { keys: 100, backlog: true },
+        { keys: 0, backlog: false },
+      ]);
     });
 
     it("reads rows in proportion to the limit in the key phase", async () => {
