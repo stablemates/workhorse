@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -203,7 +205,7 @@ public sealed class DashboardAuditRegressionTests(ScratchDatabase database) : IC
     }
 
     [Fact]
-    public async Task QueueHealthReadDoesNotLeaveUnobservedTaskExceptionWhenWaiterCancels()
+    public void QueueHealthReadDoesNotLeaveUnobservedTaskExceptionWhenWaiterCancels()
     {
         var unobserved = new List<Exception>();
         void Handler(object? sender, UnobservedTaskExceptionEventArgs args)
@@ -219,8 +221,7 @@ public sealed class DashboardAuditRegressionTests(ScratchDatabase database) : IC
         TaskScheduler.UnobservedTaskException += Handler;
         try
         {
-            await using var unreachable = DashboardHostTests.Unreachable();
-            var weakTask = RunFaultedQueueHealth(unreachable, TestContext.Current.CancellationToken);
+            var weakTask = RunFaultedQueueHealth(TestContext.Current.CancellationToken);
 
             // Force GC until the faulted health task (and its Backend) are finalized so an unobserved exception would fire.
             for (var attempt = 0; attempt < 20 && weakTask.IsAlive; attempt++)
@@ -244,20 +245,25 @@ public sealed class DashboardAuditRegressionTests(ScratchDatabase database) : IC
 
     // Synchronous boundary so the caller's async state machine does not retain the inner TaskAwaiter in Debug builds.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference RunFaultedQueueHealth(NpgsqlDataSource unreachable, CancellationToken cancellationToken) =>
-        TriggerFaultedQueueHealthAsync(unreachable, cancellationToken).GetAwaiter().GetResult();
+    private static WeakReference RunFaultedQueueHealth(CancellationToken cancellationToken) =>
+        TriggerFaultedQueueHealthAsync(cancellationToken).GetAwaiter().GetResult();
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static async Task<WeakReference> TriggerFaultedQueueHealthAsync(
-        NpgsqlDataSource unreachable, CancellationToken cancellationToken)
+    private static async Task<WeakReference> TriggerFaultedQueueHealthAsync(CancellationToken cancellationToken)
     {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await using var dataSource = NpgsqlDataSource.Create(
+            $"Host=127.0.0.1;Port={port};Database=unreachable;Username=nobody;Timeout=15;Pooling=false;SSL Mode=Disable");
+
         var backend = new Backend(
-            unreachable,
+            dataSource,
             "test",
             [],
             new Dictionary<string, JsonElement>(),
             readOnly: false,
-            TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(15),
             redactErrorStacks: false);
         var queues = backend.Procedures()["queues"];
 
@@ -267,6 +273,14 @@ public sealed class DashboardAuditRegressionTests(ScratchDatabase database) : IC
 
         var healthTask = backend.CurrentHealthTask;
         Assert.NotNull(healthTask);
+
+        // Close the accepted socket after the waiter cancels so the background health read faults deterministically.
+        using (var socket = await listener.AcceptSocketAsync(cancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), cancellationToken))
+        {
+            socket.Close();
+        }
+
+        listener.Stop();
 
         // Wait for the background health read to fault without observing healthTask.Exception.
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
