@@ -170,7 +170,7 @@ final class Backend {
           }
           return result(SqlCatalogue.DASHBOARD_TASK_FACETS_V1, query);
         });
-    procedures.put("queues", (input, actor) -> result(SqlCatalogue.DASHBOARD_QUEUES_V1));
+    procedures.put("queues", (input, actor) -> queues());
     procedures.put(
         "cron",
         (input, actor) ->
@@ -905,6 +905,23 @@ final class Backend {
 
   private static @Nullable String iso(@Nullable Instant instant) {
     return instant == null ? null : ISO.format(instant);
+  }
+
+  /**
+   * The queues page with its capability flags. This host provides every queue mutation, so writable
+   * mode alone sets the flags.
+   */
+  private Map<String, @Nullable Object> queues() {
+    Map<String, @Nullable Object> page = Json.object(result(SqlCatalogue.DASHBOARD_QUEUES_V1));
+    if (page == null) {
+      throw new WorkhorseException("dashboard_queues_v1 did not return an object");
+    }
+    Map<String, @Nullable Object> copy = new LinkedHashMap<>(page);
+    copy.put("canPause", !readOnly);
+    copy.put("canPurge", !readOnly);
+    copy.put("canSetTier", !readOnly);
+    copy.put("canSetHistory", !readOnly);
+    return copy;
   }
 
   private static Map<String, @Nullable Object> with(

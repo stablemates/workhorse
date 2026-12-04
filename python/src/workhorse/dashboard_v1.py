@@ -415,6 +415,10 @@ class DashboardQueuesPage(TypedDict, total=False):
     rateLimitPoliciesCapped: Required[bool]
     budgets: Required[list[DashboardBudgetSummary]]
     budgetsCapped: Required[bool]
+    canPause: Required[bool]
+    canPurge: Required[bool]
+    canSetTier: Required[bool]
+    canSetHistory: Required[bool]
 
 
 class DashboardRateLimitPolicySummaryRate(TypedDict, total=False):

@@ -1174,8 +1174,9 @@ Each routine includes `recordedRunCount` for its retained total and its five new
 
 ### Queues page
 
-`dashboard_queues_v1(p_input jsonb)` returns the complete version 1 queue-page JSON document. It
-calls `queue_health_v1()` once per invocation.
+`dashboard_queues_v1(p_input jsonb)` returns the version 1 queue-page JSON document without the
+four capability flags. The host adds the flags, as this section states below. The function calls
+`queue_health_v1()` once per invocation.
 
 - If the task estimate is at least 50,000, it runs one `EXPLAIN (FORMAT JSON)` probe for each known
   queue and terminal state and reads `Plan Rows`. Every probe uses `dashboard_task_v1` and
@@ -1189,6 +1190,22 @@ schema omits the three keys, and the Queues page shows a dash in its Tier column
 Two mutations change these values. Both are optional `DashboardQueueController` methods and
 optional procedures in `DashboardClient`. If a client has no such method, the Queues page shows
 the action disabled with the reason. It also disables the actions when the schema omits `tier`.
+
+The `queues` response has four capability flags: `canPause`, `canPurge`, `canSetTier`, and
+`canSetHistory`. Each flag tells if the host can do `setQueuePaused`, `purgeQueue`,
+`setQueueTier`, or `setQueueHistory`. The SQL function does not set them. The host adds them to
+the document that `dashboard_queues_v1` returns.
+
+| Host                                  | A flag is true when                                                                 |
+| ------------------------------------- | ----------------------------------------------------------------------------------- |
+| TypeScript                            | The operator mode is writable and `queueController` has the method of that mutation |
+| Go, Python, Rust, Ruby, JVM, and .NET | The host is not read-only, because each of these hosts has all four mutations       |
+
+If a flag is false, the Queues page disables the control of that action before the operator uses
+it. A tooltip on the pause switch and on the Clear button gives the reason. The tier menu gives
+the reason under each action. A note under the table names each action that the host does not
+provide. The conformance fixtures `reads/queues` and `read-only-forbidden/queues-read-only` fix the
+flags for a writable and a read-only deployment.
 
 - `setQueueTier` takes `queue`, `tier` (`fast` or `full`), and `audit`. The shared controller calls
   `Admin.setQueueTier` with the server-assigned actor and the audit reason. `set_queue_tier_v1`

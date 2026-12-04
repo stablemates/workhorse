@@ -3577,7 +3577,11 @@
                 },
                 "budgetsCapped": false,
                 "rateLimitPoliciesCapped": false,
-                "concurrencyPoliciesCapped": false
+                "concurrencyPoliciesCapped": false,
+                "canPause": true,
+                "canPurge": true,
+                "canSetTier": true,
+                "canSetHistory": true
               }
             }
           }
@@ -13159,6 +13163,182 @@
                   "$type": "timestamp"
                 },
                 "canManageWorkers": false
+              }
+            }
+          }
+        },
+        {
+          "id": "queues-read-only",
+          "procedure": "queues",
+          "request": {},
+          "mode": "read-only",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "queues": [
+                  {
+                    "tier": "full",
+                    "queue": "conformance",
+                    "ready": 2,
+                    "active": 0,
+                    "failed": 1,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 3,
+                    "succeeded": 1,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "fast",
+                    "queue": "conformance-fast",
+                    "ready": 0,
+                    "active": 0,
+                    "failed": 0,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 1,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "full",
+                    "queue": "conformance-groups",
+                    "ready": 3,
+                    "active": 0,
+                    "failed": 0,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 1,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "full",
+                    "queue": "conformance-policy",
+                    "ready": 0,
+                    "active": 0,
+                    "failed": 0,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 0,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": {
+                      "active": 0,
+                      "available": 2,
+                      "maxActive": 2,
+                      "namespace": "conformance-policy",
+                      "blockedReady": 0,
+                      "saturatedKeys": 0,
+                      "maxActivePerKey": null,
+                      "highestKeyActive": 0,
+                      "utilizationKnown": true
+                    },
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "full",
+                    "queue": "conformance-preserved",
+                    "ready": 0,
+                    "active": 0,
+                    "failed": 0,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 1,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "full",
+                    "queue": "conformance-purge",
+                    "ready": 1,
+                    "active": 0,
+                    "failed": 0,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 0,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "full",
+                    "queue": "conformance-rate-policy",
+                    "ready": 0,
+                    "active": 0,
+                    "failed": 0,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 0,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": {
+                      "rate": {
+                        "burst": 1,
+                        "limit": 1,
+                        "intervalMs": 60000
+                      },
+                      "perKey": null,
+                      "namespace": "conformance-rate-policy",
+                      "throttledKeys": 0,
+                      "nextEligibleAt": null,
+                      "throttledReady": 0,
+                      "availableTokens": 1
+                    },
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  },
+                  {
+                    "tier": "full",
+                    "queue": "conformance-redrive",
+                    "ready": 0,
+                    "active": 0,
+                    "failed": 2,
+                    "paused": false,
+                    "canceled": 0,
+                    "scheduled": 0,
+                    "succeeded": 0,
+                    "recordClaims": false,
+                    "recordAttempts": false,
+                    "rateLimitPolicy": null,
+                    "concurrencyPolicy": null,
+                    "terminalCountsApproximate": false
+                  }
+                ],
+                "budgets": [],
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "budgetsCapped": false,
+                "rateLimitPoliciesCapped": false,
+                "concurrencyPoliciesCapped": false,
+                "canPause": false,
+                "canPurge": false,
+                "canSetTier": false,
+                "canSetHistory": false
               }
             }
           }

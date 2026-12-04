@@ -2292,7 +2292,7 @@
       "post": {
         "operationId": "dashboard_queues",
         "summary": "List queues with their policies",
-        "description": "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. Takes no input.",
+        "description": "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. canPause, canPurge, canSetTier, and canSetHistory report whether setQueuePaused, purgeQueue, setQueueTier, and setQueueHistory are available. Takes no input.",
         "tags": [
           "reads"
         ],
@@ -2494,7 +2494,11 @@
                         "capturedAt": "2026-01-01T00:00:00.000Z",
                         "budgetsCapped": false,
                         "rateLimitPoliciesCapped": false,
-                        "concurrencyPoliciesCapped": false
+                        "concurrencyPoliciesCapped": false,
+                        "canPause": true,
+                        "canPurge": true,
+                        "canSetTier": true,
+                        "canSetHistory": true
                       }
                     }
                   }
@@ -9750,6 +9754,18 @@
           },
           "budgetsCapped": {
             "type": "boolean"
+          },
+          "canPause": {
+            "type": "boolean"
+          },
+          "canPurge": {
+            "type": "boolean"
+          },
+          "canSetTier": {
+            "type": "boolean"
+          },
+          "canSetHistory": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -9758,7 +9774,11 @@
           "concurrencyPoliciesCapped",
           "rateLimitPoliciesCapped",
           "budgets",
-          "budgetsCapped"
+          "budgetsCapped",
+          "canPause",
+          "canPurge",
+          "canSetTier",
+          "canSetHistory"
         ]
       },
       "DashboardRateLimitPolicySummary": {

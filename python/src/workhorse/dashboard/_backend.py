@@ -278,10 +278,22 @@ class DashboardBackend:
         )
 
     def queues(self, _input: object, _actor: str) -> object:
-        return self._json_result(
-            "SELECT workhorse.dashboard_queues_v1(%s::jsonb) AS result",
-            (json.dumps({"health": self._queue_health()}),),
+        page = cast(
+            dict[str, object],
+            self._json_result(
+                "SELECT workhorse.dashboard_queues_v1(%s::jsonb) AS result",
+                (json.dumps({"health": self._queue_health()}),),
+            ),
         )
+        # This host provides every queue mutation, so writable mode alone sets the flags.
+        writable = not self._read_only
+        return {
+            **page,
+            "canPause": writable,
+            "canPurge": writable,
+            "canSetTier": writable,
+            "canSetHistory": writable,
+        }
 
     def workers(self, _input: object, _actor: str) -> object:
         return self._json_result(

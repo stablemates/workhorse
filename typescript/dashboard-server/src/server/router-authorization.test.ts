@@ -156,3 +156,71 @@ describe("dashboard mutation authorization", () => {
     },
   );
 });
+
+describe("queues capability flags", () => {
+  const page = {
+    capturedAt: "2026-12-04T12:00:00.000Z",
+    queues: [],
+    concurrencyPoliciesCapped: false,
+    rateLimitPoliciesCapped: false,
+    budgets: [],
+    budgetsCapped: false,
+  };
+
+  function contextWith(overrides: Partial<DashboardRpcContext>): DashboardRpcContext {
+    const context = { ...readOnlyContext(), ...overrides };
+    vi.mocked(context.database.execute).mockResolvedValue({ rows: [{ result: page }] } as never);
+    return context;
+  }
+
+  type QueueController = Required<NonNullable<DashboardRpcContext["queueController"]>>;
+  const controller: QueueController = {
+    setQueuePaused: vi.fn<QueueController["setQueuePaused"]>(),
+    purgeQueue: vi.fn<QueueController["purgeQueue"]>(),
+    setQueueTier: vi.fn<QueueController["setQueueTier"]>(),
+    setQueueHistory: vi.fn<QueueController["setQueueHistory"]>(),
+  };
+
+  it("reports each queue mutation on a writable host with a full controller", async () => {
+    const client = createRouterClient(dashboardRouter, {
+      context: contextWith({ operator: { mode: "writable" }, queueController: controller }),
+    });
+
+    await expect(client.dashboard.queues()).resolves.toEqual({
+      ...page,
+      canPause: true,
+      canPurge: true,
+      canSetTier: true,
+      canSetHistory: true,
+    });
+  });
+
+  it("reports no queue mutation on a read-only host, also with a controller", async () => {
+    const client = createRouterClient(dashboardRouter, {
+      context: contextWith({ queueController: controller }),
+    });
+
+    await expect(client.dashboard.queues()).resolves.toMatchObject({
+      canPause: false,
+      canPurge: false,
+      canSetTier: false,
+      canSetHistory: false,
+    });
+  });
+
+  it("reports only the methods that the controller of a writable host provides", async () => {
+    const client = createRouterClient(dashboardRouter, {
+      context: contextWith({
+        operator: { mode: "writable" },
+        queueController: { setQueuePaused: controller.setQueuePaused },
+      }),
+    });
+
+    await expect(client.dashboard.queues()).resolves.toMatchObject({
+      canPause: true,
+      canPurge: false,
+      canSetTier: false,
+      canSetHistory: false,
+    });
+  });
+});

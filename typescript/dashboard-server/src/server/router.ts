@@ -612,9 +612,16 @@ export const dashboardRouter = {
     cron: procedure.handler(({ context }) =>
       readDashboardCron(context.database, context.maintenanceLoops),
     ),
-    queues: procedure.handler(({ context }) =>
-      readDashboardQueues(context.database, context.readQueueHealth),
-    ),
+    queues: procedure.handler(({ context }) => {
+      const writable = context.operator.mode === "writable";
+      const controller = context.queueController;
+      return readDashboardQueues(context.database, context.readQueueHealth, {
+        canPause: writable && Boolean(controller?.setQueuePaused),
+        canPurge: writable && Boolean(controller?.purgeQueue),
+        canSetTier: writable && Boolean(controller?.setQueueTier),
+        canSetHistory: writable && Boolean(controller?.setQueueHistory),
+      });
+    }),
     system: procedure
       .input(systemInput)
       .handler(({ context, input }) =>

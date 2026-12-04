@@ -781,6 +781,14 @@ export interface DashboardQueuesPage {
   budgets: DashboardBudgetSummary[];
   /** True when `Queue.health()` capped its budget set or a budget's blocked-ready sample. */
   budgetsCapped: boolean;
+  /** True when this host can pause and resume a queue through `setQueuePaused`. */
+  canPause: boolean;
+  /** True when this host can delete the pending tasks of a queue through `purgeQueue`. */
+  canPurge: boolean;
+  /** True when this host can switch the tier of a queue through `setQueueTier`. */
+  canSetTier: boolean;
+  /** True when this host can change the history of a fast-tier queue through `setQueueHistory`. */
+  canSetHistory: boolean;
 }
 
 export type DashboardSystemWindow = "15m" | "1h" | "24h";
