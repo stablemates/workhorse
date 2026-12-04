@@ -1888,9 +1888,10 @@ module Stablemates
         complete(task, ownership, encoded, arbiter, after_shutdown: stopped)
       end
 
-      # Runs the completion or the release of an attempt after the shutdown abort. If it fails, the
-      # worker logs the failure and raises the error, so the run raises, as in every SDK (SM-2073).
-      # Lease recovery settles the task. A lost lease is an outcome of the attempt, not a failure.
+      # Runs the completion, its reconciliation, or the release of an attempt after the shutdown
+      # abort. If it fails, the worker logs the failure and raises the error, so the run raises, as
+      # in every SDK (SM-2073). Lease recovery settles the task. A lost lease is an outcome of the
+      # attempt, not a failure.
       def settle_after_shutdown(task)
         yield
       rescue LeaseLostError
@@ -1957,7 +1958,13 @@ module Stablemates
           end
           accepted
         end
-        return reconcile_rejected_completion(task, ownership, arbiter) unless accepted
+        unless accepted
+          # A failed statement of the reconciliation is a failed settlement after the shutdown
+          # abort, as a failed completion is (SM-2087).
+          return reconcile_rejected_completion(task, ownership, arbiter) unless after_shutdown
+
+          return settle_after_shutdown(task) { reconcile_rejected_completion(task, ownership, arbiter) }
+        end
 
         Telemetry.add("workhorse.tasks.completed", 1, Telemetry.task_metric_attributes(task))
         arbiter.submit(:completed)

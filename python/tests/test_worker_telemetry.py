@@ -2216,3 +2216,71 @@ def test_a_failed_release_after_the_shutdown_abort_logs_once() -> None:
     assert attributes["workhorse.worker.id"] == "python-shutdown-settlement"
     assert attributes["error.type"] == "RuntimeError"
     assert "never-log-this" not in str(LOG_EXPORTER.get_finished_logs())
+
+
+# SM-2087: the handler returns after the shutdown abort, and PostgreSQL refuses the completion. A
+# failed statement of the reconciliation is a failed settlement after the shutdown abort, as a
+# failed completion is. A lost lease in the reconciliation is still not a failed write.
+
+
+def _run_attempt_after_the_shutdown_abort(
+    worker: Worker, arbiter: workhorse.worker._AttemptOutcomeArbiter
+) -> None:
+    def handler(_payload: object, _context: object) -> None:
+        with worker._state_lock:
+            worker._shutdown_aborted = True
+
+    worker._run_supervised_attempt(
+        _SHUTDOWN_TASK,
+        handler,  # type: ignore[arg-type]
+        arbiter,
+        workhorse.CancellationToken(),
+        [],
+        lambda: None,
+        {},
+        [],
+    )
+
+
+def test_a_failed_reconciliation_after_the_shutdown_abort_logs_once() -> None:
+    worker = _shutdown_settlement_worker(
+        {
+            workhorse.worker._STATEMENTS.complete: [{"accepted": False}],
+            workhorse.worker._STATEMENTS.expire_owned: RuntimeError("never-log-this"),
+        }
+    )
+    arbiter = workhorse.worker._AttemptOutcomeArbiter()
+    LOG_EXPORTER.clear()
+
+    with pytest.raises(RuntimeError, match="never-log-this"):
+        _run_attempt_after_the_shutdown_abort(worker, arbiter)
+
+    # The request settled nothing, so the attempt has no outcome.
+    assert arbiter.outcome is None
+
+    # The completion record proves that the exporter receives the records of this worker.
+    assert len(_log_records("workhorse.task.completion_rejected")) == 1
+    severity, body, attributes = _log_record("workhorse.worker.shutdown_settlement_failed")
+    assert (severity, body) == ("WARN", "Worker could not settle a task after the shutdown abort")
+    assert attributes["workhorse.task.id"] == _SHUTDOWN_TASK.id
+    assert attributes["workhorse.worker.id"] == "python-shutdown-settlement"
+    assert attributes["error.type"] == "RuntimeError"
+    assert "never-log-this" not in str(LOG_EXPORTER.get_finished_logs())
+
+
+def test_a_lost_lease_in_the_reconciliation_after_the_shutdown_abort_writes_no_record() -> None:
+    worker = _shutdown_settlement_worker(
+        {
+            workhorse.worker._STATEMENTS.complete: [{"accepted": False}],
+            workhorse.worker._STATEMENTS.expire_owned: [{"status": "stale", "retry_state": None}],
+        }
+    )
+    arbiter = workhorse.worker._AttemptOutcomeArbiter()
+    LOG_EXPORTER.clear()
+
+    with pytest.raises(workhorse.StaleLeaseError):
+        _run_attempt_after_the_shutdown_abort(worker, arbiter)
+
+    assert arbiter.outcome == "lease_expired"
+    assert len(_log_records("workhorse.task.completion_rejected")) == 1
+    assert _log_records("workhorse.worker.shutdown_settlement_failed") == []
