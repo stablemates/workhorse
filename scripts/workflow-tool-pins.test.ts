@@ -154,6 +154,7 @@ describe("the workflow tool pins", () => {
       "ci.yml",
       "release-python.yml",
       "release.yml",
+      "scorecard.yml",
     ]);
   });
 
