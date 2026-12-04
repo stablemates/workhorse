@@ -26,6 +26,7 @@ import {
   isMissingDatabaseRelationError,
 } from "@stablemates/workhorse";
 import type { Pool } from "pg";
+import { demoDashboardRequestUrl } from "./request-guards.js";
 import {
   DURABLE_DEMO_TASK_TYPE,
   type DurableDemoScenario,
@@ -1826,16 +1827,18 @@ export function createDemoApplication(
     });
     app.all("*", async (context) => {
       const request = context.req.raw;
-      const requestUrl = new URL(request.url);
-      const dashboardRequest = publicOrigin
-        ? new Request(
-            new URL(`${requestUrl.pathname}${requestUrl.search}`, `${publicOrigin}/`),
-            request,
-          )
-        : request;
+      const incoming = context.env?.incoming;
+      const rawTarget = incoming?.url;
+      if (rawTarget && (rawTarget.startsWith("//") || rawTarget.startsWith("/\\"))) {
+        return new Response("Bad Request", { status: 400 });
+      }
+      const resolvedUrl = demoDashboardRequestUrl(request.url, publicOrigin);
+      if (!resolvedUrl) {
+        return new Response("Bad Request", { status: 400 });
+      }
+      const dashboardRequest = publicOrigin ? new Request(resolvedUrl, request) : request;
       // The login throttle counts failures by the client the deployment proxy appended, the same
       // address the operator rate limit uses, so a visitor cannot choose or share another's window.
-      const incoming = context.env?.incoming;
       const response = await dashboard.handle(
         dashboardRequest,
         incoming ? { clientAddress: demoClientAddress(incoming) } : undefined,

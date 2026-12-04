@@ -144,12 +144,18 @@ export function EventsPage({
   );
   const [rangeError, setRangeError] = useState<string | null>(null);
   useEffect(() => {
+    setSearchDraft((current) => {
+      if (current === null) return null;
+      return (current.trim() || null) === query.search ? current : null;
+    });
+  }, [query.search]);
+  useEffect(() => {
     if (searchDraft === null) return;
     const timer = setTimeout(() => {
       const search = searchDraft.trim() || null;
       if (search !== query.search)
         setQuery({ ...eventsLocationWithoutEvent(query), search, page: 1 });
-      setSearchDraft(null);
+      if (searchDraft === (search ?? "")) setSearchDraft(null);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchDraft, query, setQuery]);

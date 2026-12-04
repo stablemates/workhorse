@@ -69,7 +69,11 @@ export function useTaskActions({
   const [cancelReason, setCancelReason] = useState("");
   const [cancelingTaskId, setCancelingTaskId] = useState<string | null>(null);
   const cancelInFlight = useRef(false);
-  useConfirmationActivity(confirmingCancel !== null);
+  const humanWaitInFlight = useRef(false);
+  const redriveInFlight = useRef(false);
+  useConfirmationActivity(
+    confirmingCancel !== null || confirmingHumanWait !== null || confirmingRedrive !== null,
+  );
   /**
    * Apply one row action.
    *
@@ -201,8 +205,9 @@ export function useTaskActions({
     }
   };
   const completeHumanWait = async () => {
-    if (!confirmingHumanWait || !canCompleteHumanWait) return;
+    if (!confirmingHumanWait || !canCompleteHumanWait || humanWaitInFlight.current) return;
     const { taskId, waitName, quickAction } = confirmingHumanWait;
+    humanWaitInFlight.current = true;
     setCompletingHumanWaitTaskId(taskId);
     try {
       const completion = await client.completeHumanWait({
@@ -226,6 +231,7 @@ export function useTaskActions({
     } catch (cause) {
       notifyFailure("Decision not completed", cause, "Workhorse rejected the human decision");
     } finally {
+      humanWaitInFlight.current = false;
       setCompletingHumanWaitTaskId(null);
     }
   };
@@ -237,7 +243,8 @@ export function useTaskActions({
    * does not get to decide.
    */
   const redriveTask = async (task: TaskActionTarget) => {
-    if (!client.redriveTask) return;
+    if (!client.redriveTask || redriveInFlight.current) return;
+    redriveInFlight.current = true;
     setRedrivingTaskId(task.id);
     try {
       const result = await client.redriveTask({
@@ -254,6 +261,7 @@ export function useTaskActions({
     } catch (cause) {
       notifyFailure("Task not redriven", cause, "Workhorse could not redrive the task");
     } finally {
+      redriveInFlight.current = false;
       setRedrivingTaskId(null);
     }
   };
@@ -309,13 +317,18 @@ export function useTaskActions({
       </Modal>
       <Modal
         opened={confirmingHumanWait !== null}
-        onClose={() => setConfirmingHumanWait(null)}
+        onClose={() => {
+          if (!humanWaitInFlight.current) setConfirmingHumanWait(null);
+        }}
         title={
           confirmingHumanWait
             ? `Confirm ${confirmingHumanWait.quickAction.label}`
             : "Confirm decision"
         }
         centered
+        closeOnClickOutside={completingHumanWaitTaskId === null}
+        closeOnEscape={completingHumanWaitTaskId === null}
+        withCloseButton={completingHumanWaitTaskId === null}
       >
         <Text size="sm" mb="sm">
           The first accepted result resumes the handler and cannot be replaced. Confirm the result
@@ -342,9 +355,14 @@ export function useTaskActions({
       </Modal>
       <Modal
         opened={confirmingRedrive !== null}
-        onClose={() => setConfirmingRedrive(null)}
+        onClose={() => {
+          if (!redriveInFlight.current) setConfirmingRedrive(null);
+        }}
         title="Redrive this dead letter"
         centered
+        closeOnClickOutside={redrivingTaskId === null}
+        closeOnEscape={redrivingTaskId === null}
+        withCloseButton={redrivingTaskId === null}
       >
         <Text size="sm" mb="sm">
           {redriveAtLeastOnceWarning}

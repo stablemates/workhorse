@@ -266,7 +266,7 @@ describe("shared dashboard operator controllers", () => {
         reason: "deploy",
         requestId: "request-2",
       }),
-    ).rejects.toThrow("Worker gone is not registered");
+    ).rejects.toMatchObject({ code: "NOT_FOUND", message: "Worker not found" });
   });
 
   it("cancels a task group through Admin and projects the snapshot onto the wire", async () => {

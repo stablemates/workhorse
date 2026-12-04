@@ -79,3 +79,26 @@ export class DemoOperatorMutationGuard {
     if (isDemoOperatorMutation(request)) this.#active = Math.max(0, this.#active - 1);
   }
 }
+
+/**
+ * Rebuild a demo dashboard request URL against `publicOrigin` without allowing a scheme-relative
+ * or backslash-prefixed pathname to replace the configured origin.
+ */
+export function demoDashboardRequestUrl(rawRequestUrl: string, publicOrigin?: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawRequestUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.pathname.startsWith("//") || parsed.pathname.startsWith("/\\")) {
+    return null;
+  }
+  if (!publicOrigin) return parsed;
+  const expectedOrigin = new URL(publicOrigin).origin;
+  const resolved = new URL(expectedOrigin);
+  resolved.pathname = parsed.pathname;
+  resolved.search = parsed.search;
+  if (resolved.origin !== expectedOrigin) return null;
+  return resolved;
+}

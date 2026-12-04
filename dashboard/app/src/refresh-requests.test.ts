@@ -49,4 +49,34 @@ describe("dashboard refresh requests", () => {
     ).rejects.toThrow("offline");
     expect(await requests.run("tasks", async () => "online")).toBe("online");
   });
+
+  it("does not let an aborted queued waiter become the shared request for a newer waiter", async () => {
+    const requests = createRefreshRequests();
+    let finishFirst!: (value: string) => void;
+    const first = requests.run(
+      "tasks:page3",
+      () =>
+        new Promise<string>((resolve) => {
+          finishFirst = resolve;
+        }),
+      true,
+    );
+    await Promise.resolve();
+
+    const abortedController = new AbortController();
+    const abortedRead = vi.fn<() => Promise<string>>(async () => "stale");
+    const second = requests.run("tasks:page3", abortedRead, true, abortedController.signal);
+    abortedController.abort();
+
+    const liveController = new AbortController();
+    const liveRead = vi.fn<() => Promise<string>>(async () => "fresh");
+    const third = requests.run("tasks:page3", liveRead, true, liveController.signal);
+
+    finishFirst("first");
+    expect(await first).toBe("first");
+    await expect(second).rejects.toThrow(/aborted/i);
+    expect(await third).toBe("fresh");
+    expect(abortedRead).not.toHaveBeenCalled();
+    expect(liveRead).toHaveBeenCalledOnce();
+  });
 });

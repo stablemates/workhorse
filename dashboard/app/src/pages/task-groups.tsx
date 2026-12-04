@@ -1,3 +1,4 @@
+import type { DashboardClient } from "@stablemates/workhorse-dashboard-server";
 import type {
   DashboardTaskGroup,
   DashboardTaskGroupCallbackFailure,
@@ -269,6 +270,7 @@ export function TaskGroupsList({
     taskGroupsLocationHref({ ...location, groupId, after: null });
   const canCancel = useTaskGroupCancelCapability(
     data.groups.find((group) => group.state !== "finished")?.id ?? null,
+    data,
   );
   const [cancelingGroup, setCancelingGroup] = useState<DashboardTaskGroup | null>(null);
   const lastPage = data.hasMore && data.page >= dashboardPageMax;
@@ -417,29 +419,106 @@ export function TaskGroupsList({
 }
 
 /**
+ * Tracks one dashboard's task-group cancel capability probe without restarting an in-flight read
+ * when the list refreshes with the same probe group.
+ */
+export function createTaskGroupCancelProbe() {
+  let activeClient: Pick<DashboardClient, "taskGroupDetail"> | null = null;
+  let status: "pending" | "resolved" | "failed" = "pending";
+  let resolvedCanCancel: boolean | null = null;
+  let failedAttemptKey: unknown = null;
+  let activeToken: {
+    client: Pick<DashboardClient, "taskGroupDetail">;
+    probeGroupId: string;
+  } | null = null;
+
+  return {
+    sync(
+      client: Pick<DashboardClient, "taskGroupDetail">,
+      probeGroupId: string | null,
+      attemptKey: unknown,
+      onChange: (value: boolean | null) => void,
+    ): boolean | null {
+      if (activeClient !== client) {
+        activeClient = client;
+        status = "pending";
+        resolvedCanCancel = null;
+        failedAttemptKey = null;
+        activeToken = null;
+      }
+      if (activeToken && activeToken.probeGroupId !== probeGroupId) {
+        activeToken = null;
+      }
+      if (status === "resolved") return resolvedCanCancel;
+      if (probeGroupId === null) return null;
+      if (status === "failed" && failedAttemptKey === attemptKey) return false;
+      if (
+        activeToken &&
+        activeToken.client === client &&
+        activeToken.probeGroupId === probeGroupId
+      ) {
+        return null;
+      }
+      const token = { client, probeGroupId };
+      activeToken = token;
+      void client
+        .taskGroupDetail({
+          id: probeGroupId,
+          after: null,
+          pageSize: dashboardTaskGroupPageSizes[0],
+        })
+        .then((detail) => {
+          if (activeToken !== token) return;
+          activeToken = null;
+          status = "resolved";
+          resolvedCanCancel = detail.canCancel;
+          onChange(detail.canCancel);
+        })
+        .catch(() => {
+          if (activeToken !== token) return;
+          activeToken = null;
+          status = "failed";
+          failedAttemptKey = attemptKey;
+          onChange(false);
+        });
+      return null;
+    },
+    cancel(): void {
+      activeToken = null;
+    },
+  };
+}
+
+/**
  * Whether this dashboard can cancel task groups, or null while it is not known.
  *
  * The group list carries no capability, so the hook reads it from the detail of one group that is
  * not finished. The capability belongs to the dashboard, not to the group, so one read is enough.
  * With no such group, no row offers the action, and the hook reads nothing.
  */
-function useTaskGroupCancelCapability(probeGroupId: string | null): boolean | null {
+function useTaskGroupCancelCapability(
+  probeGroupId: string | null,
+  attemptKey: unknown,
+): boolean | null {
   const client = useDashboardClient();
-  const [canCancel, setCanCancel] = useState<boolean | null>(null);
+  const probeRef = useRef<ReturnType<typeof createTaskGroupCancelProbe> | null>(null);
+  probeRef.current ??= createTaskGroupCancelProbe();
+  const [state, setState] = useState<{ client: typeof client; canCancel: boolean | null }>({
+    client,
+    canCancel: null,
+  });
+  useEffect(() => () => probeRef.current?.cancel(), []);
   useEffect(() => {
-    if (probeGroupId === null || canCancel !== null) return;
-    let current = true;
-    client
-      .taskGroupDetail({ id: probeGroupId, after: null, pageSize: dashboardTaskGroupPageSizes[0] })
-      .then((detail) => {
-        if (current) setCanCancel(detail.canCancel);
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, [client, probeGroupId, canCancel]);
-  return canCancel;
+    const next = probeRef.current!.sync(client, probeGroupId, attemptKey, (canCancel) => {
+      setState({ client, canCancel });
+    });
+    setState((current) =>
+      current.client === client && current.canCancel === next
+        ? current
+        : { client, canCancel: next },
+    );
+  }, [client, probeGroupId, attemptKey]);
+  return state.client === client ? state.canCancel : null;
 }
 
 /** Why the row menu cannot cancel a group, or null when it can. */

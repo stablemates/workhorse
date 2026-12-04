@@ -98,13 +98,22 @@ describe("site/nginx.conf", async () => {
     const redirects = [...blocks].filter(([, body]) => /^\s*return 301\b/m.test(body));
     expect(redirects.map(([match]) => match)).toEqual([
       "= /favicon.ico",
-      "~ ^(/.+)/$",
+      "~ ^/([^/\\x5c].*)/$",
       "= /docs/job-dependencies",
       "= /docs/child-jobs",
     ]);
     for (const [, body] of redirects) {
       expect(directives(body)).toContain('add_header Cache-Control "public, max-age=3600" always;');
     }
+    expect(block("~ ^/([^/\\x5c].*)/$")).toContain("return 301 /$1$is_args$args;");
+  });
+
+  it("refuses a leading slash or backslash in the trailing-slash redirect", () => {
+    const pattern = /^\/([^/\x5c].*)\/$/;
+    expect(pattern.test("/docs/")).toBe(true);
+    expect("/docs/".replace(pattern, "/$1")).toBe("/docs");
+    expect(pattern.test("//evil.example/")).toBe(false);
+    expect(pattern.test("/\\evil.example/")).toBe(false);
   });
 
   it("repeats the security headers in each location that adds a header", () => {

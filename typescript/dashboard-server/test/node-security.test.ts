@@ -25,7 +25,12 @@ async function observedUrl(publicOrigin?: string, path = "/tasks?queue=payments"
     handle: (request) => Promise.resolve(Response.json({ url: request.url })),
   };
   const middleware = dashboardNodeMiddleware(host, { publicOrigin });
-  const server = createServer((request, response) => middleware(request, response, () => {}));
+  const server = createServer((request, response) =>
+    middleware(request, response, (error) => {
+      response.statusCode = error ? 500 : 404;
+      response.end(error ? "error" : "not found");
+    }),
+  );
   servers.add(server);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -44,6 +49,10 @@ async function observedUrl(publicOrigin?: string, path = "/tasks?queue=payments"
         const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => chunks.push(chunk));
         response.on("end", () => {
+          if (response.statusCode !== 200) {
+            reject(new Error(`status ${response.statusCode}`));
+            return;
+          }
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { url: string };
           resolve(body.url);
         });
@@ -52,6 +61,53 @@ async function observedUrl(publicOrigin?: string, path = "/tasks?queue=payments"
     request.once("error", reject);
     request.end();
   });
+}
+
+async function observedRejection(
+  publicOrigin: string | undefined,
+  path: string,
+): Promise<{ handled: boolean; error: unknown }> {
+  let handled = false;
+  let nextError: unknown;
+  const host: DashboardHost = {
+    basePath: "",
+    owns: () => true,
+    handle: () => {
+      handled = true;
+      return Promise.resolve(new Response(null, { status: 204 }));
+    },
+  };
+  const middleware = dashboardNodeMiddleware(host, { publicOrigin });
+  const server = createServer((request, response) =>
+    middleware(request, response, (error) => {
+      nextError = error;
+      response.statusCode = error ? 500 : 404;
+      response.end();
+    }),
+  );
+  servers.add(server);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve, reject) => {
+    const request = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        headers: { host: "internal.test" },
+      },
+      (response) => {
+        response.resume();
+        response.once("end", resolve);
+      },
+    );
+    request.once("error", reject);
+    request.end();
+  });
+  return { handled, error: nextError };
 }
 
 async function observedClientAddress(
@@ -98,12 +154,34 @@ describe("dashboard Node transport security", () => {
   });
 
   it.each([
-    "https://attacker.example/tasks?queue=payments",
-    "//attacker.example/tasks?queue=payments",
-  ])("does not let the request target replace the public origin: %s", async (path) => {
-    await expect(observedUrl("https://dashboard.example", path)).resolves.toBe(
+    [
+      "https://attacker.example/tasks?queue=payments",
       "https://dashboard.example/tasks?queue=payments",
-    );
+    ],
+    [
+      "https://a//attacker.example/login?next=1",
+      "https://dashboard.example//attacker.example/login?next=1",
+    ],
+  ])(
+    "does not let an absolute request target replace the public origin: %s",
+    async (path, expected) => {
+      await expect(observedUrl("https://dashboard.example", path)).resolves.toBe(expected);
+    },
+  );
+
+  it.each([
+    "//attacker.example/tasks?queue=payments",
+    "//a//attacker.example/login",
+    "///a//attacker.example/login",
+    "/\\attacker.example/login",
+  ])("rejects scheme-relative or backslash-prefixed request targets: %s", async (path) => {
+    const withPublicOrigin = await observedRejection("https://dashboard.example", path);
+    expect(withPublicOrigin.handled).toBe(false);
+    expect(withPublicOrigin.error).toBeInstanceOf(TypeError);
+
+    const withoutPublicOrigin = await observedRejection(undefined, path);
+    expect(withoutPublicOrigin.handled).toBe(false);
+    expect(withoutPublicOrigin.error).toBeInstanceOf(TypeError);
   });
 
   it("passes the socket peer and ignores forwarding headers from an untrusted peer", async () => {

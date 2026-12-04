@@ -182,7 +182,16 @@ export const startDashboardServer: DashboardStandaloneModule<Queryable>["startDa
         for (const [name, value] of Object.entries(STANDALONE_SECURITY_HEADERS)) {
           response.setHeader(name, value);
         }
-        middleware(request, response, () => {
+        middleware(request, response, (error) => {
+          if (error) {
+            if (!response.headersSent) {
+              response.statusCode = 500;
+              response.end("Internal server error");
+              return;
+            }
+            response.end();
+            return;
+          }
           response.statusCode = 404;
           response.end("Not found");
         });

@@ -178,7 +178,9 @@ const taskValueInput = z.object({ id: z.uuid(), kind: z.enum(dashboardTaskValueK
 const eventDetailInput = z.object({
   id: z
     .string()
-    .regex(/^(event|attempt):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+    .regex(
+      /^(event|attempt):[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
+    ),
   // The task of the record, which the event feed returns with each row. With it, the read seeks
   // that task and does not read each fast-tier row. A released page sends no task.
   taskId: z.uuid().nullable().default(null),

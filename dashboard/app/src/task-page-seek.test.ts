@@ -117,4 +117,33 @@ describe("legacy task page seeking", () => {
       page: 3,
     });
   });
+
+  it("aborts the seek loop when the signal is aborted", async () => {
+    const controller = new AbortController();
+    const tasksCursor = vi.fn<DashboardClient["tasksCursor"]>(async () => {
+      controller.abort();
+      return cursorPage(cursors[0]);
+    });
+    const tasks = vi.fn<DashboardClient["tasks"]>();
+
+    await expect(
+      seekDashboardTaskPage(
+        { tasks, tasksCursor },
+        {
+          filter: "all",
+          queue: null,
+          worker: null,
+          taskType: null,
+          sort: "updated",
+          tags: [],
+          search: undefined,
+          pageSize: 50,
+        },
+        5,
+        controller.signal,
+      ),
+    ).rejects.toThrow(/aborted/i);
+    expect(tasksCursor).toHaveBeenCalledOnce();
+    expect(tasks).not.toHaveBeenCalled();
+  });
 });

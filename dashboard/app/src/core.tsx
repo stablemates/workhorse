@@ -288,12 +288,13 @@ export function readLocation(basePath = ""): {
   events: EventsLocationState;
   groups: TaskGroupsLocationState;
 } & TaskLocationState {
-  const pathname =
+  const rawPathname =
     basePath && window.location.pathname.startsWith(`${basePath}/`)
       ? window.location.pathname.slice(basePath.length)
       : window.location.pathname === basePath
         ? "/tasks"
         : window.location.pathname;
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, "") || "/" : rawPathname;
   const taskPageId = parseTaskPageLocation(pathname, window.location.search);
   // The task page keeps its route with an id that is not valid, so the page can say so. A
   // fallback to the task list would show the list under an address that names a task.

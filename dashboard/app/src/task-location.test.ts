@@ -1,3 +1,4 @@
+import { dashboardPageMax } from "@stablemates/workhorse-dashboard-server/wire";
 import {
   taskCursorSpent,
   taskFilterHref,
@@ -97,6 +98,17 @@ describe("task location state", () => {
       period: "24h",
       group: "worker",
     });
+  });
+
+  it("clamps legacy page numbers to dashboardPageMax", () => {
+    expect(parseTaskLocation(`?page=${dashboardPageMax + 500}`).page).toBe(dashboardPageMax);
+    expect(parseTaskLocation(`?page=${dashboardPageMax}`).page).toBe(dashboardPageMax);
+    expect(
+      taskLocationHref({
+        ...parseTaskLocation(""),
+        page: dashboardPageMax + 5,
+      }),
+    ).toBe(`/tasks?page=${dashboardPageMax}`);
   });
 
   it("ignores retired priority filters in old task URLs", () => {

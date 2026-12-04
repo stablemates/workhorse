@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DashboardClient } from "@stablemates/workhorse-dashboard-server";
 import type {
   DashboardTaskGroup,
@@ -23,6 +23,7 @@ const {
   TaskGroupDetailView,
   TaskGroupsList,
   callbackFailureSummary,
+  createTaskGroupCancelProbe,
   callbackPendingReason,
   taskGroupCancelUnavailable,
   taskGroupStateBadge,
@@ -381,5 +382,64 @@ describe("task group pages", () => {
     );
     expect(markup).toContain("Not enqueued. The group events tell why.");
     expect(markup).not.toContain("The enqueue failed");
+  });
+
+  it("does not restart an in-flight cancel capability probe when the list refreshes with the same group", async () => {
+    let finish!: (value: DashboardTaskGroupDetail) => void;
+    const taskGroupDetail = vi.fn<DashboardClient["taskGroupDetail"]>(
+      () =>
+        new Promise<DashboardTaskGroupDetail>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const client = { taskGroupDetail };
+    const probe = createTaskGroupCancelProbe();
+    const updates: Array<boolean | null> = [];
+    const onChange = (value: boolean | null) => updates.push(value);
+
+    expect(probe.sync(client, groupId, { refresh: 1 }, onChange)).toBeNull();
+    expect(probe.sync(client, groupId, { refresh: 2 }, onChange)).toBeNull();
+    expect(taskGroupDetail).toHaveBeenCalledOnce();
+
+    finish(detail({ canCancel: true }));
+    await Promise.resolve();
+    expect(updates).toEqual([true]);
+    expect(probe.sync(client, groupId, { refresh: 3 }, onChange)).toBe(true);
+    expect(taskGroupDetail).toHaveBeenCalledOnce();
+  });
+
+  it("retries a failed cancel capability probe on the next list refresh and resets on client swap", async () => {
+    const taskGroupDetail = vi
+      .fn<DashboardClient["taskGroupDetail"]>()
+      .mockRejectedValueOnce(new Error("transient"))
+      .mockResolvedValueOnce(detail({ canCancel: true }));
+    const clientA = { taskGroupDetail };
+    const probe = createTaskGroupCancelProbe();
+    const updates: Array<boolean | null> = [];
+    const onChange = (value: boolean | null) => updates.push(value);
+
+    const firstAttempt = { refresh: 1 };
+    expect(probe.sync(clientA, groupId, firstAttempt, onChange)).toBeNull();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(updates).toEqual([false]);
+    expect(probe.sync(clientA, groupId, firstAttempt, onChange)).toBe(false);
+    expect(taskGroupDetail).toHaveBeenCalledOnce();
+
+    // A later list refresh retries the failed probe and caches the confirmed result.
+    expect(probe.sync(clientA, groupId, { refresh: 2 }, onChange)).toBeNull();
+    await Promise.resolve();
+    expect(updates).toEqual([false, true]);
+    expect(taskGroupDetail).toHaveBeenCalledTimes(2);
+
+    // Swapping clients clears the cached capability.
+    const clientBDetail = vi
+      .fn<DashboardClient["taskGroupDetail"]>()
+      .mockResolvedValueOnce(detail({ canCancel: false }));
+    expect(probe.sync({ taskGroupDetail: clientBDetail }, groupId, { refresh: 3 }, onChange)).toBe(
+      null,
+    );
+    await Promise.resolve();
+    expect(updates).toEqual([false, true, false]);
   });
 });

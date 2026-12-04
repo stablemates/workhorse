@@ -1,5 +1,5 @@
 import { taskStatusColors } from "../status-colors.js";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActionIcon,
   Badge,
@@ -281,19 +281,26 @@ function StoredValue({
   const [fetched, setFetched] = useState<{ value: unknown } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestTicket = useRef(0);
   useEffect(() => {
+    requestTicket.current += 1;
     setFetched(null);
+    setLoading(false);
     setError(null);
   }, [identity]);
   const load = useCallback(async () => {
+    const ticket = ++requestTicket.current;
     setLoading(true);
     setError(null);
     try {
-      setFetched({ value: await read() });
+      const result = await read();
+      if (requestTicket.current !== ticket) return;
+      setFetched({ value: result });
     } catch (cause) {
+      if (requestTicket.current !== ticket) return;
       setError(cause instanceof Error ? cause.message : "Workhorse could not read this value");
     } finally {
-      setLoading(false);
+      if (requestTicket.current === ticket) setLoading(false);
     }
   }, [read]);
   if (!omitted || fetched !== null) {
