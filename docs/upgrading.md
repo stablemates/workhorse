@@ -7,6 +7,21 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.0.x to 1.1.0
+
+1.1.0 fixes SQL protocol lock orders, admission shard borrowing, child enqueue validation guards,
+`dashboard_task_facets_v1` JIT settings, cold export segment cleanup, and terminal timestamp
+consistency. The upgrade is a rolling deployment, and a mixed fleet is supported while it runs.
+
+1. Run `workhorse schema migrate` from the deployment pipeline before any 1.1.0 process starts. The
+   command applies migration 0108 and leaves the schema at version 107. This release
+   does not raise the floor, so it stays 99.
+2. Roll out the new processes in any order.
+
+| Migration                                                 | Schema version | Purpose                                                                                                                                                                  |
+| --------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0108-fix-sql-lock-orders-shard-borrowing-and-bounds.sql` | 107            | Fix SQL protocol lock orders, admission shard borrowing, child validation guards, `dashboard_task_facets_v1` JIT settings, cold export cleanup, and terminal timestamps. |
+
 ## Upgrade from 0.17.x to 1.0.0
 
 1.0.0 is the first stable release. It changes the promise of the release, not the code: from 1.0.0,

@@ -4251,7 +4251,7 @@ BEGIN
                  SELECT 1 FROM workhorse.task_wait timer
                   WHERE timer.task_id = runtime.task_id AND timer.wait_name = runtime.wait_name
                )
-               AND runtime.run_at <= clock_timestamp()
+               AND runtime.run_at <= v_now
            )::text AS overdue_waits,
                min(runtime.run_at) FILTER (
              WHERE runtime.state = 'scheduled' AND runtime.wait_name IS NOT NULL
@@ -4262,31 +4262,31 @@ BEGIN
            ) AS next_wake_at,
                count(runtime.task_id) FILTER (WHERE runtime.state = 'active')::text AS active,
                count(runtime.task_id) FILTER (
-             WHERE runtime.state = 'active' AND runtime.expires_at <= clock_timestamp()
+             WHERE runtime.state = 'active' AND runtime.expires_at <= v_now
            )::text AS expired,
-               extract(epoch FROM clock_timestamp() - min(runtime.ready_at) FILTER (
+               extract(epoch FROM v_now - min(runtime.ready_at) FILTER (
              WHERE runtime.state = 'ready'
            )) * 1000 AS oldest_ready_age_ms,
                count(runtime.task_id) FILTER (
-             WHERE runtime.state = 'scheduled' AND runtime.run_at <= clock_timestamp()
+             WHERE runtime.state = 'scheduled' AND runtime.run_at <= v_now
            )::text AS overdue_scheduled,
-               extract(epoch FROM clock_timestamp() - min(runtime.run_at) FILTER (
-             WHERE runtime.state = 'scheduled' AND runtime.run_at <= clock_timestamp()
+               extract(epoch FROM v_now - min(runtime.run_at) FILTER (
+             WHERE runtime.state = 'scheduled' AND runtime.run_at <= v_now
            )) * 1000 AS oldest_overdue_scheduled_age_ms,
                count(runtime.task_id) FILTER (WHERE runtime.deadline_at IS NOT NULL)::text AS pending_deadlines,
                count(runtime.task_id) FILTER (
-             WHERE runtime.deadline_at IS NOT NULL AND runtime.deadline_at <= clock_timestamp()
+             WHERE runtime.deadline_at IS NOT NULL AND runtime.deadline_at <= v_now
            )::text AS overdue_deadlines,
                count(runtime.task_id) FILTER (
-             WHERE runtime.deadline_at > clock_timestamp()
-               AND runtime.deadline_at <= clock_timestamp() + interval '1 minute'
+             WHERE runtime.deadline_at > v_now
+               AND runtime.deadline_at <= v_now + interval '1 minute'
            )::text AS deadlines_due_within_minute,
                min(runtime.deadline_at) AS earliest_deadline_at,
                count(runtime.task_id) FILTER (
              WHERE runtime.state = 'active' AND runtime.attempt_timeout_at IS NOT NULL
            )::text AS active_execution_timeouts,
                count(runtime.task_id) FILTER (
-             WHERE runtime.state = 'active' AND runtime.attempt_timeout_at <= clock_timestamp()
+             WHERE runtime.state = 'active' AND runtime.attempt_timeout_at <= v_now
            )::text AS overdue_execution_timeouts
             FROM (
               SELECT task_id, state, run_at, ready_at, wait_name, expires_at, deadline_at,
@@ -4295,7 +4295,7 @@ BEGIN
               UNION ALL
               -- A fast-tier row has no scheduled state; a ready row with a future run time is one.
               SELECT task_id,
-                     CASE WHEN state = 'ready' AND run_at > clock_timestamp() THEN 'scheduled'
+                     CASE WHEN state = 'ready' AND run_at > v_now THEN 'scheduled'
                           ELSE state END,
                      run_at, CASE WHEN state = 'ready' THEN run_at END, NULL::text, expires_at,
                      deadline_at, attempt_timeout_at
@@ -4703,7 +4703,7 @@ BEGIN
                AND runtime.state = 'scheduled'
                AND runtime.wait_name = signal.signal_name
                AND runtime.current_attempt = signal.attempt
-             WHERE signal.delivered_at IS NULL AND runtime.deadline_at <= clock_timestamp()
+             WHERE signal.delivered_at IS NULL AND runtime.deadline_at <= v_now
              ORDER BY runtime.deadline_at, signal.task_id, signal.signal_name
              LIMIT 10001
           ), overdue_humans AS (
@@ -4714,7 +4714,7 @@ BEGIN
                AND runtime.state = 'scheduled'
                AND runtime.wait_name = human_wait.token_name
                AND runtime.current_attempt = human_wait.attempt
-             WHERE human_wait.completed_at IS NULL AND runtime.deadline_at <= clock_timestamp()
+             WHERE human_wait.completed_at IS NULL AND runtime.deadline_at <= v_now
              ORDER BY runtime.deadline_at, human_wait.task_id, human_wait.token_name
              LIMIT 10001
           ), rejected AS (
@@ -4733,7 +4733,7 @@ BEGIN
                    (SELECT count(*) FROM overdue_signals) + (SELECT count(*) FROM overdue_humans),
                    10000
                  )::text AS overdue_external_waits,
-                 extract(epoch FROM clock_timestamp() - min(created_at)) * 1000
+                 extract(epoch FROM v_now - min(created_at)) * 1000
                    AS oldest_external_wait_age_ms,
                  LEAST((SELECT count(*) FROM rejected), 10000)::text
                    AS rejected_wait_deliveries,
@@ -4746,7 +4746,7 @@ BEGIN
             FROM combined
         ), rollup AS (
           SELECT state.rolled_up_through,
-                 GREATEST(0, extract(epoch FROM clock_timestamp() - state.rolled_up_through) * 1000)
+                 GREATEST(0, extract(epoch FROM v_now - state.rolled_up_through) * 1000)
                    AS rollup_lag_ms,
                  state.last_run_at,
                  bucket_sample.buckets::text AS buckets,
@@ -4798,7 +4798,7 @@ BEGIN
                     FROM workhorse.task_runtime active
                    WHERE active.state = 'active'
                      AND active.queue_name = policy.queue_name
-                     AND active.expires_at > clock_timestamp()
+                     AND active.expires_at > v_now
                    GROUP BY active.concurrency_key
                 ) keyed
             ) usage
@@ -4819,7 +4819,7 @@ BEGIN
                            WHERE active.state = 'active'
                              AND active.queue_name = policy.queue_name
                              AND active.concurrency_key = ready.concurrency_key
-                             AND active.expires_at > clock_timestamp()) AS key_active
+                             AND active.expires_at > v_now) AS key_active
                     FROM workhorse.task_runtime ready
                    WHERE ready.state = 'ready' AND ready.queue_name = policy.queue_name
                    ORDER BY ready.sequence, ready.task_id
@@ -4830,7 +4830,7 @@ BEGIN
            LIMIT 100
         ), rate_limits AS (
         WITH observed AS (
-          SELECT clock_timestamp() AS now
+          SELECT v_now AS now
         ), policies AS MATERIALIZED (
           SELECT policy.* FROM workhorse.rate_limit_policy policy
            WHERE cardinality(ARRAY[]::text[]) = 0 OR policy.queue_name = ANY(ARRAY[]::text[])
@@ -4942,12 +4942,12 @@ BEGIN
                  to_regclass(format('workhorse.%I', 'attempt_history_' || to_char(day_start, 'YYYYMMDD')))
                    IS NOT NULL AS has_attempt_history
             FROM generate_series(
-              date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC'),
-              date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') + interval '3 days',
+              date_trunc('day', v_now AT TIME ZONE 'UTC'),
+              date_trunc('day', v_now AT TIME ZONE 'UTC') + interval '3 days',
               interval '1 day'
             ) day_start
         )
-        SELECT now() AS captured_at,
+        SELECT v_now AS captured_at,
                installed.schema_version,
                depth.*, terminal.*, dependencies.*, children.*, external_waits.*, retention.*, rollup.*,
                (SELECT COALESCE(jsonb_agg(to_jsonb(c.*) ORDER BY c.queue_name), '[]'::jsonb)
@@ -5083,7 +5083,7 @@ BEGIN
          )
     INTO v_observations
     FROM (
-      SELECT extract(epoch FROM clock_timestamp() - min(xact_start)) * 1000 AS age_ms,
+      SELECT extract(epoch FROM v_now - min(xact_start)) * 1000 AS age_ms,
              count(*) FILTER (WHERE wait_event_type = 'Lock')::text AS lock_wait_count
         FROM pg_stat_activity
        WHERE pid <> pg_backend_pid()
@@ -9208,7 +9208,7 @@ BEGIN
        OR v_runtime.attempt_started_at IS NOT NULL
        OR v_runtime.wait_name IS NOT NULL
        OR v_runtime.current_attempt > 1 THEN
-      INSERT INTO workhorse.task_event(task_id, event_type, details)
+      INSERT INTO workhorse.task_event(task_id, event_type, details, occurred_at)
       VALUES (v_existing.task_id, 'debounce_rejected', jsonb_build_object(
         'state', COALESCE(v_runtime.state, 'terminal'),
         'reason', CASE WHEN v_existing.coalescing_mode <> 'debounce'
@@ -9217,7 +9217,12 @@ BEGIN
           'scope', v_scope, 'key_preview', v_key_preview, 'key_digest', v_key_digest,
           'key_length', v_key_length, 'window_ms', v_window_ms, 'schedule', v_schedule
         )
-      ));
+      ), v_now);
+      IF v_runtime.state IS NULL THEN
+        UPDATE workhorse.task_outcome outcome
+           SET history_through_at = GREATEST(outcome.history_through_at, v_now)
+         WHERE outcome.task_id = v_existing.task_id;
+      END IF;
       task_id := v_existing.task_id;
       outcome := 'non_replaceable';
       RETURN NEXT;
@@ -12539,14 +12544,18 @@ BEGIN
       FOR v_offset IN 0..v_shards - 1 LOOP
         v_shard := (v_home + v_offset) % v_shards;
         CONTINUE WHEN v_shard = ANY(v_held)
-          OR COALESCE(v_shard_room[v_shard + 1], 1) <= 0
-          OR COALESCE(v_shard_tokens[v_shard + 1], 1) <= 0;
+          OR NOT (
+            (v_conc_room IS NOT NULL AND v_conc_room + v_gain_room < v_want
+              AND COALESCE(v_shard_room[v_shard + 1], 0) > 0)
+            OR (v_rate_room IS NOT NULL AND v_rate_room + v_gain_tokens < v_want
+              AND COALESCE(v_shard_tokens[v_shard + 1], 0) > 0)
+          );
         IF pg_try_advisory_xact_lock(
           hashtextextended('workhorse:admission-shard:' || p_queue_name || ':' || v_shard, 0)
         ) THEN
           v_held := v_held || v_shard;
-          v_gain_room := v_gain_room + COALESCE(v_shard_room[v_shard + 1], 0);
-          v_gain_tokens := v_gain_tokens + COALESCE(v_shard_tokens[v_shard + 1], 0);
+          v_gain_room := v_gain_room + GREATEST(COALESCE(v_shard_room[v_shard + 1], 0), 0);
+          v_gain_tokens := v_gain_tokens + GREATEST(COALESCE(v_shard_tokens[v_shard + 1], 0), 0);
           EXIT WHEN (v_conc_room IS NULL OR v_conc_room + v_gain_room >= v_want)
             AND (v_rate_room IS NULL OR v_rate_room + v_gain_tokens >= v_want);
         ELSE
@@ -13384,6 +13393,7 @@ DECLARE
   v_retry record;
   v_state text;
   v_run_at timestamptz;
+  v_now timestamptz;
 BEGIN
   IF EXISTS (SELECT 1 FROM workhorse.fast_task_runtime fast WHERE fast.task_id = p_task_id) THEN
     RETURN workhorse.fast_timeout_owned_v1(p_task_id, p_worker_id, p_fence_token);
@@ -13392,13 +13402,14 @@ BEGIN
    WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
      AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
    FOR UPDATE;
+  v_now := clock_timestamp();
   IF NOT FOUND OR v_runtime.attempt_timeout_at IS NULL
-     OR v_runtime.attempt_timeout_at > clock_timestamp() THEN RETURN false; END IF;
+     OR v_runtime.attempt_timeout_at > v_now THEN RETURN false; END IF;
   IF v_runtime.cancel_requested_at IS NOT NULL THEN RETURN false; END IF;
   SELECT * INTO STRICT v_task FROM workhorse.task task WHERE task.id = p_task_id;
   IF v_task.deadline_at IS NOT NULL
      AND v_task.deadline_at <= v_runtime.attempt_timeout_at
-     AND v_task.deadline_at <= clock_timestamp() THEN
+     AND v_task.deadline_at <= v_now THEN
     RETURN workhorse.terminalize_deadline_v1(p_task_id);
   END IF;
   v_error := workhorse.timeout_envelope_v1(
@@ -13409,7 +13420,7 @@ BEGIN
       p_task_id, v_runtime.current_attempt, v_task.retry_policy,
       v_runtime.previous_retry_delay_ms, NULL, 'execution-timeout-immediate'
     );
-    v_run_at := clock_timestamp() +
+    v_run_at := v_now +
       make_interval(secs => v_retry.delay_ms::double precision / 1000.0);
     v_state := CASE WHEN v_retry.delay_ms <= 0 THEN 'ready' ELSE 'scheduled' END;
     UPDATE workhorse.task_runtime runtime SET
@@ -13417,7 +13428,7 @@ BEGIN
       current_attempt = runtime.current_attempt + 1,
       fence_token = 0,
       run_at = v_run_at,
-      ready_at = CASE WHEN v_state = 'ready' THEN clock_timestamp() END,
+      ready_at = CASE WHEN v_state = 'ready' THEN v_now END,
       sequence = CASE WHEN v_state = 'ready' THEN nextval('workhorse.ready_sequence_seq') END,
       worker_id = NULL,
       acquired_at = NULL,
@@ -13429,10 +13440,10 @@ BEGIN
       attempt_timeout_at = NULL,
       previous_retry_delay_ms = v_retry.next_previous_retry_delay_ms,
       error = v_error,
-      updated_at = clock_timestamp()
+      updated_at = v_now
      WHERE runtime.task_id = p_task_id;
     IF v_state = 'ready' THEN PERFORM pg_notify('workhorse_tasks', v_task.queue_name); END IF;
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_runtime.current_attempt, 'execution_timed_out',
         jsonb_build_object(
@@ -13443,17 +13454,19 @@ BEGIN
           'next_attempt', v_runtime.current_attempt + 1,
           'retry_delay_ms', v_retry.delay_ms,
           'retry_delay_source', v_retry.source
-        )
+        ),
+        v_now
       );
   ELSE
     DELETE FROM workhorse.task_runtime runtime WHERE runtime.task_id = p_task_id;
     INSERT INTO workhorse.task_outcome(
-      task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+      task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+      history_through_at
     ) VALUES (
       p_task_id, 'failed', v_runtime.current_attempt, p_fence_token, v_runtime.run_at, v_error,
-      clock_timestamp()
+      v_now, v_now, v_now
     );
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_runtime.current_attempt, 'execution_timed_out',
         jsonb_build_object(
@@ -13461,14 +13474,16 @@ BEGIN
           'timeout_at', v_runtime.attempt_timeout_at,
           'execution_timeout_ms', v_task.execution_timeout_ms,
           'next_state', 'failed'
-        )
+        ),
+        v_now
       );
   END IF;
   INSERT INTO workhorse.attempt_history(
-    task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+    task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error,
+    occurred_at
   ) VALUES (
     p_task_id, v_runtime.current_attempt, p_fence_token, p_worker_id, 'timeout',
-    v_runtime.attempt_started_at, v_runtime.acquired_at, v_error
+    v_runtime.attempt_started_at, v_runtime.acquired_at, v_now, v_error, v_now
   );
   RETURN true;
 END;
@@ -13886,6 +13901,7 @@ AS $$
 DECLARE
   v_runtime workhorse.task_runtime%ROWTYPE;
   v_envelope jsonb;
+  v_now timestamptz;
 BEGIN
   IF EXISTS (SELECT 1 FROM workhorse.fast_task_runtime fast WHERE fast.task_id = p_task_id) THEN
     RETURN workhorse.fast_acknowledge_cancel_v1(p_task_id, p_worker_id, p_fence_token);
@@ -13895,7 +13911,8 @@ BEGIN
    WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
      AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
    FOR UPDATE;
-  IF NOT FOUND OR v_runtime.expires_at <= clock_timestamp()
+  v_now := clock_timestamp();
+  IF NOT FOUND OR v_runtime.expires_at <= v_now
      OR v_runtime.cancel_requested_at IS NULL THEN
     RETURN false;
   END IF;
@@ -13905,22 +13922,24 @@ BEGIN
   DELETE FROM workhorse.task_runtime runtime
    WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
      AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
-     AND runtime.expires_at > clock_timestamp() AND runtime.cancel_requested_at IS NOT NULL;
+     AND runtime.expires_at > v_now AND runtime.cancel_requested_at IS NOT NULL;
   IF NOT FOUND THEN RETURN false; END IF;
   INSERT INTO workhorse.task_outcome(
-    task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+    task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+    history_through_at
   )
     VALUES (
       p_task_id, 'canceled', v_runtime.current_attempt, p_fence_token, v_runtime.run_at, v_envelope,
-      clock_timestamp()
+      v_now, v_now, v_now
     );
   INSERT INTO workhorse.attempt_history(
-    task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+    task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error,
+    occurred_at
   ) VALUES (
     p_task_id, v_runtime.current_attempt, p_fence_token, p_worker_id, 'canceled',
-    v_runtime.attempt_started_at, v_runtime.acquired_at, v_envelope
+    v_runtime.attempt_started_at, v_runtime.acquired_at, v_now, v_envelope, v_now
   );
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
     VALUES (
       p_task_id,
       v_runtime.current_attempt,
@@ -13931,7 +13950,8 @@ BEGIN
         'reason', v_runtime.cancel_reason,
         'fence_token', p_fence_token::text,
         'source', 'acknowledged'
-      )
+      ),
+      v_now
     );
   RETURN true;
 END;
@@ -14734,10 +14754,12 @@ AS $$
 DECLARE
   v_wait workhorse.task_signal_wait%ROWTYPE;
   v_runtime workhorse.task_runtime%ROWTYPE;
+  v_has_runtime boolean;
   v_key_hash bytea;
   v_key_digest text;
   v_fingerprint jsonb;
   v_now timestamptz;
+  v_event_at timestamptz;
   v_reason text;
 BEGIN
   IF p_signal_name IS NULL OR p_signal_name = '' OR char_length(p_signal_name) > 200 THEN
@@ -14768,7 +14790,17 @@ BEGIN
     'workhorse:signal:' || p_task_id::text || ':' || p_signal_name, 0
   ));
 
-  IF NOT EXISTS (SELECT 1 FROM workhorse.task WHERE id = p_task_id) THEN
+  -- Lock task_runtime, then task, before task_signal_wait so purge and terminal pruning cannot
+  -- deadlock with signal delivery.
+  SELECT * INTO v_runtime
+    FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id
+   FOR UPDATE;
+  v_has_runtime := FOUND;
+  PERFORM 1 FROM workhorse.task task
+   WHERE task.id = p_task_id
+   FOR KEY SHARE;
+  IF NOT FOUND THEN
     RETURN QUERY VALUES ('not_found'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -14777,17 +14809,24 @@ BEGIN
    WHERE stored.task_id = p_task_id AND stored.signal_name = p_signal_name
    FOR UPDATE;
   IF NOT FOUND THEN
-    -- No row lock was taken, so the event can be the first write of the transaction. Take the
-    -- transaction ID before the event reads its time, as the cold export frontier needs (ADR 0121).
+    -- Take the transaction ID before the event reads its time, as the cold export frontier needs
+    -- (ADR 0121).
     PERFORM pg_current_xact_id();
-    INSERT INTO workhorse.task_event(task_id, event_type, details)
+    v_event_at := clock_timestamp();
+    INSERT INTO workhorse.task_event(task_id, event_type, details, occurred_at)
       VALUES (
         p_task_id, 'signal_rejected',
         jsonb_build_object(
           'name', p_signal_name, 'reason', 'not_waiting', 'requested_by', p_requested_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_event_at
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_event_at)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES ('not_waiting'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -14807,35 +14846,45 @@ BEGIN
       v_reason := 'already_delivered';
       status := 'already_delivered';
     END IF;
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    v_event_at := clock_timestamp();
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_wait.attempt, 'signal_rejected',
         jsonb_build_object(
           'name', p_signal_name, 'reason', v_reason, 'requested_by', p_requested_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_event_at
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_event_at)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES (status, v_wait.payload, v_wait.delivered_at, v_wait.delivered_by);
     RETURN;
   END IF;
 
-  SELECT * INTO v_runtime
-    FROM workhorse.task_runtime runtime
-   WHERE runtime.task_id = p_task_id
-     AND runtime.state = 'scheduled'
-     AND runtime.wait_name = p_signal_name
-     AND runtime.current_attempt = v_wait.attempt
-   FOR UPDATE;
   v_now := clock_timestamp();
-  IF NOT FOUND OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now) THEN
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  IF NOT v_has_runtime
+     OR v_runtime.state <> 'scheduled'
+     OR v_runtime.wait_name IS DISTINCT FROM p_signal_name
+     OR v_runtime.current_attempt <> v_wait.attempt
+     OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now) THEN
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_wait.attempt, 'signal_rejected',
         jsonb_build_object(
           'name', p_signal_name, 'reason', 'stale', 'requested_by', p_requested_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_now
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_now)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES ('stale'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -14851,13 +14900,14 @@ BEGIN
          deadline_at = (SELECT task.deadline_at FROM workhorse.task task WHERE task.id = p_task_id),
          updated_at = v_now
    WHERE runtime.task_id = p_task_id;
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
     VALUES (
       p_task_id, v_wait.attempt, 'signal_received',
       jsonb_build_object(
         'name', p_signal_name, 'requested_by', p_requested_by,
         'idempotency_key_digest', v_key_digest, 'payload_bytes', octet_length(p_payload::text)
-      )
+      ),
+      v_now
     );
   PERFORM pg_notify('workhorse_tasks', v_runtime.queue_name);
   RETURN QUERY VALUES ('delivered'::text, v_wait.payload, v_wait.delivered_at, v_wait.delivered_by);
@@ -14886,10 +14936,13 @@ AS $$
 DECLARE
   v_wait workhorse.task_signal_wait%ROWTYPE;
   v_runtime workhorse.task_runtime%ROWTYPE;
+  v_has_runtime boolean;
+  v_has_fast_runtime boolean := false;
   v_key_hash bytea;
   v_key_digest text;
   v_fingerprint jsonb;
   v_now timestamptz;
+  v_event_at timestamptz;
   v_reason text;
 BEGIN
   IF p_signal_name IS NULL OR p_signal_name = '' OR char_length(p_signal_name) > 200 THEN
@@ -14920,7 +14973,23 @@ BEGIN
     'workhorse:signal:' || p_task_id::text || ':' || p_signal_name, 0
   ));
 
-  IF NOT EXISTS (SELECT 1 FROM workhorse.task WHERE id = p_task_id) THEN
+  -- Lock task_runtime (or fast_task_runtime), then task, before task_signal_wait so purge and
+  -- terminal pruning cannot deadlock with signal delivery.
+  SELECT * INTO v_runtime
+    FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id
+   FOR UPDATE;
+  v_has_runtime := FOUND;
+  IF NOT v_has_runtime THEN
+    PERFORM 1 FROM workhorse.fast_task_runtime runtime
+     WHERE runtime.task_id = p_task_id
+     FOR KEY SHARE;
+    v_has_fast_runtime := FOUND;
+  END IF;
+  PERFORM 1 FROM workhorse.task task
+   WHERE task.id = p_task_id
+   FOR KEY SHARE;
+  IF NOT FOUND THEN
     RETURN QUERY VALUES ('not_found'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -14929,35 +14998,25 @@ BEGIN
    WHERE stored.task_id = p_task_id AND stored.signal_name = p_signal_name
    FOR UPDATE;
   IF NOT FOUND THEN
-    -- A terminal transition deletes the runtime row of its tier, so FOR KEY SHARE waits for it.
-    -- An update that keeps the row does not need to wait for this lock. If the row is gone, a new
-    -- statement reads the outcome that the transition committed. A fast-tier task cannot wait for
-    -- a signal, but its terminal outcome gets the same answer.
-    PERFORM 1 FROM workhorse.task_runtime runtime
-     WHERE runtime.task_id = p_task_id
-       FOR KEY SHARE;
-    IF NOT FOUND THEN
-      PERFORM 1 FROM workhorse.fast_task_runtime runtime
-       WHERE runtime.task_id = p_task_id
-         FOR KEY SHARE;
-    END IF;
-    IF NOT FOUND AND (
+    IF NOT v_has_runtime AND NOT v_has_fast_runtime AND (
       EXISTS (SELECT 1 FROM workhorse.task_outcome outcome WHERE outcome.task_id = p_task_id)
       OR EXISTS (SELECT 1 FROM workhorse.fast_task_outcome outcome WHERE outcome.task_id = p_task_id)
     ) THEN
       RETURN QUERY VALUES ('stale'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
       RETURN;
     END IF;
-    -- The event can be the first write of the transaction. Take the transaction ID before the
-    -- event reads its time, as the cold export frontier needs (ADR 0121).
+    -- Take the transaction ID before the event reads its time, as the cold export frontier needs
+    -- (ADR 0121).
     PERFORM pg_current_xact_id();
-    INSERT INTO workhorse.task_event(task_id, event_type, details)
+    v_event_at := clock_timestamp();
+    INSERT INTO workhorse.task_event(task_id, event_type, details, occurred_at)
       VALUES (
         p_task_id, 'signal_rejected',
         jsonb_build_object(
           'name', p_signal_name, 'reason', 'not_waiting', 'requested_by', p_requested_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_event_at
       );
     RETURN QUERY VALUES ('not_waiting'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
@@ -14978,35 +15037,45 @@ BEGIN
       v_reason := 'already_delivered';
       status := 'already_delivered';
     END IF;
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    v_event_at := clock_timestamp();
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_wait.attempt, 'signal_rejected',
         jsonb_build_object(
           'name', p_signal_name, 'reason', v_reason, 'requested_by', p_requested_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_event_at
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_event_at)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES (status, v_wait.payload, v_wait.delivered_at, v_wait.delivered_by);
     RETURN;
   END IF;
 
-  SELECT * INTO v_runtime
-    FROM workhorse.task_runtime runtime
-   WHERE runtime.task_id = p_task_id
-     AND runtime.state = 'scheduled'
-     AND runtime.wait_name = p_signal_name
-     AND runtime.current_attempt = v_wait.attempt
-   FOR UPDATE;
   v_now := clock_timestamp();
-  IF NOT FOUND OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now) THEN
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  IF NOT v_has_runtime
+     OR v_runtime.state <> 'scheduled'
+     OR v_runtime.wait_name IS DISTINCT FROM p_signal_name
+     OR v_runtime.current_attempt <> v_wait.attempt
+     OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now) THEN
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_wait.attempt, 'signal_rejected',
         jsonb_build_object(
           'name', p_signal_name, 'reason', 'stale', 'requested_by', p_requested_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_now
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_now)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES ('stale'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -15022,13 +15091,14 @@ BEGIN
          deadline_at = (SELECT task.deadline_at FROM workhorse.task task WHERE task.id = p_task_id),
          updated_at = v_now
    WHERE runtime.task_id = p_task_id;
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
     VALUES (
       p_task_id, v_wait.attempt, 'signal_received',
       jsonb_build_object(
         'name', p_signal_name, 'requested_by', p_requested_by,
         'idempotency_key_digest', v_key_digest, 'payload_bytes', octet_length(p_payload::text)
-      )
+      ),
+      v_now
     );
   PERFORM pg_notify('workhorse_tasks', v_runtime.queue_name);
   RETURN QUERY VALUES ('delivered'::text, v_wait.payload, v_wait.delivered_at, v_wait.delivered_by);
@@ -15571,6 +15641,14 @@ BEGIN
     RAISE EXCEPTION 'each child requires a valid name and request object';
   END IF;
   IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_children) input(item)
+     WHERE (item->'request') ?| ARRAY['idempotency', 'debounce', 'throttle']
+        OR COALESCE(item->'request'->'prerequisiteTaskId', 'null'::jsonb) <> 'null'::jsonb
+        OR COALESCE(item->'request'->'dependencies', 'null'::jsonb) <> 'null'::jsonb
+  ) THEN
+    RAISE EXCEPTION 'child tasks cannot use coalescing or dependency enqueue options';
+  END IF;
+  IF EXISTS (
     SELECT item->>'name' FROM jsonb_array_elements(p_children) input(item)
      GROUP BY item->>'name' HAVING count(*) > 1
   ) THEN
@@ -15897,6 +15975,14 @@ BEGIN
     RAISE EXCEPTION 'each child requires a valid name and request object';
   END IF;
   IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_children) input(item)
+     WHERE (item->'request') ?| ARRAY['idempotency', 'debounce', 'throttle']
+        OR COALESCE(item->'request'->'prerequisiteTaskId', 'null'::jsonb) <> 'null'::jsonb
+        OR COALESCE(item->'request'->'dependencies', 'null'::jsonb) <> 'null'::jsonb
+  ) THEN
+    RAISE EXCEPTION 'child tasks cannot use coalescing or dependency enqueue options';
+  END IF;
+  IF EXISTS (
     SELECT item->>'name' FROM jsonb_array_elements(p_children) input(item)
      GROUP BY item->>'name' HAVING count(*) > 1
   ) THEN
@@ -16205,6 +16291,7 @@ DECLARE
   v_queue_names text[];
   v_task_id uuid;
   v_queue_name text;
+  v_now timestamptz := p_now;
 BEGIN
   -- A rejected dependent's fate is the first rejecting resolution in the order fail, cancel, with
   -- ties broken by prerequisite identity. The terminal outcomes are this statement's last write, so
@@ -16213,6 +16300,7 @@ BEGIN
     PERFORM 1 FROM workhorse.task_runtime runtime
      WHERE runtime.task_id = ANY(p_rejected_task_ids)
      ORDER BY runtime.task_id FOR UPDATE;
+    v_now := GREATEST(p_now, clock_timestamp());
 
     -- A rejection flag with no rejecting edge has drifted from the edges. The settlement recounts
     -- that dependent's pending edges and records a dependency_counter_repaired event. With no
@@ -16236,7 +16324,7 @@ BEGIN
     ), recounted AS (
       UPDATE workhorse.task_runtime runtime
          SET pending_prerequisites = unexplained.pending_edges, dependency_rejected = false,
-             updated_at = p_now
+             updated_at = v_now
         FROM unexplained
        WHERE runtime.task_id = unexplained.task_id
          AND unexplained.pending_edges <> 0
@@ -16297,8 +16385,8 @@ BEGIN
          AND runtime.state = 'blocked'
       RETURNING runtime.task_id, runtime.current_attempt, runtime.run_at
     ), events AS (
-      INSERT INTO workhorse.task_event(task_id, event_type, details)
-      SELECT removed.task_id, settled.event_type, settled.error
+      INSERT INTO workhorse.task_event(task_id, event_type, details, occurred_at)
+      SELECT removed.task_id, settled.event_type, settled.error, v_now
         FROM removed
         JOIN settled USING (task_id)
        ORDER BY removed.task_id
@@ -16308,7 +16396,7 @@ BEGIN
       history_through_at
     )
     SELECT removed.task_id, settled.state, removed.current_attempt, 0, removed.run_at,
-           settled.error, p_now, p_now, p_now
+           settled.error, v_now, v_now, v_now
       FROM removed
       JOIN settled USING (task_id)
      ORDER BY removed.task_id;
@@ -16331,18 +16419,18 @@ BEGIN
         SELECT runtime.task_id
           FROM workhorse.task_runtime runtime
           JOIN releasing USING (task_id)
-         WHERE runtime.run_at <= p_now
+         WHERE runtime.run_at <= v_now
          ORDER BY runtime.task_id
         OFFSET 0
       ) ordered
   ), released AS (
     UPDATE workhorse.task_runtime runtime
        SET state = CASE WHEN ready.task_id IS NULL THEN 'scheduled' ELSE 'ready' END,
-           ready_at = CASE WHEN ready.task_id IS NOT NULL THEN p_now END,
+           ready_at = CASE WHEN ready.task_id IS NOT NULL THEN v_now END,
            sequence = ready.sequence,
            pending_prerequisites = 0,
            dependency_rejected = false,
-           updated_at = p_now
+           updated_at = v_now
       FROM releasing
       LEFT JOIN ready ON ready.task_id = releasing.task_id
      WHERE runtime.task_id = releasing.task_id
@@ -16366,11 +16454,11 @@ BEGIN
   )
   SELECT count(*),
          array_agg(released.task_id ORDER BY released.task_id)
-           FILTER (WHERE released.deadline_at <= p_now),
+           FILTER (WHERE released.deadline_at <= v_now),
          array_agg(DISTINCT released.queue_name ORDER BY released.queue_name)
            FILTER (
              WHERE released.state = 'ready'
-               AND (released.deadline_at IS NULL OR released.deadline_at > p_now)
+               AND (released.deadline_at IS NULL OR released.deadline_at > v_now)
            )
     INTO v_released, v_deadline_task_ids, v_queue_names
     FROM released;
@@ -16936,47 +17024,56 @@ AS $$
 DECLARE
   v_runtime workhorse.task_runtime%ROWTYPE;
   v_result_max_bytes integer;
+  v_now timestamptz;
 BEGIN
   IF EXISTS (SELECT 1 FROM workhorse.fast_task_runtime fast WHERE fast.task_id = p_task_id) THEN
     RETURN workhorse.fast_complete_v1(p_task_id, p_worker_id, p_fence_token, p_result);
   END IF;
-  SELECT task.result_max_bytes INTO v_result_max_bytes
+  SELECT * INTO v_runtime
     FROM workhorse.task_runtime runtime
-    JOIN workhorse.task task ON task.id = runtime.task_id
    WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
      AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
-     AND runtime.expires_at > clock_timestamp()
-     AND (runtime.deadline_at IS NULL OR runtime.deadline_at > clock_timestamp())
-     AND (runtime.attempt_timeout_at IS NULL OR runtime.attempt_timeout_at > clock_timestamp())
-     AND runtime.cancel_requested_at IS NULL
-   FOR UPDATE OF runtime, task;
-  IF NOT FOUND THEN RETURN false; END IF;
+   FOR UPDATE;
+  v_now := clock_timestamp();
+  IF NOT FOUND OR v_runtime.expires_at <= v_now
+     OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now)
+     OR (v_runtime.attempt_timeout_at IS NOT NULL AND v_runtime.attempt_timeout_at <= v_now)
+     OR v_runtime.cancel_requested_at IS NOT NULL THEN
+    RETURN false;
+  END IF;
+  SELECT task.result_max_bytes INTO STRICT v_result_max_bytes
+    FROM workhorse.task task WHERE task.id = p_task_id;
   IF octet_length(COALESCE(p_result, 'null'::jsonb)::text) > v_result_max_bytes THEN
     RAISE EXCEPTION 'result exceeds its configured size limit';
   END IF;
   DELETE FROM workhorse.task_runtime r
    WHERE r.task_id = p_task_id AND r.state = 'active' AND r.worker_id = p_worker_id
-     AND r.fence_token = p_fence_token AND r.expires_at > clock_timestamp()
-     AND (r.deadline_at IS NULL OR r.deadline_at > clock_timestamp())
-     AND (r.attempt_timeout_at IS NULL OR r.attempt_timeout_at > clock_timestamp())
+     AND r.fence_token = p_fence_token AND r.expires_at > v_now
+     AND (r.deadline_at IS NULL OR r.deadline_at > v_now)
+     AND (r.attempt_timeout_at IS NULL OR r.attempt_timeout_at > v_now)
      AND r.cancel_requested_at IS NULL
   RETURNING * INTO v_runtime;
   IF NOT FOUND THEN RETURN false; END IF;
 
   INSERT INTO workhorse.task_outcome(
-    task_id, state, current_attempt, fence_token, run_at, result, history_through_at
+    task_id, state, current_attempt, fence_token, run_at, result, finished_at, updated_at,
+    history_through_at
   ) VALUES (
     p_task_id, 'succeeded', v_runtime.current_attempt, p_fence_token, v_runtime.run_at, p_result,
-    clock_timestamp()
+    v_now, v_now, v_now
   );
   INSERT INTO workhorse.attempt_history(
-    task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at
+    task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at,
+    occurred_at
   ) VALUES (
     p_task_id, v_runtime.current_attempt, p_fence_token, p_worker_id, 'succeeded',
-    v_runtime.attempt_started_at, v_runtime.acquired_at
+    v_runtime.attempt_started_at, v_runtime.acquired_at, v_now, v_now
   );
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
-    VALUES (p_task_id, v_runtime.current_attempt, 'succeeded', jsonb_build_object('fence_token', p_fence_token::text));
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+    VALUES (
+      p_task_id, v_runtime.current_attempt, 'succeeded',
+      jsonb_build_object('fence_token', p_fence_token::text), v_now
+    );
   RETURN true;
 END;
 $$;
@@ -16996,6 +17093,7 @@ DECLARE
   v_claimed_at timestamptz;
   v_retry record;
   v_error jsonb;
+  v_now timestamptz;
 BEGIN
   IF EXISTS (SELECT 1 FROM workhorse.fast_task_runtime fast WHERE fast.task_id = p_task_id) THEN
     RETURN workhorse.fast_fail_v1(p_task_id, p_worker_id, p_fence_token, p_error, p_retry_delay_ms);
@@ -17004,13 +17102,14 @@ BEGIN
    WHERE r.task_id = p_task_id AND r.state = 'active' AND r.worker_id = p_worker_id
      AND r.fence_token = p_fence_token
    FOR UPDATE;
-  IF NOT FOUND OR v_runtime.expires_at <= clock_timestamp() THEN RETURN 'stale'; END IF;
+  v_now := clock_timestamp();
+  IF NOT FOUND OR v_runtime.expires_at <= v_now THEN RETURN 'stale'; END IF;
   IF v_runtime.cancel_requested_at IS NOT NULL THEN RETURN 'cancel_requested'; END IF;
-  IF v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= clock_timestamp() THEN
+  IF v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now THEN
     RETURN workhorse.expire_owned_v1(p_task_id, p_worker_id, p_fence_token);
   END IF;
   IF v_runtime.attempt_timeout_at IS NOT NULL
-     AND v_runtime.attempt_timeout_at <= clock_timestamp() THEN
+     AND v_runtime.attempt_timeout_at <= v_now THEN
     RETURN workhorse.expire_owned_v1(p_task_id, p_worker_id, p_fence_token);
   END IF;
   SELECT * INTO STRICT v_task FROM workhorse.task j WHERE j.id = p_task_id;
@@ -17026,58 +17125,64 @@ BEGIN
       p_task_id, v_runtime.current_attempt, v_task.retry_policy,
       v_runtime.previous_retry_delay_ms, p_retry_delay_ms, 'legacy-handler'
     );
-    v_run_at := clock_timestamp() + make_interval(secs => v_retry.delay_ms::double precision / 1000.0);
+    v_run_at := v_now + make_interval(secs => v_retry.delay_ms::double precision / 1000.0);
     v_state := CASE WHEN v_retry.delay_ms <= 0 THEN 'ready' ELSE 'scheduled' END;
     UPDATE workhorse.task_runtime r
        SET state = v_state, current_attempt = r.current_attempt + 1, fence_token = 0,
            run_at = v_run_at,
-           ready_at = CASE WHEN v_state = 'ready' THEN clock_timestamp() END,
+           ready_at = CASE WHEN v_state = 'ready' THEN v_now END,
            sequence = CASE WHEN v_state = 'ready' THEN nextval('workhorse.ready_sequence_seq') END,
            worker_id = NULL, acquired_at = NULL, heartbeat_at = NULL, expires_at = NULL,
            wait_name = NULL, attempt_started_at = NULL, execution_used_ms = 0,
            attempt_timeout_at = NULL,
            previous_retry_delay_ms = v_retry.next_previous_retry_delay_ms,
-           error = v_error, updated_at = clock_timestamp()
+           error = v_error, updated_at = v_now
      WHERE r.task_id = p_task_id AND r.state = 'active' AND r.worker_id = p_worker_id
-       AND r.fence_token = p_fence_token AND r.expires_at > clock_timestamp()
-       AND (r.deadline_at IS NULL OR r.deadline_at > clock_timestamp())
-       AND (r.attempt_timeout_at IS NULL OR r.attempt_timeout_at > clock_timestamp())
+       AND r.fence_token = p_fence_token AND r.expires_at > v_now
+       AND (r.deadline_at IS NULL OR r.deadline_at > v_now)
+       AND (r.attempt_timeout_at IS NULL OR r.attempt_timeout_at > v_now)
     RETURNING * INTO v_runtime;
     IF NOT FOUND THEN RETURN 'stale'; END IF;
     IF v_state = 'ready' THEN PERFORM pg_notify('workhorse_tasks', v_task.queue_name); END IF;
     INSERT INTO workhorse.attempt_history(
-      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error,
+      occurred_at
     )
       VALUES (p_task_id, v_runtime.current_attempt - 1, p_fence_token, p_worker_id, 'retry',
-        v_started_at, v_claimed_at, v_error);
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+        v_started_at, v_claimed_at, v_now, v_error, v_now);
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (p_task_id, v_runtime.current_attempt - 1, 'retry_scheduled',
         jsonb_build_object('next_attempt', v_runtime.current_attempt, 'run_at', v_run_at,
           'error', v_error, 'retry_policy', v_task.retry_policy,
-          'retry_delay_ms', v_retry.delay_ms, 'retry_delay_source', v_retry.source));
+          'retry_delay_ms', v_retry.delay_ms, 'retry_delay_source', v_retry.source),
+        v_now);
   ELSE
     DELETE FROM workhorse.task_runtime r
      WHERE r.task_id = p_task_id AND r.state = 'active' AND r.worker_id = p_worker_id
-       AND r.fence_token = p_fence_token AND r.expires_at > clock_timestamp()
-       AND (r.deadline_at IS NULL OR r.deadline_at > clock_timestamp())
-       AND (r.attempt_timeout_at IS NULL OR r.attempt_timeout_at > clock_timestamp())
+       AND r.fence_token = p_fence_token AND r.expires_at > v_now
+       AND (r.deadline_at IS NULL OR r.deadline_at > v_now)
+       AND (r.attempt_timeout_at IS NULL OR r.attempt_timeout_at > v_now)
     RETURNING * INTO v_runtime;
     IF NOT FOUND THEN RETURN 'stale'; END IF;
     v_state := 'failed';
     INSERT INTO workhorse.task_outcome(
-      task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+      task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+      history_through_at
     ) VALUES (
       p_task_id, 'failed', v_runtime.current_attempt, p_fence_token, v_runtime.run_at, v_error,
-      clock_timestamp()
+      v_now, v_now, v_now
     );
     INSERT INTO workhorse.attempt_history(
-      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error,
+      occurred_at
     ) VALUES (
       p_task_id, v_runtime.current_attempt, p_fence_token, p_worker_id, 'failed',
-      v_runtime.attempt_started_at, v_runtime.acquired_at, v_error
+      v_runtime.attempt_started_at, v_runtime.acquired_at, v_now, v_error, v_now
     );
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
-      VALUES (p_task_id, v_runtime.current_attempt, 'failed', jsonb_build_object('error', v_error));
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+      VALUES (
+        p_task_id, v_runtime.current_attempt, 'failed', jsonb_build_object('error', v_error), v_now
+      );
   END IF;
   RETURN v_state;
 END;
@@ -17193,6 +17298,7 @@ DECLARE
   )::boolean;
   v_scan_limit integer;
   v_scanned integer := 0;
+  v_event_at timestamptz;
 BEGIN
   PERFORM set_config('workhorse.recovery_scanned_expired_leases', 'false', true);
   PERFORM set_config('workhorse.recovery_expired_leases', '0', true);
@@ -17301,6 +17407,7 @@ BEGIN
      LIMIT v_scan_limit
   LOOP
     v_scanned := v_scanned + 1;
+    v_event_at := clock_timestamp();
     SELECT * INTO STRICT v_task FROM workhorse.task j WHERE j.id = v_runtime.task_id;
     IF v_runtime.cancel_requested_at IS NOT NULL THEN
       v_envelope := workhorse.cancellation_envelope_v1(
@@ -17308,24 +17415,26 @@ BEGIN
       );
       DELETE FROM workhorse.task_runtime r
        WHERE r.task_id = v_runtime.task_id AND r.state = 'active'
-         AND r.fence_token = v_runtime.fence_token AND r.expires_at <= clock_timestamp()
+         AND r.fence_token = v_runtime.fence_token AND r.expires_at <= v_event_at
          AND r.cancel_requested_at IS NOT NULL;
       IF NOT FOUND THEN CONTINUE; END IF;
       INSERT INTO workhorse.task_outcome(
-        task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+        task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+        history_through_at
       )
         VALUES (
           v_runtime.task_id, 'canceled', v_runtime.current_attempt, v_runtime.fence_token,
-          v_runtime.run_at, v_envelope, clock_timestamp()
+          v_runtime.run_at, v_envelope, v_event_at, v_event_at, v_event_at
         );
       INSERT INTO workhorse.attempt_history(
-        task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+        task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at,
+        error, occurred_at
       ) VALUES (
         v_runtime.task_id, v_runtime.current_attempt, v_runtime.fence_token,
         v_runtime.worker_id, 'canceled', v_runtime.attempt_started_at,
-        v_runtime.acquired_at, v_envelope
+        v_runtime.acquired_at, v_event_at, v_envelope, v_event_at
       );
-      INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+      INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
         VALUES (
           v_runtime.task_id,
           v_runtime.current_attempt,
@@ -17336,7 +17445,8 @@ BEGIN
             'reason', v_runtime.cancel_reason,
             'fence_token', v_runtime.fence_token::text,
             'source', 'recovered'
-          )
+          ),
+          v_event_at
         );
       v_count := v_count + 1;
       v_expired_leases := v_expired_leases + 1;
@@ -17350,20 +17460,20 @@ BEGIN
       );
       v_retry_delay_ms := v_retry.delay_ms;
       v_retry_source := v_retry.source;
-      v_run_at := clock_timestamp() + make_interval(secs => v_retry_delay_ms::double precision / 1000.0);
+      v_run_at := v_event_at + make_interval(secs => v_retry_delay_ms::double precision / 1000.0);
       v_state := CASE WHEN v_retry_delay_ms <= 0 THEN 'ready' ELSE 'scheduled' END;
       UPDATE workhorse.task_runtime r
          SET state = v_state, current_attempt = r.current_attempt + 1, fence_token = 0,
              run_at = v_run_at,
-             ready_at = CASE WHEN v_state = 'ready' THEN clock_timestamp() END,
+             ready_at = CASE WHEN v_state = 'ready' THEN v_event_at END,
              sequence = CASE WHEN v_state = 'ready' THEN nextval('workhorse.ready_sequence_seq') END,
              worker_id = NULL, acquired_at = NULL, heartbeat_at = NULL, expires_at = NULL,
              wait_name = NULL, attempt_started_at = NULL, execution_used_ms = 0,
              attempt_timeout_at = NULL,
              previous_retry_delay_ms = v_retry.next_previous_retry_delay_ms,
-             error = v_error, updated_at = clock_timestamp()
+             error = v_error, updated_at = v_event_at
        WHERE r.task_id = v_runtime.task_id AND r.state = 'active'
-         AND r.fence_token = v_runtime.fence_token AND r.expires_at <= clock_timestamp();
+         AND r.fence_token = v_runtime.fence_token AND r.expires_at <= v_event_at;
       IF NOT FOUND THEN CONTINUE; END IF;
       v_retried := v_retried + 1;
       v_retry_dimensions := v_retry_dimensions || jsonb_build_array(jsonb_build_object(
@@ -17375,25 +17485,29 @@ BEGIN
       v_retry_source := 'terminal';
       DELETE FROM workhorse.task_runtime r
        WHERE r.task_id = v_runtime.task_id AND r.state = 'active'
-         AND r.fence_token = v_runtime.fence_token AND r.expires_at <= clock_timestamp();
+         AND r.fence_token = v_runtime.fence_token AND r.expires_at <= v_event_at;
       IF NOT FOUND THEN CONTINUE; END IF;
       INSERT INTO workhorse.task_outcome(
-        task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+        task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+        history_through_at
       ) VALUES (
         v_runtime.task_id, 'failed', v_runtime.current_attempt, v_runtime.fence_token,
-        v_runtime.run_at, v_error, clock_timestamp()
+        v_runtime.run_at, v_error, v_event_at, v_event_at, v_event_at
       );
     END IF;
     INSERT INTO workhorse.attempt_history(
-      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error,
+      occurred_at
     )
       VALUES (v_runtime.task_id, v_runtime.current_attempt, v_runtime.fence_token, v_runtime.worker_id,
-        'lease_expired', v_runtime.attempt_started_at, v_runtime.acquired_at, v_error);
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+        'lease_expired', v_runtime.attempt_started_at, v_runtime.acquired_at, v_event_at, v_error,
+        v_event_at);
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (v_runtime.task_id, v_runtime.current_attempt, 'lease_expired',
         jsonb_build_object('fence_token', v_runtime.fence_token::text, 'next_state', v_state,
           'retry_policy', v_task.retry_policy, 'retry_delay_ms', v_retry_delay_ms,
-          'retry_delay_source', v_retry_source));
+          'retry_delay_source', v_retry_source),
+        v_event_at);
     v_count := v_count + 1;
     v_expired_leases := v_expired_leases + 1;
     v_notify_queues := array_append(v_notify_queues, v_task.queue_name);
@@ -20699,10 +20813,12 @@ AS $$
 DECLARE
   v_wait workhorse.task_human_wait%ROWTYPE;
   v_runtime workhorse.task_runtime%ROWTYPE;
+  v_has_runtime boolean;
   v_key_hash bytea;
   v_key_digest text;
   v_fingerprint jsonb;
   v_now timestamptz;
+  v_event_at timestamptz;
   v_reason text;
 BEGIN
   IF p_token_name IS NULL OR p_token_name = '' OR char_length(p_token_name) > 200 THEN
@@ -20730,7 +20846,17 @@ BEGIN
     'workhorse:human-wait:' || p_task_id::text || ':' || p_token_name, 0
   ));
 
-  IF NOT EXISTS (SELECT 1 FROM workhorse.task WHERE id = p_task_id) THEN
+  -- Lock task_runtime, then task, before task_human_wait so purge and terminal pruning cannot
+  -- deadlock with human wait completion.
+  SELECT * INTO v_runtime
+    FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id
+   FOR UPDATE;
+  v_has_runtime := FOUND;
+  PERFORM 1 FROM workhorse.task task
+   WHERE task.id = p_task_id
+   FOR KEY SHARE;
+  IF NOT FOUND THEN
     RETURN QUERY VALUES ('not_found'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -20739,17 +20865,24 @@ BEGIN
    WHERE stored.task_id = p_task_id AND stored.token_name = p_token_name
    FOR UPDATE;
   IF NOT FOUND THEN
-    -- No row lock was taken, so the event can be the first write of the transaction. Take the
-    -- transaction ID before the event reads its time, as the cold export frontier needs (ADR 0121).
+    -- Take the transaction ID before the event reads its time, as the cold export frontier needs
+    -- (ADR 0121).
     PERFORM pg_current_xact_id();
-    INSERT INTO workhorse.task_event(task_id, event_type, details)
+    v_event_at := clock_timestamp();
+    INSERT INTO workhorse.task_event(task_id, event_type, details, occurred_at)
       VALUES (
         p_task_id, 'human_wait_rejected',
         jsonb_build_object(
           'name', p_token_name, 'reason', 'not_waiting', 'completed_by', p_completed_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_event_at
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_event_at)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES ('not_waiting'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -20769,35 +20902,45 @@ BEGIN
       v_reason := 'already_completed';
       status := 'already_completed';
     END IF;
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    v_event_at := clock_timestamp();
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_wait.attempt, 'human_wait_rejected',
         jsonb_build_object(
           'name', p_token_name, 'reason', v_reason, 'completed_by', p_completed_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_event_at
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_event_at)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES (status, v_wait.result, v_wait.completed_at, v_wait.completed_by);
     RETURN;
   END IF;
 
-  SELECT * INTO v_runtime
-    FROM workhorse.task_runtime runtime
-   WHERE runtime.task_id = p_task_id
-     AND runtime.state = 'scheduled'
-     AND runtime.wait_name = p_token_name
-     AND runtime.current_attempt = v_wait.attempt
-   FOR UPDATE;
   v_now := clock_timestamp();
-  IF NOT FOUND OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now) THEN
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  IF NOT v_has_runtime
+     OR v_runtime.state <> 'scheduled'
+     OR v_runtime.wait_name IS DISTINCT FROM p_token_name
+     OR v_runtime.current_attempt <> v_wait.attempt
+     OR (v_runtime.deadline_at IS NOT NULL AND v_runtime.deadline_at <= v_now) THEN
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_wait.attempt, 'human_wait_rejected',
         jsonb_build_object(
           'name', p_token_name, 'reason', 'stale', 'completed_by', p_completed_by,
           'idempotency_key_digest', v_key_digest
-        )
+        ),
+        v_now
       );
+    IF NOT v_has_runtime THEN
+      UPDATE workhorse.task_outcome outcome
+         SET history_through_at = GREATEST(outcome.history_through_at, v_now)
+       WHERE outcome.task_id = p_task_id;
+    END IF;
     RETURN QUERY VALUES ('stale'::text, NULL::jsonb, NULL::timestamptz, NULL::text);
     RETURN;
   END IF;
@@ -20813,13 +20956,14 @@ BEGIN
          deadline_at = (SELECT task.deadline_at FROM workhorse.task task WHERE task.id = p_task_id),
          updated_at = v_now
    WHERE runtime.task_id = p_task_id;
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
     VALUES (
       p_task_id, v_wait.attempt, 'human_wait_completed',
       jsonb_build_object(
         'name', p_token_name, 'completed_by', p_completed_by,
         'idempotency_key_digest', v_key_digest, 'result_bytes', octet_length(p_result::text)
-      )
+      ),
+      v_now
     );
   PERFORM pg_notify('workhorse_tasks', v_runtime.queue_name);
   RETURN QUERY VALUES ('completed'::text, v_wait.result, v_wait.completed_at, v_wait.completed_by);
@@ -20864,32 +21008,36 @@ DECLARE
   v_fence_token bigint := 0;
   v_claimed_at timestamptz;
   v_attributed boolean := false;
+  v_now timestamptz;
 BEGIN
   IF EXISTS (SELECT 1 FROM workhorse.fast_task_runtime fast WHERE fast.task_id = p_task_id) THEN
     RETURN workhorse.fast_terminalize_deadline_v1(p_task_id);
   END IF;
   SELECT * INTO v_runtime FROM workhorse.task_runtime runtime
    WHERE runtime.task_id = p_task_id FOR UPDATE;
+  v_now := clock_timestamp();
   IF NOT FOUND OR v_runtime.deadline_at IS NULL
-     OR v_runtime.deadline_at > clock_timestamp() THEN RETURN false; END IF;
+     OR v_runtime.deadline_at > v_now THEN RETURN false; END IF;
   IF v_runtime.cancel_requested_at IS NOT NULL THEN
     v_error := workhorse.cancellation_envelope_v1(
       v_runtime.cancel_requested_at, v_runtime.cancel_requested_by, v_runtime.cancel_reason
     );
     DELETE FROM workhorse.task_runtime runtime WHERE runtime.task_id = p_task_id;
     INSERT INTO workhorse.task_outcome(
-      task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+      task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+      history_through_at
     ) VALUES (
       p_task_id, 'canceled', v_runtime.current_attempt, v_runtime.fence_token,
-      v_runtime.run_at, v_error, clock_timestamp()
+      v_runtime.run_at, v_error, v_now, v_now, v_now
     );
     INSERT INTO workhorse.attempt_history(
-      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at,
+      error, occurred_at
     ) VALUES (
       p_task_id, v_runtime.current_attempt, v_runtime.fence_token, v_runtime.worker_id,
-      'canceled', v_runtime.attempt_started_at, v_runtime.acquired_at, v_error
+      'canceled', v_runtime.attempt_started_at, v_runtime.acquired_at, v_now, v_error, v_now
     );
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id, v_runtime.current_attempt, 'canceled',
         jsonb_build_object(
@@ -20898,7 +21046,8 @@ BEGIN
           'reason', v_runtime.cancel_reason,
           'fence_token', v_runtime.fence_token::text,
           'source', 'deadline_reaper'
-        )
+        ),
+        v_now
       );
     RETURN true;
   END IF;
@@ -20937,20 +21086,22 @@ BEGIN
   END IF;
   DELETE FROM workhorse.task_runtime runtime WHERE runtime.task_id = p_task_id;
   INSERT INTO workhorse.task_outcome(
-    task_id, state, current_attempt, fence_token, run_at, error, history_through_at
+    task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at,
+    history_through_at
   ) VALUES (
     p_task_id, 'failed', v_runtime.current_attempt, v_fence_token, v_runtime.run_at, v_error,
-    clock_timestamp()
+    v_now, v_now, v_now
   );
   IF v_attributed THEN
     INSERT INTO workhorse.attempt_history(
-      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at,
+      error, occurred_at
     ) VALUES (
       p_task_id, v_runtime.current_attempt, v_fence_token, v_worker_id,
-      'deadline_exceeded', v_runtime.attempt_started_at, v_claimed_at, v_error
+      'deadline_exceeded', v_runtime.attempt_started_at, v_claimed_at, v_now, v_error, v_now
     );
   END IF;
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
     VALUES (
       p_task_id,
       CASE WHEN v_attributed THEN v_runtime.current_attempt END,
@@ -20959,7 +21110,8 @@ BEGIN
         'deadline_at', v_runtime.deadline_at,
         'fence_token', v_fence_token::text,
         'started', v_attributed
-      )
+      ),
+      v_now
     );
   RETURN true;
 END;
@@ -20976,7 +21128,7 @@ AS $$
 DECLARE
   v_runtime workhorse.task_runtime%ROWTYPE;
   v_outcome workhorse.task_outcome%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
   v_fence_token bigint := 0;
   v_worker_id text;
   v_claimed_at timestamptz;
@@ -21005,6 +21157,7 @@ BEGIN
    WHERE runtime.task_id = p_task_id
    FOR UPDATE;
   IF FOUND THEN
+    v_now := clock_timestamp();
     IF v_runtime.state = 'active' THEN
       IF v_runtime.cancel_requested_at IS NULL THEN
         UPDATE workhorse.task_runtime runtime
@@ -21016,7 +21169,7 @@ BEGIN
            AND runtime.cancel_requested_at IS NULL
         RETURNING * INTO v_runtime;
         IF FOUND THEN
-          INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+          INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
             VALUES (
               p_task_id,
               v_runtime.current_attempt,
@@ -21026,7 +21179,8 @@ BEGIN
                 'requested_by', p_requested_by,
                 'reason', p_reason,
                 'fence_token', v_runtime.fence_token::text
-              )
+              ),
+              v_now
             );
         END IF;
       END IF;
@@ -21082,13 +21236,14 @@ BEGIN
     ) RETURNING * INTO v_outcome;
     IF v_attempt IS NOT NULL THEN
       INSERT INTO workhorse.attempt_history(
-        task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, error
+        task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at,
+        error, occurred_at
       ) VALUES (
         p_task_id, v_attempt, v_fence_token, v_worker_id, 'canceled',
-        v_runtime.attempt_started_at, v_claimed_at, v_envelope
+        v_runtime.attempt_started_at, v_claimed_at, v_now, v_envelope, v_now
       );
     END IF;
-    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
       VALUES (
         p_task_id,
         v_attempt,
@@ -21099,7 +21254,8 @@ BEGIN
           'reason', p_reason,
           'fence_token', v_fence_token::text,
           'source', 'immediate'
-        )
+        ),
+        v_now
       );
     RETURN QUERY VALUES (
       'canceled'::text, 'canceled'::text, v_runtime.current_attempt,
@@ -21697,7 +21853,6 @@ DECLARE
   v_diagnostic text;
   v_group workhorse.task_group%ROWTYPE;
   v_member workhorse.task_runtime%ROWTYPE;
-  v_lock_task_id uuid;
   v_refusal text;
   v_fast_queue text;
   v_fast_ordinal integer;
@@ -21731,27 +21886,23 @@ BEGIN
   END IF;
 
   -- Every enqueue call takes its key locks, then its tier locks, then its row locks (SM-2006).
-  -- Outside read committed, lock_queue_tiers_v1 creates and locks the queue_control row of each
-  -- queue. An enqueue that holds a key creates that row after the key. Thus the add takes the key
-  -- locks that enqueue_many_v1 takes, in the same order, before the tier locks. Otherwise it could
-  -- hold the uncommitted row while it waited for a key that the enqueue holds. At read committed a
-  -- tier lock takes no row lock, so the add takes its key locks in enqueue_many_v1 as before.
-  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
-    FOR v_lock IN
-      SELECT ordered.scope, ordered.key
-        FROM (
-          SELECT DISTINCT
-                 COALESCE(input.request->'idempotency'->>'scope', 'default') COLLATE "C" AS scope,
-                 (input.request->'idempotency'->>'key') COLLATE "C" AS key
-            FROM jsonb_array_elements(p_requests) input(request)
-           WHERE jsonb_typeof(input.request) = 'object' AND input.request ? 'idempotency'
-        ) ordered
-       WHERE ordered.key IS NOT NULL
-       ORDER BY ordered.scope, ordered.key
-    LOOP
-      PERFORM pg_advisory_xact_lock(hashtextextended(v_lock.scope || chr(31) || v_lock.key, 0));
-    END LOOP;
-  END IF;
+  -- Always take the idempotency key advisory locks in canonical order before tier and row locks,
+  -- including under read committed, so concurrent enqueues and group adds cannot deadlock on key
+  -- vs. group/row lock order.
+  FOR v_lock IN
+    SELECT ordered.scope, ordered.key
+      FROM (
+        SELECT DISTINCT
+               COALESCE(input.request->'idempotency'->>'scope', 'default') COLLATE "C" AS scope,
+               (input.request->'idempotency'->>'key') COLLATE "C" AS key
+          FROM jsonb_array_elements(p_requests) input(request)
+         WHERE jsonb_typeof(input.request) = 'object' AND input.request ? 'idempotency'
+      ) ordered
+     WHERE ordered.key IS NOT NULL
+     ORDER BY ordered.scope, ordered.key
+  LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_lock.scope || chr(31) || v_lock.key, 0));
+  END LOOP;
 
   -- A purge creates the row of its queue before it locks the tasks of that queue, so the add
   -- takes the tier locks before any row lock. Otherwise it could hold a prerequisite that the purge
@@ -21760,28 +21911,36 @@ BEGIN
     SELECT DISTINCT candidate->>'queue' FROM jsonb_array_elements(p_requests) candidate
   ));
 
+  -- Serialize group adds against cancel_task_group_v1 on the same group before taking any
+  -- task_runtime row lock, so an add cannot hold FOR KEY SHARE on a blocked dependent while
+  -- waiting for the group shards that cancel_task_group_v1 holds during dependent settlement.
+  PERFORM pg_advisory_xact_lock(hashtextextended('workhorse:task-group:' || p_group_id::text, 0));
+
   -- Completion, cancellation, and purge lock a runtime row before the shard and group rows. Lock
   -- the prerequisites of the requests first, so an add that names a member as a prerequisite takes
   -- the same order and cannot deadlock with that member's completion. A member add also locks the
-  -- member's runtime row in this pass. FOR NO KEY UPDATE conflicts with every update and delete of
-  -- the row, and it does not block the key-share lock of an enqueue that names the member as a
-  -- prerequisite. The pass locks in identity order, as cancel_task_group_v1 and a resolver do, so
-  -- it does not hold the member while it waits for a lower runtime row that a cancel holds.
+  -- member's runtime row in this pass. Non-blocked rows (including the member) come before blocked
+  -- prerequisite rows, in identity order inside each part, matching
+  -- lock_enqueue_prerequisites_internal_v1 and cancel_task_group_v1.
   IF p_member_task_id IS NOT NULL THEN
-    FOR v_lock_task_id IN
-      SELECT locked.task_id
+    FOR v_lock IN
+      SELECT locked.task_id,
+             bool_or(locked.task_id <> p_member_task_id AND EXISTS (
+               SELECT 1 FROM workhorse.task_runtime runtime
+                WHERE runtime.task_id = locked.task_id AND runtime.state = 'blocked'
+             )) AS blocked
         FROM unnest(
           workhorse.enqueue_prerequisite_task_ids_internal_v1(p_requests) || p_member_task_id
         ) locked(task_id)
        GROUP BY locked.task_id
-       ORDER BY locked.task_id
+       ORDER BY blocked, locked.task_id
     LOOP
-      IF v_lock_task_id = p_member_task_id THEN
+      IF v_lock.task_id = p_member_task_id THEN
         SELECT * INTO v_member FROM workhorse.task_runtime runtime
          WHERE runtime.task_id = p_member_task_id FOR NO KEY UPDATE;
       ELSE
         PERFORM 1 FROM workhorse.task_runtime runtime
-         WHERE runtime.task_id = v_lock_task_id FOR KEY SHARE;
+         WHERE runtime.task_id = v_lock.task_id FOR KEY SHARE;
       END IF;
     END LOOP;
   END IF;
@@ -22135,6 +22294,11 @@ BEGIN
     ELSE left(p_request_id, 8) || '…' || right(p_request_id, 4)
   END;
 
+  -- Serialize concurrent group cancellations before taking tier or row locks. Two groups whose
+  -- members share diamond dependents can otherwise assign different relative depths to the same
+  -- blocked tasks and deadlock on task_runtime.
+  PERFORM pg_advisory_xact_lock(hashtextextended('workhorse:cancel-task-group', 0));
+
   -- The cancel can finish the group, and the finish enqueues the callbacks. Every enqueue call
   -- takes its tier locks before its row locks (SM-2006), so the cancel locks the tiers of the
   -- callback queues first. The callbacks of a group never change after its creation, so a read
@@ -22163,12 +22327,26 @@ BEGIN
     ));
   END IF;
 
-  PERFORM 1
-    FROM workhorse.task_group_member member
-    JOIN workhorse.task_runtime runtime ON runtime.task_id = member.task_id
-   WHERE member.group_id = p_group_id AND member.outcome IS NULL
-   ORDER BY runtime.task_id
-   FOR UPDATE OF runtime;
+  -- Serialize against add_task_group_members_v1 on the same group before taking any task_runtime
+  -- row lock, so an add cannot hold FOR KEY SHARE on a blocked dependent while waiting for this
+  -- group's shards during dependent settlement.
+  PERFORM pg_advisory_xact_lock(hashtextextended('workhorse:task-group:' || p_group_id::text, 0));
+
+  -- Pre-lock live pending members of this group (non-blocked first, then blocked, in task_id
+  -- order) before locking shard and group rows, matching the non-blocked-first order of
+  -- add_task_group_members_v1 and lock_enqueue_prerequisites_internal_v1 without pre-locking
+  -- outside descendants that could invert failure settlement order.
+  FOR v_task_id IN
+    SELECT runtime.task_id
+      FROM workhorse.task_group_member member
+      JOIN workhorse.task_runtime runtime ON runtime.task_id = member.task_id
+     WHERE member.group_id = p_group_id AND member.outcome IS NULL
+     ORDER BY (runtime.state = 'blocked'), runtime.task_id
+  LOOP
+    PERFORM 1 FROM workhorse.task_runtime runtime
+     WHERE runtime.task_id = v_task_id
+     FOR UPDATE;
+  END LOOP;
   PERFORM 1 FROM workhorse.task_group_shard shard
    WHERE shard.group_id = p_group_id
    ORDER BY shard.shard FOR UPDATE;
@@ -23825,10 +24003,10 @@ DECLARE
   v_live record;
   v_state text;
   v_plan jsonb;
-  v_completed integer;
-  v_discarded integer;
-  v_canceled integer;
-  v_retried_terminal integer;
+  v_completed bigint;
+  v_discarded bigint;
+  v_canceled bigint;
+  v_retried_terminal bigint;
 BEGIN
   SELECT estimate INTO v_estimate FROM workhorse.dashboard_task_estimate_v1();
   -- The estimate follows the current size of task, so a bulk insert before ANALYZE still selects
@@ -23915,6 +24093,7 @@ $$;
 CREATE OR REPLACE FUNCTION workhorse.dashboard_task_facets_v1(p_input jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
+SET jit = off
 AS $$
 DECLARE
   v_facet text := NULLIF(p_input->>'facet', '');
@@ -24296,10 +24475,10 @@ DECLARE
   v_row record;
   v_plan jsonb;
   v_state text;
-  v_estimate integer;
-  v_succeeded integer;
-  v_failed integer;
-  v_canceled integer;
+  v_estimate bigint;
+  v_succeeded bigint;
+  v_failed bigint;
+  v_canceled bigint;
   v_concurrency jsonb;
   v_rate_limit jsonb;
 BEGIN
@@ -26087,6 +26266,10 @@ BEGIN
                updated_at = clock_timestamp()
          WHERE exported.dataset = v_dataset
            AND exported.exported_through < v_oldest;
+        DELETE FROM workhorse.cold_export_segment segment
+         WHERE segment.dataset = v_dataset
+           AND segment.status = 'exporting'
+           AND segment.segment_start < GREATEST(v_existing, v_oldest);
       ELSE
         v_start := COALESCE(
           date_trunc('day', p_from AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', v_oldest
@@ -26183,7 +26366,9 @@ BEGIN
 
   SELECT * INTO v_segment
     FROM workhorse.cold_export_segment segment
-   WHERE segment.dataset = p_dataset AND segment.status = 'exporting'
+   WHERE segment.dataset = p_dataset
+     AND segment.status = 'exporting'
+     AND segment.segment_start >= v_exported_through
    ORDER BY segment.segment_start
    LIMIT 1
      FOR UPDATE;
@@ -26497,10 +26682,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (103, 'keep each hold end, bound the hold code, start health walks after held rows, and report a stalled cleanup'),
   (104, 'let an event detail read seek the task of its record'),
   (105, 'delete the expired keys and released edges of a cleanup pass by their row address'),
-  (106, 'read each task filter on its own and read the workers of the fast tier once')
+  (106, 'read each task filter on its own and read the workers of the fast tier once'),
+  (107, 'fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (106) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (107) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

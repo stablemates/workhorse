@@ -2795,7 +2795,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 106,
+                "schemaVersion": 107,
                 "terminalCleanupBacklogMs": 21600000
               }
             }

@@ -27,7 +27,7 @@ import { repositoryRoot } from "./packages.js";
  * The upgrade section of the newest release that ships a migration. 0.17.0 and 1.0.0 ship none, so
  * their sections name no migration. The next release with a migration moves this.
  */
-const upgradeHeading = "## Upgrade from 0.15.x to 0.16.0";
+const upgradeHeading = "## Upgrade from 1.0.x to 1.1.0";
 
 function read(relativePath: string): string {
   return readFileSync(path.join(repositoryRoot, relativePath), "utf8");

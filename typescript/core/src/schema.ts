@@ -764,6 +764,14 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "read each task filter on its own and read the workers of the fast tier once",
     kind: "additive",
   },
+  {
+    fromVersion: 106,
+    toVersion: 107,
+    file: "0108-fix-sql-lock-orders-shard-borrowing-and-bounds.sql",
+    description:
+      "fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds",
+    kind: "additive",
+  },
 ];
 
 /**
