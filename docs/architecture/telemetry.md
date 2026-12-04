@@ -285,14 +285,16 @@ the queue stores none. Thus a telemetry failure never changes the result of a qu
 worker operation. The telemetry does not catch an `Error`, because an `Error` can be a failure of
 the JVM. An error of the operation itself reaches the caller.
 
-The Java SDK emits the 21 instruments of the Ruby SDK and `workhorse.maintenance.drift`. The
-`Instrument` enum declares them with the same units and descriptions, and `WorkerTelemetry` records
-the same attribute keys. `Queue.cancel` and the dashboard backend record
-`workhorse.tasks.cancellation` through `Telemetry.countCancellation`. `Admin.redrive` and
-`Admin.redriveMany` record `workhorse.tasks.redrive` through `Telemetry.countRedrive`. Recovery uses
-`unknown` for the queue and the task type of a retry that its result does not attribute. The worker
-records `workhorse.maintenance.drift` with the `tick` loop and the `background_routines` loop. The
-first pass of a loop records no drift. The Java worker does not record enqueue instruments.
+The Java SDK emits the 21 instruments of the Ruby SDK, `workhorse.maintenance.drift`,
+`workhorse.tasks.enqueue.outcomes`, and `workhorse.tasks.enqueued`. The `Instrument` enum declares
+them with the same units and descriptions, and `WorkerTelemetry` and `Queue` record the same
+attribute keys. `Queue.enqueue`, `Queue.enqueueMany`, and task group member enqueues record
+`workhorse.tasks.enqueue.outcomes` and `workhorse.tasks.enqueued`. `Queue.cancel` and the dashboard
+backend record `workhorse.tasks.cancellation` through `Telemetry.countCancellation`. `Admin.redrive`
+and `Admin.redriveMany` record `workhorse.tasks.redrive` through `Telemetry.countRedrive`. Recovery
+uses `unknown` for the queue and the task type of a retry that its result does not attribute. The
+worker records `workhorse.maintenance.drift` with the `tick` loop and the `background_routines`
+loop. The first pass of a loop records no drift.
 
 ### .NET worker metrics
 
@@ -301,7 +303,7 @@ runtime supplies that type, so the core has no OpenTelemetry package dependency.
 an instrument records nothing. An application that uses OpenTelemetry adds the meter with
 `AddMeter("workhorse")`.
 
-The .NET SDK emits the 22 instruments of the JVM SDK. `Workhorse.Internal.Telemetry.Instrumentation`
+The .NET SDK emits the 21 instruments of the Ruby SDK and `workhorse.maintenance.drift`. `Workhorse.Internal.Telemetry.Instrumentation`
 declares 21 of them, and `AdminTelemetry` declares the redrive counter. They have the same units and
 descriptions, and `WorkerTelemetry` records the same attribute keys. `Queue.CancelAsync` records `workhorse.tasks.cancellation` through
 `QueueTelemetry.Cancellation`. The dashboard calls the queue, so a dashboard cancel counts once.
@@ -736,20 +738,19 @@ application loads `opentelemetry-api`. The Ruby queue emits no `workhorse.enqueu
 #### JVM spans
 
 The Java worker and queue emit `workhorse.enqueue`, `workhorse.claim`, `workhorse.handler`,
-`workhorse.retry`, `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`.
-`run.workhorse.internal.telemetry.Names` declares these names. The `workhorse.enqueue` span has the
-TypeScript attributes: the queue when every request names one queue, the task type of a single
-request, and `workhorse.enqueue.count`.
+`workhorse.retry`, `workhorse.complete`, `workhorse.recovery`, `workhorse.maintenance`, and
+`workhorse.schedule.synchronize`. `run.workhorse.internal.telemetry.Names` declares these names. The
+`workhorse.enqueue` span has the TypeScript attributes: the queue when every request names one
+queue, the task type of a single request, and `workhorse.enqueue.count`. `Queue.syncSchedules` emits
+`workhorse.schedule.synchronize` with `workhorse.schedule.definition_count`.
 
 `run.workhorse.internal.telemetry.Telemetry` exports `TRACE_ATTRIBUTE_COUNT_LIMIT = 8` and
-`MAX_TRACE_CONTEXT_BYTES = 1,024`. The Java SDK does not emit `workhorse.heartbeat` or
-`workhorse.schedule.synchronize`.
+`MAX_TRACE_CONTEXT_BYTES = 1,024`. The Java SDK does not emit `workhorse.heartbeat`.
 
 #### .NET spans
 
-The .NET worker and queue emit the spans of the JVM SDK: `workhorse.enqueue`, `workhorse.claim`,
-`workhorse.handler`, `workhorse.retry`, `workhorse.complete`, `workhorse.recovery`, and
-`workhorse.maintenance`. `Workhorse.Internal.Telemetry.Names` declares these names. They come from
+The .NET worker and queue emit `workhorse.enqueue`, `workhorse.claim`, `workhorse.handler`,
+`workhorse.retry`, `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`. `Workhorse.Internal.Telemetry.Names` declares these names. They come from
 a `System.Diagnostics.ActivitySource` named `workhorse`. An application that uses OpenTelemetry
 adds it with `AddSource("workhorse")`. The `workhorse.enqueue` span has the attributes of the JVM
 span.

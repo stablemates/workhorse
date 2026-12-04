@@ -21,9 +21,10 @@ import run.workhorse.testing.TelemetrySurface;
  * Holds the names that the Java SDK declares to {@code api/telemetry.txt} (ADR 0103, "Telemetry").
  *
  * <p>The file is the TypeScript surface. The Java SDK declares the Ruby reference set, the {@code
- * workhorse.enqueue} span, and the attributes of its log records. Each name in the file is either
- * declared here or on {@link #NOT_EMITTED}, so a name added to the file fails this test until the
- * Java SDK emits it or the list names it.
+ * workhorse.enqueue} and {@code workhorse.schedule.synchronize} spans, the enqueue counters, and
+ * the attributes of its log records. Each name in the file is either declared here or on {@link
+ * #NOT_EMITTED}, so a name added to the file fails this test until the Java SDK emits it or the
+ * list names it.
  */
 class TelemetrySurfaceTest {
   /**
@@ -99,26 +100,9 @@ class TelemetrySurfaceTest {
    */
   private static final List<String> FUSED_COMPLETION = List.of("workhorse.complete.batch_size");
 
-  /**
-   * The schedule sync and enqueue outcome metrics and spans, which SM-1609 owns. The queue and the
-   * admin write the attributes of their log records.
-   */
-  private static final List<String> QUEUE_AND_ADMIN =
-      List.of(
-          "workhorse.schedule.definition_count",
-          "workhorse.schedule.synchronize",
-          "workhorse.tasks.enqueue.outcomes",
-          "workhorse.tasks.enqueued");
-
   /** The names of {@code api/telemetry.txt} that the Java SDK does not emit. */
   private static final List<List<String>> NOT_EMITTED =
-      List.of(
-          QUEUE_METRICS,
-          METRICS_OBSERVER,
-          SINGLE_HEARTBEAT,
-          POLICY_SYNC,
-          FUSED_COMPLETION,
-          QUEUE_AND_ADMIN);
+      List.of(QUEUE_METRICS, METRICS_OBSERVER, SINGLE_HEARTBEAT, POLICY_SYNC, FUSED_COMPLETION);
 
   private static final TelemetrySurface SURFACE = TelemetrySurface.read();
 
