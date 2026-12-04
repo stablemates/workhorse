@@ -728,6 +728,54 @@ RSpec.describe "Worker against PostgreSQL" do
       end
     end
 
+  # SM-2087: the handler returns after the shutdown abort, and PostgreSQL refuses the completion. A
+  # failed statement of the reconciliation is a failed settlement after the shutdown abort, as a
+  # failed completion is. A lost lease in the reconciliation is not a failed write (SM-2074).
+  {"failed statement" => :fail, "lost lease" => :stale}.each do |reconciliation, ending|
+    it "handles a #{reconciliation} in the reconciliation after the shutdown abort" do
+      task_id = queue.enqueue("stopping", {}, max_attempts: 1).task_id
+      output = StringIO.new
+      started = Queue.new
+      subject = worker(shutdown_grace: 0.05, logger: Logger.new(output)).handle("stopping") do |_payload, context|
+        started << true
+        raise "the shutdown never reached the handler" unless context.cancellation.wait(5)
+
+        {"late" => true}
+      end
+      allow(subject).to receive(:fenced_row).and_wrap_original do |original, sql, *rest|
+        next {"accepted" => "f"} if sql == W::SqlCatalogue::COMPLETE_V1
+        if sql == W::SqlCatalogue::EXPIRE_OWNED_TELEMETRY_V1
+          raise PG::ConnectionBad, "connection lost" if ending == :fail
+
+          next {"status" => "stale", "retry_state" => nil}
+        end
+
+        original.call(sql, *rest)
+      end
+      runner = Thread.new { subject.run }
+      runner.report_on_exception = false
+      started.pop
+      subject.stop
+
+      if ending == :stale
+        runner.value
+        expect(output.string).to include("workhorse.task.completion_rejected")
+        expect(output.string).not_to include("workhorse.worker.shutdown_settlement_failed")
+        next
+      end
+
+      expect { runner.value }.to raise_error(PG::ConnectionBad, "connection lost")
+      lines = output.string.lines.select { |entry| entry.include?("workhorse.worker.shutdown_settlement_failed") }
+      expect(lines.size).to eq(1)
+      expect(lines.first).to include("WARN", "Worker could not settle a task after the shutdown abort")
+      attributes = JSON.parse(lines.first[/\{.*\}/])
+      expect(attributes).to eq("workhorse.worker.id" => subject.worker_id, "workhorse.task.id" => task_id,
+        "workhorse.task.type" => "stopping", "workhorse.task.attempt" => 1, "workhorse.queue.name" => @queue_name,
+        "error.type" => "PG::ConnectionBad")
+      expect(status(task_id)["state"]).to eq("active")
+    end
+  end
+
   it "logs no failed settlement for a release after the shutdown abort that succeeds" do
     queue.enqueue("stopping", {}, max_attempts: 1)
     output = StringIO.new

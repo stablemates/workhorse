@@ -17,6 +17,16 @@ The release job now installs its bundle outside the system gem home, and it load
 trusted root before the push. After the push, the job fails unless RubyGems.org lists an attestation
 that signs the pushed gem. The next release is the first one with an attestation since 0.6.1.
 
+### A failed reconciliation after the shutdown abort is logged
+
+A handler can return a value after the shutdown abort. If PostgreSQL refuses the completion, the
+worker reconciles the refusal through `expire_owned_telemetry_v1` and `acknowledge_cancel_v1`. If a
+statement of that reconciliation failed, the run ended with the error, but the worker wrote no log
+record. Now the worker writes `workhorse.worker.shutdown_settlement_failed` with the task identity,
+the worker identity, and `error.type` first, as after a failed completion. The run still ends with
+the error, and lease recovery settles the task. A lost lease (`LeaseLostError`) still writes no
+record (SM-2087).
+
 ## 1.0.0 — 2026-11-25
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

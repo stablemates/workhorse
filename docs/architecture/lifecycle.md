@@ -2303,6 +2303,10 @@ The SDKs differ in what a refusal does after the handler has returned.
     reconciliation holds the lock for its statements. The Ruby heartbeat thread delivers each
     status inline. Thus the Ruby reconciliation takes the lock only to wait, and a status that
     takes the lock after `Ownership#release` changes nothing.
+- After the shutdown abort, a failed statement of this reconciliation ends the run with its error
+  in each SDK. The worker first writes `workhorse.worker.shutdown_settlement_failed`, as after a
+  failed completion. Python and Ruby do this also from SM-2087. A lost lease writes no record
+  (SM-2074).
 - The shared runtime fixture `a-refused-completion-settles-its-cause` checks this path in all seven
   SDKs (SM-1695). For each cause, the handler changes its task in PostgreSQL and returns at once.
   The worker's timers wait for the claimed boundaries, and the heartbeat does not run in between, so

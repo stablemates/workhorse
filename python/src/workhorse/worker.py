@@ -4441,7 +4441,17 @@ class Worker:
                 self._log_shutdown_settlement_failure(task, error)
             raise
         if accepted is not True:
-            self._reconcile_rejected_completion(task, arbiter)
+            try:
+                self._reconcile_rejected_completion(task, arbiter)
+            except StaleLeaseError:
+                # A lost lease is not a failed write, so the worker does not log it (SM-2074).
+                raise
+            except Exception as error:
+                if stopped_for_shutdown:
+                    # A failed statement of the reconciliation is a failed settlement after the
+                    # shutdown abort, as a failed completion is (SM-2087).
+                    self._log_shutdown_settlement_failure(task, error)
+                raise
             return
         _record_completion(task)
         arbiter.submit("completed")
@@ -4625,7 +4635,10 @@ class Worker:
         )
 
     def _log_shutdown_settlement_failure(self, task: ClaimedTask, error: Exception) -> None:
-        """A completion or a release after the shutdown abort failed. Lease recovery settles it."""
+        """A completion, its reconciliation, or a release after the shutdown abort failed.
+
+        Lease recovery settles the task.
+        """
         # The caller raises the error next, so the run ends with it.
         _emit_log(
             "WARN",
