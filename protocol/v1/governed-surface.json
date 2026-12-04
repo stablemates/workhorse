@@ -198,6 +198,51 @@
         "trace_context": "jsonb"
       }
     },
+    "claim_many_v2": {
+      "arguments": ["text", "text", "integer", "integer?", "text[]?"],
+      "argumentNames": ["p_queue_name", "p_worker_id", "p_limit", "p_lease_ms", "p_task_types"],
+      "defaults": {
+        "4": "30000",
+        "5": "null"
+      },
+      "returnsColumnOrder": [
+        "task_id",
+        "task_type",
+        "priority",
+        "payload",
+        "contract_version",
+        "result_max_bytes",
+        "redact_error_details",
+        "trace_context",
+        "attempt",
+        "max_attempts",
+        "retry_policy",
+        "deadline_at",
+        "execution_timeout_ms",
+        "attempt_timeout_at",
+        "fence_token",
+        "lease_expires_at"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "attempt": "integer",
+        "attempt_timeout_at": "timestamptz",
+        "contract_version": "text",
+        "deadline_at": "timestamptz",
+        "execution_timeout_ms": "bigint",
+        "fence_token": "bigint",
+        "lease_expires_at": "timestamptz",
+        "max_attempts": "integer",
+        "payload": "jsonb",
+        "priority": "integer",
+        "redact_error_details": "boolean",
+        "result_max_bytes": "integer",
+        "retry_policy": "jsonb",
+        "task_id": "uuid",
+        "task_type": "text",
+        "trace_context": "jsonb"
+      }
+    },
     "claim_v1": {
       "arguments": ["text", "text", "integer?"],
       "argumentNames": ["p_queue_name", "p_worker_id", "p_lease_ms"],
@@ -287,6 +332,71 @@
       ],
       "defaults": {
         "7": "30000"
+      },
+      "returnsColumnOrder": [
+        "accepted",
+        "task_id",
+        "task_type",
+        "priority",
+        "payload",
+        "contract_version",
+        "result_max_bytes",
+        "redact_error_details",
+        "trace_context",
+        "attempt",
+        "max_attempts",
+        "retry_policy",
+        "deadline_at",
+        "execution_timeout_ms",
+        "attempt_timeout_at",
+        "fence_token",
+        "lease_expires_at"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "accepted": "uuid[]",
+        "attempt": "integer",
+        "attempt_timeout_at": "timestamptz",
+        "contract_version": "text",
+        "deadline_at": "timestamptz",
+        "execution_timeout_ms": "bigint",
+        "fence_token": "bigint",
+        "lease_expires_at": "timestamptz",
+        "max_attempts": "integer",
+        "payload": "jsonb",
+        "priority": "integer",
+        "redact_error_details": "boolean",
+        "result_max_bytes": "integer",
+        "retry_policy": "jsonb",
+        "task_id": "uuid",
+        "task_type": "text",
+        "trace_context": "jsonb"
+      }
+    },
+    "complete_many_and_claim_v2": {
+      "arguments": [
+        "text",
+        "uuid[]",
+        "bigint[]",
+        "jsonb[]",
+        "text",
+        "integer",
+        "integer?",
+        "text[]?"
+      ],
+      "argumentNames": [
+        "p_worker_id",
+        "p_task_ids",
+        "p_fence_tokens",
+        "p_results",
+        "p_queue_name",
+        "p_limit",
+        "p_lease_ms",
+        "p_task_types"
+      ],
+      "defaults": {
+        "7": "30000",
+        "8": "null"
       },
       "returnsColumnOrder": [
         "accepted",
@@ -3498,6 +3608,7 @@
       "canonical_enqueue_fingerprint_v1",
       "claim_one_v1",
       "claim_policy_batch_v1",
+      "claim_policy_batch_v2",
       "cold_export_exportable_through_internal_v1",
       "cold_export_frontier_margin_ms_v1",
       "cold_export_oldest_history_day_internal_v1",
@@ -3531,6 +3642,7 @@
       "fast_acknowledge_cancel_v1",
       "fast_cancel_v1",
       "fast_claim_v1",
+      "fast_claim_v2",
       "fast_complete_many_v1",
       "fast_complete_v1",
       "fast_expire_owned_v1",

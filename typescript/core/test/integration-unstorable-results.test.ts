@@ -200,7 +200,7 @@ describe("unstorable handler results", () => {
               },
         );
       }
-      const completion = fast ? "workhorse.complete_many_and_claim_v1(" : "workhorse.complete_v1(";
+      const completion = fast ? "workhorse.complete_many_and_claim_v2(" : "workhorse.complete_v1(";
       const completed = statements
         .filter((statement) => statement.text.includes(completion))
         .flatMap((statement) => ids.filter((id) => namesTask(statement, id)));

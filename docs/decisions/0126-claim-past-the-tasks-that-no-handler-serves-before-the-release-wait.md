@@ -6,6 +6,7 @@
   [Task lifecycle: Owned release](../architecture/lifecycle.md#owned-release)
 - **Related:** [ADR 0099](0099-report-a-released-only-single-pass-as-no-progress.md)
 - **Issue:** SM-1905. SM-2085 records the schema change that this ADR does not make.
+- **Amended by:** the SM-2085 amendment below (a claim names the handled task types)
 
 ## Context
 
@@ -117,3 +118,52 @@ A worker would then release every task that it cannot run before each release wa
 thousands of such tasks, for example of a removed type, would get thousands of `released` events
 and notifications in each poll interval from each worker. The limit of ten keeps that cost at ten
 times the bound of SM-1247, and it covers the usual case of a few new tasks during a deploy.
+
+## Amendment: a claim names the handled task types (2026-12-04)
+
+The release run kept one case: a task without a handler at a higher priority. A release keeps the
+priority, so each claim returned that task first, and the worker did not reach the lower-priority
+tasks that it can run. This ADR rejected the full fix, a claim with a task-type filter, because it
+needed a schema change. SM-2085 makes that change after 1.0.0, as an additive migration.
+
+1. Migration 0110 moves the schema from 108 to 109. It adds `claim_many_v2` and
+   `complete_many_and_claim_v2`, which take `p_task_types text[]`, and the internal
+   `claim_policy_batch_v2` and `fast_claim_v2`. A null list names every type. The v1 functions call
+   their successors with a null list, so they claim every type, as before.
+2. The worker of each of the seven SDKs passes the types of its registered handlers in each claim:
+   the batch claim, the fused completion claim, and the fast-tier probe. Five SDKs read the list at
+   each claim, so a handler that the worker registers later takes part in the next claim. The JVM
+   fixes its handlers at `build()`, and .NET refuses a registration after its first run starts, so
+   their list does not change during a run.
+3. A claim with a list reads at most the first 1,000 ready rows of the queue in claim order. It
+   takes only the rows that the list names, and a row that it passes over gets no lock and changes
+   no admission count. The bound keeps the claim finite when many ready rows of other types come
+   first. If a ready row of a full-tier queue names a budget, the budget sample reads the same rows
+   before the pick, so such a round reads at most 2,000 index entries. Behind 1,000 or more such
+   rows, the claim returns no task.
+4. Every SDK statement catalogue names the v2 functions, so the SDK schema floor rises from 99 to 109. An SDK of this release thus does not run on an older schema, and it needs no second claim
+   path for one.
+5. The release run, the release wait, and the release through `release_owned_v1` do not change.
+   They stay for a task that a claim without a list returns: a claim of an SDK before 1.1.0, a
+   TypeScript `WorkerQueueApi` that leaves out the list, or a direct call of a v1 function.
+
+A worker of this release thus does not claim, release, or hold a task that it has no handler for.
+The consequence above that a higher-priority task without a handler blocks the lower-priority tasks
+applies only to a worker that claims without a list. The three shared release fixtures replace
+`claim_many_v2` with a claim that ignores the list, so they still test rules 1 to 6. The new shared
+runtime fixture
+`a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run` pins the
+filter on both tiers.
+
+### Rejected alternatives of the amendment
+
+- **A second claim path for an older schema.** It keeps the floor at 99, but each SDK must then
+  read the schema version and keep two claim statements. The floor rule of
+  [Protocol and schema compatibility](../compatibility.md#protocol-and-schema-compatibility)
+  raises the floor when a release calls a newer function, and a deployment migrates first.
+- **An index on the task type.** `task_runtime` has no task type, so the index needs a new column
+  that each enqueue writes and a backfill of the ready rows. Each write of a ready row would also
+  pay for the index. The bounded read costs a claim round at most 2,000 index entries.
+- **A new overload of each v1 function.** A function with a new default argument beside the old one
+  makes a call with fewer arguments ambiguous, and it breaks the `_vN` rule of
+  [the schema lifecycle](../schema-lifecycle.md).

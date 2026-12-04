@@ -604,7 +604,9 @@ describe("worker dispatch", () => {
     // A claim for the other cohort does not hold back a completion's claim for its own slot.
     finish("first-0");
     await settle();
-    expect(fake.completions).toEqual([{ queue: "dispatch", limit: 1, leaseMs: 30_000, cohort: 0 }]);
+    expect(fake.completions).toEqual([
+      { queue: "dispatch", limit: 1, leaseMs: 30_000, cohort: 0, taskTypes: ["dispatch"] },
+    ]);
 
     fake.held[1]!.answer.resolve(tasks("second", 4));
     await settle();
@@ -615,6 +617,7 @@ describe("worker dispatch", () => {
       limit: 1,
       leaseMs: 30_000,
       cohort: 1,
+      taskTypes: ["dispatch"],
     });
 
     worker.stop();
@@ -640,7 +643,9 @@ describe("worker dispatch", () => {
 
     finish("first-0");
     await settle();
-    expect(fake.completions).toEqual([{ queue: "dispatch", limit: 1, leaseMs: 30_000, cohort: 0 }]);
+    expect(fake.completions).toEqual([
+      { queue: "dispatch", limit: 1, leaseMs: 30_000, cohort: 0, taskTypes: ["dispatch"] },
+    ]);
 
     worker.stop();
     finishAll();

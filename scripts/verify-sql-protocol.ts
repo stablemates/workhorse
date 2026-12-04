@@ -297,7 +297,7 @@ export interface QueueFairnessRuntimeFixture extends RuntimeFixtureBase {
 /**
  * A worker with a refill batch above 1 consumes a hot and an empty cold fast-tier queue (ADR 0076,
  * rule 17 and the SM-1833 amendment). The injection records and delays each plain fast-tier claim,
- * which is a `complete_many_and_claim_v1` call with no task to complete. It also records each call
+ * which is a `complete_many_and_claim_v2` call with no task to complete. It also records each call
  * that completes tasks with a claim limit of 0. A completion during the delay must still refill its
  * own slot. Then each fairness skip costs a bounded number of plain claims and limit-0 completions,
  * and the worker goes back to fused refills.
@@ -348,6 +348,12 @@ export interface BudgetAdmissionRaceRuntimeFixture extends RuntimeFixtureBase {
 export interface MissingHandlerRuntimeFixture extends RuntimeFixtureBase {
   kind: "missing-handler";
   registeredTaskType: string;
+  /**
+   * Replaces claim_many_v2 with a claim that ignores the task-type filter. A worker of this release
+   * names its handled types in each claim and does not claim a task without a handler, so only such
+   * a claim reaches the release (SM-2085). The runner applies it for the whole fixture.
+   */
+  unfilteredClaim: RuntimeBodyInjection;
   leaseMs: number;
   /**
    * The poll interval of the continuous loop. It is longer than the fixture, so a single pass that
@@ -381,6 +387,12 @@ export interface ReleaseWaitRuntimeFixture extends RuntimeFixtureBase {
   kind: "release-wait";
   registeredTaskType: string;
   /**
+   * Replaces claim_many_v2 with a claim that ignores the task-type filter. A worker of this release
+   * names its handled types in each claim and does not claim a task without a handler, so only such
+   * a claim reaches the release (SM-2085). The runner applies it for the whole fixture.
+   */
+  unfilteredClaim: RuntimeBodyInjection;
+  /**
    * One slot. With more slots, the claim after a release can run before the release commits. It
    * then finds no task and starts the release wait, so a run has one release or two.
    */
@@ -413,6 +425,12 @@ export interface ReleaseWaitRuntimeFixture extends RuntimeFixtureBase {
 export interface ReleaseRunRuntimeFixture extends RuntimeFixtureBase {
   kind: "release-run";
   registeredTaskType: string;
+  /**
+   * Replaces claim_many_v2 with a claim that ignores the task-type filter. A worker of this release
+   * names its handled types in each claim and does not claim a task without a handler, so only such
+   * a claim reaches the release (SM-2085). The runner applies it for the whole fixture.
+   */
+  unfilteredClaim: RuntimeBodyInjection;
   /** The tasks of `taskType` that the runner enqueues before the one task of `registeredTaskType`. */
   unhandledTasks: number;
   /** One slot, so each claim of the run starts after the release before it commits. */
@@ -428,6 +446,41 @@ export interface ReleaseRunRuntimeFixture extends RuntimeFixtureBase {
   /** Each task that the worker cannot run, after the handled task succeeds. */
   expectedAfterRelease: ExpectedRuntimeState;
   expectedAfterHandled: ExpectedRuntimeState;
+}
+
+/**
+ * A listening worker with one slot claims the tasks that it can run behind higher-priority tasks
+ * that it cannot run (SM-2085). Each claim names the types that the worker has handlers for, so the
+ * worker never claims, releases, or holds a task of `taskType`. For each tier in `tiers`, the runner
+ * uses the queue `runtime-<id>-<tier>`, moves a `fast` queue to the fast tier, enqueues
+ * `unhandledTasks` tasks of `taskType` at `unhandledPriority`, and then `handledTasks` tasks of
+ * `registeredTaskType` at `handledPriority`. It runs the continuous loop until `succeededQuery`
+ * counts every handled task, within `expectedHandledWithinMs`, and then for `observeAfterHandledMs`
+ * more. Both queries take the queue name as `$1` and a task type as `$2`.
+ */
+export interface TypeFilteredClaimRuntimeFixture extends RuntimeFixtureBase {
+  kind: "type-filtered-claim";
+  registeredTaskType: string;
+  tiers: Array<"full" | "fast">;
+  unhandledTasks: number;
+  unhandledPriority: number;
+  handledTasks: number;
+  handledPriority: number;
+  concurrency: number;
+  leaseMs: number;
+  pollMs: number;
+  expectedHandledWithinMs: number;
+  /** How long the loop keeps running after the handled tasks succeed, longer than `pollMs`. */
+  observeAfterHandledMs: number;
+  /** Returns one row with `succeeded`, the tasks of type `$2` that succeeded. */
+  succeededQuery: string;
+  /**
+   * Returns one row with `claims`, the claims and releases of the tasks of type `$2`, and `ready`,
+   * those tasks that are ready at their first attempt.
+   */
+  unhandledQuery: string;
+  expectedUnhandledClaims: number;
+  expectedUnhandledReady: number;
 }
 
 /**
@@ -782,6 +835,7 @@ export type RuntimeFixture =
   | MissingHandlerRuntimeFixture
   | ReleaseWaitRuntimeFixture
   | ReleaseRunRuntimeFixture
+  | TypeFilteredClaimRuntimeFixture
   | JsonRoundTripRuntimeFixture
   | CheckpointNoValueRuntimeFixture
   | DurableScriptRuntimeFixture

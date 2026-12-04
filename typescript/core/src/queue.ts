@@ -9,6 +9,7 @@ import type {
   CancelResult,
   BatchExecutionRecord,
   ClaimedTask,
+  ClaimOptions,
   CompletionClaim,
   CompletionClaimResult,
   CreateChildResult,
@@ -829,7 +830,7 @@ export class Queue {
 
   async claim<TPayload extends Json = Json>(
     workerId: string,
-    options: { queue?: string; leaseMs?: number } = {},
+    options: ClaimOptions = {},
   ): Promise<ClaimedTask<TPayload> | null> {
     await this.checkSchema();
     return this.modules.claimLeaseFence.claim<TPayload>(workerId, options);
@@ -838,7 +839,7 @@ export class Queue {
   async claimMany<TPayload extends Json = Json>(
     workerId: string,
     limit: number,
-    options: { queue?: string; leaseMs?: number } = {},
+    options: ClaimOptions = {},
   ): Promise<ClaimedTask<TPayload>[]> {
     await this.checkSchema();
     return this.modules.claimLeaseFence.claimMany<TPayload>(workerId, limit, options);
@@ -1101,7 +1102,7 @@ export class Queue {
   async claimFast<TPayload extends Json = Json>(
     workerId: string,
     limit: number,
-    options: { queue?: string; leaseMs?: number } = {},
+    options: ClaimOptions = {},
   ): Promise<ClaimedTask<TPayload>[]> {
     await this.checkSchema();
     return this.modules.claimLeaseFence.claimFast<TPayload>(workerId, limit, options);

@@ -779,6 +779,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "bound two retention reads and keep each hold end that a window makes irrelevant",
     kind: "additive",
   },
+  {
+    fromVersion: 108,
+    toVersion: 109,
+    file: "0110-filter-a-claim-by-the-handled-task-types.sql",
+    description: "filter a claim by the task types that the worker has handlers for",
+    kind: "additive",
+  },
 ];
 
 /**

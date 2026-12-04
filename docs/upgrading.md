@@ -12,23 +12,36 @@ upgrade keeps. Each changelog states the full changes of its release.
 1.1.0 fixes SQL protocol lock orders, admission shard borrowing, child enqueue validation guards,
 `dashboard_task_facets_v1` JIT settings, cold export segment cleanup, and terminal timestamp
 consistency. It also bounds two retention reads and keeps each hold end that the current row
-windows make irrelevant. The upgrade is a rolling deployment, and a mixed fleet is supported while
-it runs.
+windows make irrelevant. A worker now claims only the task types that it has handlers for. The
+upgrade is a rolling deployment, and a mixed fleet is supported while it runs.
 
 1. Run `workhorse schema migrate` from the deployment pipeline before any 1.1.0 process starts. The
-   command applies migrations 0108 through 0109 and leaves the schema at version 108. This release
-   does not raise the floor, so it stays 99.
-2. Roll out the new processes in any order.
+   command applies migrations 0108 through 0110 and leaves the schema at version 109. The SDK
+   schema floor rises from 99 to 109. A 1.1.0 process refuses every mutation on a schema
+   below version 109, because its workers claim through `claim_many_v2` and
+   `complete_many_and_claim_v2`.
+2. Roll out the new processes in any order. A 1.0.x process keeps working on schema 109, because
+   `claim_many_v1` and `complete_many_and_claim_v1` stay and claim every type, as before.
 
 | Migration                                                 | Schema version | Purpose                                                                                                                                                                                                                                                                                    |
 | --------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `0108-fix-sql-lock-orders-shard-borrowing-and-bounds.sql` | 107            | Fix SQL protocol lock orders, admission shard borrowing, child validation guards, `dashboard_task_facets_v1` JIT settings, cold export cleanup, and terminal timestamps.                                                                                                                   |
 | `0109-bound-retention-reads-and-keep-each-hold-end.sql`   | 108            | The new table `enqueue_key_prune_position` lets `prune_enqueue_idempotency_v1` examine at most its limit of keys in each call, `queue_health_v1` reads `oldest_task_identity_at` from a fixed sample, and a hold end that only a shorter window makes relevant goes to `terminal_hold_end` |
+| `0110-filter-a-claim-by-the-handled-task-types.sql`       | 109            | `claim_many_v2`, `complete_many_and_claim_v2`, `claim_policy_batch_v2`, and `fast_claim_v2` take a task-type filter. The v1 functions call them with no filter.                                                                                                                            |
 
 After the upgrade, `oldestRetainedAt.taskIdentity` in the health snapshot comes from the first five
 rows of each retention index. If more than five live tasks come before the oldest terminal task in
 `task_created_retention_idx`, and that task is not among the first five finished tasks of its tier,
 the value is a later instant than the oldest terminal identity.
+
+After the upgrade, a worker of each SDK names the task types of its registered handlers in each
+claim. Thus it does not claim a ready task of another type. A higher-priority task that no handler
+of the worker serves no longer hides the lower-priority tasks that the worker can run. The worker
+does not release such a task, so the task gets no `released` event from that worker. A filtered
+claim reads at most the first 1,000 ready tasks of its queue in claim order. If more than 1,000
+ready tasks of other types come first, the worker claims nothing from that queue until some of
+them leave the ready state. [Owned release](architecture/lifecycle.md#owned-release) gives the
+rule.
 
 ## Upgrade from 0.17.x to 1.0.0
 

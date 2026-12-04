@@ -675,19 +675,74 @@ class WorkerDatabaseTest {
     assertFalse(virtualThreads.contains(!virtual));
   }
 
+  // Type filter: a claim names the handled task types (SM-2085).
+
+  @Test
+  void typeFilterClaimsAHandledTaskBehindAHigherPriorityTaskOfAnotherType() throws SQLException {
+    UUID unhandled = enqueue("order.ship-v2", Map.of(), EnqueueOptions.builder().priority(5));
+    UUID handled = enqueue("order.ship", Map.of(), EnqueueOptions.builder().priority(0));
+    List<UUID> ran = new CopyOnWriteArrayList<>();
+    Worker worker =
+        worker()
+            .handle(
+                "order.ship",
+                Object.class,
+                (ctx, payload) -> {
+                  ran.add(ctx.task().id());
+                  return null;
+                })
+            .build();
+
+    assertTrue(worker.runOnce(), "the handled task ran");
+    assertEquals(List.of(handled), ran);
+    assertFalse(worker.runOnce(), "no other task is for this worker");
+
+    Status status = status(unhandled);
+    assertEquals("ready", status.state());
+    assertEquals(1, status.attempt());
+    assertNull(status.workerId());
+    assertEquals(
+        0,
+        count(
+            "SELECT count(*) FROM workhorse.task_event WHERE task_id = ?::uuid"
+                + " AND event_type IN ('claimed', 'released')",
+            unhandled.toString()),
+        "the worker never claimed the task that it cannot run");
+  }
+
   // Unhandled task type released to its queue.
 
+  /**
+   * A worker of this release does not claim a type without a handler (SM-2085). The data source
+   * stands in for a worker of an earlier release, whose claims name no types, so the claim returns
+   * the task and the worker releases it.
+   */
   @Test
   void releasesATaskWhoseTypeHasNoHandlerWithoutChargingTheAttempt() throws SQLException {
     UUID taskId = enqueue("unknown", Map.of());
-    Worker worker = worker().handle("known", Object.class, (ctx, p) -> null).build();
+    Worker worker =
+        Worker.builder(UnfilteredClaims.withoutTaskTypeFilter(dataSource))
+            .queues(queueName)
+            .pollingOnly(true)
+            .pollInterval(Duration.ofMillis(10))
+            .disableRegistry(true)
+            .handle("known", Object.class, (ctx, p) -> null)
+            .build();
 
     assertFalse(worker.runOnce(), "no handled task ran");
 
     Status status = status(taskId);
     assertEquals("ready", status.state());
+    assertEquals(1, status.attempt());
     assertNull(status.workerId());
     assertNull(status.error());
+    assertEquals(
+        1,
+        count(
+            "SELECT count(*) FROM workhorse.task_event WHERE task_id = ?::uuid"
+                + " AND event_type = 'released'",
+            taskId.toString()),
+        "the worker released the task that it cannot run");
   }
 
   // Heartbeats, lease recovery, fenced ownership.
@@ -2620,7 +2675,7 @@ class WorkerDatabaseTest {
                       new Class<?>[] {Connection.class},
                       (inner, call, values) -> {
                         if (call.getName().equals("prepareStatement")
-                            && String.valueOf(values[0]).contains("claim_many_v1")
+                            && String.valueOf(values[0]).contains("claim_many_v2")
                             && armed.compareAndSet(true, false)) {
                           holding.countDown();
                           assertTrue(release.await(WAIT.toSeconds(), TimeUnit.SECONDS));

@@ -627,7 +627,7 @@ check its level. For example, check the level of a transaction that you give to 
 <details>
 <summary>Reference: isolation check</summary>
 
-- `claim_v1`, `claim_many_v1`, and `complete_many_and_claim_v1` raise SQLSTATE `0A000` before any
+- `claim_v1`, `claim_many_v2`, and `complete_many_and_claim_v2` raise SQLSTATE `0A000` before any
   lock unless `transaction_isolation` is `read committed` or `read uncommitted`.
 - PostgreSQL runs `read uncommitted` as read committed, so Workhorse accepts it.
 

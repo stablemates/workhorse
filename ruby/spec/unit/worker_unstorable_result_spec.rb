@@ -5,10 +5,10 @@ require "spec_helper"
 # PostgreSQL's jsonb refuses a string or key that holds NUL or a surrogate outside a pair. The worker
 # scans each encoded result first, so the refusal fails one attempt and never stops the worker.
 RSpec.describe W::Worker do
-  fast_claim = W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1
+  fast_claim = W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2
 
   # Answers as PostgreSQL would. complete_v1 raises for a result jsonb refuses, and
-  # complete_many_and_claim_v1 raises for a batch that holds one. Each refused text is listed, so
+  # complete_many_and_claim_v2 raises for a batch that holds one. Each refused text is listed, so
   # the fake does not rely on the scan under test.
   pool_class = Class.new(FakeExecutor) do
     attr_accessor :fast
@@ -54,7 +54,7 @@ RSpec.describe W::Worker do
         claimed = pending.shift(params[5].to_i)
         claimed = [{"task_id" => nil}] if claimed.empty?
         [claimed.first.merge("accepted" => params[1]), *claimed.drop(1)]
-      when W::SqlCatalogue::CLAIM_MANY_V1 then pending.shift(params[2].to_i)
+      when W::SqlCatalogue::CLAIM_MANY_V2 then pending.shift(params[2].to_i)
       when W::SqlCatalogue::COMPLETE_V1
         raise outage if outage
         if (code = refused[params[3]])

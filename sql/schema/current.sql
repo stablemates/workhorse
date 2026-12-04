@@ -11432,10 +11432,11 @@ $$;
 -- tables. The public functions below them branch here when the task or queue is fast-tier, so a
 -- client calls the same function for both tiers.
 
--- Claim up to p_limit ready rows of one fast-tier queue. The caller has already validated the
--- arguments and checked that the queue is not paused. The claimed event is optional per queue, and
--- the claim picks one of two statements rather than filtering a writable CTE, so a queue that
--- records no claims pays for no task_event write.
+-- Claim up to p_limit ready rows of one fast-tier queue whose type p_task_types names. A null
+-- p_task_types names every type. fast_claim_v1 is this function with a null filter (SM-2085).
+-- The caller has already validated the arguments and checked that the queue is not paused. The
+-- claimed event is optional per queue, and the claim picks one of two statements rather than
+-- filtering a writable CTE, so a queue that records no claims pays for no task_event write.
 --
 -- FOR UPDATE SKIP LOCKED skips a row another claim holds, but it can still wait. When it locks a
 -- row whose ready version another worker has just leased, it follows the update chain, and that
@@ -11446,12 +11447,13 @@ $$;
 -- subtransaction, which releases every row lock it took, and claims nothing. The caller's
 -- completion stays, and the worker's next poll claims again. The claim collects its rows before it
 -- returns any, because a set-returning function cannot withdraw rows it has already returned.
-CREATE OR REPLACE FUNCTION workhorse.fast_claim_v1(
+CREATE OR REPLACE FUNCTION workhorse.fast_claim_v2(
   p_queue_name text,
   p_worker_id text,
   p_limit integer,
   p_lease_ms integer,
-  p_record_claims boolean
+  p_record_claims boolean,
+  p_task_types text[]
 ) RETURNS TABLE (
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
   redact_error_details boolean,
@@ -11468,8 +11470,54 @@ AS $$
 DECLARE
   v_now timestamptz := clock_timestamp();
   v_claimed workhorse.fast_task_runtime[];
+  v_ids uuid[];
 BEGIN
   BEGIN
+    -- Lock the rows to claim first. Without a filter, the claim locks the first ready rows that it
+    -- can lock. With a filter, it reads the first 1,000 ready rows without a lock, also the rows
+    -- that are not due or whose deadline passed, keeps the due rows whose type the filter names,
+    -- and locks only those. The bound keeps the read finite when many
+    -- ready rows of other types come first, and a row that the filter skips gets no lock. Between
+    -- the read and the lock, another worker can claim a row, fail it, and commit a delayed retry.
+    -- The lock follows that newer version, so it rechecks the state, run_at, and deadline_at of the
+    -- row and not only those of the read. That recheck is one IS TRUE test, which no index can
+    -- serve, so the lookup of the candidate stays on the primary key. A plain run_at predicate let
+    -- a plan with no table statistics scan fast_task_runtime_ready_idx for each candidate. The
+    -- claim holds the lock, so the update below has
+    -- no state predicate. That predicate let a plan with no table statistics read the whole partial
+    -- ready index instead of the primary key.
+    IF p_task_types IS NULL THEN
+      v_ids := ARRAY(
+        SELECT candidate.task_id FROM workhorse.fast_task_runtime candidate
+         WHERE candidate.state = 'ready' AND candidate.queue_name = p_queue_name
+           AND candidate.run_at <= v_now
+           AND (candidate.deadline_at IS NULL OR candidate.deadline_at > v_now)
+         ORDER BY candidate.priority DESC, candidate.run_at, candidate.sequence
+         LIMIT p_limit
+         FOR UPDATE SKIP LOCKED
+      );
+    ELSE
+      v_ids := ARRAY(
+        SELECT candidate.task_id
+          FROM (
+            SELECT head.task_id, head.task_type, head.priority, head.run_at, head.sequence,
+                   head.deadline_at
+              FROM workhorse.fast_task_runtime head
+             WHERE head.state = 'ready' AND head.queue_name = p_queue_name
+             ORDER BY head.priority DESC, head.run_at, head.sequence
+             LIMIT 1000
+          ) head
+          JOIN workhorse.fast_task_runtime candidate ON candidate.task_id = head.task_id
+         WHERE head.task_type = ANY (p_task_types)
+           AND head.run_at <= v_now
+           AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
+           AND (candidate.state = 'ready' AND candidate.run_at <= v_now
+             AND (candidate.deadline_at IS NULL OR candidate.deadline_at > v_now)) IS TRUE
+         ORDER BY head.priority DESC, head.run_at, head.sequence
+         LIMIT p_limit
+         FOR UPDATE OF candidate SKIP LOCKED
+      );
+    END IF;
     IF NOT p_record_claims THEN
       WITH claimed AS (
         UPDATE workhorse.fast_task_runtime runtime
@@ -11477,16 +11525,7 @@ BEGIN
                worker_id = p_worker_id, claimed_at = v_now,
                expires_at = v_now + p_lease_ms * interval '1 millisecond',
                attempt_timeout_at = v_now + runtime.execution_timeout_ms * interval '1 millisecond'
-         WHERE runtime.task_id = ANY (ARRAY(
-                 SELECT candidate.task_id FROM workhorse.fast_task_runtime candidate
-                  WHERE candidate.state = 'ready' AND candidate.queue_name = p_queue_name
-                    AND candidate.run_at <= v_now
-                    AND (candidate.deadline_at IS NULL OR candidate.deadline_at > v_now)
-                  ORDER BY candidate.priority DESC, candidate.run_at, candidate.sequence
-                  LIMIT p_limit
-                  FOR UPDATE SKIP LOCKED
-               ))
-           AND runtime.state = 'ready'
+         WHERE runtime.task_id = ANY (v_ids)
         RETURNING runtime.*
       )
       SELECT array_agg(
@@ -11502,16 +11541,7 @@ BEGIN
                worker_id = p_worker_id, claimed_at = v_now,
                expires_at = v_now + p_lease_ms * interval '1 millisecond',
                attempt_timeout_at = v_now + runtime.execution_timeout_ms * interval '1 millisecond'
-         WHERE runtime.task_id = ANY (ARRAY(
-                 SELECT candidate.task_id FROM workhorse.fast_task_runtime candidate
-                  WHERE candidate.state = 'ready' AND candidate.queue_name = p_queue_name
-                    AND candidate.run_at <= v_now
-                    AND (candidate.deadline_at IS NULL OR candidate.deadline_at > v_now)
-                  ORDER BY candidate.priority DESC, candidate.run_at, candidate.sequence
-                  LIMIT p_limit
-                  FOR UPDATE SKIP LOCKED
-               ))
-           AND runtime.state = 'ready'
+         WHERE runtime.task_id = ANY (v_ids)
         RETURNING runtime.*
       ), claim_events AS (
         INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
@@ -11541,6 +11571,28 @@ BEGIN
       FROM unnest(v_claimed) WITH ORDINALITY AS claimed
      ORDER BY claimed.ordinality;
 END;
+$$;
+
+-- fast_claim_v1 is fast_claim_v2 with no task-type filter (SM-2085).
+CREATE OR REPLACE FUNCTION workhorse.fast_claim_v1(
+  p_queue_name text,
+  p_worker_id text,
+  p_limit integer,
+  p_lease_ms integer,
+  p_record_claims boolean
+) RETURNS TABLE (
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.fast_claim_v2(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, p_record_claims, NULL
+  );
 $$;
 
 CREATE OR REPLACE FUNCTION workhorse.fast_records_attempts_v1(p_queue_name text)
@@ -12223,18 +12275,20 @@ END;
 $$;
 
 -- The fast tier's fused completion (ADR 0077). A worker completes the attempts it finished and
--- claims replacements for them in one round trip. The first row carries the accepted task ids; the
--- claimed tasks follow in claim order, and a call that claims nothing returns one row whose claim
--- columns are null. The queue must be fast-tier. A paused queue completes the batch and claims
--- nothing.
-CREATE OR REPLACE FUNCTION workhorse.complete_many_and_claim_v1(
+-- claims replacements for them in one round trip. The claim takes only the tasks whose type
+-- p_task_types names, and a null p_task_types names every type (SM-2085). The first row carries
+-- the accepted task ids; the claimed tasks follow in claim order, and a call that claims nothing
+-- returns one row whose claim columns are null. The queue must be fast-tier. A paused queue
+-- completes the batch and claims nothing.
+CREATE OR REPLACE FUNCTION workhorse.complete_many_and_claim_v2(
   p_worker_id text,
   p_task_ids uuid[],
   p_fence_tokens bigint[],
   p_results jsonb[],
   p_queue_name text,
   p_limit integer,
-  p_lease_ms integer DEFAULT 30000
+  p_lease_ms integer DEFAULT 30000,
+  p_task_types text[] DEFAULT NULL
 ) RETURNS TABLE (
   accepted uuid[],
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
@@ -12296,8 +12350,8 @@ BEGIN
              claim.result_max_bytes, claim.redact_error_details, claim.trace_context, claim.attempt,
              claim.max_attempts, claim.retry_policy, claim.deadline_at, claim.execution_timeout_ms,
              claim.attempt_timeout_at, claim.fence_token, claim.lease_expires_at
-        FROM workhorse.fast_claim_v1(
-          p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims
+        FROM workhorse.fast_claim_v2(
+          p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims, p_task_types
         ) WITH ORDINALITY AS claim
        ORDER BY claim.ordinality;
     v_first := NOT FOUND;
@@ -12307,6 +12361,31 @@ BEGIN
     RETURN NEXT;
   END IF;
 END;
+$$;
+
+-- complete_many_and_claim_v1 is complete_many_and_claim_v2 with no task-type filter (SM-2085).
+CREATE OR REPLACE FUNCTION workhorse.complete_many_and_claim_v1(
+  p_worker_id text,
+  p_task_ids uuid[],
+  p_fence_tokens bigint[],
+  p_results jsonb[],
+  p_queue_name text,
+  p_limit integer,
+  p_lease_ms integer DEFAULT 30000
+) RETURNS TABLE (
+  accepted uuid[],
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.complete_many_and_claim_v2(
+    p_worker_id, p_task_ids, p_fence_tokens, p_results, p_queue_name, p_limit, p_lease_ms, NULL
+  );
 $$;
 
 -- Claim up to p_limit tasks from a full-tier queue. claim_many_v1 claims every full-tier batch
@@ -12352,12 +12431,24 @@ $$;
 -- function plans every statement generically. Statements over the batch arrays otherwise keep a
 -- custom plan, because the generic estimate for an array parameter is pessimistic, and replanning
 -- them on every call doubled the latency of a claim.
-CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v1(
+-- claim_policy_batch_v2 is claim_policy_batch_v1 with a task-type filter (SM-2085). A null
+-- p_task_types names every type, and the claim then reads and admits exactly as claim_policy_batch_v1
+-- did. With a filter, every read of the ready rows starts from the first 1,000 ready rows of the
+-- queue in claim order, and it uses only the rows whose type the filter names. The budget sample and
+-- the admission window are the first 100 such rows. A row that the filter skips gets no lock, holds
+-- no line, takes no key or budget rank, and changes no bucket. The bound keeps each read finite when
+-- many ready rows of other types come first. A row behind the first 1,000 ready rows is not
+-- reachable until the rows before it leave the ready state. When a ready row of the queue names a
+-- budget, a round reads that head twice: once for the budget sample and once for its pick. A
+-- round therefore reads at most 2,000 entries of task_runtime_ready_idx. The two reads stay
+-- separate, because the pick must read the rows after the budget locks and the clock sample.
+CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v2(
   p_queue_name text,
   p_worker_id text,
   p_limit integer,
   p_lease_ms integer,
-  p_wait_for_budgets boolean
+  p_wait_for_budgets boolean,
+  p_task_types text[]
 ) RETURNS TABLE (
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
   redact_error_details boolean,
@@ -12417,6 +12508,9 @@ DECLARE
   v_charge numeric;
   v_charged integer[];
   v_charges numeric[];
+  v_head integer := CASE WHEN p_task_types IS NULL THEN 100 ELSE 1000 END;
+  v_scanned integer;
+  v_sample text[];
 BEGIN
   IF p_worker_id IS NULL OR p_worker_id = '' THEN RAISE EXCEPTION 'worker_id must not be empty'; END IF;
   IF p_lease_ms IS NULL OR p_lease_ms NOT BETWEEN 100 AND 86400000 THEN
@@ -12474,18 +12568,44 @@ BEGIN
        WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
          AND runtime.budget_name IS NOT NULL
     ) THEN
-      FOR v_budget_name IN
-        SELECT DISTINCT sample.budget_name
-          FROM (
-            SELECT runtime.budget_name
-              FROM workhorse.task_runtime runtime
-             WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-             ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
-             LIMIT 100
-          ) sample
-         WHERE sample.budget_name IS NOT NULL
-         ORDER BY sample.budget_name
-      LOOP
+      -- With a filter, the sample is the window of the rows that the filter names: the first 100
+      -- of them among the first 1,000 ready rows.
+      IF p_task_types IS NULL THEN
+        v_sample := ARRAY(
+          SELECT DISTINCT sample.budget_name
+            FROM (
+              SELECT runtime.budget_name
+                FROM workhorse.task_runtime runtime
+               WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
+               ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
+               LIMIT 100
+            ) sample
+           WHERE sample.budget_name IS NOT NULL
+           ORDER BY sample.budget_name
+        );
+      ELSE
+        v_sample := ARRAY(
+          SELECT DISTINCT sample.budget_name
+            FROM (
+              SELECT head.budget_name
+                FROM (
+                  SELECT runtime.budget_name, runtime.priority, runtime.sequence, runtime.task_id,
+                         task.task_type
+                    FROM workhorse.task_runtime runtime
+                    JOIN workhorse.task task ON task.id = runtime.task_id
+                   WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
+                   ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
+                   LIMIT 1000
+                ) head
+               WHERE head.task_type = ANY (p_task_types)
+               ORDER BY head.priority DESC, head.sequence, head.task_id
+               LIMIT 100
+            ) sample
+           WHERE sample.budget_name IS NOT NULL
+           ORDER BY sample.budget_name
+        );
+      END IF;
+      FOREACH v_budget_name IN ARRAY v_sample LOOP
         CONTINUE WHEN v_budget_name = ANY(v_budget_names);
         IF v_first_round AND p_wait_for_budgets AND NOT v_rebalanced THEN
           PERFORM pg_advisory_xact_lock(hashtextextended('workhorse:budget:' || v_budget_name, 0));
@@ -12643,7 +12763,7 @@ BEGIN
 
     v_direct := v_policy.max_active_per_key IS NULL AND v_rate_policy.per_key_limit IS NULL
       AND cardinality(v_budget_names) = 0;
-    IF v_direct THEN
+    IF v_direct AND p_task_types IS NULL THEN
       -- No per-key rule and no budget lock, so no rule passes over a row, and the first ready rows
       -- this claim can lock are the rows it takes. As in claim_one_v1, a row that names a budget
       -- holds the line, and the rows after it stay ready.
@@ -12672,23 +12792,83 @@ BEGIN
             ) locked
         ) line
        WHERE NOT line.reached_budget;
+    ELSIF v_direct THEN
+      -- The direct round with a filter. It reads the first 1,000 ready rows without a lock, also
+      -- the rows whose deadline or execution budget is over, keeps the other rows whose type the
+      -- filter names, and locks the first of them that it can lock. A row
+      -- that the filter skips gets no lock and holds no line. A row that names a budget holds the
+      -- line, as above.
+      SELECT array_agg(line.task_id ORDER BY line.priority DESC, line.sequence, line.task_id)
+        INTO v_picked
+        FROM (
+          SELECT locked.task_id, locked.priority, locked.sequence,
+                 bool_or(locked.budget_name IS NOT NULL) OVER (
+                   ORDER BY locked.priority DESC, locked.sequence, locked.task_id
+                 ) AS reached_budget
+            FROM (
+              SELECT runtime.task_id, runtime.budget_name, head.priority, head.sequence
+                FROM (
+                  SELECT ready.task_id, ready.priority, ready.sequence, ready.deadline_at,
+                         ready.execution_used_ms, task.task_type, task.execution_timeout_ms
+                    FROM workhorse.task_runtime ready
+                    JOIN workhorse.task task ON task.id = ready.task_id
+                   WHERE ready.state = 'ready' AND ready.queue_name = p_queue_name
+                     AND NOT EXISTS (
+                       SELECT 1 FROM workhorse.queue_control control
+                        WHERE control.queue_name = p_queue_name AND control.paused
+                     )
+                   ORDER BY ready.priority DESC, ready.sequence, ready.task_id
+                   LIMIT 1000
+                ) head
+                JOIN workhorse.task_runtime runtime ON runtime.task_id = head.task_id
+               WHERE head.task_type = ANY (p_task_types)
+                 AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
+                 AND (head.execution_timeout_ms IS NULL
+                   OR head.execution_used_ms < head.execution_timeout_ms)
+                 AND runtime.state = 'ready'
+               ORDER BY head.priority DESC, head.sequence, head.task_id
+               FOR NO KEY UPDATE OF runtime SKIP LOCKED
+               LIMIT v_take
+            ) locked
+        ) line
+       WHERE NOT line.reached_budget;
     ELSE
       -- The window reads without locking, and only the admitted rows are locked (SM-801). A null
-      -- room means no rule limits that key or budget.
-      WITH ready_window AS MATERIALIZED (
+      -- room means no rule limits that key or budget. The window holds the first 100 ready rows
+      -- that the filter names among the first v_head ready rows. Without a filter, v_head is 100,
+      -- and the window is the first 100 ready rows whose deadline and execution budget allow a
+      -- start. With a filter, the head counts every ready row, also one whose deadline or
+      -- execution budget is over, so the read stays at 1,000 rows. The window then drops such a
+      -- row. A row that the filter skips gets no key rank and
+      -- no budget rank, so it changes no admission count.
+      WITH ready_head AS MATERIALIZED (
         SELECT runtime.task_id, runtime.concurrency_key, runtime.budget_name, runtime.priority,
-               runtime.sequence
+               runtime.sequence, task.task_type, runtime.deadline_at, runtime.execution_used_ms,
+               task.execution_timeout_ms
           FROM workhorse.task_runtime runtime
           JOIN workhorse.task task ON task.id = runtime.task_id
          WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-           AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
-           AND (task.execution_timeout_ms IS NULL
-             OR runtime.execution_used_ms < task.execution_timeout_ms)
+           AND (p_task_types IS NOT NULL OR (
+             (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
+             AND (task.execution_timeout_ms IS NULL
+               OR runtime.execution_used_ms < task.execution_timeout_ms)
+           ))
            AND NOT EXISTS (
              SELECT 1 FROM workhorse.queue_control control
               WHERE control.queue_name = p_queue_name AND control.paused
            )
          ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
+         LIMIT v_head
+      ), ready_window AS MATERIALIZED (
+        SELECT head.task_id, head.concurrency_key, head.budget_name, head.priority, head.sequence
+          FROM ready_head head
+         WHERE p_task_types IS NULL OR (
+           head.task_type = ANY (p_task_types)
+           AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
+           AND (head.execution_timeout_ms IS NULL
+             OR head.execution_used_ms < head.execution_timeout_ms)
+         )
+         ORDER BY head.priority DESC, head.sequence, head.task_id
          LIMIT 100
       ), key_room AS (
         SELECT keys.concurrency_key, LEAST(
@@ -12789,8 +12969,9 @@ BEGIN
                 FROM eligible),
              (SELECT count(*)::integer FROM ranked
                WHERE (ranked.key_room IS NULL OR ranked.key_rank <= ranked.key_room)
-                 AND (ranked.budget_room IS NULL OR ranked.budget_rank <= ranked.budget_room))
-        INTO v_picked, v_window, v_mixed, v_fit;
+                 AND (ranked.budget_room IS NULL OR ranked.budget_rank <= ranked.budget_room)),
+             (SELECT count(*)::integer FROM ready_head)
+        INTO v_picked, v_window, v_mixed, v_fit, v_scanned;
     END IF;
     v_claimed := COALESCE(cardinality(v_picked), 0);
     EXIT WHEN v_claimed = 0;
@@ -12957,10 +13138,11 @@ BEGIN
     v_capped_out := v_queue_capped AND v_claimed >= v_take;
     -- A round stops the batch when it fills the limit or the held room. A direct round always stops
     -- it, because a short one found no further row it could take. A window round also stops the
-    -- batch when its window held every ready row, no row had both a limited key and a limited
-    -- budget, and it activated every row that fit.
+    -- batch when its window held every ready row that the filter names, no row had both a limited
+    -- key and a limited budget, and it activated every row that fit. The window held every such
+    -- row only when it is not full and the head that it came from held every ready row.
     EXIT WHEN v_direct OR v_total >= p_limit OR v_capped_out
-      OR (v_window < 100 AND NOT v_mixed AND v_claimed >= v_fit);
+      OR (v_window < 100 AND v_scanned < v_head AND NOT v_mixed AND v_claimed >= v_fit);
   END LOOP;
   -- Capacity this claim could not reach sat in a shard another claim held. Wake a worker for it,
   -- so a queue never waits with room for longer than one claim round.
@@ -12968,6 +13150,28 @@ BEGIN
     PERFORM pg_notify('workhorse_tasks', p_queue_name);
   END IF;
 END;
+$$;
+
+-- claim_policy_batch_v1 is claim_policy_batch_v2 with no task-type filter (SM-2085).
+CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v1(
+  p_queue_name text,
+  p_worker_id text,
+  p_limit integer,
+  p_lease_ms integer,
+  p_wait_for_budgets boolean
+) RETURNS TABLE (
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.claim_policy_batch_v2(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, p_wait_for_budgets, NULL
+  );
 $$;
 
 -- Claim one task. A fast-tier queue branches to fast_claim_v1, and a queue with a concurrency or
@@ -13185,16 +13389,18 @@ BEGIN
 END;
 $$;
 
--- Claim several tasks through one client round trip. A fast-tier queue branches to fast_claim_v1.
--- Every other queue admits the batch as a set in claim_policy_batch_v1 (SM-915). A queue with no
--- concurrency or rate-limit policy once repeated claim_one_v1 per task, which repeated the policy
--- locks, the budget sample and the key-bucket cleanup for every start; it now takes the same set
--- path (SM-948). A queue with a policy admits through its admission shards (ADR 0082).
-CREATE OR REPLACE FUNCTION workhorse.claim_many_v1(
+-- Claim several tasks through one client round trip, and take only the tasks whose type
+-- p_task_types names (SM-2085). A null p_task_types names every type. A worker passes the types
+-- that it has a handler for, so a ready task of another type does not take a slot of the worker,
+-- and a higher-priority task of another type does not hide the tasks that the worker can run. A
+-- fast-tier queue branches to fast_claim_v2. Every other queue admits the batch as a set in
+-- claim_policy_batch_v2 (SM-915, SM-948, ADR 0082).
+CREATE OR REPLACE FUNCTION workhorse.claim_many_v2(
   p_queue_name text,
   p_worker_id text,
   p_limit integer,
-  p_lease_ms integer DEFAULT 30000
+  p_lease_ms integer DEFAULT 30000,
+  p_task_types text[] DEFAULT NULL
 ) RETURNS TABLE (
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
   redact_error_details boolean,
@@ -13234,16 +13440,35 @@ BEGIN
       RAISE EXCEPTION 'lease_ms must be between 100 and 86400000';
     END IF;
     IF NOT v_control.paused THEN
-      RETURN QUERY SELECT * FROM workhorse.fast_claim_v1(
-        p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims
+      RETURN QUERY SELECT * FROM workhorse.fast_claim_v2(
+        p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims, p_task_types
       );
     END IF;
     RETURN;
   END IF;
-  RETURN QUERY SELECT * FROM workhorse.claim_policy_batch_v1(
-    p_queue_name, p_worker_id, p_limit, p_lease_ms, true
+  RETURN QUERY SELECT * FROM workhorse.claim_policy_batch_v2(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, true, p_task_types
   );
 END;
+$$;
+
+-- claim_many_v1 is claim_many_v2 with no task-type filter (SM-2085).
+CREATE OR REPLACE FUNCTION workhorse.claim_many_v1(
+  p_queue_name text,
+  p_worker_id text,
+  p_limit integer,
+  p_lease_ms integer DEFAULT 30000
+) RETURNS TABLE (
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.claim_many_v2(p_queue_name, p_worker_id, p_limit, p_lease_ms, NULL);
 $$;
 
 -- Policy-aware claim of one task. It is claim_many_v1 with a limit of one, so a single claim and a
@@ -26937,10 +27162,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (105, 'delete the expired keys and released edges of a cleanup pass by their row address'),
   (106, 'read each task filter on its own and read the workers of the fast tier once'),
   (107, 'fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds'),
-  (108, 'bound two retention reads and keep each hold end that a window makes irrelevant')
+  (108, 'bound two retention reads and keep each hold end that a window makes irrelevant'),
+  (109, 'filter a claim by the task types that the worker has handlers for')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (108) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (109) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

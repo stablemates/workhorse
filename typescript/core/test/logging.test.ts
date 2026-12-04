@@ -159,7 +159,7 @@ describe("structured logging", () => {
         }
         const tier = fullTierRead(sql);
         if (tier) return tier as never;
-        if (sql.includes("claim_many_v1")) return { rows: [] };
+        if (sql.includes("claim_many_v2")) return { rows: [] };
         if (sql.includes("deregister_worker_v1")) return { rows: [{ deregistered: true }] };
         throw new Error(`Unexpected query: ${sql}`);
       },
@@ -202,7 +202,7 @@ describe("structured logging", () => {
         if (sql.includes("tick_v1") || sql.includes("run_maintenance_v1")) return { rows: [] };
         const tier = fullTierRead(sql);
         if (tier) return tier as never;
-        if (sql.includes("claim_many_v1")) return { rows: [] };
+        if (sql.includes("claim_many_v2")) return { rows: [] };
         if (sql.includes("deregister_worker_v1")) return { rows: [{ deregistered: true }] };
         throw new Error(`Unexpected query: ${sql}`);
       },

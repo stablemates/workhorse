@@ -39,7 +39,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
     runner.value
   end
 
-  # Records every complete_many_and_claim_v1 call as [completions, claim limit, tasks claimed].
+  # Records every complete_many_and_claim_v2 call as [completions, claim limit, tasks claimed].
   def record_fused(subject, calls)
     executor = subject.instance_variable_get(:@executor)
     original = executor.method(:rows)
@@ -47,7 +47,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
       # A claim passes its parameters as a callable, which the executor runs after the checkout.
       sent = params
       rows = original.call(sql, params.respond_to?(:call) ? -> { sent = params.call } : params)
-      if sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1
+      if sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2
         completions = sent[1].delete("{}").split(",").size
         calls << [completions, Integer(sent[5], 10), rows.count { |row| row["task_id"] }]
       end
@@ -150,7 +150,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
     make_fast
     task_id = queue.enqueue("fast-durable", {}, max_attempts: 1).task_id
 
-    # The second run claims through claim_many_v1 until the probe, and so claims a fast-tier task.
+    # The second run claims through claim_many_v2 until the probe, and so claims a fast-tier task.
     run_until(subject) { outcomes([task_id]).size == 1 }
 
     expect(raised.pop).to be_a(W::FastTierUnsupportedError)
@@ -178,7 +178,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
     task_ids = Array.new(2) do
       task_id = queue.enqueue("full-work", {}).task_id
       expect(subject.run_once).to be(true)
-      # The tier read holds the queue on claim_many_v1 until the next probe interval.
+      # The tier read holds the queue on claim_many_v2 until the next probe interval.
       expect(subject.instance_variable_get(:@full_tier_until)).to have_key(@queue_name)
       # End the interval, so the next claim reads the tier again.
       subject.instance_variable_get(:@full_tier_until)[@queue_name] = -Float::INFINITY
@@ -187,7 +187,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
 
     admin = W::Admin.new(@connection)
     expect(task_ids.map { |task_id| admin.get_task(task_id).state.to_s }).to eq(%w[succeeded succeeded])
-    expect(statements).not_to include(W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1)
+    expect(statements).not_to include(W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2)
     expect(errors).to be_empty
     expect(statements.count(W::SqlCatalogue::QUEUE_TIER)).to eq(2)
 
@@ -256,7 +256,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
   end
 
   # Runs +subject+ once so it caches the empty queue as full-tier, then moves the queue to the fast
-  # tier and enqueues one single-attempt task that the next run claims through claim_many_v1.
+  # tier and enqueues one single-attempt task that the next run claims through claim_many_v2.
   def cut_over(subject)
     run_until(subject) { subject.instance_variable_get(:@full_tier_until).key?(@queue_name) }
     make_fast
@@ -710,7 +710,7 @@ RSpec.describe "Worker on the fast tier against PostgreSQL" do
     executor.define_singleton_method(:rows) do |sql, params = []|
       sent = params
       rows = original.call(sql, params.respond_to?(:call) ? -> { sent = params.call } : params)
-      completed = (sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1) ? sent[1].delete("{}").split(",") : []
+      completed = (sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2) ? sent[1].delete("{}").split(",") : []
       fused << [completed, Integer(sent[5], 10)] if completed.any? && sent[4] == hot
       rows
     end

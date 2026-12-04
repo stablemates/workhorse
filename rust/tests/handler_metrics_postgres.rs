@@ -25,6 +25,9 @@ use workhorse::{EnqueueOptions, HandlerContext, HandlerError, Queue, Worker, Wor
 #[tokio::test]
 async fn the_handler_metrics_of_a_failed_settlement_and_of_a_release() {
     let Some(database) = scratch_database("handler_metrics_unsettled").await else { return };
+    // A worker claims only the types of its handlers (SM-2085). An unfiltered claim, as an older
+    // SDK sends, reaches the release of a task without a handler.
+    database.claim_every_task_type().await;
     let metrics = InMemoryMetricExporter::default();
     let meter_provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(metrics.clone()).build())

@@ -59,7 +59,7 @@ module Stablemates
       # a stop statement of the previous run, checks for a stop again.
       STARTUP_STOP_CHECK = 0.05
       COMPLETION_BATCH_LIMIT = 100
-      # How long, in seconds, a worker claims a full-tier queue through claim_many_v1 before it reads
+      # How long, in seconds, a worker claims a full-tier queue through claim_many_v2 before it reads
       # the tier again. A queue can move to the fast tier only while it holds no live tasks (ADR 0077).
       TIER_PROBE_INTERVAL = 30
       # Maintenance writes shared due times and retention cutoffs, so the database clock chooses its
@@ -229,7 +229,7 @@ module Stablemates
       CompletionClaim = Struct.new(:limit, :cohort, :wake_version, :gate) # :nodoc:
       private_constant :CompletionClaim
 
-      # One completion waiting for a batched complete_many_and_claim_v1 statement. The statement's
+      # One completion waiting for a batched complete_many_and_claim_v2 statement. The statement's
       # sender fills +accepted+, +claimed+, +full_tier+, or +error+ and sets +done+. +lead+ makes a
       # waiting completion the sender of the next statement.
       PendingCompletion = Struct.new(:task, :encoded, :limit, :done, :accepted, :claimed, :full_tier, :error, :lead,
@@ -1082,7 +1082,8 @@ module Stablemates
             leased_at = monotonic
             rows = @statement_watch.watch("claim") do
               permitted(gate) do |build|
-                @executor.rows(SqlCatalogue::CLAIM_MANY_V1, build.call { [queue, @worker_id, limit.to_s, @lease_ms.to_s] })
+                @executor.rows(SqlCatalogue::CLAIM_MANY_V2,
+                  build.call { [queue, @worker_id, limit.to_s, @lease_ms.to_s, claim_task_types] })
               end
             end
             track_full_tier_claim(queue, rows) if rows.any?
@@ -1128,9 +1129,9 @@ module Stablemates
       end
 
       # Claims through the fast tier, or returns nil when the queue is on the full tier. The fast
-      # claim is complete_many_and_claim_v1 with no completions. Before the worker sends a fast claim
+      # claim is complete_many_and_claim_v2 with no completions. Before the worker sends a fast claim
       # to a queue of unknown tier, it reads the tier. A full-tier answer makes the worker claim that
-      # queue through claim_many_v1 until the next probe. Thus a full-tier queue never receives the
+      # queue through claim_many_v2 until the next probe. Thus a full-tier queue never receives the
       # fast claim, which PostgreSQL rejects with an error that it writes to its log. A queue that
       # moved to the full tier after the read still rejects the fast claim, and the worker then marks
       # it full-tier. Returns the claimed rows and the monotonic time the claim was sent.
@@ -1151,8 +1152,8 @@ module Stablemates
         begin
           rows = @statement_watch.watch("claim") do
             permitted(gate) do |build|
-              @executor.fenced_rows(SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1,
-                build.call { [@worker_id, "{}", "{}", "{}", queue, fast_limit.to_s, @lease_ms.to_s] })
+              @executor.fenced_rows(SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2,
+                build.call { [@worker_id, "{}", "{}", "{}", queue, fast_limit.to_s, @lease_ms.to_s, claim_task_types] })
             end
           end
         rescue FastTierUnsupportedError
@@ -1177,7 +1178,7 @@ module Stablemates
         rows.first&.fetch("tier") == "fast"
       end
 
-      # Claims a full-tier queue through claim_many_v1 until the probe.
+      # Claims a full-tier queue through claim_many_v2 until the probe.
       def mark_full_tier(queue, sent_at)
         @state_lock.synchronize do
           @full_tier_until[queue] = sent_at + TIER_PROBE_INTERVAL
@@ -1185,8 +1186,8 @@ module Stablemates
         end
       end
 
-      # Gives the tasks a claim_many_v1 call returned one shared, deferred tier read.
-      # claim_many_v1 claims a fast-tier queue through fast_claim_v1, so a queue that moved to
+      # Gives the tasks a claim_many_v2 call returned one shared, deferred tier read.
+      # claim_many_v2 claims a fast-tier queue through fast_claim_v2, so a queue that moved to
       # the fast tier during the probe interval returns fast-tier tasks with no marker. The read
       # runs in a handler's first durable call, once the heartbeat renews the task's lease, and not
       # here, where a slow read would spend leases that nothing renews yet. The tier cannot change
@@ -1226,7 +1227,7 @@ module Stablemates
       def fast_task?(task) = @state_lock.synchronize { @fast_task_ids.include?(task.id) }
 
       # The fast_tier argument for a task's HandlerContext: true for a task a fast-tier statement
-      # claimed, the claim's deferred tier read for a task claim_many_v1 returned, and false otherwise.
+      # claimed, the claim's deferred tier read for a task claim_many_v2 returned, and false otherwise.
       def context_tier(task)
         @state_lock.synchronize { @fast_task_ids.include?(task.id) || @tier_reads.fetch(task.id, false) }
       end
@@ -1241,7 +1242,7 @@ module Stablemates
         pending = PendingCompletion.new(task, encoded, reservation.limit, Concurrent::Event.new, false, [], false, nil, false,
           reservation.gate)
         begin
-          send_batched_completion(pending, [task.queue, reservation.cohort])
+          send_batched_completion(pending, [task.queue, reservation.cohort, claim_task_types])
         ensure
           settle_completion_claim(task, reservation, pending.error ? nil : pending.claimed)
         end
@@ -1332,9 +1333,10 @@ module Stablemates
         @wake.set
       end
 
-      # Sends a completion in the next statement of its batch key, and waits for its result. One
-      # statement per key is in flight. The first completion sends its own at once. Those that
-      # arrive meanwhile wait, and the first of them sends them all together when it returns.
+      # Sends a completion in the next statement of its batch key, and waits for its result. The
+      # key is the queue, the cohort, and the claim's task types. One statement per key is in
+      # flight. The first completion sends its own at once. Those that arrive meanwhile wait, and
+      # the first of them sends them all together when it returns.
       def send_batched_completion(pending, key)
         batch = @completion_lock.synchronize do
           waiting = @pending_completions[key]
@@ -1357,7 +1359,7 @@ module Stablemates
           end
         end
         begin
-          flush_completions(key.first, batch)
+          flush_completions(key.first, key.last, batch)
         ensure
           @completion_lock.synchronize do
             waiting = @pending_completions[key]
@@ -1373,7 +1375,7 @@ module Stablemates
 
       # Completes a batch in statements within the protocol's array and claim limits. A failed
       # statement fails only the completions it carried.
-      def flush_completions(queue, batch)
+      def flush_completions(queue, task_types, batch)
         start = 0
         while start < batch.size
           finish = start
@@ -1386,7 +1388,7 @@ module Stablemates
           chunk = batch[start...finish]
           start = finish
           begin
-            send_completion_chunk(queue, chunk, claim_limit)
+            send_completion_chunk(queue, task_types, chunk, claim_limit)
           rescue Exception => e # rubocop:disable Lint/RescueException
             chunk.each { |member| member.error = e }
           ensure
@@ -1395,15 +1397,15 @@ module Stablemates
         end
       end
 
-      # Sends one complete_many_and_claim_v1 statement and answers every completion in it. The
+      # Sends one complete_many_and_claim_v2 statement and answers every completion in it. The
       # chunk names its tasks in task ID order, as a heartbeat names its leases, so the two
       # statements lock shared runtime rows in the same order. A deadlock between the fused claim
       # and another worker's lease rolls the statement back with 40P01, and fenced_rows sends it
       # again. The statement reads the claim gate after it has its connection, and again before
       # each retry. A closed gate sends a claim limit of zero, also for completions that reserved
       # slots or waited behind another statement. Each completion then gets nil as its claimed
-      # tasks, so the empty answer proves no queue empty.
-      def send_completion_chunk(queue, chunk, claim_limit)
+      # tasks, so the empty answer proves no queue empty. The claim takes only +task_types+.
+      def send_completion_chunk(queue, task_types, chunk, claim_limit)
         chunk.sort_by! { |member| member.task.id }
         sent_at = monotonic
         gated = false
@@ -1421,11 +1423,11 @@ module Stablemates
             Values.text_array(chunk.map { |member| member.task.id }, "task ids"),
             Values.text_array(chunk.map { |member| member.task.fence_token.to_s }, "fence tokens"),
             Values.text_array(chunk.map(&:encoded), "results"),
-            queue, (gated ? 0 : claim_limit).to_s, @lease_ms.to_s
+            queue, (gated ? 0 : claim_limit).to_s, @lease_ms.to_s, task_types
           ]
         end
         begin
-          send = -> { @executor.fenced_rows(SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1, params) }
+          send = -> { @executor.fenced_rows(SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2, params) }
           # A send that only completes claims nothing, so only a send that claims is watched.
           rows = claim_limit.positive? ? @statement_watch.watch("claim", &send) : send.call
         rescue FastTierUnsupportedError
@@ -1467,6 +1469,13 @@ module Stablemates
       end
 
       def handled?(task_type) = @handlers.key?(task_type)
+
+      # The task-type filter of a claim, as a PostgreSQL text[] literal: the types of the registered
+      # single and batch handlers, read at each claim, so a handler that a later +handle+ call
+      # registers joins the next claim (SM-2085). The claim does not take a task of another type, so
+      # such a task does not take a slot or hide the lower-priority tasks that the worker can run.
+      # The types are sorted, so equal sets give equal completion batch keys.
+      def claim_task_types = Values.text_array(@handlers.keys.sort, "task types")
 
       # Gives a claimed task a slot and a handler thread. The caller holds @state_lock, so the slot
       # and the reservation it came from change together. The task joins +cohort+ while that

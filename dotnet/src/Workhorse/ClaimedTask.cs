@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Workhorse;
 
 /// <summary>
-/// One task that a worker claimed, as <c>claim_many_v1</c> returns it. The counterpart of Ruby's
+/// One task that a worker claimed, as <c>claim_many_v2</c> returns it. The counterpart of Ruby's
 /// <c>ClaimedTask</c>.
 /// </summary>
 /// <remarks>

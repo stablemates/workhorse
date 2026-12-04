@@ -441,11 +441,15 @@ describe("schema installation", () => {
         ORDER BY name`,
     );
     expect(versioned.rows).toEqual([
+      { name: "claim_many_v2" },
+      { name: "claim_policy_batch_v2" },
+      { name: "complete_many_and_claim_v2" },
       { name: "create_child_v2" },
       { name: "create_children_v2" },
       { name: "create_single_child_v2" },
       { name: "deregister_worker_v2" },
       { name: "fail_v2" },
+      { name: "fast_claim_v2" },
       { name: "fast_fail_v2" },
       { name: "fire_due_schedules_v2" },
       { name: "heartbeat_many_v2" },
@@ -805,6 +809,10 @@ describe("schema installation", () => {
         version: 108,
         description:
           "bound two retention reads and keep each hold end that a window makes irrelevant",
+      },
+      {
+        version: 109,
+        description: "filter a claim by the task types that the worker has handlers for",
       },
     ]);
 

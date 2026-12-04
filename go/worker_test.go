@@ -152,6 +152,19 @@ type workerRuntimeFixture struct {
 	ExpectedRunsAfterWait                int                               `json:"expectedRunsAfterWait"`
 	ExpectedMinimumExpiryRequests        int                               `json:"expectedMinimumExpiryRequests"`
 	ExpectedFollowingState               workerFixtureTaskState            `json:"expectedFollowingState"`
+	// UnfilteredClaim replaces the claim with one that passes no task-type filter, so a release
+	// fixture reaches the release path of a task without a handler (SM-2085).
+	UnfilteredClaim         workerFixtureInjection `json:"unfilteredClaim"`
+	Tiers                   []string               `json:"tiers"`
+	UnhandledPriority       int                    `json:"unhandledPriority"`
+	HandledTasks            int                    `json:"handledTasks"`
+	HandledPriority         int                    `json:"handledPriority"`
+	ExpectedHandledWithinMS int                    `json:"expectedHandledWithinMs"`
+	ObserveAfterHandledMS   int                    `json:"observeAfterHandledMs"`
+	SucceededQuery          string                 `json:"succeededQuery"`
+	UnhandledQuery          string                 `json:"unhandledQuery"`
+	ExpectedUnhandledClaims int                    `json:"expectedUnhandledClaims"`
+	ExpectedUnhandledReady  int                    `json:"expectedUnhandledReady"`
 }
 
 // workerFixtureReleasedState is the state of a task a worker settled at its stop, with the events
@@ -782,7 +795,7 @@ func (tracer *notificationReconnectGateTracer) TraceQueryStart(
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	if strings.Contains(data.SQL, "claim_many_v1") {
+	if strings.Contains(data.SQL, "claim_many_v2") {
 		tracer.mu.Lock()
 		inBackoff := tracer.listenCalls > 1
 		tracer.mu.Unlock()
@@ -855,7 +868,7 @@ func (tracer *pauseClaimGateTracer) TraceQueryStart(
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	if !strings.Contains(data.SQL, "claim_many_v1") {
+	if !strings.Contains(data.SQL, "claim_many_v2") {
 		return ctx
 	}
 	held := tracer.holding.CompareAndSwap(true, false)
@@ -3136,7 +3149,7 @@ func TestWorkerClaimPathLeavesPromotionToTheMaintenanceTick(t *testing.T) {
 	if ticks := tracer.count("tick_v1"); ticks != 1 {
 		t.Fatalf("expected one maintenance tick, recorded %d", ticks)
 	}
-	if claims := tracer.count("claim_many_v1"); claims != 1 {
+	if claims := tracer.count("claim_many_v2"); claims != 1 {
 		t.Fatalf("expected one claim for the first queue, recorded %d", claims)
 	}
 }
@@ -3153,6 +3166,9 @@ func TestWorkerReleasesATaskOfAnUnregisteredTypeWithItsAttemptIntact(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	// A worker of this release does not claim a type without a handler (SM-2085). The helper
+	// stands in for a worker of an earlier release, whose claims name no types.
+	withoutTaskTypeFilter(t, pool)
 
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "go-worker-release")
 	taskID, err := queue.Enqueue(ctx, "delivery.only-new-workers", nil, workhorse.EnqueueOptions{

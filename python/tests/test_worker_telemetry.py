@@ -650,7 +650,9 @@ def test_a_stale_settlement_reports_a_lost_lease_as_the_handler_outcome(
         worker.handle(task_type, lose_lease)
     elif settlement == "unacknowledged-release":
         # No handler is registered. release_owned_v1 answers cancel_requested, and PostgreSQL
-        # refuses the acknowledgement.
+        # refuses the acknowledgement. The claim takes every type, as a claim without the
+        # task-type filter of SM-2085 does, so it reaches the task.
+        monkeypatch.setattr(worker, "_claim_task_types", lambda: None)
         send_release = workhorse.worker._fenced_write_rows
 
         def release_rows(executor: Any, statement: Any, parameters: Any) -> Any:
@@ -662,6 +664,8 @@ def test_a_stale_settlement_reports_a_lost_lease_as_the_handler_outcome(
         monkeypatch.setattr(worker, "_acknowledge_cancel", lambda _task: False)
     else:
         # No handler is registered, so the worker releases the claim through release_owned_v1.
+        # The claim takes every type, as a claim without the task-type filter of SM-2085 does.
+        monkeypatch.setattr(worker, "_claim_task_types", lambda: None)
         send = workhorse.worker._fenced_write_rows
 
         def fenced_write_rows(executor: Any, statement: Any, parameters: Any) -> Any:
@@ -809,6 +813,8 @@ def test_a_stale_settlement_after_a_lapsed_lease_reports_the_settled_cause(
         worker.handle(task_type, fail)
     else:
         # No handler is registered, so the worker releases the claim through release_owned_v1.
+        # The claim takes every type, as a claim without the task-type filter of SM-2085 does.
+        monkeypatch.setattr(worker, "_claim_task_types", lambda: None)
         send = workhorse.worker._fenced_write_rows
 
         def fenced_write_rows(executor: Any, statement: Any, parameters: Any) -> Any:

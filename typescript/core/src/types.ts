@@ -813,6 +813,19 @@ export interface ClaimedTask<TPayload extends Json = Json> {
   leaseExpiresAt: Date;
 }
 
+/** Options of a claim of several tasks. */
+export interface ClaimOptions {
+  /** The queue to claim from. The default is the default queue of the `Queue`. */
+  queue?: string;
+  leaseMs?: number;
+  /**
+   * The task types to claim (SM-2085). The claim does not take a task of another type, so such a
+   * task does not take a worker slot or hide lower-priority tasks. A worker passes the types that
+   * it has handlers for. Omit it to claim every type. An empty list claims no task.
+   */
+  taskTypes?: readonly string[];
+}
+
 /**
  * Replacement tasks a fast-tier completion claims in the same round trip (ADR 0077). The claim
  * draws from one fast-tier queue. A full-tier queue rejects it with `FastTierUnsupportedError`.
@@ -827,6 +840,8 @@ export interface CompletionClaim {
    * one cohort, so each cohort's handlers keep running while another cohort's completion waits.
    */
   cohort?: number | undefined;
+  /** The task types that the claim takes, as in {@link ClaimOptions.taskTypes}. */
+  taskTypes?: readonly string[] | undefined;
 }
 
 /** The outcome of a fast-tier completion and the tasks its claim leased. */

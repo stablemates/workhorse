@@ -1456,7 +1456,7 @@ def test_run_wakes_from_a_dedicated_notification_connection(database_url: str) -
 
         def execute(self, query: str, parameters: object = ()) -> object:
             result = self.cursor.execute(query, parameters)  # type: ignore[union-attr]
-            if "workhorse.claim_many_v1" in query and not empty_claim_finished.is_set():
+            if "workhorse.claim_many_v2" in query and not empty_claim_finished.is_set():
                 empty_claim_finished.set()
                 assert release_empty_claim.wait(timeout=5)
             return result
@@ -2301,7 +2301,7 @@ def test_durable_sleeps_do_not_retain_handler_frames(database_url: str) -> None:
 # filter. The worker without the handler must hand the task back untouched: failing it would spend
 # the attempt, and a task allowed one attempt would be dead-lettered without ever running.
 def test_worker_releases_a_task_of_an_unregistered_type_with_its_attempt_intact(
-    database_url: str,
+    database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with (
         psycopg.connect(database_url) as enqueue_connection,
@@ -2315,6 +2315,9 @@ def test_worker_releases_a_task_of_an_unregistered_type_with_its_attempt_intact(
         old_release = Worker(worker_pool, worker_id="python-release-old").handle(
             "release.some_other_type", lambda _payload, _context: None
         )
+        # A worker names its handler types in each claim (SM-2085). This claim takes every type,
+        # as a claim without that filter does, so it reaches the task that it cannot run.
+        monkeypatch.setattr(old_release, "_claim_task_types", lambda: None)
         # A pass that only handed its claim back made no progress, so it reports none. A caller
         # looping run_once, and the fill loop run() drives, then back off instead of spinning.
         assert old_release.run_once() is False

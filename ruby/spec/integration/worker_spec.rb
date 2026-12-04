@@ -127,7 +127,15 @@ RSpec.describe "Worker against PostgreSQL" do
 
   it "releases a task whose type has no handler without charging the attempt" do
     task_id = queue.enqueue("unknown", {}).task_id
-    ran = worker.handle("other") { {} }.run_once
+    subject = worker.handle("other") { {} }
+    # A worker claims only the types of its handlers (SM-2085). A claim without that filter, as an
+    # older worker sends, reaches the release path.
+    allow(subject.executor).to receive(:rows).and_wrap_original do |original, sql, params = []|
+      next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V2
+
+      original.call(sql, -> { params.call[0..-2] + [nil] })
+    end
+    ran = subject.run_once
 
     expect(ran).to be(false)
     expect(status(task_id).values_at("state", "attempt")).to eq(%w[ready 1])

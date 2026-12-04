@@ -98,6 +98,10 @@ final class RuntimeFixtures {
   /** How long a runner waits for a stopped run to return. */
   private static final long RUN_WAIT_SECONDS = 10;
 
+  /** A {@code $n} parameter of a fixture query. */
+  private static final java.util.regex.Pattern DOLLAR_PARAMETER =
+      java.util.regex.Pattern.compile("\\$(\\d+)");
+
   /**
    * The shutdown grace of a worker whose stopped run the runner joins. The shared server can stall
    * a claim on its WAL flush for longer than {@link #RUN_WAIT_SECONDS}. A stop during that claim
@@ -211,7 +215,14 @@ final class RuntimeFixtures {
 
   void run(Map<String, @Nullable Object> fixture) throws Exception {
     try {
-      dispatch(fixture);
+      // A worker names its handled task types in each claim (SM-2085), so it never claims a task
+      // that it cannot run. A release fixture thus replaces the claim with one that ignores that
+      // list, around the whole fixture, so the worker reaches the release path.
+      if (fixture.get("unfilteredClaim") != null) {
+        injectedBody(object(fixture, "unfilteredClaim"), () -> dispatch(fixture));
+      } else {
+        dispatch(fixture);
+      }
     } finally {
       cleanUp();
     }
@@ -230,6 +241,7 @@ final class RuntimeFixtures {
         case "missing-handler" -> missingHandler(fixture);
         case "release-wait" -> releaseWait(fixture);
         case "release-run" -> releaseRun(fixture);
+        case "type-filtered-claim" -> typeFilteredClaim(fixture);
         case "subscription-recovery" -> subscriptionRecovery(fixture);
         case "json-round-trip" -> jsonRoundTrip(fixture);
         case "checkpoint-no-value" -> checkpointNoValue(fixture);
@@ -531,7 +543,7 @@ final class RuntimeFixtures {
           public @Nullable OffsetDateTime timestamp(
               Intercept.Call call, String column, @Nullable OffsetDateTime value) throws Exception {
             // A fixture with a following task claims that task too. It has no expiry of its own.
-            if (!call.is(SqlCatalogue.CLAIM_MANY_V1) || !column.equals(field) || value == null) {
+            if (!call.is(SqlCatalogue.CLAIM_MANY_V2) || !column.equals(field) || value == null) {
               return value;
             }
             Instant anchor;
@@ -766,7 +778,7 @@ final class RuntimeFixtures {
     BlockingQueue<Boolean> reached = new LinkedBlockingQueue<>();
     BlockingQueue<Boolean> released = new LinkedBlockingQueue<>();
     AtomicBoolean holding = new AtomicBoolean(true);
-    // Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+    // Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
     List<long[]> claims = Collections.synchronizedList(new ArrayList<>());
     Map<Intercept.Call, Long> starts =
         Collections.synchronizedMap(new java.util.IdentityHashMap<>());
@@ -775,14 +787,14 @@ final class RuntimeFixtures {
         new Intercept.Hook() {
           @Override
           public void before(Intercept.Call call) {
-            if (call.is(SqlCatalogue.CLAIM_MANY_V1)) {
+            if (call.is(SqlCatalogue.CLAIM_MANY_V2)) {
               starts.put(call, System.nanoTime());
             }
           }
 
           @Override
           public void after(Intercept.Call call) throws InterruptedException {
-            if (!call.is(SqlCatalogue.CLAIM_MANY_V1)) {
+            if (!call.is(SqlCatalogue.CLAIM_MANY_V2)) {
               return;
             }
             if (call.rows() == 0 && holding.get()) {
@@ -838,7 +850,7 @@ final class RuntimeFixtures {
         break;
       }
     }
-    check(found > 0, "no claim_many_v1 call after an empty poll returned the enqueued task");
+    check(found > 0, "no claim_many_v2 call after an empty poll returned the enqueued task");
     long empty = seen.subList(0, found).stream().filter(claim -> claim[2] == 0).count();
     check(
         empty == polls,
@@ -970,13 +982,13 @@ final class RuntimeFixtures {
         new Intercept.Hook() {
           @Override
           public void before(Intercept.Call call) throws InterruptedException {
-            if (!call.is(SqlCatalogue.CLAIM_MANY_V1)) {
+            if (!call.is(SqlCatalogue.CLAIM_MANY_V2)) {
               return;
             }
             CountDownLatch release = new CountDownLatch(1);
             synchronized (lock) {
               limits.add(
-                  Long.parseLong(String.valueOf(call.parameter(SqlCatalogue.CLAIM_MANY_V1, 3))));
+                  Long.parseLong(String.valueOf(call.parameter(SqlCatalogue.CLAIM_MANY_V2, 3))));
               overlapping.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
               if (holding.get()) {
                 held.add(release);
@@ -992,7 +1004,7 @@ final class RuntimeFixtures {
 
           @Override
           public void after(Intercept.Call call) {
-            if (call.is(SqlCatalogue.CLAIM_MANY_V1)) {
+            if (call.is(SqlCatalogue.CLAIM_MANY_V2)) {
               if (call.rows() > 0) {
                 withTasks.incrementAndGet();
               }
@@ -1992,6 +2004,74 @@ final class RuntimeFixtures {
   }
 
   /**
+   * A worker reaches the tasks that it can run behind higher-priority tasks that it cannot run, on
+   * each tier (SM-2085). Its claims name its handled task types, so it never claims or releases a
+   * task of another type.
+   */
+  private void typeFilteredClaim(Map<String, @Nullable Object> fixture) throws Exception {
+    String registered = (String) fixture.get("registeredTaskType");
+    long handledTasks = (Long) fixture.get("handledTasks");
+    for (Object tier : (List<?>) Objects.requireNonNull(fixture.get("tiers"))) {
+      String name = queueName(fixture) + "-" + tier;
+      if ("fast".equals(tier)) {
+        synchronized (connection) {
+          Sql.rows(
+              connection,
+              SqlCatalogue.SET_QUEUE_TIER_V1,
+              name,
+              "fast",
+              "runtime-fixture",
+              String.valueOf(fixture.get("id")));
+        }
+      }
+      for (long index = 0; index < (Long) fixture.get("unhandledTasks"); index++) {
+        enqueue(
+            taskType(fixture),
+            Map.of("index", index),
+            options(name).priority(Runner.intValue(fixture.get("unhandledPriority"))));
+      }
+      for (long index = 0; index < handledTasks; index++) {
+        enqueue(
+            registered,
+            Map.of("index", index),
+            options(name).priority(Runner.intValue(fixture.get("handledPriority"))));
+      }
+      String succeededQuery = (String) fixture.get("succeededQuery");
+      try (Intercept pool = new Intercept(opener, new Intercept.Hook() {})) {
+        Worker subject = releaseWorker(pool, name, fixture);
+        CompletableFuture<Void> run = running(subject, subject::run);
+        try {
+          long deadline =
+              System.nanoTime()
+                  + TimeUnit.MILLISECONDS.toNanos((Long) fixture.get("expectedHandledWithinMs"));
+          while (((Number)
+                      Objects.requireNonNull(
+                          row(succeededQuery, name, registered).get("succeeded")))
+                  .longValue()
+              < handledTasks) {
+            check(
+                System.nanoTime() - deadline < 0,
+                "the handled tasks of the " + tier + " tier did not succeed in time");
+            Thread.sleep(20);
+          }
+          Thread.sleep((Long) fixture.get("observeAfterHandledMs"));
+        } finally {
+          subject.stop();
+        }
+        run.get(RUN_WAIT_SECONDS, TimeUnit.SECONDS);
+      }
+      Map<String, @Nullable Object> unhandled =
+          row((String) fixture.get("unhandledQuery"), name, taskType(fixture));
+      long claims = ((Number) Objects.requireNonNull(unhandled.get("claims"))).longValue();
+      long ready = ((Number) Objects.requireNonNull(unhandled.get("ready"))).longValue();
+      check(
+          claims == (Long) fixture.get("expectedUnhandledClaims")
+              && ready == (Long) fixture.get("expectedUnhandledReady"),
+          "the unhandled tasks of the " + tier + " tier: claims " + claims + ", ready " + ready);
+    }
+  }
+
+  /**
    * A worker with one slot reaches a task that it can run behind tasks that it cannot run. Each
    * release puts its task behind the others, so the worker claims again at once until the release
    * run reaches its limit.
@@ -2092,7 +2172,7 @@ final class RuntimeFixtures {
     // The backend pid of the connection that ran the last LISTEN.
     AtomicInteger listenerPid = new AtomicInteger();
     AtomicBoolean recording = new AtomicBoolean(true);
-    // Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+    // Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
     List<long[]> claims = Collections.synchronizedList(new ArrayList<>());
     Map<Intercept.Call, Long> starts =
         Collections.synchronizedMap(new java.util.IdentityHashMap<>());
@@ -2110,14 +2190,14 @@ final class RuntimeFixtures {
         new Intercept.Hook() {
           @Override
           public void before(Intercept.Call call) {
-            if (call.is(SqlCatalogue.CLAIM_MANY_V1)) {
+            if (call.is(SqlCatalogue.CLAIM_MANY_V2)) {
               starts.put(call, System.nanoTime());
             }
           }
 
           @Override
           public void after(Intercept.Call call) throws InterruptedException {
-            if (!call.is(SqlCatalogue.CLAIM_MANY_V1)) {
+            if (!call.is(SqlCatalogue.CLAIM_MANY_V2)) {
               return;
             }
             Long start = starts.remove(call);
@@ -3354,6 +3434,33 @@ final class RuntimeFixtures {
         }
         try (ResultSet rows = statement.executeQuery()) {
           return rows.next() ? rows.getString(1) : null;
+        }
+      }
+    }
+  }
+
+  /**
+   * The one row of a fixture query with {@code $n} text parameters. Each {@code $n} can occur more
+   * than once, so each occurrence binds its parameter again as a JDBC parameter.
+   */
+  private Map<String, @Nullable Object> row(String sql, String... parameters) throws SQLException {
+    java.util.regex.Matcher placeholders = DOLLAR_PARAMETER.matcher(sql);
+    List<String> bound = new ArrayList<>();
+    StringBuilder jdbc = new StringBuilder();
+    while (placeholders.find()) {
+      bound.add(parameters[Integer.parseInt(placeholders.group(1)) - 1]);
+      placeholders.appendReplacement(jdbc, "?");
+    }
+    placeholders.appendTail(jdbc);
+    synchronized (connection) {
+      try (PreparedStatement statement = connection.prepareStatement(jdbc.toString())) {
+        for (int index = 0; index < bound.size(); index++) {
+          statement.setString(index + 1, bound.get(index));
+        }
+        try (ResultSet rows = statement.executeQuery()) {
+          List<Map<String, @Nullable Object>> result = Database.rows(rows);
+          check(result.size() == 1, "the fixture query returned " + result.size() + " rows");
+          return result.get(0);
         }
       }
     }

@@ -8,7 +8,7 @@ namespace Workhorse;
 
 public sealed partial class Worker
 {
-    /// <summary>How long the worker claims a full-tier queue through <c>claim_many_v1</c> before the next probe.</summary>
+    /// <summary>How long the worker claims a full-tier queue through <c>claim_many_v2</c> before the next probe.</summary>
     private static readonly long TierProbeNanos = Monotonic.Millis(30_000);
 
     /// <summary>The most completions, and the largest claim limit, of one fused statement.</summary>
@@ -51,19 +51,24 @@ public sealed partial class Worker
     private sealed record CompletionClaim(int Limit, int Cohort, long WakeVersion);
 
     /// <summary>
-    /// The statement key of batched completions: one statement for each queue, cohort, and run. A
-    /// statement settles only the attempts of one run, so it uses that run's stop-path token.
+    /// The statement key of batched completions: one statement for each queue, cohort, run, and
+    /// task-type list. A statement settles only the attempts of one run, so it uses that run's
+    /// stop-path token. <paramref name="TaskTypes"/> is the task-type list of the claim, joined with
+    /// a NUL separator, or <c>null</c> for no list. Thus a statement claims only the types that each
+    /// of its completions names. A PostgreSQL text value cannot hold a NUL byte, so the separator
+    /// cannot occur in a task type.
     /// </summary>
-    private sealed record CompletionKey(string Queue, int Cohort, RunState Run);
+    private sealed record CompletionKey(string Queue, int Cohort, RunState Run, string? TaskTypes);
 
     /// <summary>
     /// Claims through the fast tier, or returns <c>null</c> when the queue is on the full tier. The
-    /// fast claim is <c>complete_many_and_claim_v1</c> with no completions. Before the worker sends
+    /// fast claim is <c>complete_many_and_claim_v2</c> with no completions. Before the worker sends
     /// it to a queue of unknown tier, the worker reads the tier through <c>queue_tier</c>. A
-    /// full-tier answer makes the worker claim that queue through <c>claim_many_v1</c> until the
+    /// full-tier answer makes the worker claim that queue through <c>claim_many_v2</c> until the
     /// next probe. Thus a full-tier queue never gets the fast claim, which PostgreSQL rejects with an
     /// error that it writes to its log. A queue that moved to the full tier after the read still
-    /// rejects the fast claim, and the worker then marks it full-tier.
+    /// rejects the fast claim, and the worker then marks it full-tier. The claim names the task types
+    /// that the worker has handlers for (SM-2085).
     /// </summary>
     private async Task<List<Claimed>?> ClaimFastAsync(RunState run, string queue, int limit)
     {
@@ -86,6 +91,7 @@ public sealed partial class Worker
 
         IReadOnlyList<Row> rows;
         var sentAt = 0L;
+        var taskTypes = ClaimTaskTypes();
         var permit = new ClaimPermit(run);
         var watch = WatchStatement("claim");
         try
@@ -102,7 +108,7 @@ public sealed partial class Worker
             // local lease window starts when the statement goes out, after the wait for the pool.
             rows = await Sql.FencedRowsAsync(
                     connection,
-                    SqlCatalogue.CompleteManyAndClaimV1,
+                    SqlCatalogue.CompleteManyAndClaimV2,
                     () =>
                     {
                         if (!permit.Admit())
@@ -111,7 +117,7 @@ public sealed partial class Worker
                         }
 
                         sentAt = Monotonic.Now();
-                        return FusedParameters([], [], [], queue, limit);
+                        return FusedParameters([], [], [], queue, limit, taskTypes);
                     },
                     CancellationToken.None)
                 .ConfigureAwait(false);
@@ -165,7 +171,7 @@ public sealed partial class Worker
         }
     }
 
-    private NpgsqlParameter[] FusedParameters(Guid[] ids, long[] fences, string[] results, string queue, int limit) =>
+    private NpgsqlParameter[] FusedParameters(Guid[] ids, long[] fences, string[] results, string queue, int limit, string[]? taskTypes) =>
     [
         Parameters.Text(WorkerId),
         Parameters.UuidArray(ids),
@@ -174,6 +180,7 @@ public sealed partial class Worker
         Parameters.Text(queue),
         Parameters.Integer(limit),
         Parameters.Integer(_leaseMs),
+        Parameters.TextArray(taskTypes),
     ];
 
     private void MarkFullTier(string queue, long sentAt)
@@ -196,7 +203,7 @@ public sealed partial class Worker
 
     /// <summary>
     /// The tier read of a durable context. A task that a fast-tier statement claimed is on the fast
-    /// tier, so its context reads nothing. <c>claim_many_v1</c> claims a queue that moved to the fast
+    /// tier, so its context reads nothing. <c>claim_many_v2</c> claims a queue that moved to the fast
     /// tier during the probe interval with no tier marker, so the context of such a task reads
     /// <c>queue_tier</c> on its first durable call. The tier cannot change while the queue has a
     /// live task, so one answer holds for the attempt.
@@ -240,10 +247,12 @@ public sealed partial class Worker
     private async Task<bool?> CompleteFastAsync(Active task, string encoded)
     {
         var reservation = ReserveCompletionClaim(task);
-        var pending = new PendingCompletion(task.Task, new ClaimPermit(task.Run), encoded, reservation.Limit);
+        var taskTypes = ClaimTaskTypes();
+        var pending = new PendingCompletion(task.Task, new ClaimPermit(task.Run), encoded, reservation.Limit, taskTypes);
         try
         {
-            await SendBatchedCompletionAsync(pending, new CompletionKey(task.Task.Queue, reservation.Cohort, task.Run)).ConfigureAwait(false);
+            var key = new CompletionKey(task.Task.Queue, reservation.Cohort, task.Run, taskTypes is null ? null : string.Join('\0', taskTypes));
+            await SendBatchedCompletionAsync(pending, key).ConfigureAwait(false);
         }
         finally
         {
@@ -485,7 +494,7 @@ public sealed partial class Worker
     }
 
     /// <summary>
-    /// Sends one <c>complete_many_and_claim_v1</c> statement and answers every completion in it. The
+    /// Sends one <c>complete_many_and_claim_v2</c> statement and answers every completion in it. The
     /// chunk names its tasks in task ID order, so two statements lock shared runtime rows in the same
     /// order. A deadlock rolls the statement back with <c>40P01</c>, and the fenced write sends it
     /// again. The statement takes the run's stop-path token, never a handler's token (ADR 0107).
@@ -507,7 +516,7 @@ public sealed partial class Worker
             await using var connection = await DataSources.OpenAsync(_dataSource, cancellationToken).ConfigureAwait(false);
             rows = await Sql.FencedRowsAsync(
                     connection,
-                    SqlCatalogue.CompleteManyAndClaimV1,
+                    SqlCatalogue.CompleteManyAndClaimV2,
                     () =>
                     {
                         // The local lease window of a claimed task starts when the statement goes out.
@@ -524,7 +533,10 @@ public sealed partial class Worker
                             [.. chunk.Select(member => member.Task.FenceToken)],
                             [.. chunk.Select(member => member.Encoded)],
                             queue,
-                            sentLimit);
+                            sentLimit,
+                            // The statement key holds the task types, so every completion of the chunk
+                            // names the same list.
+                            chunk[0].TaskTypes);
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -576,11 +588,11 @@ public sealed partial class Worker
     }
 
     /// <summary>
-    /// One completion that waits for a batched <c>complete_many_and_claim_v1</c> statement. The
+    /// One completion that waits for a batched <c>complete_many_and_claim_v2</c> statement. The
     /// statement's sender fills the answer and then completes <see cref="Done"/>. <see cref="Lead"/>
     /// makes a waiting completion the sender of the next statement.
     /// </summary>
-    private sealed class PendingCompletion(ClaimedTask task, ClaimPermit permit, string encoded, int limit)
+    private sealed class PendingCompletion(ClaimedTask task, ClaimPermit permit, string encoded, int limit, string[]? taskTypes)
     {
         internal ClaimedTask Task { get; } = task;
 
@@ -590,6 +602,9 @@ public sealed partial class Worker
         internal string Encoded { get; } = encoded;
 
         internal int Limit { get; } = limit;
+
+        /// <summary>The task types that the fused claim of this completion takes (SM-2085). <c>null</c> takes every type.</summary>
+        internal string[]? TaskTypes { get; } = taskTypes;
 
         internal TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

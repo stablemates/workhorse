@@ -26,7 +26,7 @@ import (
 
 type pollCadenceQueryContextKey struct{}
 
-// pollCadenceClaim is one claim_many_v1 call: its start, its return to the worker, and whether
+// pollCadenceClaim is one claim_many_v2 call: its start, its return to the worker, and whether
 // it found a task.
 type pollCadenceClaim struct {
 	started  time.Time
@@ -50,7 +50,7 @@ func (tracer *pollCadenceQueryTracer) TraceQueryStart(
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	if !strings.Contains(data.SQL, "claim_many_v1") {
+	if !strings.Contains(data.SQL, "claim_many_v2") {
 		return ctx
 	}
 	return context.WithValue(ctx, pollCadenceQueryContextKey{}, time.Now())
@@ -102,6 +102,7 @@ func TestGoWorkerSatisfiesEverySharedRuntimeFixture(t *testing.T) {
 		"missing-handler":          executeWorkerMissingHandlerFixture,
 		"release-wait":             executeWorkerReleaseWaitFixture,
 		"release-run":              executeWorkerReleaseRunFixture,
+		"type-filtered-claim":      executeWorkerTypeFilteredClaimFixture,
 		"json-round-trip":          executeWorkerJSONRoundTripFixture,
 		"checkpoint-no-value":      executeWorkerCheckpointNoValueFixture,
 		"durable-script":           executeWorkerDurableScriptFixture,
@@ -293,7 +294,7 @@ func executeWorkerPollCadenceFixture(t *testing.T, fixture workerRuntimeFixture)
 	slices.SortFunc(claims, func(a, b pollCadenceClaim) int { return a.started.Compare(b.started) })
 	found := slices.IndexFunc(claims, func(claim pollCadenceClaim) bool { return claim.found })
 	if found < 1 {
-		t.Fatal("no claim_many_v1 call after an empty poll returned the enqueued task")
+		t.Fatal("no claim_many_v2 call after an empty poll returned the enqueued task")
 	}
 	empty := 0
 	for _, claim := range claims[:found] {
@@ -315,7 +316,7 @@ func executeWorkerPollCadenceFixture(t *testing.T, fixture workerRuntimeFixture)
 // subscriptionRecoveryQueryTracer holds each LISTEN of the listener until the test closes the
 // current listen gate, so the worker has no live subscription until then. The test can arm a new
 // gate to hold the next LISTEN. The tracer records the backend pid of the connection that runs
-// LISTEN. It records every claim_many_v1 call. It holds the first empty claim that starts at or
+// LISTEN. It records every claim_many_v2 call. It holds the first empty claim that starts at or
 // after holdFrom: it closes reached and returns that claim to the worker only after released. If
 // the release does not come within 15 s, it sets holdExpired.
 type subscriptionRecoveryQueryTracer struct {
@@ -348,7 +349,7 @@ func (tracer *subscriptionRecoveryQueryTracer) TraceQueryStart(
 		tracer.mu.Unlock()
 		return ctx
 	}
-	if !strings.Contains(data.SQL, "claim_many_v1") {
+	if !strings.Contains(data.SQL, "claim_many_v2") {
 		return ctx
 	}
 	return context.WithValue(ctx, pollCadenceQueryContextKey{}, time.Now())
@@ -1110,6 +1111,7 @@ func executeWorkerMissingHandlerFixture(t *testing.T, fixture workerRuntimeFixtu
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	defer installUnfilteredClaim(t, ctx, pool, fixture.UnfilteredClaim)()
 
 	queueName := "runtime-" + fixture.ID
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
@@ -1183,6 +1185,7 @@ func executeWorkerReleaseWaitFixture(t *testing.T, fixture workerRuntimeFixture)
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	defer installUnfilteredClaim(t, ctx, pool, fixture.UnfilteredClaim)()
 
 	queueName := "runtime-" + fixture.ID
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
@@ -1264,6 +1267,7 @@ func executeWorkerReleaseRunFixture(t *testing.T, fixture workerRuntimeFixture) 
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	defer installUnfilteredClaim(t, ctx, pool, fixture.UnfilteredClaim)()
 
 	queueName := "runtime-" + fixture.ID
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
@@ -1355,6 +1359,95 @@ func executeWorkerReleaseRunFixture(t *testing.T, fixture workerRuntimeFixture) 
 		assertWorkerFixtureTaskState(t, ctx, pool, taskID, fixture.ExpectedAfterRelease)
 	}
 	assertWorkerFixtureTaskState(t, ctx, pool, handled, fixture.ExpectedAfterHandled)
+}
+
+// executeWorkerTypeFilteredClaimFixture puts higher-priority tasks that the worker has no handler
+// for ahead of tasks that it can run, on each tier. The worker names its handled task types in
+// each claim (SM-2085), so it runs the lower-priority tasks without a claim or a release of the
+// others.
+func executeWorkerTypeFilteredClaimFixture(t *testing.T, fixture workerRuntimeFixture) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "worker-type-filtered-claim")
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	executor := workhorse.NewPGXExecutor(pool)
+	admin := workhorse.NewAdmin(executor)
+	for _, tier := range fixture.Tiers {
+		t.Run(tier, func(t *testing.T) {
+			queueName := "runtime-" + fixture.ID + "-" + tier
+			if tier == "fast" {
+				audit := workhorse.AdminAudit{Actor: "runtime-fixture", Reason: fixture.ID, RequestID: fixture.ID}
+				if _, err := admin.SetQueueTier(ctx, queueName, workhorse.QueueTierFast, audit); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queue := workhorse.NewQueue(executor, queueName)
+			for index := range fixture.UnhandledTasks {
+				if _, err := queue.Enqueue(ctx, fixture.TaskType, map[string]any{"index": index},
+					workhorse.EnqueueOptions{Priority: fixture.UnhandledPriority}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for index := range fixture.HandledTasks {
+				if _, err := queue.Enqueue(ctx, fixture.RegisteredTaskType, map[string]any{"index": index},
+					workhorse.EnqueueOptions{Priority: fixture.HandledPriority}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			succeeded := func() int {
+				var count int
+				if err := pool.QueryRow(ctx, fixture.SucceededQuery, queueName, fixture.RegisteredTaskType).
+					Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+				Queue: queueName, WorkerID: "go-" + fixture.ID + "-" + tier,
+				Concurrency:     fixture.Concurrency,
+				LeaseDuration:   time.Duration(fixture.LeaseMS) * time.Millisecond,
+				PollInterval:    time.Duration(fixture.PollMS) * time.Millisecond,
+				DisableRegistry: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker.Handle(fixture.RegisteredTaskType, func(context.Context, any, *workhorse.HandlerContext) (any, error) {
+				return nil, nil
+			})
+			runContext, stop := context.WithCancel(ctx)
+			runResult := make(chan error, 1)
+			go func() { runResult <- worker.Run(runContext) }()
+			func() {
+				defer func() {
+					stop()
+					if err := awaitSignal(t, runResult, "Run to return after the stop"); err != nil {
+						t.Error(err)
+					}
+				}()
+				deadline := time.Now().Add(time.Duration(fixture.ExpectedHandledWithinMS) * time.Millisecond)
+				for succeeded() < fixture.HandledTasks {
+					if time.Now().After(deadline) {
+						t.Fatalf("the handled tasks of the %s tier did not succeed in %d ms", tier, fixture.ExpectedHandledWithinMS)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				time.Sleep(time.Duration(fixture.ObserveAfterHandledMS) * time.Millisecond)
+			}()
+			var claims, ready int
+			if err := pool.QueryRow(ctx, fixture.UnhandledQuery, queueName, fixture.TaskType).
+				Scan(&claims, &ready); err != nil {
+				t.Fatal(err)
+			}
+			if claims != fixture.ExpectedUnhandledClaims || ready != fixture.ExpectedUnhandledReady {
+				t.Fatalf("the unhandled tasks of the %s tier have claims=%d ready=%d, want claims=%d ready=%d",
+					tier, claims, ready, fixture.ExpectedUnhandledClaims, fixture.ExpectedUnhandledReady)
+			}
+		})
+	}
 }
 
 // executeWorkerOversizedCheckpointFixture checkpoints an array of zeros whose jsonb text is above
@@ -1941,6 +2034,21 @@ func withInjectedFunctionBody(
 	observe func(),
 ) {
 	t.Helper()
+	defer installInjectedFunctionBody(t, ctx, pool, injection)()
+	observe()
+}
+
+// installInjectedFunctionBody reads the definition of the injection's function, runs its setup,
+// and replaces the function with the injected body. The returned function restores the original
+// definition and then runs the teardown, so defer it. If a step fails, the install runs the
+// teardown of the steps that ran before it stops the test.
+func installInjectedFunctionBody(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	injection workerFixtureInjection,
+) func() {
+	t.Helper()
 	var original string
 	if err := pool.QueryRow(
 		ctx,
@@ -1949,15 +2057,22 @@ func withInjectedFunctionBody(
 	).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	replaced := false
+	restore := func() {
+		if replaced {
+			if _, err := pool.Exec(context.WithoutCancel(ctx), original); err != nil {
+				t.Error(err)
+			}
+		}
 		for _, statement := range injection.Teardown {
 			if _, err := pool.Exec(context.WithoutCancel(ctx), statement); err != nil {
 				t.Error(err)
 			}
 		}
-	}()
+	}
 	for _, statement := range injection.Setup {
 		if _, err := pool.Exec(ctx, statement); err != nil {
+			restore()
 			t.Fatal(err)
 		}
 	}
@@ -1965,14 +2080,28 @@ func withInjectedFunctionBody(
 		"CREATE OR REPLACE FUNCTION %s LANGUAGE plpgsql AS $injected$ %s $injected$",
 		injection.Header, injection.Body,
 	)); err != nil {
+		restore()
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := pool.Exec(context.WithoutCancel(ctx), original); err != nil {
-			t.Error(err)
-		}
-	}()
-	observe()
+	replaced = true
+	return restore
+}
+
+// installUnfilteredClaim applies the unfilteredClaim injection of a release fixture, if it has one.
+// A worker names its handled task types in each claim (SM-2085), so it never claims a task without
+// a handler. The injection makes the claim ignore that list, so the worker reaches the release
+// path of ADR 0126. The returned function restores the claim and runs the teardown.
+func installUnfilteredClaim(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	injection workerFixtureInjection,
+) func() {
+	t.Helper()
+	if injection.Function == "" {
+		return func() {}
+	}
+	return installInjectedFunctionBody(t, ctx, pool, injection)
 }
 
 // heartbeatBusyRound is one row of the fixture's roundsQuery: when an injected busy round ran and
@@ -2214,7 +2343,7 @@ func (tracer *slotRefillQueryTracer) TraceQueryStart(
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	if !strings.Contains(data.SQL, "claim_many_v1") {
+	if !strings.Contains(data.SQL, "claim_many_v2") {
 		return ctx
 	}
 	limit, _ := data.Args[2].(int)

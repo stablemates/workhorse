@@ -86,7 +86,7 @@ const MIN_DEDICATED_POOL: usize = 3;
 const STARTUP_FLOOR: Duration = Duration::from_secs(5);
 /// A worker statement waits for a pooled connection for the larger of the lease and this floor.
 const CHECKOUT_FLOOR: Duration = Duration::from_secs(5);
-/// How long a worker claims a full-tier queue through `claim_many_v1` before it reads the tier
+/// How long a worker claims a full-tier queue through `claim_many_v2` before it reads the tier
 /// again. A queue can change tier only while it holds no live tasks (ADR 0077).
 const TIER_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -822,6 +822,9 @@ impl Worker {
 
     /// Registers the handler for `task_type`, replacing any earlier one.
     ///
+    /// Each claim of the worker names the task types of its handlers, so the worker claims a task of
+    /// `task_type` only from the next claim after this call (SM-2085).
+    ///
     /// A payload that does not decode fails the attempt through the task's retry policy.
     ///
     /// # Panics
@@ -1027,8 +1030,10 @@ impl Worker {
 
     /// Runs one maintenance pass and at most one task, returning whether a handler ran.
     ///
-    /// A claimed task without a registered handler is released and reports `false`. Dropping the
-    /// future abandons its task as dropping [`Worker::run`] does.
+    /// The claim takes only the task types of the registered handlers, so a pass that finds no
+    /// such task reports `false`. A claimed task without a registered handler, which only a claim
+    /// without that list returns, is released and reports `false`. Dropping the future abandons its
+    /// task as dropping [`Worker::run`] does.
     pub async fn run_once(&self) -> Result<bool, Error> {
         let inner = &self.0;
         let permit = Arc::clone(&inner.run_permit)
@@ -1301,6 +1306,24 @@ impl Inner {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(task_type)
             .cloned()
+    }
+
+    /// The task types that each claim of this worker names: the types of its single and batch
+    /// handlers, in sorted order (SM-2085). A claim thus does not take a task of another type, so
+    /// a higher-priority task without a handler does not hide the tasks that this worker can run.
+    /// The worker reads the list at each claim, so a handler that it registers later takes part in
+    /// the next claim. The release of ADR 0126 stays for a task that a claim without a list
+    /// returned.
+    fn claim_task_types(&self) -> Vec<String> {
+        let mut task_types: Vec<String> = self
+            .handlers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        task_types.sort_unstable();
+        task_types
     }
 
     fn spawn_execution(
@@ -2100,17 +2123,20 @@ impl Inner {
         self.options.queues.iter().all(|queue| fast.contains(queue))
     }
 
-    /// Claims one queue through the fast-tier path, or through `claim_many_v1` when the queue is
+    /// Claims one queue through the fast-tier path, or through `claim_many_v2` when the queue is
     /// full-tier, and reports which path answered and when the claim statement went out. Returns
     /// `None` when the claim gate closed before a claim statement went out. `probed_at` is the
     /// instant that the 30 s probe interval of the queue counts from.
     ///
-    /// The fast claim is `complete_many_and_claim_v1` with no completions, and claims at most
+    /// The fast claim is `complete_many_and_claim_v2` with no completions, and claims at most
     /// `fast_limit`. Before it sends a fast claim to a queue of unknown tier, the worker reads the
-    /// tier. A full-tier answer makes the worker claim that queue through `claim_many_v1` until the
+    /// tier. A full-tier answer makes the worker claim that queue through `claim_many_v2` until the
     /// next probe. Thus a full-tier queue never receives the fast claim, which PostgreSQL rejects
     /// with an error that it writes to its log. A queue that moved to the full tier after the read
     /// still rejects the fast claim, and the worker then marks it full-tier.
+    ///
+    /// Both claims name the task types of [`Inner::claim_task_types`], so they take no task that
+    /// this worker has no handler for.
     async fn claim_queue(
         &self,
         gate: &RunGate,
@@ -2168,7 +2194,7 @@ impl Inner {
                     "claim",
                     fenced_rows(
                         &gated,
-                        self.claim_statement(sql::COMPLETE_MANY_AND_CLAIM_V1),
+                        self.claim_statement(sql::COMPLETE_MANY_AND_CLAIM_V2),
                         &[
                             &self.worker_id,
                             &Vec::<Uuid>::new(),
@@ -2177,6 +2203,7 @@ impl Inner {
                             &queue,
                             &fast_limit,
                             &lease,
+                            &self.claim_task_types(),
                         ],
                     ),
                 )
@@ -2211,8 +2238,8 @@ impl Inner {
             .warn_when_slow(
                 "claim",
                 gated.rows(
-                    self.claim_statement(sql::CLAIM_MANY_V1),
-                    &[&queue, &self.worker_id, &limit, &lease],
+                    self.claim_statement(sql::CLAIM_MANY_V2),
+                    &[&queue, &self.worker_id, &limit, &lease, &self.claim_task_types()],
                 ),
             )
             .await;
@@ -2896,15 +2923,15 @@ mod tests {
             assert!(worker.run_once().await.unwrap());
             let snapshot = admin.get_task(task).await.unwrap().unwrap();
             assert_eq!(snapshot.state, crate::TaskState::Succeeded);
-            // The tier read holds the queue on claim_many_v1 until the next probe.
+            // The tier read holds the queue on claim_many_v2 until the next probe.
             assert!(lock(&worker.0.full_tier_until).contains_key("full-queue"));
             // End the interval, so the next claim probes the tier again.
             lock(&worker.0.full_tier_until).insert("full-queue".into(), Instant::now());
         }
         // Each probe read the tier, and no probe sent a fast claim that PostgreSQL rejects.
-        assert_eq!(sent(sql::COMPLETE_MANY_AND_CLAIM_V1), 0);
+        assert_eq!(sent(sql::COMPLETE_MANY_AND_CLAIM_V2), 0);
         assert_eq!(sent(sql::QUEUE_TIER), 2);
-        assert_eq!(sent(sql::CLAIM_MANY_V1), 2);
+        assert_eq!(sent(sql::CLAIM_MANY_V2), 2);
 
         // A queue that moves to the fast tier reaches the worker at its next probe.
         let audit = crate::AdminAudit {
@@ -2930,7 +2957,7 @@ mod tests {
         assert_eq!(outcomes, 1);
         assert!(lock(&worker.0.fast_tier_queues).contains("full-queue"));
         assert_eq!(sent(sql::QUEUE_TIER), 3);
-        assert_eq!(sent(sql::COMPLETE_MANY_AND_CLAIM_V1), 1);
+        assert_eq!(sent(sql::COMPLETE_MANY_AND_CLAIM_V2), 1);
     }
 
     // The lease of a claimed task starts at its claim. A tier read slower than the whole lease
@@ -2984,6 +3011,8 @@ mod tests {
             ..WorkerOptions::default()
         };
         let worker = Worker::new(pool, options).unwrap();
+        // A claim names only the types of the handlers (SM-2085).
+        worker.handle("work", |_: Value, _| async { Ok(Value::Null) });
         let options = crate::EnqueueOptions::default();
         let task = queue.enqueue("work", &serde_json::json!({}), options).await.unwrap();
         let stop = StopToken::new();
@@ -2994,9 +3023,147 @@ mod tests {
         assert_eq!(claimed[0].id, task.task_id);
         assert!(lock(&worker.0.full_tier_until).contains_key("full-queue"));
         assert!(lock(&worker.0.claim_statements).contains(&sql::QUEUE_TIER));
-        assert!(lock(&worker.0.claim_statements).contains(&sql::CLAIM_MANY_V1));
-        assert!(!lock(&worker.0.claim_statements).contains(&sql::COMPLETE_MANY_AND_CLAIM_V1));
+        assert!(lock(&worker.0.claim_statements).contains(&sql::CLAIM_MANY_V2));
+        assert!(!lock(&worker.0.claim_statements).contains(&sql::COMPLETE_MANY_AND_CLAIM_V2));
         worker.0.release_subscription(None).await;
+    }
+
+    // SM-2085: each claim names the types of the single and batch handlers, in one order, and
+    // reads them at each claim.
+    #[tokio::test]
+    async fn type_filter_names_every_single_and_batch_handler_type() {
+        let options = WorkerOptions { concurrency: 2, ..WorkerOptions::default() };
+        let worker = Worker::new(pool(4), options).unwrap();
+        assert!(worker.0.claim_task_types().is_empty());
+        worker.handle("order.ship", |_: Value, _| async { Ok(Value::Null) });
+        worker.handle_batch(
+            "invoice.send",
+            BatchOptions { max_size: 1, linger: Duration::ZERO },
+            |items: Vec<BatchItem<Value>>| async move {
+                items.into_iter().map(|_| BatchResult::Succeeded(Value::Null)).collect()
+            },
+        );
+        assert_eq!(worker.0.claim_task_types(), ["invoice.send", "order.ship"]);
+    }
+
+    // SM-2085: a higher-priority task without a handler does not hide the lower-priority tasks
+    // that the worker can run. The claim does not take it, so the worker does not release it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn type_filter_reaches_a_handled_task_behind_a_higher_priority_unhandled_task() {
+        let Some(database) = scratch::scratch_database("type_filter_priority").await else {
+            return;
+        };
+        let admin = crate::Admin::connect(database.url()).await.unwrap();
+        let client = database.connect().await;
+        for (queue_name, tier) in
+            [("full-queue", None), ("fast-queue", Some(crate::QueueTier::Fast))]
+        {
+            if let Some(tier) = tier {
+                let audit = crate::AdminAudit {
+                    actor: "ops".into(),
+                    reason: "test".into(),
+                    request_id: format!("tier-{queue_name}"),
+                };
+                admin.set_queue_tier(queue_name, tier, &audit).await.unwrap();
+            }
+            let queue = crate::Queue::connect(database.url(), queue_name).await.unwrap();
+            let enqueue = |task_type: &'static str, priority: i32| {
+                let queue = &queue;
+                async move {
+                    let options = crate::EnqueueOptions { priority, ..Default::default() };
+                    queue.enqueue(task_type, &serde_json::json!({}), options).await.unwrap().task_id
+                }
+            };
+            let unhandled = enqueue("order.ship-v2", 5).await;
+            let handled = enqueue("order.ship", 0).await;
+            let manager = deadpool_postgres::Manager::new(
+                database.url().parse().unwrap(),
+                tokio_postgres::NoTls,
+            );
+            let pool = deadpool_postgres::Pool::builder(manager).max_size(6).build().unwrap();
+            let options = WorkerOptions {
+                queues: vec![queue_name.into()],
+                polling_only: true,
+                poll_interval: Some(Duration::from_millis(20)),
+                ..WorkerOptions::default()
+            };
+            let worker = Worker::new(pool, options).unwrap();
+            worker.handle("order.ship", |_: Value, _| async { Ok(Value::Null) });
+
+            assert!(worker.run_once().await.unwrap(), "{queue_name}: the handled task did not run");
+            let succeeded: i64 = client
+                .query_one(
+                    "SELECT (SELECT count(*) FROM workhorse.task_outcome
+                              WHERE task_id = $1 AND state = 'succeeded')
+                          + (SELECT count(*) FROM workhorse.fast_task_outcome
+                              WHERE task_id = $1 AND state = 'succeeded')",
+                    &[&handled],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(succeeded, 1, "{queue_name}: the handled task did not succeed");
+            // No claim took the unhandled task: it has no claim or release event and no fence.
+            let claims: i64 = client
+                .query_one(
+                    "SELECT (SELECT count(*) FROM workhorse.task_event
+                              WHERE task_id = $1 AND event_type IN ('claimed', 'released'))
+                          + (SELECT count(*) FROM workhorse.fast_task_runtime
+                              WHERE task_id = $1 AND fence_token <> 0)",
+                    &[&unhandled],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(claims, 0, "{queue_name}: a claim took the unhandled task");
+            // With no task left of a handled type, the next pass claims nothing.
+            assert!(!worker.run_once().await.unwrap());
+        }
+    }
+
+    // SM-2085: the worker reads its handler types at each claim, so a handler registered after a
+    // claim takes part in the next claim.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn type_filter_takes_a_handler_registered_after_a_claim() {
+        let Some(database) = scratch::scratch_database("type_filter_late_handler").await else {
+            return;
+        };
+        let queue = crate::Queue::connect(database.url(), "late-queue").await.unwrap();
+        let options = crate::EnqueueOptions::default();
+        let task = queue.enqueue("late.type", &serde_json::json!({}), options).await.unwrap();
+        let manager =
+            deadpool_postgres::Manager::new(database.url().parse().unwrap(), tokio_postgres::NoTls);
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(6).build().unwrap();
+        let options = WorkerOptions {
+            queues: vec!["late-queue".into()],
+            polling_only: true,
+            poll_interval: Some(Duration::from_millis(20)),
+            ..WorkerOptions::default()
+        };
+        let worker = Worker::new(pool, options).unwrap();
+        worker.handle("early.type", |_: Value, _| async { Ok(Value::Null) });
+        assert!(!worker.run_once().await.unwrap());
+        let client = database.connect().await;
+        let events: i64 = client
+            .query_one(
+                "SELECT count(*) FROM workhorse.task_event
+                  WHERE task_id = $1 AND event_type IN ('claimed', 'released')",
+                &[&task.task_id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(events, 0, "a claim took a task of a type without a handler");
+        worker.handle("late.type", |_: Value, _| async { Ok(Value::Null) });
+        assert!(worker.run_once().await.unwrap());
+        let snapshot = crate::Admin::connect(database.url())
+            .await
+            .unwrap()
+            .get_task(task.task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.state, crate::TaskState::Succeeded);
     }
 
     #[tokio::test]

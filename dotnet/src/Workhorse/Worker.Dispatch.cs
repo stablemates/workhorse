@@ -436,12 +436,45 @@ public sealed partial class Worker
         }
     }
 
+    /// <summary>
+    /// Makes each claim name no task types, so it claims every type. A test sets it before the first
+    /// run, to reach the release of a task without a handler. It stands in for a worker of an earlier
+    /// release, whose claims named no types.
+    /// </summary>
+    internal bool UnfilteredClaims;
+
     private bool HasHandler(string taskType)
     {
         lock (_handlers)
         {
             return _handlers.ContainsKey(taskType);
         }
+    }
+
+    /// <summary>
+    /// The task types that each claim of this worker names: the types that have a single or a batch
+    /// handler, in ordinal order (SM-2085). A claim thus does not take a task of another type, so a
+    /// higher-priority task without a handler does not hide the tasks that this worker can run. The
+    /// worker reads the list at each claim. The list is never <c>null</c>, because a <c>NULL</c>
+    /// filter claims every type. A worker without a handler thus sends an empty list and claims no
+    /// task. The release of ADR 0126 stays for a task that a claim returns without a handler. When
+    /// <see cref="UnfilteredClaims"/> is set, the list is <c>null</c>.
+    /// </summary>
+    private string[]? ClaimTaskTypes()
+    {
+        if (UnfilteredClaims)
+        {
+            return null;
+        }
+
+        string[] taskTypes;
+        lock (_handlers)
+        {
+            taskTypes = [.. _handlers.Keys];
+        }
+
+        Array.Sort(taskTypes, StringComparer.Ordinal);
+        return taskTypes;
     }
 
     /// <summary>Runs one claim on the thread pool. The dispatch loop already reserved its slots.</summary>
@@ -533,8 +566,14 @@ public sealed partial class Worker
                     startedAt = Monotonic.Now();
                     rows = await Sql.RowsAsync(
                             connection,
-                            SqlCatalogue.ClaimManyV1,
-                            [Parameters.Text(queue), Parameters.Text(WorkerId), Parameters.Integer(limit - claimed.Count), Parameters.Integer(_leaseMs)],
+                            SqlCatalogue.ClaimManyV2,
+                            [
+                                Parameters.Text(queue),
+                                Parameters.Text(WorkerId),
+                                Parameters.Integer(limit - claimed.Count),
+                                Parameters.Integer(_leaseMs),
+                                Parameters.TextArray(ClaimTaskTypes()),
+                            ],
                             CancellationToken.None)
                         .ConfigureAwait(false);
                 }

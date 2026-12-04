@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 99;
-    internal const int MaximumSchemaVersion = 108;
+    internal const int MinimumSchemaVersion = 109;
+    internal const int MaximumSchemaVersion = 109;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -42,17 +42,17 @@ internal static class SqlCatalogue
         "SELECT status, state, current_attempt, requested_at, requested_by, reason, finished_at FROM workhorse.cancel_v1($1::uuid, $2::text, $3::text)",
         3);
 
-    /// <summary><c>claim_many_v1</c> (protocol).</summary>
-    internal static readonly Statement ClaimManyV1 = new(
-        "claim_many_v1",
-        "SELECT * FROM workhorse.claim_many_v1($1::text, $2::text, $3::integer, $4::integer)",
-        4);
+    /// <summary><c>claim_many_v2</c> (protocol).</summary>
+    internal static readonly Statement ClaimManyV2 = new(
+        "claim_many_v2",
+        "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])",
+        5);
 
-    /// <summary><c>complete_many_and_claim_v1</c> (protocol).</summary>
-    internal static readonly Statement CompleteManyAndClaimV1 = new(
-        "complete_many_and_claim_v1",
-        "SELECT * FROM workhorse.complete_many_and_claim_v1($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer)",
-        7);
+    /// <summary><c>complete_many_and_claim_v2</c> (protocol).</summary>
+    internal static readonly Statement CompleteManyAndClaimV2 = new(
+        "complete_many_and_claim_v2",
+        "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])",
+        8);
 
     /// <summary><c>claim_v1</c> (protocol).</summary>
     internal static readonly Statement ClaimV1 = new(
@@ -1073,8 +1073,8 @@ internal static class SqlCatalogue
     [
         AcknowledgeCancelV1,
         CancelV1,
-        ClaimManyV1,
-        CompleteManyAndClaimV1,
+        ClaimManyV2,
+        CompleteManyAndClaimV2,
         ClaimV1,
         CompleteHumanWaitV1,
         CompleteV1,

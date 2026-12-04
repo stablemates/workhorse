@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 108. It owns one question: which language can use which capability today. What each
+version 109. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -108,6 +108,7 @@ telemetry, and graceful shutdown.
 | Fused fast-tier completion and refill claim in slot cohorts | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Fused refill gives the other queues of a worker a claim     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Unhandled task type released to its queue                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Claim only the task types that the worker has handlers for  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Heartbeats, lease recovery, fenced ownership                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Cooperative cancellation delivery                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Notification-assisted dispatch with polling                 | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |

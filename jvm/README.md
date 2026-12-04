@@ -160,8 +160,9 @@ a Kotlin caller reads each nullable value as a nullable type.
   first and runs in your open transaction, so the enqueue becomes part of your commit. The SDK
   never commits, rolls back, or closes a connection that you give it.
 - `Worker` takes a `DataSource`, registers handlers by task type, and runs each handler on its own
-  virtual thread under a lease. `WorkerProcess.runWorkerProcess(worker)` drains the worker on
-  `SIGINT` or `SIGTERM`.
+  virtual thread under a lease. Each claim names the task types of its handlers and batch handlers,
+  so a higher-priority task of another type does not hide the tasks that the worker can run.
+  `WorkerProcess.runWorkerProcess(worker)` drains the worker on `SIGINT` or `SIGTERM`.
 - `HandlerContext` offers checkpoints, durable sleeps, signal and human waits, child tasks, task
   groups, and progress. PostgreSQL owns every durable decision, and an unresolved wait suspends the
   task.

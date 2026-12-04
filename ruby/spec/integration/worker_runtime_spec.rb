@@ -143,7 +143,7 @@ RSpec.describe "Worker runtime against PostgreSQL" do
     claims = {completed: 0, in_flight: 0}
     lock = Mutex.new
     allow(subject.instance_variable_get(:@executor)).to receive(:rows).and_wrap_original do |original, sql, *arguments|
-      next original.call(sql, *arguments) unless sql == W::SqlCatalogue::CLAIM_MANY_V1
+      next original.call(sql, *arguments) unless sql == W::SqlCatalogue::CLAIM_MANY_V2
 
       lock.synchronize { claims[:in_flight] += 1 }
       begin
@@ -863,7 +863,15 @@ RSpec.describe "Worker runtime against PostgreSQL" do
   it "gives the handler span no error status after a refused acknowledgement of a release" do
     task_id = queue.enqueue("unhandled", {}).task_id
     subject = worker.handle("other") { nil }
-    allow(subject.instance_variable_get(:@executor)).to receive(:fenced_rows).and_wrap_original do |original, sql, *arguments|
+    executor = subject.instance_variable_get(:@executor)
+    # A worker claims only the types of its handlers (SM-2085), so the claim drops its filter to
+    # reach the release.
+    allow(executor).to receive(:rows).and_wrap_original do |original, sql, params = []|
+      next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V2
+
+      original.call(sql, -> { params.call[0..-2] + [nil] })
+    end
+    allow(executor).to receive(:fenced_rows).and_wrap_original do |original, sql, *arguments|
       next [{"status" => "cancel_requested"}] if sql == W::SqlCatalogue::RELEASE_OWNED_V1
       next [{"accepted" => "f"}] if sql == W::SqlCatalogue::ACKNOWLEDGE_CANCEL_V1
 

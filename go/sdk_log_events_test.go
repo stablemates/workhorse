@@ -692,6 +692,9 @@ func TestWorkerWritesExecutionRecordsOnlyForASettledAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	// A worker of this release does not claim a type without a handler (SM-2085). The helper
+	// stands in for a worker of an earlier release, whose claims name no types.
+	withoutTaskTypeFilter(t, pool)
 	queueName := "go-execution-records"
 	workerID := "go-execution-records-worker"
 	var logs lockedBuffer

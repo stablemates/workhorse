@@ -67,6 +67,41 @@ impl ScratchDatabase {
     pub fn admin(&self) -> Config {
         self.admin.clone()
     }
+
+    /// Makes `claim_many_v2` and `complete_many_and_claim_v2` ignore their task-type list, as the
+    /// claim of an SDK before SM-2085 does. A worker then claims a task that it has no handler for,
+    /// so a test reaches the release path of ADR 0126.
+    pub async fn claim_every_task_type(&self) {
+        let client = self.connect().await;
+        for function in ["claim_many_v2", "complete_many_and_claim_v2"] {
+            let row = client
+                .query_one(
+                    "SELECT pg_get_function_arguments(oid), pg_get_function_result(oid), pronargs
+                       FROM pg_proc WHERE oid = $1::text::regproc",
+                    &[&format!("workhorse.{function}")],
+                )
+                .await
+                .expect("read the claim function");
+            let (arguments, result, count): (String, String, i16) =
+                (row.get(0), row.get(1), row.get(2));
+            // The task-type list is the last argument.
+            let forwarded = (1..count)
+                .map(|index| format!("${index}"))
+                .chain(std::iter::once("NULL".into()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            client
+                .batch_execute(&format!(
+                    "ALTER FUNCTION workhorse.{function} RENAME TO {function}_filtered;
+                     CREATE FUNCTION workhorse.{function}({arguments}) RETURNS {result}
+                       LANGUAGE sql AS $$
+                       SELECT * FROM workhorse.{function}_filtered({forwarded})
+                     $$;"
+                ))
+                .await
+                .expect("replace the claim function");
+        }
+    }
 }
 
 impl Drop for ScratchDatabase {

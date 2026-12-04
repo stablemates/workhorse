@@ -160,9 +160,10 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
             "poll-cadence" => PollCadenceAsync(fixture),
             "graceful-drain" => GracefulDrainAsync(fixture),
             "budget-admission-race" => BudgetRaceAsync(fixture),
-            "missing-handler" => MissingHandlerAsync(fixture),
-            "release-wait" => ReleaseWaitAsync(fixture),
-            "release-run" => ReleaseRunAsync(fixture),
+            "missing-handler" => UnfilteredClaimAsync(fixture, MissingHandlerAsync),
+            "release-wait" => UnfilteredClaimAsync(fixture, ReleaseWaitAsync),
+            "release-run" => UnfilteredClaimAsync(fixture, ReleaseRunAsync),
+            "type-filtered-claim" => TypeFilteredClaimAsync(fixture),
             "subscription-recovery" => SubscriptionRecoveryAsync(fixture),
             "json-round-trip" => JsonRoundTripAsync(fixture),
             "checkpoint-no-value" => CheckpointNoValueAsync(fixture),
@@ -418,7 +419,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
 
     /// <summary>
     /// The local timer reads the claimed row, so a claim that returns an earlier expiration models a
-    /// clock that runs ahead of PostgreSQL. The runner wraps <c>claim_many_v1</c> in PostgreSQL to
+    /// clock that runs ahead of PostgreSQL. The runner wraps <c>claim_many_v2</c> in PostgreSQL to
     /// shift the value, because Npgsql has no hook that changes a value the worker reads.
     /// </summary>
     private async Task ExpirationAsync(OrderedDictionary<string, object?> fixture)
@@ -668,21 +669,21 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
         using var released = new SemaphoreSlim(0);
         var holding = 1;
 
-        // Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+        // Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
         var claims = new ConcurrentQueue<(long Start, long End, long Rows)>();
         var starts = new ConcurrentDictionary<Intercept.Call, long>();
         var handled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hook = new Intercept.Callbacks(
             before: call =>
             {
-                if (call.Is(SqlCatalogue.ClaimManyV1))
+                if (call.Is(SqlCatalogue.ClaimManyV2))
                 {
                     starts[call] = Stopwatch.GetTimestamp();
                 }
             },
             after: call =>
             {
-                if (!call.Is(SqlCatalogue.ClaimManyV1))
+                if (!call.Is(SqlCatalogue.ClaimManyV2))
                 {
                     return;
                 }
@@ -740,7 +741,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
 
         var seen = claims.ToList();
         var found = seen.FindIndex(claim => claim.Rows > 0);
-        Failure.Check(found > 0, "no claim_many_v1 call after an empty poll returned the enqueued task");
+        Failure.Check(found > 0, "no claim_many_v2 call after an empty poll returned the enqueued task");
         var empty = seen.Take(found).Count(claim => claim.Rows == 0);
         Failure.Check(empty == polls, $"the worker claimed the task after {empty} empty polls, want {polls}");
         var delay = (long)Stopwatch.GetElapsedTime(seen[found - 1].End, seen[found].Start).TotalMilliseconds;
@@ -880,7 +881,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
         var hook = new Intercept.Callbacks(
             before: call =>
             {
-                if (!call.Is(SqlCatalogue.ClaimManyV1))
+                if (!call.Is(SqlCatalogue.ClaimManyV2))
                 {
                     return;
                 }
@@ -908,7 +909,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
             },
             after: call =>
             {
-                if (call.Is(SqlCatalogue.ClaimManyV1))
+                if (call.Is(SqlCatalogue.ClaimManyV2))
                 {
                     if (call.Rows > 0)
                     {
@@ -1857,6 +1858,113 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
         await ExpectStateAsync(handled, afterHandled);
     }
 
+    /// <summary>
+    /// Runs a release fixture with its <c>unfilteredClaim</c> injection, if it has one. A worker names
+    /// its handled task types in each claim (SM-2085), so it never claims a task without a handler.
+    /// The injection makes <c>claim_many_v2</c> ignore that list, so the worker reaches the release
+    /// path of ADR 0126. The injection stays for the whole fixture.
+    /// </summary>
+    private Task UnfilteredClaimAsync(OrderedDictionary<string, object?> fixture, Func<OrderedDictionary<string, object?>, Task> run) =>
+        fixture.GetValueOrDefault("unfilteredClaim") is null
+            ? run(fixture)
+            : InjectedBodyAsync(Get(fixture, "unfilteredClaim"), () => run(fixture));
+
+    /// <summary>
+    /// Puts higher-priority tasks that the worker has no handler for ahead of tasks that it can run,
+    /// on each tier of the fixture. The worker names its handled task types in each claim (SM-2085),
+    /// so it runs the lower-priority tasks and does not claim, release, or hold the others.
+    /// </summary>
+    private async Task TypeFilteredClaimAsync(OrderedDictionary<string, object?> fixture)
+    {
+        var registered = (string)fixture["registeredTaskType"]!;
+        var handledTasks = (long)fixture["handledTasks"]!;
+        foreach (var tier in Runner.Strings(fixture["tiers"]))
+        {
+            var name = $"{QueueName(fixture)}-{tier}";
+            if (tier == "fast")
+            {
+                await using var connection = await _database.DataSource.OpenConnectionAsync();
+                await Sql.RowsAsync(
+                    connection,
+                    SqlCatalogue.SetQueueTierV1,
+                    [Parameters.Text(name), Parameters.Text("fast"), Parameters.Text("runtime-fixture"), Parameters.Text(Runner.Text(fixture["id"]))],
+                    CancellationToken.None);
+            }
+
+            for (var index = 0L; index < (long)fixture["unhandledTasks"]!; index++)
+            {
+                await EnqueueAsync(TaskType(fixture), Json.Members(("index", index)), Options(name) with { Priority = checked((int)(long)fixture["unhandledPriority"]!) });
+            }
+
+            for (var index = 0L; index < handledTasks; index++)
+            {
+                await EnqueueAsync(registered, Json.Members(("index", index)), Options(name) with { Priority = checked((int)(long)fixture["handledPriority"]!) });
+            }
+
+            await using (var pool = Intercept.Create(_database, Intercept.Hook.None))
+            {
+                var options = BaseOptions(name, $"dotnet-{Runner.Text(fixture["id"])}-{tier}");
+                options.PollingOnly = false;
+                options.Concurrency = checked((int)(long)fixture["concurrency"]!);
+                options.Lease = Millis(fixture, "leaseMs");
+                options.PollInterval = Millis(fixture, "pollMs");
+                options.ShutdownGrace = ReleaseWaitShutdownGrace;
+                // The runner does not dispose the worker, because DisposeAsync waits for the run without a bound (SM-1801).
+                var subject = new Worker(pool.DataSource, options);
+                subject.Handle<JsonElement>(registered, (_, _) => Task.CompletedTask);
+                var run = Running(subject, () => subject.RunAsync(CancellationToken.None));
+                try
+                {
+                    var within = Millis(fixture, "expectedHandledWithinMs");
+                    var start = Stopwatch.GetTimestamp();
+                    while (true)
+                    {
+                        var succeeded = (await FixtureCountsAsync((string)fixture["succeededQuery"]!, name, registered, "succeeded"))[0];
+                        if (succeeded >= handledTasks)
+                        {
+                            break;
+                        }
+
+                        Failure.Check(
+                            Stopwatch.GetElapsedTime(start) <= within,
+                            $"{succeeded} of the {handledTasks} handled tasks of the {tier} tier succeeded in {within.TotalMilliseconds} ms");
+                        await Task.Delay(20);
+                    }
+
+                    await Task.Delay(Millis(fixture, "observeAfterHandledMs"));
+                }
+                finally
+                {
+                    subject.Stop();
+                    await StoppedAsync(run, ReleaseWaitShutdownGrace);
+                }
+
+                await JoinAsync(run);
+            }
+
+            var unhandled = await FixtureCountsAsync((string)fixture["unhandledQuery"]!, name, TaskType(fixture), "claims", "ready");
+            var want = new[] { (long)fixture["expectedUnhandledClaims"]!, (long)fixture["expectedUnhandledReady"]! };
+            Failure.Check(
+                unhandled.SequenceEqual(want),
+                $"the unhandled tasks of the {tier} tier have claims={unhandled[0]} ready={unhandled[1]}, want claims={want[0]} ready={want[1]}");
+        }
+    }
+
+    /// <summary>
+    /// Runs a fixture query that takes the queue name as <c>$1</c> and a task type as <c>$2</c>, and
+    /// reads the named integer columns of its one row.
+    /// </summary>
+    private async Task<long[]> FixtureCountsAsync(string sql, string queue, string taskType, params string[] columns)
+    {
+        await using var connection = await _database.DataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.Add(Parameters.Text(queue));
+        command.Parameters.Add(Parameters.Text(taskType));
+        await using var reader = await command.ExecuteReaderAsync();
+        Failure.Check(await reader.ReadAsync(), "the fixture query returned no row");
+        return [.. columns.Select(column => Convert.ToInt64(reader.GetValue(reader.GetOrdinal(column)), CultureInfo.InvariantCulture))];
+    }
+
     /// <summary>The shortest wait at the notification base: 5 s less its jitter of 10 %.</summary>
     private const long NotificationWaitMinimumMs = 4_500;
 
@@ -1890,7 +1998,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
         using var reached = new ManualResetEventSlim(false);
         using var released = new ManualResetEventSlim(false);
 
-        // Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+        // Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
         var claims = new ConcurrentQueue<(long Start, long End, long Rows)>();
         var starts = new ConcurrentDictionary<Intercept.Call, long>();
         var handled = new ConcurrentQueue<string>();
@@ -1903,14 +2011,14 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
                     Volatile.Read(ref listenGate).Wait();
                     Volatile.Write(ref listenerPid, call.ProcessId);
                 }
-                else if (call.Is(SqlCatalogue.ClaimManyV1))
+                else if (call.Is(SqlCatalogue.ClaimManyV2))
                 {
                     starts[call] = Stopwatch.GetTimestamp();
                 }
             },
             after: call =>
             {
-                if (!call.Is(SqlCatalogue.ClaimManyV1))
+                if (!call.Is(SqlCatalogue.ClaimManyV2))
                 {
                     return;
                 }
@@ -2751,7 +2859,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
     // ----- database interposition ----------------------------------------------------------------
 
     /// <summary>
-    /// Wraps <c>claim_many_v1</c> so that the claim of <paramref name="taskId"/> returns
+    /// Wraps <c>claim_many_v2</c> so that the claim of <paramref name="taskId"/> returns
     /// <paramref name="column"/> <paramref name="leadMs"/> earlier than PostgreSQL holds it. With
     /// <paramref name="deadlineMs"/>, the wrapper first moves the stored deadline to that many
     /// milliseconds after the claim. A cleanup restores the function.
@@ -2764,27 +2872,27 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
                    pg_get_function_identity_arguments(p.oid) AS identity, pg_get_function_result(p.oid) AS result,
                    (SELECT array_agg(a.name ORDER BY a.position) FROM unnest(p.proargnames, p.proargmodes::text[]) WITH ORDINALITY AS a(name, mode, position) WHERE a.mode = 't') AS columns
               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'workhorse' AND p.proname = 'claim_many_v1'
+             WHERE n.nspname = 'workhorse' AND p.proname = 'claim_many_v2'
             """)).Single())!;
         var columns = Runner.Strings(function["columns"]).ToList();
-        Failure.Check(columns.Contains(column), $"claim_many_v1 returns no {column} column");
+        Failure.Check(columns.Contains(column), $"claim_many_v2 returns no {column} column");
         var move = deadlineMs is { } milliseconds
             ? $"UPDATE workhorse.task_runtime SET deadline_at = clock_timestamp() + ({milliseconds} * interval '1 millisecond') WHERE task_runtime.task_id = claimed.task_id RETURNING task_runtime.deadline_at INTO anchor;"
             : "";
         var assign = string.Join(" ", columns.Select(name => name == column ? $"{name} := anchor;" : $"{name} := claimed.{name};"));
-        await UpdateAsync($"ALTER FUNCTION {function["signature"]} RENAME TO claim_many_v1__shifted");
+        await UpdateAsync($"ALTER FUNCTION {function["signature"]} RENAME TO claim_many_v2__shifted");
         _cleanups.Add(async () =>
         {
-            await UpdateAsync($"DROP FUNCTION IF EXISTS workhorse.claim_many_v1({function["identity"]})");
-            await UpdateAsync("ALTER FUNCTION workhorse.claim_many_v1__shifted RENAME TO claim_many_v1");
+            await UpdateAsync($"DROP FUNCTION IF EXISTS workhorse.claim_many_v2({function["identity"]})");
+            await UpdateAsync("ALTER FUNCTION workhorse.claim_many_v2__shifted RENAME TO claim_many_v2");
         });
         await UpdateAsync(
             $"""
-            CREATE FUNCTION workhorse.claim_many_v1({function["arguments"]}) RETURNS {function["result"]} LANGUAGE plpgsql AS $shift$
+            CREATE FUNCTION workhorse.claim_many_v2({function["arguments"]}) RETURNS {function["result"]} LANGUAGE plpgsql AS $shift$
             #variable_conflict use_column
             DECLARE claimed record; anchor timestamptz;
             BEGIN
-              FOR claimed IN SELECT * FROM workhorse.claim_many_v1__shifted($1, $2, $3, $4) LOOP
+              FOR claimed IN SELECT * FROM workhorse.claim_many_v2__shifted($1, $2, $3, $4, $5) LOOP
                 anchor := claimed.{column};
                 IF claimed.task_id = '{taskId}'::uuid THEN
                   {move}

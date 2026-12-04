@@ -6,7 +6,7 @@ import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
 /**
- * One task that a worker claimed, as {@code claim_many_v1} returns it. The counterpart of Ruby's
+ * One task that a worker claimed, as {@code claim_many_v2} returns it. The counterpart of Ruby's
  * {@code ClaimedTask}.
  *
  * <p>The fence token identifies this attempt. Every write the attempt makes carries it, so an

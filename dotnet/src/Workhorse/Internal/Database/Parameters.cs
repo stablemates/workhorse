@@ -37,8 +37,9 @@ internal static class Parameters
 
     internal static NpgsqlParameter Double(double? value) => Of(NpgsqlDbType.Double, value);
 
-    internal static NpgsqlParameter TextArray(IReadOnlyCollection<string> values) =>
-        Of(NpgsqlDbType.Array | NpgsqlDbType.Text, values.ToArray());
+    /// <summary>A <c>text[]</c> value, or SQL <c>NULL</c> for <c>null</c>.</summary>
+    internal static NpgsqlParameter TextArray(IReadOnlyCollection<string>? values) =>
+        Of(NpgsqlDbType.Array | NpgsqlDbType.Text, values?.ToArray());
 
     /// <summary>
     /// A <c>timestamptz</c> value. Npgsql writes it only from a <see cref="DateTimeOffset"/> with

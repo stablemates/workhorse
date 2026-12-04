@@ -186,6 +186,16 @@ public final class Worker implements AutoCloseable {
   private final WorkerTelemetry telemetry;
   private final JsonCodec codec;
   private final Map<String, Registration> handlers;
+
+  /**
+   * The task types that each claim of this worker names: the types that it has a handler or a batch
+   * handler for (SM-2085). A claim thus does not take a task of another type, so a higher-priority
+   * task without a handler does not hide the tasks that this worker can run. The handlers of a
+   * worker do not change after {@link Builder#build}, so each claim reads this one list. The
+   * release of ADR 0126 stays for a task that a claim without this list returned.
+   */
+  private final String[] claimTaskTypes;
+
   private final Map<String, BatchCoordinator> coordinators;
   private final Heartbeat heartbeat;
 
@@ -358,7 +368,7 @@ public final class Worker implements AutoCloseable {
   volatile @Nullable Runnable onReservationKeptForClaims;
 
   /**
-   * A test hook that receives each {@code complete_many_and_claim_v1} statement that PostgreSQL
+   * A test hook that receives each {@code complete_many_and_claim_v2} statement that PostgreSQL
    * accepted. It is {@code null} in production, and no public API sets it.
    */
   volatile @Nullable Consumer<FusedStatement> fusedStatementHook;
@@ -444,6 +454,7 @@ public final class Worker implements AutoCloseable {
     this.telemetry = new WorkerTelemetry(builder.telemetry.telemetry());
     this.codec = builder.codec;
     this.handlers = Map.copyOf(builder.handlers);
+    this.claimTaskTypes = new TreeMap<>(handlers).keySet().toArray(String[]::new);
     Map<String, BatchCoordinator> batches = new HashMap<>();
     for (Map.Entry<String, Registration> entry : handlers.entrySet()) {
       Registration registration = entry.getValue();
@@ -990,7 +1001,7 @@ public final class Worker implements AutoCloseable {
 
   /**
    * One shared, deferred read of whether a queue is on the fast tier, for the tasks of one {@code
-   * claim_many_v1} call. That function claims a fast-tier queue through {@code fast_claim_v1}, so a
+   * claim_many_v2} call. That function claims a fast-tier queue through {@code fast_claim_v2}, so a
    * queue that moved to the fast tier during the probe interval returns tasks with no tier marker.
    * A handler's first durable call runs the read, once the heartbeat renews the lease, and not the
    * claim, where a slow read would spend leases that nothing renews yet. The tier cannot change
@@ -1972,11 +1983,12 @@ public final class Worker implements AutoCloseable {
                   sentAt.set(System.nanoTime());
                   return Sql.rows(
                       connection,
-                      SqlCatalogue.CLAIM_MANY_V1,
+                      SqlCatalogue.CLAIM_MANY_V2,
                       name,
                       workerId,
                       Integer.toString(limit),
-                      Long.toString(leaseMs));
+                      Long.toString(leaseMs),
+                      claimTaskTypes);
                 });
       } finally {
         watch.run();
@@ -2020,10 +2032,10 @@ public final class Worker implements AutoCloseable {
 
   /**
    * Claims through the fast tier, or returns {@code null} when the queue is on the full tier. The
-   * fast claim is {@code complete_many_and_claim_v1} with no completions. At each probe, the worker
+   * fast claim is {@code complete_many_and_claim_v2} with no completions. At each probe, the worker
    * first reads the tier of a queue that is not known fast-tier. If the read answers full, the
    * worker sends no fast claim, because PostgreSQL rejects it with an error in its log. The worker
-   * then claims that queue through {@code claim_many_v1} until the next probe. A queue can move to
+   * then claims that queue through {@code claim_many_v2} until the next probe. A queue can move to
    * the full tier after the read, so a rejected fast claim also marks the queue full-tier.
    *
    * <p>{@code probeAt} is the time of the probe. {@code sentAt} gets the time just before each send
@@ -2069,7 +2081,7 @@ public final class Worker implements AutoCloseable {
               connection ->
                   Sql.fencedRows(
                       connection,
-                      SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V1,
+                      SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2,
                       () -> {
                         if (!permit.admit()) {
                           withdrawn.set(true);
@@ -2083,7 +2095,8 @@ public final class Worker implements AutoCloseable {
                           new String[0],
                           name,
                           Integer.toString(claimLimit),
-                          Long.toString(leaseMs)
+                          Long.toString(leaseMs),
+                          claimTaskTypes
                         };
                       }));
     } catch (FastTierUnsupportedException fullTier) {
@@ -2127,7 +2140,7 @@ public final class Worker implements AutoCloseable {
     }
   }
 
-  /** Claims a full-tier queue through {@code claim_many_v1} until its next probe. */
+  /** Claims a full-tier queue through {@code claim_many_v2} until its next probe. */
   private void markFullTier(String name, long sentAt) {
     stateLock.lock();
     try {
@@ -3660,11 +3673,14 @@ public final class Worker implements AutoCloseable {
    */
   private record CompletionClaim(int limit, int cohort, long wakeVersion) {}
 
-  /** The statement key of batched completions: one statement for each queue and cohort. */
+  /**
+   * The statement key of batched completions: one statement for each queue and cohort. Each claim
+   * of a worker names the same task types, so the key does not need them.
+   */
   private record CompletionKey(String queue, int cohort) {}
 
   /**
-   * One completion that waits for a batched {@code complete_many_and_claim_v1} statement. The
+   * One completion that waits for a batched {@code complete_many_and_claim_v2} statement. The
    * statement's sender fills {@code accepted}, {@code claimed}, {@code fullTier}, or {@code error},
    * and then counts down {@code done}. {@code lead} makes a waiting completion the sender of the
    * next statement.
@@ -3982,7 +3998,7 @@ public final class Worker implements AutoCloseable {
   }
 
   /**
-   * Sends one {@code complete_many_and_claim_v1} statement and answers every completion in it. The
+   * Sends one {@code complete_many_and_claim_v2} statement and answers every completion in it. The
    * chunk names its tasks in task ID order, as a heartbeat names its leases, so the two statements
    * lock shared runtime rows in the same order. A deadlock between the fused claim and another
    * worker's lease rolls the statement back with 40P01, and the fenced write sends it again.
@@ -4014,7 +4030,7 @@ public final class Worker implements AutoCloseable {
               connection ->
                   Sql.fencedRows(
                       connection,
-                      SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V1,
+                      SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2,
                       () -> {
                         int limit = 0;
                         for (PendingCompletion member : chunk) {
@@ -4031,7 +4047,8 @@ public final class Worker implements AutoCloseable {
                           Sql.textArray(results),
                           queueName,
                           Integer.toString(limit),
-                          Long.toString(leaseMs)
+                          Long.toString(leaseMs),
+                          claimTaskTypes
                         };
                       }));
     } catch (FastTierUnsupportedException fullTier) {

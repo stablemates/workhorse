@@ -65,6 +65,7 @@ import type {
   ShutdownCancellationRuntimeFixture,
   PollCadenceRuntimeFixture,
   ReleaseRunRuntimeFixture,
+  TypeFilteredClaimRuntimeFixture,
   ReleaseWaitRuntimeFixture,
   SlotRefillRuntimeFixture,
   QueueFairnessRuntimeFixture,
@@ -902,11 +903,11 @@ async function executePollCadenceRuntimeFixture(
   let holding = true;
   let pollReached = deferred<void>();
   let pollReleased = deferred<void>();
-  // Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+  // Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
   const claims: { started: number; returned: number; found: boolean }[] = [];
   const pollingDatabase = {
     async query(text: string, values?: readonly unknown[]) {
-      if (!text.includes("claim_many_v1")) {
+      if (!text.includes("claim_many_v2")) {
         return await database.query(text, values);
       }
       const started = performance.now();
@@ -957,7 +958,7 @@ async function executePollCadenceRuntimeFixture(
   }
   const ordered = claims.toSorted((left, right) => left.started - right.started);
   const found = ordered.findIndex((claim) => claim.found);
-  expect(found, "no claim_many_v1 call after an empty poll returned the task").toBeGreaterThan(0);
+  expect(found, "no claim_many_v2 call after an empty poll returned the task").toBeGreaterThan(0);
   expect(
     ordered.slice(0, found).filter((claim) => !claim.found),
     "empty polls before the claim that found the task",
@@ -980,7 +981,7 @@ async function executeSubscriptionRecoveryRuntimeFixture(
   let listenGate = deferred<void>();
   let listenerPid: number | undefined;
   let recording = true;
-  // Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+  // Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
   const claims: { started: number; returned: number; found: boolean }[] = [];
   // The runner can hold the first empty claim that starts at or after `holdFrom`. The recorder
   // records that claim, sets `reached`, and returns it to the worker only after `released`.
@@ -991,7 +992,7 @@ async function executeSubscriptionRecoveryRuntimeFixture(
     text: unknown,
     run: () => Promise<{ rows: unknown[] }>,
   ): Promise<{ rows: unknown[] }> => {
-    if (typeof text !== "string" || !text.includes("claim_many_v1")) return await run();
+    if (typeof text !== "string" || !text.includes("claim_many_v2")) return await run();
     const started = performance.now();
     const result = await run();
     if (recording) {
@@ -1232,7 +1233,7 @@ async function executeSlotRefillRuntimeFixture(
   let claimArrived = deferred<void>();
   const claimingDatabase = {
     async query(text: string, values?: readonly unknown[]) {
-      if (!text.includes("claim_many_v1")) return database.query(text, values);
+      if (!text.includes("claim_many_v2")) return database.query(text, values);
       limits.push(Number(values?.[2]));
       inFlight += 1;
       maximumInFlight = Math.max(maximumInFlight, inFlight);
@@ -1527,6 +1528,69 @@ async function executeReleaseRunRuntimeFixture(
     state: fixture.expectedAfterHandled.state,
     currentAttempt: fixture.expectedAfterHandled.attempt,
   });
+}
+
+// Each claim names the types that the worker has handlers for, so the worker reaches the tasks that
+// it can run behind higher-priority tasks that it cannot run, and never claims those (SM-2085).
+async function executeTypeFilteredClaimRuntimeFixture(
+  queue: Queue,
+  admin: Admin,
+  database: Queryable,
+  fixture: TypeFilteredClaimRuntimeFixture,
+): Promise<void> {
+  for (const tier of fixture.tiers) {
+    const queueName = `runtime-${fixture.id}-${tier}`;
+    if (tier === "fast") await setFastTier(admin, fixture.id, [queueName]);
+    for (let index = 0; index < fixture.unhandledTasks; index += 1) {
+      await queue.enqueue(
+        fixture.taskType,
+        { index },
+        { queue: queueName, priority: fixture.unhandledPriority },
+      );
+    }
+    for (let index = 0; index < fixture.handledTasks; index += 1) {
+      await queue.enqueue(
+        fixture.registeredTaskType,
+        { index },
+        { queue: queueName, priority: fixture.handledPriority },
+      );
+    }
+    const succeeded = async (): Promise<number> =>
+      (
+        await database.query<{ succeeded: number }>(fixture.succeededQuery, [
+          queueName,
+          fixture.registeredTaskType,
+        ])
+      ).rows[0]!.succeeded;
+    const worker = new Worker(queue, {
+      workerId: `runtime-${fixture.id}-${tier}`,
+      queue: queueName,
+      concurrency: fixture.concurrency,
+      leaseMs: fixture.leaseMs,
+      pollMs: fixture.pollMs,
+      registryIntervalMs: 0,
+    }).handle(fixture.registeredTaskType, async () => null);
+    const running = worker.run();
+    try {
+      const deadline = Date.now() + fixture.expectedHandledWithinMs;
+      while ((await succeeded()) < fixture.handledTasks) {
+        expect(Date.now(), `the handled tasks of the ${tier} tier succeed`).toBeLessThan(deadline);
+        await sleep(20);
+      }
+      await sleep(fixture.observeAfterHandledMs);
+    } finally {
+      worker.stop();
+      await running;
+    }
+    const unhandled = await database.query<{ claims: number; ready: number }>(
+      fixture.unhandledQuery,
+      [queueName, fixture.taskType],
+    );
+    expect(unhandled.rows[0], `the unhandled tasks of the ${tier} tier`).toEqual({
+      claims: fixture.expectedUnhandledClaims,
+      ready: fixture.expectedUnhandledReady,
+    });
+  }
 }
 
 async function executeJsonRoundTripRuntimeFixture(
@@ -2490,13 +2554,22 @@ async function executeRuntimeFixture(
       await executeBudgetAdmissionRaceRuntimeFixture(queue, database, fixture);
       break;
     case "missing-handler":
-      await executeMissingHandlerRuntimeFixture(queue, admin, database, fixture);
+      await withInjectedFunctionBody(database, fixture.unfilteredClaim, () =>
+        executeMissingHandlerRuntimeFixture(queue, admin, database, fixture),
+      );
       break;
     case "release-wait":
-      await executeReleaseWaitRuntimeFixture(queue, database, fixture);
+      await withInjectedFunctionBody(database, fixture.unfilteredClaim, () =>
+        executeReleaseWaitRuntimeFixture(queue, database, fixture),
+      );
       break;
     case "release-run":
-      await executeReleaseRunRuntimeFixture(queue, admin, database, fixture);
+      await withInjectedFunctionBody(database, fixture.unfilteredClaim, () =>
+        executeReleaseRunRuntimeFixture(queue, admin, database, fixture),
+      );
+      break;
+    case "type-filtered-claim":
+      await executeTypeFilteredClaimRuntimeFixture(queue, admin, database, fixture);
       break;
     case "json-round-trip":
       await executeJsonRoundTripRuntimeFixture(queue, admin, database, fixture);
@@ -2627,7 +2700,7 @@ describe("SQL protocol conformance fixtures", () => {
     expect(fixtures.compatibility).toContainEqual(
       expect.objectContaining({ id: "current", compatible: true }),
     );
-    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(21);
+    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(22);
   });
 
   // Recreating the compatibility database mid-test waits on the same cluster-wide checkpoint

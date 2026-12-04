@@ -262,7 +262,7 @@ export class HeartbeatGateClosedError extends Error {
   }
 }
 
-// The parameter that holds the claim limit of complete_many_and_claim_v1, and the one that holds
+// The parameter that holds the claim limit of complete_many_and_claim_v2, and the one that holds
 // the IDs of the tasks it completes.
 const FUSED_LIMIT_PARAMETER = 5;
 const FUSED_TASKS_PARAMETER = 1;
@@ -278,7 +278,7 @@ function admitClaim(
   gateOpen: () => boolean,
 ): readonly unknown[] | undefined {
   if (gateOpen()) return values;
-  if (text !== SQL_STATEMENTS["complete_many_and_claim_v1"]) throw new HeartbeatGateClosedError();
+  if (text !== SQL_STATEMENTS["complete_many_and_claim_v2"]) throw new HeartbeatGateClosedError();
   const completing = values?.[FUSED_TASKS_PARAMETER];
   if (!Array.isArray(completing) || completing.length === 0) throw new HeartbeatGateClosedError();
   const admitted = [...values!];
@@ -288,8 +288,8 @@ function admitClaim(
 
 const CLAIM_STATEMENTS = new Set<string>([
   SQL_STATEMENTS["claim_v1"],
-  SQL_STATEMENTS["claim_many_v1"],
-  SQL_STATEMENTS["complete_many_and_claim_v1"],
+  SQL_STATEMENTS["claim_many_v2"],
+  SQL_STATEMENTS["complete_many_and_claim_v2"],
   // The tier read of a probe runs before its claim, so the gate covers it too.
   SQL_STATEMENTS["queue_tier"],
 ]);

@@ -11,6 +11,19 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A worker claims only the task types that it has a handler for
+
+Before, a claim had no task-type filter. A higher-priority task without a handler thus came first
+in each claim, and the worker released it again and again. The lower-priority tasks that the worker
+can run waited behind it. Now `Worker` and `AsyncWorker` name the task types of their single and
+batch handlers in each claim. The full-tier claim calls `claim_many_v2`, and the fast-tier claim
+calls `complete_many_and_claim_v2`. The worker reads the types at each claim, so a handler that you
+register later takes part in the next claim. A worker does not claim a task of another type, so it
+does not release that task. The release of [ADR
+0126](../docs/decisions/0126-claim-past-the-tasks-that-no-handler-serves-before-the-release-wait.md)
+stays for a task that a claim without the filter returns. Migration 0110 adds the two functions and
+moves the schema to version 109. The SDK compatibility floor rises from **99** to **109** (SM-2085).
+
 ### A failed reconciliation after the shutdown abort is logged
 
 A handler can return a value after the shutdown abort. If PostgreSQL refuses the completion, the

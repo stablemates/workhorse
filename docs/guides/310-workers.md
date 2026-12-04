@@ -115,7 +115,7 @@ one start rate, use a [rate limit](250-rate-limits.md).
 | Python     | `concurrency`               | 1 to 100 | 1       |
 | Go         | `WorkerOptions.Concurrency` | 1 to 100 | 1       |
 
-**Claim rules.** Each claim calls `claim_many_v1` for a number of slots. A claim in flight reserves
+**Claim rules.** Each claim calls `claim_many_v2` for a number of slots. A claim in flight reserves
 its limit, so the free slots are `concurrency` minus the running handlers minus the reserved slots.
 
 1. With no claim in flight, any free slot starts a claim for all free slots.
@@ -134,7 +134,7 @@ heartbeat connection, the rounds of the workers on one pool share one transactio
 `heartbeat_pool_v1` statement, in every SDK except .NET. A .NET round sends one transaction for each
 worker and each 100 leases.
 
-`claim_v1` is the same call as `claim_many_v1` with a limit of 1.
+`claim_v1` is the same call as `claim_many_v2` with a limit of 1.
 
 More detail: [Task lifecycle: Dispatch loop](../architecture/lifecycle.md#dispatch-loop), [Task lifecycle: Claim errors](../architecture/lifecycle.md#claim-errors), [Task lifecycle: Worker options](../architecture/lifecycle.md#worker-options), [Task lifecycle: Claim](../architecture/lifecycle.md#claim), [Task lifecycle: Busy retry](../architecture/lifecycle.md#busy-retry), and [Task lifecycle: Pool renewal](../architecture/lifecycle.md#pool-renewal).
 
@@ -798,10 +798,12 @@ More detail: [Data model: `worker_registry`](../architecture/data-model.md#worke
 
 ## Return a task that the worker cannot run
 
-A claim does not filter by task type. Thus, a worker can get a task that has no handler in that
-worker. This is normal during a deploy that replaces workers one at a time.
+Each claim of a worker names the task types that the worker has handlers for. Thus, a worker does
+not claim a task of another type. A task can still reach a worker without its handler: a claim of a
+Workhorse release before 1.1.0 does not name the types. This is normal during a deploy that replaces
+workers one at a time.
 
-**Example.** A deploy replaces the workers that serve `billing`.
+**Example.** A deploy replaces the workers that serve `billing`. The old workers run Workhorse 1.0.
 
 1. Release 2 starts on one new worker. The new release enqueues a task of the new type
    `invoice.render`.
@@ -810,7 +812,8 @@ worker. This is normal during a deploy that replaces workers one at a time.
    and the attempt number does not change.
 4. The new worker claims the task and runs it as attempt 1.
 
-Thus, a return uses no attempt. If the old worker failed the task, it used an attempt with no
+A worker of Workhorse 1.1 or later in step 2 does not claim the `invoice.render` task, so it has
+nothing to return. Thus, a return uses no attempt. If the old worker failed the task, it used an attempt with no
 handler run. A task with one attempt then fails, and its handler never runs.
 
 The return is fenced, as every owned write is. A worker whose lease PostgreSQL no longer accepts
@@ -842,7 +845,11 @@ Otherwise it:
 It writes no `attempt_history` row, because the attempt is not closed. A claim counts as empty when
 it returns no row, or only rows that it released.
 
-More detail: [Task lifecycle: Owned release](../architecture/lifecycle.md#owned-release).
+A worker claims through `claim_many_v2` and `complete_many_and_claim_v2`. Each call passes the types
+of the handlers of the worker in `p_task_types`, so the release above happens only for a claim
+without that list.
+
+More detail: [Task lifecycle: Owned release](../architecture/lifecycle.md#owned-release) and [Task lifecycle: Task-type filter](../architecture/lifecycle.md#task-type-filter).
 
 </details>
 

@@ -152,7 +152,7 @@ class WorkerHeartbeatGateDatabaseTest {
                 }
                 String sql = String.valueOf(arguments[0]);
                 boolean claim =
-                    sql.contains("complete_many_and_claim_v1") || sql.contains("claim_many_v1");
+                    sql.contains("complete_many_and_claim_v2") || sql.contains("claim_many_v2");
                 return claim ? claimStatement((PreparedStatement) result) : result;
               });
     }

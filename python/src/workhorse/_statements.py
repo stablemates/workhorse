@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 99
-MAXIMUM_SCHEMA_VERSION = 108
+MINIMUM_SCHEMA_VERSION = 109
+MAXIMUM_SCHEMA_VERSION = 109
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -35,13 +35,13 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
         "SELECT status, state, current_attempt, requested_at, requested_by, reason, finished_at FROM workhorse.cancel_v1(%s::uuid, %s::text, %s::text)",
         "SELECT status, state, current_attempt, requested_at, requested_by, reason, finished_at FROM workhorse.cancel_v1($1::uuid, $2::text, $3::text)",
     ),
-    "claim_many_v1": (
-        "SELECT * FROM workhorse.claim_many_v1(%s::text, %s::text, %s::integer, %s::integer)",
-        "SELECT * FROM workhorse.claim_many_v1($1::text, $2::text, $3::integer, $4::integer)",
+    "claim_many_v2": (
+        "SELECT * FROM workhorse.claim_many_v2(%s::text, %s::text, %s::integer, %s::integer, %s::text[])",
+        "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])",
     ),
-    "complete_many_and_claim_v1": (
-        "SELECT * FROM workhorse.complete_many_and_claim_v1(%s::text, %s::uuid[], %s::bigint[], %s::jsonb[], %s::text, %s::integer, %s::integer)",
-        "SELECT * FROM workhorse.complete_many_and_claim_v1($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer)",
+    "complete_many_and_claim_v2": (
+        "SELECT * FROM workhorse.complete_many_and_claim_v2(%s::text, %s::uuid[], %s::bigint[], %s::jsonb[], %s::text, %s::integer, %s::integer, %s::text[])",
+        "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])",
     ),
     "claim_v1": (
         "SELECT * FROM workhorse.claim_v1(%s::text, %s::text, %s::integer)",
@@ -776,8 +776,8 @@ class StatementRegistry:
 STATEMENTS = StatementRegistry(
     acknowledge_cancel=_statement("acknowledge_cancel_v1"),
     cancel=_statement("cancel_v1"),
-    claim_many=_statement("claim_many_v1"),
-    complete_many_and_claim=_statement("complete_many_and_claim_v1"),
+    claim_many=_statement("claim_many_v2"),
+    complete_many_and_claim=_statement("complete_many_and_claim_v2"),
     complete_human_wait=_statement("complete_human_wait_v1"),
     complete=_statement("complete_v1"),
     create_child=_statement("create_child_v2"),

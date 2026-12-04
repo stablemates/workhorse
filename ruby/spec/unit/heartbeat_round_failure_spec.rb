@@ -136,8 +136,8 @@ RSpec.describe "Failed heartbeat rounds" do
     let(:pool) do
       pool_class.new do |sql, params|
         case sql
-        when W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1 then raise W::FastTierUnsupportedError.new(params[4], "claim", nil)
-        when W::SqlCatalogue::CLAIM_MANY_V1 then pending.shift(params[2].to_i)
+        when W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2 then raise W::FastTierUnsupportedError.new(params[4], "claim", nil)
+        when W::SqlCatalogue::CLAIM_MANY_V2 then pending.shift(params[2].to_i)
         when W::SqlCatalogue::COMPLETE_V1
           completed << params[0]
           [{"accepted" => "t"}]

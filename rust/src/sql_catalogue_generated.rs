@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 99;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 108;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 109;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 109;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -18,12 +18,11 @@ pub const ACKNOWLEDGE_CANCEL_V1: &str =
 /// `cancel_v1` (protocol)
 pub const CANCEL_V1: &str = r#"SELECT status, state, current_attempt, requested_at, requested_by, reason, finished_at FROM workhorse.cancel_v1($1::uuid, $2::text, $3::text)"#;
 
-/// `claim_many_v1` (protocol)
-pub const CLAIM_MANY_V1: &str =
-    r#"SELECT * FROM workhorse.claim_many_v1($1::text, $2::text, $3::integer, $4::integer)"#;
+/// `claim_many_v2` (protocol)
+pub const CLAIM_MANY_V2: &str = r#"SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])"#;
 
-/// `complete_many_and_claim_v1` (protocol)
-pub const COMPLETE_MANY_AND_CLAIM_V1: &str = r#"SELECT * FROM workhorse.complete_many_and_claim_v1($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer)"#;
+/// `complete_many_and_claim_v2` (protocol)
+pub const COMPLETE_MANY_AND_CLAIM_V2: &str = r#"SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])"#;
 
 /// `claim_v1` (protocol)
 pub const CLAIM_V1: &str = r#"SELECT * FROM workhorse.claim_v1($1::text, $2::text, $3::integer)"#;

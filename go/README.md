@@ -106,6 +106,10 @@ effects; named checkpoints prevent completed application stages from running aft
   [released the tasks that it
   claimed](https://workhorse.run/docs/workers#return-a-task-that-the-worker-cannot-run). If you call
   it in a loop, wait after false.
+- A worker claims only the task types that it has a handler or a batch handler for. Thus a
+  higher-priority task of another type does not hide the tasks that the worker can run. The worker
+  reads its handlers at each claim, so a handler that you register later takes part in the next
+  claim.
 
 ## Package boundary
 

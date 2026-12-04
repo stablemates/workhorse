@@ -188,7 +188,7 @@ public sealed class WorkerFastTierTests(ScratchDatabase database) : IClassFixtur
             await ScalarAsync(database.DataSource, "SELECT string_agg(state, ',') FROM workhorse.task_outcome WHERE task_id = ANY($1)", ids.ToArray()));
         // Each probe read the tier, and no probe sent a fast claim that PostgreSQL rejects.
         Assert.Equal(2, calls.Count(call => call.Is(SqlCatalogue.QueueTier)));
-        Assert.DoesNotContain(calls, call => call.Is(SqlCatalogue.CompleteManyAndClaimV1));
+        Assert.DoesNotContain(calls, call => call.Is(SqlCatalogue.CompleteManyAndClaimV2));
         Assert.DoesNotContain(calls, call => call.Failed);
 
         // A queue that moves to the fast tier reaches the worker at its next probe.
@@ -196,7 +196,7 @@ public sealed class WorkerFastTierTests(ScratchDatabase database) : IClassFixtur
         var fast = await EnqueueAsync(database.DataSource, queue, "work", new { orderId = 2 });
         Assert.True(await worker.RunOnceAsync(TestContext.Current.CancellationToken));
         Assert.Equal("succeeded", await ScalarAsync(database.DataSource, "SELECT state FROM workhorse.fast_task_outcome WHERE task_id = $1", fast));
-        Assert.Contains(calls, call => call.Is(SqlCatalogue.CompleteManyAndClaimV1));
+        Assert.Contains(calls, call => call.Is(SqlCatalogue.CompleteManyAndClaimV2));
         Assert.DoesNotContain(calls, call => call.Failed);
     }
 
@@ -478,7 +478,7 @@ public sealed class WorkerFastTierTests(ScratchDatabase database) : IClassFixtur
             await EventuallyAsync(
                 async () => (long)(await ScalarAsync(
                     database.DataSource,
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%complete_many_and_claim_v1%'"))! > 0,
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%complete_many_and_claim_v2%'"))! > 0,
                 "the fused statement waits for the row");
             var stop = running.StopAsync();
             // The dispatch loop stops claiming now. The fused claim still holds a lease for the second task.

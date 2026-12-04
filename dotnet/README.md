@@ -193,6 +193,8 @@ have. The first argument selects the program: `quickstart`, `transaction`, `dedi
 - `Worker` takes an `NpgsqlDataSource` and `WorkerOptions`, registers handlers by task type, and runs
   each handler on the .NET thread pool under a lease. `RunAsync(stoppingToken)` drains when the
   token is cancelled.
+- A worker claims only the task types that it has a handler or a batch handler for. Thus a
+  higher-priority task of another type does not hide the tasks that the worker can run.
 - `HandlerContext` offers checkpoints, durable sleeps, signal and human waits, child tasks, task
   groups, and progress. PostgreSQL owns every durable decision, and an unresolved wait suspends the
   task.

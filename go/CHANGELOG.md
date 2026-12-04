@@ -11,6 +11,27 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+Requires **schema v109**.
+
+### A worker claims only the task types that it can run
+
+Before, a claim had no task-type filter. A higher-priority task without a handler on the worker
+came first in each claim, so it hid the lower-priority tasks that the worker could run (SM-2085).
+Now each claim of `Worker.Run` and `Worker.RunOnce` names the task types that the worker has a
+`Handle` or `HandleBatch` registration for. The full-tier claim uses `claim_many_v2`, and the
+fast-tier claim uses `complete_many_and_claim_v2`. The worker reads its handlers at each claim, so a
+handler that you register later takes part in the next claim. A worker without a handler claims no
+task.
+
+The worker still releases a task that a claim returns without a handler, as [ADR
+0126](../docs/decisions/0126-claim-past-the-tasks-that-no-handler-serves-before-the-release-wait.md)
+states.
+
+### Upgrade
+
+Apply migration 0110 before you deploy this version. The schema floor of the module is now 109, so
+`AssertSchemaCompatible` refuses an older schema.
+
 ### The module requires pgx v5.13.0
 
 The module now requires pgx v5.13.0 as its minimum and tested version. Before, it required v5.12.0.

@@ -16,6 +16,7 @@ import { registerOpenTelemetry } from "@stablemates/workhorse-otel";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Worker } from "../src/index.js";
 import { createIntegrationTestContext } from "./support/integration.js";
+import { withoutTaskTypeFilter } from "./support/unfiltered-claims.js";
 
 // SM-1884: a lease lapses under an unchanged fence, so fail_v1 and release_owned_v1 answer stale.
 // expire_owned_v1 does not read expires_at, so a due deadline or attempt timeout still settles
@@ -115,7 +116,9 @@ describe.each(["fail", "release"] as const)("a stale %s after a lapsed lease", (
         deadline: new Date(Date.now() + 3_600_000),
         executionTimeoutMs: 3_600_000,
       });
-      const worker = new Worker(queue, {
+      // A worker of this release does not claim a type without a handler (SM-2085), so the release
+      // case claims as a worker of an earlier release does, with no types.
+      const worker = new Worker(settlement === "release" ? withoutTaskTypeFilter(queue) : queue, {
         queue: queueName,
         registryIntervalMs: 0,
         leaseMs: 60_000,

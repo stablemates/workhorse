@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 108,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 109,
+    "installedSchemaVersion": 110,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,27 +16,21 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 108,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
   },
   {
-    "id": "schema-before-the-event-detail-task",
-    "installedSchemaVersion": 103,
+    "id": "schema-before-the-type-filtered-claim",
+    "installedSchemaVersion": 108,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
-    "compatible": true,
-    "note": "Schema 104 lets the event detail read seek the task that a host sends with taskId. Schema 103 and earlier ignore that key and find the record as before, so this client still works, because the floor is 99."
-  },
-  {
-    "id": "schema-before-the-admission-shard-index",
-    "installedSchemaVersion": 100,
-    "clientProtocolVersion": 5,
-    "servedProtocolVersions": [5],
-    "compatible": true,
-    "note": "Migration 0102 builds an index outside a transaction. A database where that build failed or did not run yet stays at schema 100, and this client still works, because the floor is 99."
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: a worker claims through claim_many_v2 and complete_many_and_claim_v2, which schema 108 does not carry.",
+    "note": "The served protocol matches, so only the schema floor refuses this client."
   },
   {
     "id": "schema-before-the-bounded-failure-envelope",
@@ -197,7 +191,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 106,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -216,7 +210,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 106,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -225,7 +219,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 106,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -235,7 +229,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 106,
+    "installedSchemaVersion": 109,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

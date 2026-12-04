@@ -940,10 +940,10 @@ This section states the limits and defaults that operators must know.
 
 ### Schema and PostgreSQL
 
-- The canonical artifact installs version 108, the whole current schema.
+- The canonical artifact installs version 109, the whole current schema.
 - Version 6 is the migration baseline. Its frozen copy is `sql/releases/0006.sql`.
 - A schema change is an upgrade, not a reinstall. `migrateSchema` applies the ordered steps under
-  `sql/migrations/`, which run from 6 to 108.
+  `sql/migrations/`, which run from 6 to 109.
 - Workhorse does not upgrade a database below 6
   ([ADR 0073](../decisions/0073-prune-the-migration-chain-to-the-0-2-0-baseline.md)).
 - Workhorse requires only plain PostgreSQL 15+. Workhorse installs no extension beyond the default
@@ -1126,7 +1126,7 @@ A release run ends at a claim that returns a task that the run already released,
 claim, or at a claim that returns no task
 ([Task lifecycle: Continuous loop](lifecycle.md#continuous-loop)).
 
-Every pass uses authoritative `claim_many_v1` transitions.
+Every pass uses authoritative `claim_many_v2` transitions.
 
 `nextDispatchPollMs()` computes each wait in this order, which
 [ADR 0112](../decisions/0112-define-the-poll-wait-order-and-the-worker-interval-range.md) sets for

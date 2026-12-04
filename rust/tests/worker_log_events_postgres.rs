@@ -1256,6 +1256,9 @@ async fn a_refused_cancellation_acknowledgement_logs_no_execution_record() {
 #[tokio::test]
 async fn a_lost_lease_of_a_release_lets_the_worker_continue() {
     let Some(database) = scratch_database("release_lease_lost").await else { return };
+    // A worker claims only the types of its handlers (SM-2085). An unfiltered claim, as an older
+    // SDK sends, reaches the release of a task without a handler.
+    database.claim_every_task_type().await;
     let (client, connection) = tokio_postgres::connect(database.url(), NoTls).await.unwrap();
     tokio::spawn(connection);
     // `stale` goes to the reconciliation: no cancellation is pending, and `expire_owned_v1`
@@ -1377,6 +1380,9 @@ async fn a_lost_lease_of_a_release_lets_the_worker_continue() {
 #[tokio::test]
 async fn an_attempt_logs_its_execution_records_with_the_task_identity() {
     let Some(database) = scratch_database("attempt_execution_log_events").await else { return };
+    // A worker claims only the types of its handlers (SM-2085). An unfiltered claim, as an older
+    // SDK sends, reaches the release of a task without a handler.
+    database.claim_every_task_type().await;
     let queue_name = "rust-log-execution";
     let queue = Queue::connect(database.url(), queue_name).await.unwrap();
     let mut once = EnqueueOptions::default();
