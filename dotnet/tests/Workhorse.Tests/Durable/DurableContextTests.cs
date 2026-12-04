@@ -104,6 +104,12 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
     /// expires, recovery returns the task to its queue, and another worker replays the checkpoint
     /// without running the operation again.
     /// </summary>
+    /// <remarks>
+    /// The lease of the first worker is 1 s. On a loaded host, an attempt can lose that lease before
+    /// its save, and the worker's maintenance then starts a new attempt. Thus the first worker
+    /// crashes in the first run that saves the checkpoint, not in attempt 1, and the test compares
+    /// the attempt and the operation count with the values of that run (SM-1793).
+    /// </remarks>
     [Fact]
     public async Task ACheckpointWrittenBeforeACrashReplaysAfterAReclaim()
     {
@@ -118,20 +124,18 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             builder.Timeout = 15;
             builder.CancellationTimeout = 2_000;
         });
-        var taskId = await EnqueueAsync("charge", null, Retrying(3));
+        var taskId = await EnqueueAsync("charge", null, Retrying(5));
         var operations = 0;
-        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saved = new TaskCompletionSource<(int Attempt, Charge Charge)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var crashed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<HandlerContext, object?, Task<object?>> handler = async (context, _) =>
+            await context.CheckpointAsync("charge-card", _ => Task.FromResult(new Charge(Interlocked.Increment(ref operations))));
+        Func<HandlerContext, object?, Task<object?>> crashingHandler = async (context, _) =>
         {
-            var charge = await context.CheckpointAsync("charge-card", _ => Task.FromResult(new Charge(Interlocked.Increment(ref operations))));
-            if (context.Task.Attempt == 1)
-            {
-                saved.SetResult();
-                // The process is gone: the handler never returns, and nothing renews its lease.
-                await crashed.Task;
-            }
-
+            var charge = await handler(context, null);
+            saved.TrySetResult((context.Task.Attempt, (Charge)charge!));
+            // The process is gone: the handler never returns, and nothing renews its lease.
+            await crashed.Task;
             return charge;
         };
 
@@ -144,11 +148,11 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             options.DisableRegistry = true;
             options.ShutdownGrace = TimeSpan.Zero;
         }));
-        first.Handle("charge", handler);
+        first.Handle("charge", crashingHandler);
         var running = new RunningWorker(first);
         try
         {
-            await saved.Task.WaitAsync(Patience, Token);
+            var (crashedAttempt, crashedCharge) = await saved.Task.WaitAsync(Patience, Token);
             await proxy.FreezeAsync(refuseConnections: true);
 
             await using var second = Worker("dotnet-durable-survivor");
@@ -163,11 +167,12 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
                     return done.Text("state") == "succeeded";
                 },
                 "the second worker completes the reclaimed task");
-            Assert.Equal(2, done!.RequiredInteger("current_attempt"));
-            Assert.Equal(1, done.Json("result")!.Value.GetProperty("operation").GetInt32());
-            Assert.Equal(1, operations);
-            var checkpoint = await ScalarAsync(DataSource, "SELECT worker_id FROM workhorse.task_checkpoint WHERE task_id = $1", taskId);
-            Assert.Equal("dotnet-durable-crashed", checkpoint);
+            Assert.Equal(crashedAttempt + 1, done!.RequiredInteger("current_attempt"));
+            Assert.Equal(crashedCharge.Operation, done.Json("result")!.Value.GetProperty("operation").GetInt32());
+            // The second worker did not run the operation.
+            Assert.Equal(crashedCharge.Operation, Volatile.Read(ref operations));
+            var checkpoint = await ScalarAsync(DataSource, "SELECT worker_id || ':' || attempt FROM workhorse.task_checkpoint WHERE task_id = $1", taskId);
+            Assert.Equal($"dotnet-durable-crashed:{crashedAttempt}", checkpoint);
         }
         finally
         {
@@ -450,6 +455,11 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             options.Heartbeat = TimeSpan.FromMilliseconds(200);
             options.PollingOnly = true;
             options.DisableRegistry = true;
+            // On a loaded host, the lease can end before the test holds the row lock. The worker's
+            // own maintenance then recovers the expired lease, and a second attempt runs this
+            // handler again. No maintenance pass runs here, so only the held write ends the attempt
+            // (SM-1793).
+            options.MaintenanceInterval = TimeSpan.FromHours(1);
         }));
         worker.Handle<object?>("held-checkpoint", async (context, _) =>
         {

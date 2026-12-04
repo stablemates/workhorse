@@ -412,11 +412,15 @@ public sealed class WorkerFastTierTests(ScratchDatabase database) : IClassFixtur
         await FastTierAsync(database.DataSource, queue);
         // The heartbeat reserves one connection, so the test can hold the other two.
         await using var dataSource = database.CreateDataSource(builder => builder.MaxPoolSize = 3);
+        // The pool wait must be longer than the lease, so a lease window that starts before the wait
+        // ends at the grant. After the grant, the lease must also cover the heartbeat and the
+        // completion. With a 1 s lease, the task once needed a second attempt (SM-1793).
+        var lease = TimeSpan.FromSeconds(3);
         await using var worker = new Worker(dataSource, Options(queue, options =>
         {
             options.PollingOnly = true;
             options.DisableRegistry = true;
-            options.Lease = TimeSpan.FromSeconds(1);
+            options.Lease = lease;
         }));
         worker.Handle<Order, Total>("total", (_, order) => Task.FromResult(new Total(order.OrderId)));
 
@@ -430,14 +434,17 @@ public sealed class WorkerFastTierTests(ScratchDatabase database) : IClassFixtur
             id = await EnqueueAsync(database.DataSource, queue, "total", new { orderId = 4 });
             // The next claim waits for the pool longer than the lease. Its lease window must not
             // start before PostgreSQL grants the lease.
-            await Task.Delay(TimeSpan.FromMilliseconds(1_500), TestContext.Current.CancellationToken);
+            await Task.Delay(lease + TimeSpan.FromMilliseconds(500), TestContext.Current.CancellationToken);
         }
 
         await EventuallyAsync(async () => await CountAsync("fast_task_outcome", [id]) == 1, "the fast-tier outcome");
         await running.StopAsync();
-        Assert.Equal(
-            "succeeded:1:0",
-            await ScalarAsync(database.DataSource, "SELECT state || ':' || attempt || ':' || jsonb_array_length(errors) FROM workhorse.fast_task_outcome WHERE task_id = $1", id));
+        // The errors follow the counts, so a failure shows why an earlier attempt ended.
+        var outcome = (string)(await ScalarAsync(
+            database.DataSource,
+            "SELECT state || ':' || attempt || ':' || jsonb_array_length(errors) || ' ' || errors::text FROM workhorse.fast_task_outcome WHERE task_id = $1",
+            id))!;
+        Assert.StartsWith("succeeded:1:0 ", outcome, StringComparison.Ordinal);
     }
 
     [Fact]
