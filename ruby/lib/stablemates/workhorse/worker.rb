@@ -54,6 +54,7 @@ module Stablemates
       # The shortest startup budget in seconds. The budget is the heartbeat interval, and at least
       # this. A startup owns no lease, so a short interval alone would refuse a slow pool.
       STARTUP_BUDGET_FLOOR = 5
+      LISTENER_STARTUP_GRACE = 5.0
       # The longest wait, in seconds, before a startup that waits for its heartbeat connection, or for
       # a stop statement of the previous run, checks for a stop again.
       STARTUP_STOP_CHECK = 0.05
@@ -87,7 +88,7 @@ module Stablemates
       JSON_ESCAPE = /\\(?:u(\h{4})|.)/m
       private_constant :MAX_EMPTY_POLL_MS, :DEFAULT_POLL_MS, :NOTIFICATION_POLL_MS, :NOTIFICATION_CLAIM_DELAY, :RELEASE_RUN_LIMIT, :UNWIND_WINDOW,
         :THREAD_RETURN_WAIT, :EXPIRATION_RETRY, :EXPIRATION_RETRY_MAX, :REDACTED_NAME, :REDACTED_MESSAGE, :PROTOCOL, :LANGUAGE, :MIN_POOL_SIZE,
-        :STARTUP_BUDGET_FLOOR, :STARTUP_STOP_CHECK, :COMPLETION_BATCH_LIMIT, :TIER_PROBE_INTERVAL, :DATABASE_NOW,
+        :STARTUP_BUDGET_FLOOR, :LISTENER_STARTUP_GRACE, :STARTUP_STOP_CHECK, :COMPLETION_BATCH_LIMIT, :TIER_PROBE_INTERVAL, :DATABASE_NOW,
         :STATUS_OUTCOMES, :TELEMETRY_OUTCOMES, :SPAN_OUTCOMES, :CANCEL_REASONS, :EXPONENT_NUMBER,
         :UNSTORABLE_ESCAPE_START, :JSON_ESCAPE
 
@@ -300,6 +301,9 @@ module Stablemates
         @poll_ms = poll_interval.nil? ? 250 : Values.milliseconds(poll_interval, "poll_interval", 1..2_147_483_647)
         @notification_poll_ms = poll_interval.nil? ? NOTIFICATION_POLL_MS : @poll_ms
         @polling_only = polling_only ? true : false
+        @listener_startup_grace = LISTENER_STARTUP_GRACE
+        @polling_monitor_lock = Mutex.new
+        @polling_monitor = nil
         @maintenance_ms = Values.milliseconds(maintenance_interval, "maintenance_interval", INTERVAL_RANGE)
         @routine_ms = Values.milliseconds(maintenance_routine_interval, "maintenance_routine_interval", INTERVAL_RANGE)
         @registry_ms = disable_registry ? 0 : Values.milliseconds(registry_interval, "registry_interval", INTERVAL_RANGE)
@@ -678,9 +682,15 @@ module Stablemates
             listener = Listener.shared(@pool).subscribe(@queues, on_wake: method(:notify),
               on_error: ->(error) { call_reporter(:on_notification_error, @on_notification_error, error) })
           end
+          if continuous
+            if listener.nil?
+              log_polling_only
+            else
+              start_polling_monitor(listener)
+            end
+          end
           registry_step("workhorse-registration") { refresh_registration(force: true) }.join
           raise_registry_failure
-          log_polling_only if continuous && listener.nil?
           if continuous && !stop_requested?(version)
             startup = Thread.new do
               run_maintenance_if_due
@@ -702,6 +712,7 @@ module Stablemates
           final_deadline = stop_deadline + UNWIND_WINDOW
           @final_deadline = final_deadline
           startup&.join(remaining(stop_deadline))
+          stop_polling_monitor(remaining(stop_deadline))
           listener&.close(remaining(stop_deadline))
           @draining = true
           within(stop_deadline, registry_step("workhorse-stop-registration") { refresh_registration(force: true) })
@@ -1004,6 +1015,7 @@ module Stablemates
       end
 
       def notify
+        observe_listener
         @notified.make_true
         wake_dispatcher
       end
@@ -1642,6 +1654,81 @@ module Stablemates
         size = @pool.respond_to?(:size) ? @pool.size : nil
         log(:warn, "workhorse.worker.polling_only", "Worker has no notification listener and dispatches by polling",
           "workhorse.worker.queues" => @queues, "workhorse.worker.pool_max_size" => size.is_a?(Integer) ? size : "unknown")
+      end
+
+      def start_polling_monitor(listener)
+        stop_polling_monitor
+        grace = @listener_startup_grace
+        stop_event = Concurrent::Event.new
+        state = {
+          active: true,
+          listener: listener,
+          ever_listened: listener.listening?,
+          warned: false,
+          deadline: monotonic + grace,
+          stop_event: stop_event,
+          thread: nil
+        }
+        @polling_monitor_lock.synchronize { @polling_monitor = state }
+        return if state[:ever_listened]
+
+        thread = Thread.new do
+          next if stop_event.wait(grace)
+
+          on_polling_grace_elapsed(state)
+        end
+        thread.name = "workhorse-polling-grace"
+        @polling_monitor_lock.synchronize { state[:thread] = thread }
+      end
+
+      def observe_listener
+        should_warn = false
+        @polling_monitor_lock.synchronize do
+          state = @polling_monitor
+          return unless state && state[:active]
+
+          if state[:listener].listening?
+            state[:ever_listened] = true
+            state[:warned] = false
+            state[:stop_event].set
+            return
+          end
+          if !state[:warned] && (state[:ever_listened] || monotonic >= state[:deadline])
+            state[:warned] = true
+            should_warn = true
+          end
+        end
+        log_polling_only if should_warn
+      end
+
+      def on_polling_grace_elapsed(state)
+        should_warn = false
+        @polling_monitor_lock.synchronize do
+          return unless @polling_monitor.equal?(state) && state[:active]
+
+          if state[:listener].listening?
+            state[:ever_listened] = true
+            return
+          end
+          unless state[:warned]
+            state[:warned] = true
+            should_warn = true
+          end
+        end
+        log_polling_only if should_warn
+      end
+
+      def stop_polling_monitor(timeout = 0)
+        state = @polling_monitor_lock.synchronize do
+          current = @polling_monitor
+          @polling_monitor = nil
+          if current
+            current[:active] = false
+            current[:stop_event].set
+          end
+          current
+        end
+        state[:thread]&.join(timeout) if state && timeout.positive?
       end
 
       # Runs one maintenance pass when its interval elapsed. Returns whether it ran. The interval

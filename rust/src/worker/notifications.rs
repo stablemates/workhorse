@@ -131,6 +131,7 @@ pub(super) async fn listen(
     config: tokio_postgres::Config,
     tls: Option<ListenTls>,
     deliver: impl Fn(Option<&str>) + Send + 'static,
+    on_listening: impl Fn(bool) + Send + 'static,
     listening: Arc<AtomicBool>,
     stop: CancellationToken,
 ) {
@@ -157,6 +158,7 @@ pub(super) async fn listen(
                     Ok(()) => {
                         listening.store(true, Ordering::SeqCst);
                         delay = RECONNECT_INITIAL;
+                        on_listening(true);
                         deliver(None);
                         loop {
                             tokio::select! {
@@ -175,6 +177,7 @@ pub(super) async fn listen(
                 // worker ends the wait that it chose while the subscription was live, and it polls
                 // at the polling-only base again.
                 if lost && !stop.is_cancelled() {
+                    on_listening(false);
                     deliver(None);
                 }
                 if stop.is_cancelled() {
@@ -229,6 +232,7 @@ mod tests {
             config,
             None,
             |_| {},
+            |_| {},
             Arc::new(AtomicBool::new(false)),
             stop.clone(),
         ));
@@ -275,8 +279,14 @@ mod tests {
         config.host("127.0.0.1").port(port).user("unused").dbname("unused");
         let stop = CancellationToken::new();
         let listening = Arc::new(AtomicBool::new(false));
-        let listener =
-            tokio::spawn(listen(config, None, |_| {}, Arc::clone(&listening), stop.clone()));
+        let listener = tokio::spawn(listen(
+            config,
+            None,
+            |_| {},
+            |_| {},
+            Arc::clone(&listening),
+            stop.clone(),
+        ));
         tokio::time::timeout(Duration::from_secs(5), accepted.recv())
             .await
             .expect("the listener never connected")
@@ -332,6 +342,7 @@ mod tests {
         let listener = tokio::spawn(listen(
             config,
             Some(tls),
+            |_| {},
             |_| {},
             Arc::new(AtomicBool::new(false)),
             stop.clone(),

@@ -986,10 +986,16 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
   The TypeScript worker also emits it with `error.type` `UnsupportedOperation` when its queue
   implementation has no batch evidence operation.
 - `workhorse.worker.polling_only` carries `workhorse.worker.id`, `workhorse.worker.queues`, and
-  `workhorse.worker.pool_max_size`, the pool maximum size that the worker found or `unknown`. A
-  `Worker.run()` that starts without a notification subscription emits it once. The Ruby and JVM
-  workers also emit it when the application configures them to poll only. The JVM worker emits it
-  after `workhorse.worker.started`, as the TypeScript worker does.
+  `workhorse.worker.pool_max_size`, the pool maximum size that the worker found or `unknown`. If a
+  continuous run starts with no notification subscription, or under the polling-only option of its
+  SDK, the worker emits this event once after `workhorse.worker.started`. If a continuous run has a
+  notification subscription, the worker waits up to a 5,000 ms startup grace period for `LISTEN` to
+  succeed. If the listener connects within 5,000 ms, the worker emits no
+  `workhorse.worker.polling_only`. If the listener is still not listening after 5,000 ms, the
+  worker emits `workhorse.worker.polling_only` once for that outage. If the listener drops or stops
+  after it connected, the worker emits `workhorse.worker.polling_only` at once, once for each
+  disconnect. A one-pass run and a listener close during shutdown emit no
+  `workhorse.worker.polling_only`.
 - `workhorse.worker.statement_slow` carries `workhorse.worker.id`, `workhorse.worker.statement`
   (`maintenance` or `claim`), and `workhorse.worker.elapsed_ms`, the milliseconds that the statement
   waited at the moment of the warning. A maintenance pass or a claim that waits longer than the stop

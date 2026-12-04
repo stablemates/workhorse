@@ -657,6 +657,64 @@ RSpec.describe "The worker log events" do
            "workhorse.worker.pool_max_size" => 3}]
       ])
     end
+
+    it "does not log polling_only when the listener connects within the startup grace period" do
+      subject = worker(FakeLendingPool.new, poll_interval: 0.01, disable_registry: true, heartbeat: 0.1)
+      subject.instance_variable_set(:@listener_startup_grace, 0.15)
+      listening = false
+      fake_listener = Struct.new(:probe) { def listening? = probe.call }.new(-> { listening })
+      subject.send(:start_polling_monitor, fake_listener)
+      begin
+        sleep 0.03
+        expect(logger.named("workhorse.worker.polling_only")).to be_empty
+        listening = true
+        subject.send(:notify)
+        sleep 0.16
+        expect(logger.named("workhorse.worker.polling_only")).to be_empty
+      ensure
+        subject.send(:stop_polling_monitor)
+        listening = false
+        subject.send(:notify)
+      end
+      expect(logger.named("workhorse.worker.polling_only")).to be_empty
+    end
+
+    it "logs polling_only once when the listener misses the startup grace period" do
+      subject = worker(FakeLendingPool.new, poll_interval: 0.01, disable_registry: true, heartbeat: 0.1)
+      subject.instance_variable_set(:@listener_startup_grace, 0.06)
+      fake_listener = Struct.new(:probe) { def listening? = probe.call }.new(-> { false })
+      subject.send(:start_polling_monitor, fake_listener)
+      begin
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        sleep 0.01 until logger.named("workhorse.worker.polling_only").any? ||
+            Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        subject.send(:notify)
+        sleep 0.05
+        expect(logger.named("workhorse.worker.polling_only").size).to eq(1)
+      ensure
+        subject.send(:stop_polling_monitor)
+      end
+    end
+
+    it "logs polling_only immediately when the listener drops after connecting" do
+      subject = worker(FakeLendingPool.new, poll_interval: 5.0, disable_registry: true, heartbeat: 0.1)
+      subject.instance_variable_set(:@listener_startup_grace, 5.0)
+      listening = false
+      fake_listener = Struct.new(:probe) { def listening? = probe.call }.new(-> { listening })
+      subject.send(:start_polling_monitor, fake_listener)
+      begin
+        listening = true
+        subject.send(:notify)
+        expect(logger.named("workhorse.worker.polling_only")).to be_empty
+        listening = false
+        subject.send(:notify)
+        expect(logger.named("workhorse.worker.polling_only").size).to eq(1)
+        subject.send(:notify)
+        expect(logger.named("workhorse.worker.polling_only").size).to eq(1)
+      ensure
+        subject.send(:stop_polling_monitor)
+      end
+    end
   end
 end
 

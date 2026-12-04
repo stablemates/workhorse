@@ -107,6 +107,8 @@ public final class Worker implements AutoCloseable {
    */
   private static final long STARTUP_BUDGET_FLOOR_MS = 5_000;
 
+  private static final long LISTENER_STARTUP_GRACE_NANOS = TimeUnit.SECONDS.toNanos(5);
+
   /**
    * The smallest declared pool size that a worker accepts: the listener, the heartbeat connection,
    * and one connection for statements (ADR 0071, rule 4).
@@ -1102,11 +1104,13 @@ public final class Worker implements AutoCloseable {
       return stoppedBeforeStart(continuous);
     }
     Listener.Subscription listener = null;
+    long listenerSubscribedAt = 0;
     boolean ready = false;
     try {
       if (listens) {
         AtomicBoolean listenerFailed = new AtomicBoolean();
         Consumer<Throwable> errors = onNotificationError;
+        listenerSubscribedAt = System.nanoTime();
         listener =
             Listener.shared(dataSource)
                 .subscribe(
@@ -1142,16 +1146,24 @@ public final class Worker implements AutoCloseable {
     boolean claimedAny;
     int abandoned;
     try {
+      // As in TypeScript, a run without a notification subscription warns once immediately, also
+      // when the application configured polling only. A run with a subscription measures the
+      // startup grace period from subscription creation, and warns immediately if the listener
+      // drops after connecting.
+      if (continuous && !stopRequested(run)) {
+        if (listener == null) {
+          logPollingOnly();
+        } else {
+          long remainingGrace =
+              Math.max(0L, listenerSubscribedAt + LISTENER_STARTUP_GRACE_NANOS - System.nanoTime());
+          pollingMonitor =
+              new PollingOnlyMonitor(remainingGrace, listener::isListening, this::logPollingOnly);
+        }
+      }
       step(
           () -> joinQuietly(registryStep(() -> refreshRegistration(true, run.generation))),
           run,
           "registration");
-      // As in TypeScript, a run without a notification subscription warns once, also when the
-      // application configured polling only. The warning reads whether the run has a
-      // subscription, not whether its LISTEN succeeded, so a stalled LISTEN gives no warning.
-      if (continuous && listener == null && !stopRequested(run)) {
-        logPollingOnly();
-      }
       if (continuous && !stopRequested(run)) {
         // ADR 0078: a long-running worker starts its first claim beside its startup maintenance.
         startMaintenance(run);
@@ -1166,6 +1178,11 @@ public final class Worker implements AutoCloseable {
       Thread maintenance = run.maintenance;
       if (maintenance != null) {
         joinUntil(maintenance, run.deadline, "maintenance");
+      }
+      PollingOnlyMonitor monitor = pollingMonitor;
+      pollingMonitor = null;
+      if (monitor != null) {
+        monitor.stop(end);
       }
       if (listener != null) {
         listener.close(Math.min(end, System.nanoTime() + LISTENER_CLOSE_NANOS));
@@ -2153,7 +2170,122 @@ public final class Worker implements AutoCloseable {
         row.instant("lease_expires_at"));
   }
 
+  private volatile @Nullable PollingOnlyMonitor pollingMonitor;
+
+  static final class PollingOnlyMonitor {
+    private final Object lock = new Object();
+    private final BooleanSupplier isListening;
+    private final Runnable onWarn;
+    private final long graceDeadline;
+    private final CountDownLatch stopLatch = new CountDownLatch(1);
+    private final @Nullable Thread graceThread;
+    private boolean active = true;
+    private boolean everListened;
+    private boolean warned;
+
+    PollingOnlyMonitor(long graceNanos, BooleanSupplier isListening, Runnable onWarn) {
+      this.isListening = isListening;
+      this.onWarn = onWarn;
+      long boundedGrace = Math.max(0L, graceNanos);
+      this.graceDeadline = System.nanoTime() + boundedGrace;
+      this.everListened = isListening.getAsBoolean();
+      if (!this.everListened && boundedGrace == 0L) {
+        this.warned = true;
+        this.graceThread = null;
+        onWarn.run();
+      } else if (!this.everListened) {
+        Thread thread =
+            new Thread(
+                () -> {
+                  try {
+                    if (stopLatch.await(boundedGrace, TimeUnit.NANOSECONDS)) {
+                      return;
+                    }
+                  } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  onGraceElapsed();
+                },
+                "workhorse-polling-grace");
+        thread.setDaemon(true);
+        thread.start();
+        this.graceThread = thread;
+      } else {
+        this.graceThread = null;
+      }
+    }
+
+    void observe() {
+      boolean shouldWarn = false;
+      synchronized (lock) {
+        if (!active) {
+          return;
+        }
+        if (isListening.getAsBoolean()) {
+          everListened = true;
+          warned = false;
+          stopLatch.countDown();
+          return;
+        }
+        if (!warned && (everListened || System.nanoTime() - graceDeadline >= 0)) {
+          warned = true;
+          shouldWarn = true;
+        }
+      }
+      if (shouldWarn) {
+        onWarn.run();
+      }
+    }
+
+    private void onGraceElapsed() {
+      boolean shouldWarn = false;
+      synchronized (lock) {
+        if (!active) {
+          return;
+        }
+        if (isListening.getAsBoolean()) {
+          everListened = true;
+          return;
+        }
+        if (!warned) {
+          warned = true;
+          shouldWarn = true;
+        }
+      }
+      if (shouldWarn) {
+        onWarn.run();
+      }
+    }
+
+    void stop() {
+      stop(System.nanoTime());
+    }
+
+    void stop(long deadlineNanos) {
+      synchronized (lock) {
+        active = false;
+      }
+      stopLatch.countDown();
+      if (graceThread != null) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos > 0) {
+          try {
+            graceThread.join(
+                TimeUnit.NANOSECONDS.toMillis(remainingNanos), (int) (remainingNanos % 1_000_000L));
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+        }
+      }
+    }
+  }
+
   private void notifyWake() {
+    PollingOnlyMonitor monitor = pollingMonitor;
+    if (monitor != null) {
+      monitor.observe();
+    }
     notified.set(true);
     wakeDispatcher();
   }

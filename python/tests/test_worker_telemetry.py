@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 from uuid import uuid4
 
@@ -1760,6 +1760,94 @@ async def test_an_async_worker_without_a_listener_subscription_warns_that_it_pol
             "workhorse.worker.pool_max_size": 10,
         },
     )
+
+
+def test_polling_only_not_logged_when_listener_connects_within_grace_period() -> None:
+    LOG_EXPORTER.clear()
+    worker = Worker(
+        ScriptedPool(),  # type: ignore[arg-type]
+        queue="grace-connect",
+        worker_id="python-grace-connect",
+        poll_ms=10,
+    )
+    worker._listener_startup_grace_seconds = 0.15
+    worker._start_polling_monitor()
+    try:
+        sleep(0.03)
+        assert _log_records("workhorse.worker.polling_only") == []
+        worker._set_notification_listening(True)
+        sleep(0.16)
+        assert _log_records("workhorse.worker.polling_only") == []
+    finally:
+        worker._stop_polling_monitor()
+        worker._set_notification_listening(False)
+    assert _log_records("workhorse.worker.polling_only") == []
+
+
+def test_polling_only_logged_once_when_listener_misses_startup_grace_period() -> None:
+    LOG_EXPORTER.clear()
+    worker = Worker(
+        ScriptedPool(),  # type: ignore[arg-type]
+        queue="grace-miss",
+        worker_id="python-grace-miss",
+        poll_ms=10,
+    )
+    worker._listener_startup_grace_seconds = 0.06
+    worker._start_polling_monitor()
+    try:
+        eventually(
+            lambda: len(_log_records("workhorse.worker.polling_only")) == 1,
+            "the worker never logged polling_only after the grace period",
+        )
+        worker._set_notification_listening(False)
+        sleep(0.05)
+        assert len(_log_records("workhorse.worker.polling_only")) == 1
+    finally:
+        worker._stop_polling_monitor()
+
+
+def test_polling_only_logged_immediately_when_listener_drops_after_connecting() -> None:
+    LOG_EXPORTER.clear()
+    worker = Worker(
+        ScriptedPool(),  # type: ignore[arg-type]
+        queue="grace-drop",
+        worker_id="python-grace-drop",
+        poll_ms=5000,
+    )
+    worker._listener_startup_grace_seconds = 5.0
+    worker._start_polling_monitor()
+    try:
+        worker._set_notification_listening(True)
+        assert _log_records("workhorse.worker.polling_only") == []
+        worker._set_notification_listening(False)
+        assert len(_log_records("workhorse.worker.polling_only")) == 1
+        worker._set_notification_listening(False)
+        assert len(_log_records("workhorse.worker.polling_only")) == 1
+    finally:
+        worker._stop_polling_monitor()
+
+
+def test_stale_polling_grace_timer_callback_does_not_affect_new_run() -> None:
+    LOG_EXPORTER.clear()
+    worker = Worker(
+        ScriptedPool(),  # type: ignore[arg-type]
+        queue="grace-stale",
+        worker_id="python-grace-stale",
+        poll_ms=5000,
+    )
+    worker._listener_startup_grace_seconds = 5.0
+    worker._start_polling_monitor()
+    old_generation = worker._polling_monitor_generation
+    worker._stop_polling_monitor()
+    worker._start_polling_monitor()
+    try:
+        new_timer = worker._polling_monitor_timer
+        assert new_timer is not None
+        worker._on_polling_grace_elapsed(old_generation)
+        assert worker._polling_monitor_timer is new_timer
+        assert _log_records("workhorse.worker.polling_only") == []
+    finally:
+        worker._stop_polling_monitor()
 
 
 def test_a_failed_run_writes_no_stop_record(database_url: str) -> None:

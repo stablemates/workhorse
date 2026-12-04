@@ -71,6 +71,8 @@ pub(super) struct Request {
     pub(super) listen: Option<Listen>,
 }
 
+pub(super) type ListeningCallback = Arc<dyn Fn(bool, u64) + Send + Sync>;
+
 /// A worker that wants notifications for its queues.
 #[derive(Clone)]
 pub(super) struct Listen {
@@ -78,6 +80,7 @@ pub(super) struct Listen {
     pub(super) tls: Option<notifications::ListenTls>,
     pub(super) queues: Vec<String>,
     pub(super) wake: Arc<Notify>,
+    pub(super) on_listening: Option<ListeningCallback>,
 }
 
 /// One worker run's use of the shared connections of its pool identity.
@@ -190,8 +193,22 @@ fn try_subscribe(pool: &deadpool_postgres::Pool, request: Request) -> Result<Joi
         let listener = entry
             .listener
             .get_or_insert_with(|| SharedListener::open(listen.config.clone(), listen.tls.clone()));
-        lock(&listener.subscribers)
-            .insert(id, Subscriber { queues: listen.queues, wake: listen.wake });
+        let on_listening = listen.on_listening;
+        let initial_seq = {
+            let mut subscribers = lock(&listener.subscribers);
+            subscribers.entries.insert(
+                id,
+                Subscriber {
+                    queues: listen.queues,
+                    wake: listen.wake,
+                    on_listening: on_listening.clone(),
+                },
+            );
+            subscribers.listening.then_some(subscribers.seq)
+        };
+        if let (Some(seq), Some(callback)) = (initial_seq, on_listening) {
+            callback(true, seq);
+        }
         Arc::clone(listener)
     });
     let generation = entry.generation;
@@ -253,7 +270,7 @@ impl Subscription {
             }
         }
         if let Some(subscribed) = &self.listener {
-            lock(&subscribed.subscribers).remove(&self.id);
+            lock(&subscribed.subscribers).entries.remove(&self.id);
             entry.listener_users -= 1;
             if entry.listener_users == 0 {
                 if let Some(listener) = entry.listener.take() {
@@ -892,20 +909,28 @@ pub(super) struct SharedListener {
     config: tokio_postgres::Config,
     tls: Option<notifications::ListenTls>,
     listening: Arc<AtomicBool>,
-    subscribers: Arc<Mutex<HashMap<u64, Subscriber>>>,
+    subscribers: Arc<Mutex<SubscriberRegistry>>,
     stop: StopToken,
     task: Mutex<Option<JoinHandle<()>>>,
+}
+
+#[derive(Default)]
+struct SubscriberRegistry {
+    entries: HashMap<u64, Subscriber>,
+    listening: bool,
+    seq: u64,
 }
 
 struct Subscriber {
     queues: Vec<String>,
     wake: Arc<Notify>,
+    on_listening: Option<ListeningCallback>,
 }
 
 /// Wakes each subscriber whose queues `payload` names, and every subscriber for `*`. `None` marks
 /// a new `LISTEN`, which wakes every subscriber.
-fn deliver(subscribers: &Mutex<HashMap<u64, Subscriber>>, payload: Option<&str>) {
-    for subscriber in lock(subscribers).values() {
+fn deliver(subscribers: &Mutex<SubscriberRegistry>, payload: Option<&str>) {
+    for subscriber in lock(subscribers).entries.values() {
         let wanted = payload
             .is_none_or(|queue| queue == "*" || subscriber.queues.iter().any(|name| name == queue));
         if wanted {
@@ -914,19 +939,41 @@ fn deliver(subscribers: &Mutex<HashMap<u64, Subscriber>>, payload: Option<&str>)
     }
 }
 
+fn notify_listening(subscribers: &Mutex<SubscriberRegistry>, listening: bool) {
+    let (seq, callbacks): (u64, Vec<ListeningCallback>) = {
+        let mut registry = lock(subscribers);
+        registry.seq += 1;
+        registry.listening = listening;
+        let callbacks = registry
+            .entries
+            .values()
+            .filter_map(|subscriber| subscriber.on_listening.clone())
+            .collect();
+        (registry.seq, callbacks)
+    };
+    for callback in callbacks {
+        callback(listening, seq);
+    }
+}
+
 impl SharedListener {
     fn open(config: tokio_postgres::Config, tls: Option<notifications::ListenTls>) -> Arc<Self> {
-        let subscribers: Arc<Mutex<HashMap<u64, Subscriber>>> = Arc::default();
+        let subscribers: Arc<Mutex<SubscriberRegistry>> = Arc::default();
         let listening = Arc::new(AtomicBool::new(false));
         let stop = StopToken::new();
         let deliver = {
             let subscribers = Arc::clone(&subscribers);
             move |payload: Option<&str>| deliver(&subscribers, payload)
         };
+        let on_listening = {
+            let subscribers = Arc::clone(&subscribers);
+            move |listening: bool| notify_listening(&subscribers, listening)
+        };
         let task = tokio::spawn(notifications::listen(
             config.clone(),
             tls.clone(),
             deliver,
+            on_listening,
             Arc::clone(&listening),
             stop.clone(),
         ));
@@ -1312,6 +1359,7 @@ mod tests {
                 tls: None,
                 queues: vec!["default".into()],
                 wake: Arc::new(Notify::new()),
+                on_listening: None,
             })
         };
         let first = joined(&pool, Request { listen: listen("one"), ..request() });
@@ -1340,6 +1388,7 @@ mod tests {
                 tls,
                 queues: vec!["default".into()],
                 wake: Arc::new(Notify::new()),
+                on_listening: None,
             })
         };
         let tls_a = notifications::ListenTls::new(tokio_postgres::NoTls);
@@ -1384,6 +1433,7 @@ mod tests {
                 tls: None,
                 queues: vec![queue.into()],
                 wake: Arc::clone(&wake),
+                on_listening: None,
             };
             (joined(&pool, Request { listen: Some(listen), ..request() }), wake)
         };
@@ -2147,8 +2197,13 @@ mod tests {
         let pool = database_pool(&database, 3);
         // The listener's UNLISTEN never gets an answer, so the listener waits for it.
         let (config, unlisten_sent) = swallowing_proxy(&database, b"UNLISTEN").await;
-        let listen =
-            Listen { config, tls: None, queues: vec!["lifetime".into()], wake: Arc::default() };
+        let listen = Listen {
+            config,
+            tls: None,
+            queues: vec!["lifetime".into()],
+            wake: Arc::default(),
+            on_listening: None,
+        };
         let subscription = joined(&pool, Request { listen: Some(listen), ..request() });
         let listening = subscription.listening().unwrap();
         eventually("the listener never listened", || listening.load(Ordering::SeqCst)).await;

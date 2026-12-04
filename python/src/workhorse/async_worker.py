@@ -657,6 +657,9 @@ class AsyncWorker:
         finally:
             self._wants_listener = False
             self._inner._on_connections_ready = None
+            stop_monitor = getattr(self._inner, "_stop_polling_monitor", None)
+            if stop_monitor is not None:
+                stop_monitor()
             subscription, self._subscription = self._subscription, None
             stopping = subscription.close() if subscription is not None else None
             if stopping is not None:
@@ -739,8 +742,13 @@ class AsyncWorker:
             asyncio.run_coroutine_threadsafe(subscribe(), loop).result(_CLEANUP_SECONDS)
         # A run without a hub, or whose subscription did not finish in time, finds new tasks by
         # polling. The worker runs on, but it says so once, as the TypeScript worker does.
-        if self._wants_listener and self._subscription is None:
-            self._inner._log_polling_only()
+        if self._wants_listener:
+            if self._subscription is None:
+                self._inner._log_polling_only()
+            else:
+                start_monitor = getattr(self._inner, "_start_polling_monitor", None)
+                if start_monitor is not None:
+                    start_monitor()
 
     def _registry(self) -> _PoolRegistry:
         return _ASYNC_PSYCOPG_HUBS if self._driver == "psycopg" else _ASYNCPG_HUBS

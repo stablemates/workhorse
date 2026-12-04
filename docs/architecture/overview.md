@@ -422,12 +422,16 @@ such a pool (SM-1585). A worker still polls when the caller asks for it, or whil
 not listen yet.
 
 A run without a notification subscription logs `workhorse.worker.polling_only` once, at warn severity, after
-`workhorse.worker.started`. The seven SDKs use one rule: a continuous run that starts with no
-notification subscription logs the event. A run under the polling-only option of the SDK also logs
-it. A one-pass run logs nothing. The body is "Worker has no notification listener and dispatches by
-polling". The record carries `workhorse.worker.id`, `workhorse.worker.queues`, and
-`workhorse.worker.pool_max_size`, the size that the worker found or `unknown`. The .NET record
-uses the same keys.
+`workhorse.worker.started`. The seven SDKs use one rule. If a continuous run starts with no
+notification subscription, or under the polling-only option of the SDK, the worker logs the event at
+once. If a continuous run has a notification subscription, the worker waits up to a 5,000 ms
+startup grace period for `LISTEN` to succeed. If the listener is still not listening after 5,000 ms,
+the worker logs `workhorse.worker.polling_only` once for that outage. If the listener drops or stops
+after it connected, the worker logs `workhorse.worker.polling_only` at once, once for each
+disconnect. A one-pass run and a listener close during shutdown log nothing. The body is "Worker has
+no notification listener and dispatches by polling". The record carries `workhorse.worker.id`,
+`workhorse.worker.queues`, and `workhorse.worker.pool_max_size`, the size that the worker found or
+`unknown`. The .NET record uses the same keys.
 
 With a Workhorse `Queue`, the TypeScript pool always has room for the listener, so the TypeScript
 event comes from a custom `WorkerQueueApi` that returns no subscription. Go also logs "PostgreSQL

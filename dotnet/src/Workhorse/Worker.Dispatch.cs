@@ -642,6 +642,7 @@ public sealed partial class Worker
 
     private void NotifyWake()
     {
+        _pollingMonitor?.Observe();
         Interlocked.Exchange(ref _notified, 1);
         _wake.Bump();
     }

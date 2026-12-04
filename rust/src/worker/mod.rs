@@ -64,6 +64,7 @@ const POLL_RANGE: &str = "worker poll interval must be between 1 and 2147483647 
 const LISTENING_POLL: Duration = Duration::from_secs(5);
 const POLLING_POLL: Duration = Duration::from_millis(250);
 const MAX_EMPTY_POLL: Duration = Duration::from_secs(5);
+const LISTENER_STARTUP_GRACE: Duration = Duration::from_secs(5);
 const MAX_NOTIFICATION_DELAY_MS: u128 = 50;
 const MAX_CONCURRENCY: usize = 100;
 // register_worker_v1 takes each maintenance, routine, and registry interval as a PostgreSQL
@@ -579,6 +580,8 @@ struct RunScope {
     /// The draining registry refresh. The scope holds it before the run waits for it, so a dropped
     /// run hands it to teardown.
     refresh: Option<JoinHandle<()>>,
+    /// Tracks the notification listener's startup grace period and disconnects for this run.
+    polling_monitor: Option<Arc<PollingOnlyMonitor>>,
 }
 
 impl RunScope {
@@ -592,6 +595,13 @@ impl RunScope {
             loops: Vec::new(),
             registry: None,
             refresh: None,
+            polling_monitor: None,
+        }
+    }
+
+    fn stop_polling_monitor(&mut self) {
+        if let Some(monitor) = self.polling_monitor.take() {
+            monitor.stop();
         }
     }
 
@@ -601,9 +611,32 @@ impl RunScope {
     /// teardown waits for it to answer before it deregisters. Teardown stops the waits of startup,
     /// and the startup budget bounds them, so that wait is short.
     async fn start(&mut self, wake: Option<Arc<Notify>>) -> Result<bool, Error> {
+        let on_listening: Option<shared::ListeningCallback> =
+            if wake.is_some() && self.inner.listener_expected {
+                let inner_for_warn = Arc::clone(&self.inner);
+                let monitor = Arc::new(PollingOnlyMonitor::start(
+                    LISTENER_STARTUP_GRACE,
+                    Box::new(move || inner_for_warn.log_polling_only()),
+                ));
+                self.polling_monitor = Some(Arc::clone(&monitor));
+                let monitor_for_timer = Arc::clone(&monitor);
+                let stop = self.background.clone();
+                self.loops.push(self.runtime.spawn(async move {
+                    tokio::select! {
+                        () = stop.cancelled() => {}
+                        () = tokio::time::sleep(LISTENER_STARTUP_GRACE) => {
+                            monitor_for_timer.on_grace_elapsed();
+                        }
+                    }
+                }));
+                Some(Arc::new(move |listening, seq| monitor.on_listening(listening, seq)))
+            } else {
+                None
+            };
         let (inner, stop) = (Arc::clone(&self.inner), self.background.clone());
-        let starting =
-            self.starting.insert(self.runtime.spawn(async move { inner.start(stop, wake).await }));
+        let starting = self
+            .starting
+            .insert(self.runtime.spawn(async move { inner.start(stop, wake, on_listening).await }));
         let started = starting.await;
         self.starting = None;
         // Nothing aborts the startup task, so it ends only by returning or panicking.
@@ -624,6 +657,7 @@ impl RunScope {
 
     fn teardown(&mut self, cleanup: Option<Instant>) -> Option<JoinHandle<()>> {
         let permit = self.permit.take()?;
+        self.stop_polling_monitor();
         self.background.cancel();
         // Every execution has ended or is being dropped, so no renewal is still owed.
         self.inner.abandon_heartbeats();
@@ -926,6 +960,8 @@ impl Worker {
         )
         .await;
 
+        scope.stop_polling_monitor();
+
         inner.draining.store(true, Ordering::SeqCst);
         // The scope holds the refresh before the run waits for it, so a dropped run cannot detach it.
         let refresh = scope.refresh.insert(tokio::spawn({
@@ -1022,6 +1058,86 @@ impl Worker {
         .await;
         scope.close(None).await;
         result
+    }
+}
+
+struct PollingMonitorState {
+    active: bool,
+    listening: bool,
+    ever_listened: bool,
+    warned: bool,
+    last_seq: u64,
+    grace_deadline: Instant,
+}
+
+/// Tracks a notification subscription for a continuous run and emits `workhorse.worker.polling_only`
+/// if the listener does not connect within the startup grace period or drops after connecting.
+struct PollingOnlyMonitor {
+    state: Mutex<PollingMonitorState>,
+    on_warn: Box<dyn Fn() + Send + Sync>,
+}
+
+impl PollingOnlyMonitor {
+    fn start(grace: Duration, on_warn: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            state: Mutex::new(PollingMonitorState {
+                active: true,
+                listening: false,
+                ever_listened: false,
+                warned: false,
+                last_seq: 0,
+                grace_deadline: Instant::now() + grace,
+            }),
+            on_warn,
+        }
+    }
+
+    fn on_listening(&self, listening: bool, seq: u64) {
+        let mut should_warn = false;
+        {
+            let mut state = lock(&self.state);
+            if state.active && seq > state.last_seq {
+                state.last_seq = seq;
+                state.listening = listening;
+                if listening {
+                    state.ever_listened = true;
+                    state.warned = false;
+                } else {
+                    // A disconnect event with seq > 1 came from a live listener that dropped, even
+                    // if its initial connected notification arrived late and was discarded.
+                    if seq > 1 {
+                        state.ever_listened = true;
+                    }
+                    if !state.warned
+                        && (state.ever_listened || Instant::now() >= state.grace_deadline)
+                    {
+                        state.warned = true;
+                        should_warn = true;
+                    }
+                }
+            }
+        }
+        if should_warn {
+            (self.on_warn)();
+        }
+    }
+
+    fn on_grace_elapsed(&self) {
+        let mut should_warn = false;
+        {
+            let mut state = lock(&self.state);
+            if state.active && !state.listening && !state.ever_listened && !state.warned {
+                state.warned = true;
+                should_warn = true;
+            }
+        }
+        if should_warn {
+            (self.on_warn)();
+        }
+    }
+
+    fn stop(&self) {
+        lock(&self.state).active = false;
     }
 }
 
@@ -1214,7 +1330,12 @@ impl Inner {
     /// and in this order, the shared heartbeat connection must be present, and one ordinary pooled
     /// connection must run the compatibility check (ADR 0071, rule 3). If either step fails, the
     /// worker refuses to start. Last, the run registers a fresh instance.
-    async fn start(&self, stop: StopToken, wake: Option<Arc<Notify>>) -> Result<bool, Error> {
+    async fn start(
+        &self,
+        stop: StopToken,
+        wake: Option<Arc<Notify>>,
+        on_listening: Option<shared::ListeningCallback>,
+    ) -> Result<bool, Error> {
         let budget = self.startup_budget();
         let deadline = Instant::now() + budget;
         let listen = wake.filter(|_| self.listener_expected).and_then(|wake| {
@@ -1223,6 +1344,7 @@ impl Inner {
                 tls: self.options.listen_tls.clone(),
                 queues: self.options.queues.clone(),
                 wake,
+                on_listening,
             })
         });
         let request = self.request(deadline, listen);
@@ -1420,20 +1542,24 @@ impl Inner {
         self.run_gate().is_some_and(|gate| gate.is_open())
     }
 
+    fn log_polling_only(&self) {
+        crate::telemetry::log_event!(
+            warn,
+            event.name = "workhorse.worker.polling_only",
+            workhorse.worker.id = %self.worker_id,
+            workhorse.worker.queues = %self.queues_text(),
+            workhorse.worker.pool_max_size = self.pool.status().max_size,
+            "Worker has no notification listener and dispatches by polling"
+        );
+    }
+
     /// Whether the shared listener of the pool identity is connected.
     fn listening(&self) -> Arc<AtomicBool> {
         let listening = lock(&self.subscription).as_ref().and_then(shared::Subscription::listening);
         // TypeScript warns each time a run starts without a subscription, also when the options
         // ask for polling or the listener gave no subscription.
         if listening.is_none() {
-            crate::telemetry::log_event!(
-                warn,
-                event.name = "workhorse.worker.polling_only",
-                workhorse.worker.id = %self.worker_id,
-                workhorse.worker.queues = %self.queues_text(),
-                workhorse.worker.pool_max_size = self.pool.status().max_size,
-                "Worker has no notification listener and dispatches by polling"
-            );
+            self.log_polling_only();
         }
         listening.unwrap_or_default()
     }
@@ -2861,7 +2987,7 @@ mod tests {
         let options = crate::EnqueueOptions::default();
         let task = queue.enqueue("work", &serde_json::json!({}), options).await.unwrap();
         let stop = StopToken::new();
-        assert!(worker.0.start(stop.clone(), None).await.unwrap());
+        assert!(worker.0.start(stop.clone(), None, None).await.unwrap());
         let (claimed, error) = worker.0.claim(1, 0).await;
         assert!(error.is_none(), "claim returned error: {error:?}");
         assert_eq!(claimed.len(), 1, "full-tier task must be claimed even when fast_limit is 0");
@@ -2871,5 +2997,99 @@ mod tests {
         assert!(lock(&worker.0.claim_statements).contains(&sql::CLAIM_MANY_V1));
         assert!(!lock(&worker.0.claim_statements).contains(&sql::COMPLETE_MANY_AND_CLAIM_V1));
         worker.0.release_subscription(None).await;
+    }
+
+    #[tokio::test]
+    async fn polling_only_monitor_does_not_warn_when_listener_connects_within_grace() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let warnings_clone = Arc::clone(&warnings);
+        let monitor = PollingOnlyMonitor::start(
+            Duration::from_millis(150),
+            Box::new(move || {
+                warnings_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(warnings.load(Ordering::SeqCst), 0);
+
+        monitor.on_listening(true, 1);
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        monitor.on_grace_elapsed();
+        assert_eq!(warnings.load(Ordering::SeqCst), 0);
+
+        monitor.stop();
+        monitor.on_listening(false, 2);
+        assert_eq!(warnings.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn polling_only_monitor_warns_once_when_listener_misses_grace() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let warnings_clone = Arc::clone(&warnings);
+        let monitor = PollingOnlyMonitor::start(
+            Duration::from_millis(60),
+            Box::new(move || {
+                warnings_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        monitor.on_grace_elapsed();
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+
+        monitor.on_listening(false, 1);
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn polling_only_monitor_warns_immediately_on_drop_and_reconnect_transitions() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let warnings_clone = Arc::clone(&warnings);
+        let monitor = PollingOnlyMonitor::start(
+            Duration::from_secs(5),
+            Box::new(move || {
+                warnings_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        monitor.on_listening(true, 1);
+        monitor.on_listening(false, 2);
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+
+        monitor.on_listening(false, 3);
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+
+        monitor.on_listening(true, 4);
+        monitor.on_listening(false, 5);
+        monitor.on_listening(true, 6);
+        assert_eq!(warnings.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn polling_only_monitor_ignores_stale_initial_connected_after_drop() {
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let warnings_clone = Arc::clone(&warnings);
+        let monitor = PollingOnlyMonitor::start(
+            Duration::from_secs(5),
+            Box::new(move || {
+                warnings_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        // Simulate joining an already-listening SharedListener (seq=1) that drops (seq=2) before
+        // the initial connected callback runs.
+        monitor.on_listening(false, 2);
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+
+        // The delayed initial true (seq=1) is stale and must not clear the outage or suppress
+        // future drop tracking.
+        monitor.on_listening(true, 1);
+        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+
+        // A real reconnect (seq=3) and subsequent drop (seq=4) warn once more.
+        monitor.on_listening(true, 3);
+        monitor.on_listening(false, 4);
+        assert_eq!(warnings.load(Ordering::SeqCst), 2);
     }
 }

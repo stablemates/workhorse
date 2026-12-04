@@ -19,6 +19,8 @@ public sealed partial class Worker
 
     /// <summary>The floor of the startup budget <c>max(heartbeat, 5 s)</c> (ADR 0071, rule 3).</summary>
     private const long StartupBudgetFloorMs = 5_000;
+    private const long ListenerStartupGraceMs = 5_000;
+    private volatile PollingOnlyMonitor? _pollingMonitor;
 
     /// <summary>The wait for the listener to give its connection back, inside the total stop time.</summary>
     private static readonly long ListenerCloseNanos = Monotonic.Millis(200);
@@ -263,12 +265,14 @@ public sealed partial class Worker
         }
 
         Listener.Subscription? listener = null;
+        var listenerSubscribedAt = 0L;
         var ready = false;
         try
         {
             if (listens)
             {
                 var failed = 0;
+                listenerSubscribedAt = Monotonic.Now();
                 listener = Listener.Shared(_dataSource).Subscribe(
                     _queues,
                     NotifyWake,
@@ -304,12 +308,23 @@ public sealed partial class Worker
             return false;
         }
 
-        // As in TypeScript, a run that starts without a notification subscription warns once. A run
-        // under PollingOnly has no subscription. A subscription whose listener does not listen yet
-        // is still a subscription, so it gives no warning.
-        if (continuous && listener is null)
+        // As in TypeScript, a run that starts without a notification subscription warns once
+        // immediately, also under PollingOnly. A run with a subscription waits up to the startup
+        // grace period for LISTEN, and warns immediately if the listener drops after connecting.
+        if (continuous)
         {
-            WorkerLog.PollingOnly(_logger, WorkerId, _queues, _poolMaxSize is { } size ? size : "unknown");
+            if (listener is null)
+            {
+                LogPollingOnly();
+            }
+            else
+            {
+                var remainingGrace = Math.Max(0L, listenerSubscribedAt + Monotonic.Millis(ListenerStartupGraceMs) - Monotonic.Now());
+                _pollingMonitor = new PollingOnlyMonitor(
+                    remainingGrace,
+                    () => listener.IsListening,
+                    LogPollingOnly);
+            }
         }
 
         _instanceId = Guid.NewGuid();
@@ -341,6 +356,9 @@ public sealed partial class Worker
             {
                 await JoinUntilAsync(maintenance, run.Deadline, "maintenance").ConfigureAwait(false);
             }
+
+            var pollingMonitor = Interlocked.Exchange(ref _pollingMonitor, null);
+            pollingMonitor?.Stop();
 
             if (listener is not null)
             {
@@ -525,6 +543,9 @@ public sealed partial class Worker
             $"The worker got no ordinary connection from its NpgsqlDataSource for its startup check within its startup budget of {budgetMs} ms, "
             + "while it held its reserved connections, so it does not start." + StartupBudgetText(listens));
     }
+
+    private void LogPollingOnly() =>
+        WorkerLog.PollingOnly(_logger, WorkerId, _queues, _poolMaxSize is { } size ? size : "unknown");
 
     /// <summary>Observes the result of a task that nothing waits for any more.</summary>
     private static void Abandon(Task task) =>

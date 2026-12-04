@@ -16,6 +16,7 @@ const (
 	notificationReconnectInitial = 100 * time.Millisecond
 	notificationReconnectMaximum = 5 * time.Second
 	notificationCleanupTimeout   = time.Second
+	listenerStartupGrace         = 5 * time.Second
 )
 
 func taskNotificationMatches(payload string, queues []string) bool {
@@ -39,11 +40,12 @@ func wakeWorker(wake chan<- struct{}) {
 
 // taskNotificationSubscription is one worker's share of its pool's notification listener.
 type taskNotificationSubscription struct {
-	hub    *taskNotificationHub
-	queues []string
-	logger *slog.Logger
-	wake   chan<- struct{}
-	closed sync.Once
+	hub         *taskNotificationHub
+	queues      []string
+	logger      *slog.Logger
+	wake        chan<- struct{}
+	onListening func(bool)
+	closed      sync.Once
 }
 
 // taskNotificationHub holds the one listener connection that every worker on a pool shares. It
@@ -80,6 +82,7 @@ func subscribeToTaskNotifications(
 	pollingOnly bool,
 	logger *slog.Logger,
 	wake chan<- struct{},
+	onListening func(bool),
 ) *taskNotificationSubscription {
 	if pollingOnly {
 		// Run writes workhorse.worker.polling_only for this choice.
@@ -106,9 +109,18 @@ func subscribeToTaskNotifications(
 			hub.listen(listenContext)
 		}()
 	}
-	subscription := &taskNotificationSubscription{hub: hub, queues: queues, logger: logger, wake: wake}
+	subscription := &taskNotificationSubscription{
+		hub:         hub,
+		queues:      queues,
+		logger:      logger,
+		wake:        wake,
+		onListening: onListening,
+	}
 	hub.subscribers[subscription] = struct{}{}
 	if hub.listening.Load() {
+		if onListening != nil {
+			onListening(true)
+		}
 		wakeWorker(wake)
 	}
 	return subscription
@@ -169,6 +181,20 @@ func (hub *taskNotificationHub) wakeAll() {
 	}
 }
 
+func (hub *taskNotificationHub) notifyListening(listening bool) {
+	taskNotificationHubs.mu.Lock()
+	callbacks := make([]func(bool), 0, len(hub.subscribers))
+	for subscription := range hub.subscribers {
+		if subscription.onListening != nil {
+			callbacks = append(callbacks, subscription.onListening)
+		}
+	}
+	taskNotificationHubs.mu.Unlock()
+	for _, callback := range callbacks {
+		callback(listening)
+	}
+}
+
 // report logs a listener failure through every subscriber's logger, since each worker owns its log.
 // Once the last subscriber has left, it logs through that subscriber's logger.
 func (hub *taskNotificationHub) report(err error) {
@@ -209,6 +235,7 @@ func (hub *taskNotificationHub) listen(ctx context.Context) {
 		if err == nil {
 			hub.listening.Store(true)
 			reconnectDelay = notificationReconnectInitial
+			hub.notifyListening(true)
 			hub.wakeAll()
 			for ctx.Err() == nil {
 				var notification *pgconn.Notification
@@ -226,7 +253,10 @@ func (hub *taskNotificationHub) listen(ctx context.Context) {
 				}
 			}
 		}
-		hub.listening.Store(false)
+		wasListening := hub.listening.Swap(false)
+		if wasListening && ctx.Err() == nil {
+			hub.notifyListening(false)
+		}
 		if connection != nil {
 			hub.releaseListenConnection(ctx, connection, listenSucceeded, err)
 		}
@@ -279,4 +309,83 @@ func (hub *taskNotificationHub) releaseListenConnection(
 		_ = recoverQueryPanic(func() error { return connection.Conn().Close(cleanupContext) })
 	}
 	connection.Release()
+}
+
+// pollingOnlyMonitor tracks a notification subscription for a continuous run and emits
+// workhorse.worker.polling_only if the listener does not connect within the startup grace period
+// or drops after having connected.
+type pollingOnlyMonitor struct {
+	mu            sync.Mutex
+	active        bool
+	listening     bool
+	everListened  bool
+	warned        bool
+	graceDeadline time.Time
+	timer         *time.Timer
+	onWarn        func()
+}
+
+func startPollingOnlyMonitor(grace time.Duration, onWarn func()) *pollingOnlyMonitor {
+	monitor := &pollingOnlyMonitor{
+		active:        true,
+		graceDeadline: time.Now().Add(grace),
+		onWarn:        onWarn,
+	}
+	monitor.mu.Lock()
+	monitor.timer = time.AfterFunc(grace, monitor.onGraceElapsed)
+	monitor.mu.Unlock()
+	return monitor
+}
+
+func (monitor *pollingOnlyMonitor) onListening(listening bool) {
+	if monitor == nil {
+		return
+	}
+	shouldWarn := false
+	monitor.mu.Lock()
+	if monitor.active {
+		monitor.listening = listening
+		if listening {
+			monitor.everListened = true
+			monitor.warned = false
+			if monitor.timer != nil {
+				monitor.timer.Stop()
+				monitor.timer = nil
+			}
+		} else if !monitor.warned && (monitor.everListened || !time.Now().Before(monitor.graceDeadline)) {
+			monitor.warned = true
+			shouldWarn = true
+		}
+	}
+	monitor.mu.Unlock()
+	if shouldWarn {
+		monitor.onWarn()
+	}
+}
+
+func (monitor *pollingOnlyMonitor) onGraceElapsed() {
+	shouldWarn := false
+	monitor.mu.Lock()
+	monitor.timer = nil
+	if monitor.active && !monitor.listening && !monitor.everListened && !monitor.warned {
+		monitor.warned = true
+		shouldWarn = true
+	}
+	monitor.mu.Unlock()
+	if shouldWarn {
+		monitor.onWarn()
+	}
+}
+
+func (monitor *pollingOnlyMonitor) stop() {
+	if monitor == nil {
+		return
+	}
+	monitor.mu.Lock()
+	monitor.active = false
+	if monitor.timer != nil {
+		monitor.timer.Stop()
+		monitor.timer = nil
+	}
+	monitor.mu.Unlock()
 }

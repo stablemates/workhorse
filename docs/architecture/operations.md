@@ -1070,7 +1070,11 @@ The key of the hub is that pool object. Its capacity is `options.max`.
 - A custom `WorkerQueueApi` that returns no subscription has no listener. It has no
   `subscribeToTaskNotifications`, or the method returns `null` for every queue.
 - If `Worker.run()` starts with no subscription, it logs `workhorse.worker.polling_only` at warn
-  level once.
+  level once after `workhorse.worker.started`.
+- If `Worker.run()` starts with a subscription, it waits up to a 5,000 ms startup grace period for
+  `LISTEN` to succeed. If the listener is still not listening after 5,000 ms, the worker logs
+  `workhorse.worker.polling_only` once for that outage. If the listener drops after it connected,
+  the worker logs `workhorse.worker.polling_only` at once, once for each disconnect.
 
 The capability check sees the shape of the pool, not its pooling mode. A transaction-mode pooler
 accepts `LISTEN` but never delivers a notification. In that case, the check still reports the

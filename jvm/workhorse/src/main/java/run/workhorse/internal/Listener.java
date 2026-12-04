@@ -487,7 +487,10 @@ public final class Listener {
       }
       return backoff;
     } finally {
-      listening.set(false);
+      boolean wasListening = listening.getAndSet(false);
+      if (wasListening && stop.getCount() > 0) {
+        wakeAll();
+      }
       unlisten(connection, restoreAutoCommit);
     }
   }

@@ -175,6 +175,22 @@ internal sealed class Listener
             }
             finally
             {
+                lock (_lock)
+                {
+                    if (generation == _generation)
+                    {
+                        // A current pass that loses its live subscription wakes the workers before
+                        // connection cleanup, so a worker in a listening wait claims and warns at once.
+                        wake |= _listening && _subscribers.Count > 0;
+                        _listening = false;
+                    }
+                }
+
+                if (wake)
+                {
+                    WakeAll();
+                }
+
                 // A connection whose keepalive passed its bound had its statement cancelled by the
                 // cleanup. This thread, its one owner, disposes of it now that the statement ended.
                 connection?.Dispose();
@@ -182,18 +198,9 @@ internal sealed class Listener
                 {
                     if (generation == _generation)
                     {
-                        // A current pass that loses its live subscription wakes the workers, so a
-                        // worker in a listening wait claims at once.
-                        wake |= _listening && _subscribers.Count > 0;
-                        _listening = false;
                         _holding = false;
                     }
                 }
-            }
-
-            if (wake)
-            {
-                WakeAll();
             }
 
             if (!Current(generation))
