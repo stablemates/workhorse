@@ -1975,6 +1975,19 @@ impl core::marker::Sync for workhorse::IdempotencyConflictDetails
 impl core::marker::Unpin for workhorse::IdempotencyConflictDetails
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::IdempotencyConflictDetails
 impl core::panic::unwind_safe::UnwindSafe for workhorse::IdempotencyConflictDetails
+pub struct workhorse::ListenTls
+impl workhorse::ListenTls
+pub fn workhorse::ListenTls::new<T>(tls: T) -> Self where T: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::socket::Socket> + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, <T as tokio_postgres::tls::MakeTlsConnect>::TlsConnect: core::marker::Send + 'static, <T as tokio_postgres::tls::MakeTlsConnect>::Stream: core::marker::Send + 'static, <<T as tokio_postgres::tls::MakeTlsConnect>::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::socket::Socket>>::Future: core::marker::Send
+impl core::clone::Clone for workhorse::ListenTls
+pub fn workhorse::ListenTls::clone(&self) -> workhorse::ListenTls
+impl core::fmt::Debug for workhorse::ListenTls
+pub fn workhorse::ListenTls::fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for workhorse::ListenTls
+impl core::marker::Send for workhorse::ListenTls
+impl core::marker::Sync for workhorse::ListenTls
+impl core::marker::Unpin for workhorse::ListenTls
+impl !core::panic::unwind_safe::RefUnwindSafe for workhorse::ListenTls
+impl !core::panic::unwind_safe::UnwindSafe for workhorse::ListenTls
 #[non_exhaustive] pub struct workhorse::PurgeConflictDetails
 pub workhorse::PurgeConflictDetails::conflicting_fields: alloc::vec::Vec<alloc::string::String>
 pub workhorse::PurgeConflictDetails::queue: alloc::string::String
@@ -2923,6 +2936,7 @@ pub workhorse::WorkerOptions::disable_registry: bool
 pub workhorse::WorkerOptions::heartbeat_interval: core::option::Option<core::time::Duration>
 pub workhorse::WorkerOptions::lease_duration: core::time::Duration
 pub workhorse::WorkerOptions::listen_config: core::option::Option<tokio_postgres::config::Config>
+pub workhorse::WorkerOptions::listen_tls: core::option::Option<workhorse::ListenTls>
 pub workhorse::WorkerOptions::maintenance_interval: core::time::Duration
 pub workhorse::WorkerOptions::maintenance_routine_interval: core::time::Duration
 pub workhorse::WorkerOptions::on_registration_error: core::option::Option<workhorse::RegistrationErrorHook>

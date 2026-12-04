@@ -176,7 +176,7 @@ impl EnqueueClient {
     ) -> Result<EnqueueResult, Error> {
         let request = EnqueueRequest {
             task_type: task_type.into(),
-            payload: serde_json::to_value(payload)?,
+            payload: crate::context::finite_json(payload, "task payload")?,
             options,
         };
         let mut results = self.enqueue_many(transport, vec![request]).await?;

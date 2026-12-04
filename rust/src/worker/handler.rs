@@ -250,6 +250,6 @@ pub(crate) fn decode<P: serde::de::DeserializeOwned>(payload: Value) -> Result<P
 }
 
 pub(crate) fn encode<R: serde::Serialize>(result: R) -> HandlerResult {
-    serde_json::to_value(result)
+    crate::context::finite_json(&result, "handler result")
         .map_err(|error| HandlerError::named("ResultEncodeError", error.to_string()))
 }

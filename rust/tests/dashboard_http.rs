@@ -699,3 +699,56 @@ async fn a_dashboard_cancel_signal_and_human_wait_write_the_queue_records() {
     }
     assert!(!text.contains("never-log-this"), "{text}");
 }
+
+#[tokio::test]
+async fn method_not_allowed_sets_allow_post_and_uppercase_scheme_matches_allowed_host() {
+    let Some(database) = support::scratch_database("dashboard_http_parity").await else { return };
+    let mut opts = options(pool(database.url()), "operator");
+    opts.allowed_hosts = vec!["example.test".into()];
+    let dashboard = dashboard::handler(opts).unwrap();
+
+    // 405 Method Not Allowed includes Allow: POST and uppercase URI scheme matches allowed_hosts.
+    let get_rpc = Request::builder()
+        .method("GET")
+        .uri("HTTPS://example.test:443/workhorse/rpc/dashboard/meta")
+        .body(Body::empty())
+        .unwrap();
+    let response = dashboard.clone().oneshot(get_rpc).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers().get(header::ALLOW).and_then(|v| v.to_str().ok()), Some("POST"));
+
+    // Warm the health cache with one `queues` read, then poison `workhorse.queue_health_v1` so any
+    // uncached fallback inside PostgreSQL fails with 500. Nearby `queues`, `settings`, and `system`
+    // calls must succeed from the cached snapshot within its TTL.
+    let warm =
+        request("POST", "HTTPS://example.test:443/workhorse/rpc/dashboard/queues", json!({}));
+    let (status, payload) = send_json(dashboard.clone(), warm).await;
+    assert_eq!(status, StatusCode::OK, "warm queues: {payload}");
+
+    database
+        .connect()
+        .await
+        .batch_execute(
+            "CREATE OR REPLACE FUNCTION workhorse.queue_health_v1(\
+                 p_rejected_since timestamptz DEFAULT clock_timestamp() - interval '1 day'\
+             ) RETURNS jsonb LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'queue_health_v1 must not be called while cache is warm'; END; $$;",
+        )
+        .await
+        .unwrap();
+
+    for (procedure, body) in [
+        ("queues", json!({})),
+        ("settings", json!({})),
+        ("system", json!({ "json": { "window": "1h" } })),
+    ] {
+        let req = request(
+            "POST",
+            &format!("HTTPS://example.test:443/workhorse/rpc/dashboard/{procedure}"),
+            body,
+        );
+        let (status, payload) = send_json(dashboard.clone(), req).await;
+        assert_eq!(status, StatusCode::OK, "{procedure}: {payload}");
+        assert!(payload.get("json").is_some(), "{procedure}: {payload}");
+    }
+}

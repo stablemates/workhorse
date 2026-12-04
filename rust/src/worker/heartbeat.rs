@@ -205,6 +205,11 @@ impl Heartbeats {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    #[cfg(test)]
+    pub(super) fn member_beats(&self, task_id: Uuid) -> Option<mpsc::Sender<Beat>> {
+        self.state().members.get(&task_id).map(|member| member.sender.clone())
+    }
+
     /// Holds each later round at its start with `gate`.
     #[cfg(test)]
     pub(super) fn set_round_gate(&self, gate: RoundGate) {

@@ -4,8 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt;
-use tokio_postgres::{AsyncMessage, NoTls};
+use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, StreamExt};
+use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+use tokio_postgres::{AsyncMessage, NoTls, Socket};
 use tokio_util::sync::CancellationToken;
 
 const LISTEN: &str = "LISTEN workhorse_tasks";
@@ -32,49 +34,118 @@ impl Drop for Driver {
     }
 }
 
+struct Connected {
+    client: tokio_postgres::Client,
+    received: tokio::sync::mpsc::UnboundedReceiver<Result<String, String>>,
+    driver: Driver,
+}
+
+trait Connector: Send + Sync + 'static {
+    fn connect(
+        &self,
+        config: tokio_postgres::Config,
+    ) -> BoxFuture<'static, Result<Connected, tokio_postgres::Error>>;
+}
+
+struct TlsConnector<T>(T);
+
+impl<T> Connector for TlsConnector<T>
+where
+    T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+    T::TlsConnect: Send + 'static,
+    T::Stream: Send + 'static,
+    <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+{
+    fn connect(
+        &self,
+        config: tokio_postgres::Config,
+    ) -> BoxFuture<'static, Result<Connected, tokio_postgres::Error>> {
+        let tls = self.0.clone();
+        async move {
+            let (client, mut connection) = config.connect(tls).await?;
+            let (sender, received) = tokio::sync::mpsc::unbounded_channel();
+            let driver = Driver(tokio::spawn(async move {
+                let mut messages =
+                    futures_util::stream::poll_fn(move |context| connection.poll_message(context));
+                while let Some(message) = messages.next().await {
+                    match message {
+                        Ok(AsyncMessage::Notification(notification)) => {
+                            let _ = sender.send(Ok(notification.payload().to_owned()));
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            let _ = sender.send(Err(postgres_error_type(error)));
+                            return;
+                        }
+                    }
+                }
+                let _ = sender.send(Err(CONNECTION_CLOSED.into()));
+            }));
+            Ok(Connected { client, received, driver })
+        }
+        .boxed()
+    }
+}
+
+/// A caller-supplied TLS connector for the worker's `LISTEN` notification connection.
+///
+/// Construct one from any `tokio_postgres` TLS connector, such as `tokio_postgres_rustls` or
+/// `postgres_native_tls`, and pass it via [`WorkerOptions::listen_tls`](crate::WorkerOptions::listen_tls).
+#[derive(Clone)]
+pub struct ListenTls {
+    connector: Arc<dyn Connector>,
+}
+
+impl ListenTls {
+    /// Wraps a `tokio_postgres` TLS connector for the notification listener.
+    pub fn new<T>(tls: T) -> Self
+    where
+        T: MakeTlsConnect<Socket> + Clone + Send + Sync + 'static,
+        T::TlsConnect: Send + 'static,
+        T::Stream: Send + 'static,
+        <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
+    {
+        Self { connector: Arc::new(TlsConnector(tls)) }
+    }
+
+    pub(super) fn same_connector(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.connector, &other.connector)
+    }
+}
+
+impl std::fmt::Debug for ListenTls {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ListenTls(..)")
+    }
+}
+
 /// Listens until `stop` fires, and gives each notification payload to `deliver`. After each
 /// successful `LISTEN`, and after the loss of a connection that listened, it calls
 /// `deliver(None)`, so every subscriber claims once.
 ///
 /// A pool cannot hand out a connection's notification stream, so the listener opens its own
-/// connection from `config`. It reconnects with a doubling delay after a failure. `stop` also ends
-/// a connection or a `LISTEN` that the server never answers, so a stalled server cannot hold the
-/// worker's teardown.
+/// connection from `config` using `tls` (or `NoTls` when `None`). It reconnects with a doubling
+/// delay after a failure. `stop` also ends a connection or a `LISTEN` that the server never
+/// answers, so a stalled server cannot hold the worker's teardown.
 pub(super) async fn listen(
     config: tokio_postgres::Config,
+    tls: Option<ListenTls>,
     deliver: impl Fn(Option<&str>) + Send + 'static,
     listening: Arc<AtomicBool>,
     stop: CancellationToken,
 ) {
+    let connector: Arc<dyn Connector> = tls
+        .map_or_else(|| Arc::new(TlsConnector(NoTls)) as Arc<dyn Connector>, |tls| tls.connector);
     let mut delay = RECONNECT_INITIAL;
     while !stop.is_cancelled() {
         let connected = tokio::select! {
             () = stop.cancelled() => return,
-            connected = config.connect(NoTls) => connected,
+            connected = connector.connect(config.clone()) => connected,
         };
         // Each failure keeps only its error type: a record never holds the error text.
         let error = match connected {
             Err(error) => postgres_error_type(error),
-            Ok((client, mut connection)) => {
-                let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
-                let driver = Driver(tokio::spawn(async move {
-                    let mut messages = futures_util::stream::poll_fn(move |context| {
-                        connection.poll_message(context)
-                    });
-                    while let Some(message) = messages.next().await {
-                        match message {
-                            Ok(AsyncMessage::Notification(notification)) => {
-                                let _ = sender.send(Ok(notification.payload().to_owned()));
-                            }
-                            Ok(_) => {}
-                            Err(error) => {
-                                let _ = sender.send(Err(postgres_error_type(error)));
-                                return;
-                            }
-                        }
-                    }
-                    let _ = sender.send(Err(CONNECTION_CLOSED.into()));
-                }));
+            Ok(Connected { client, mut received, driver }) => {
                 let listened = tokio::select! {
                     () = stop.cancelled() => {
                         return;
@@ -154,8 +225,13 @@ mod tests {
         let log = CapturedLog::default();
         let _subscriber = log.install();
         let stop = CancellationToken::new();
-        let listener =
-            tokio::spawn(listen(config, |_| {}, Arc::new(AtomicBool::new(false)), stop.clone()));
+        let listener = tokio::spawn(listen(
+            config,
+            None,
+            |_| {},
+            Arc::new(AtomicBool::new(false)),
+            stop.clone(),
+        ));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !log.text().contains("task notification listener stopped") {
             assert!(tokio::time::Instant::now() < deadline, "no listener record");
@@ -199,7 +275,8 @@ mod tests {
         config.host("127.0.0.1").port(port).user("unused").dbname("unused");
         let stop = CancellationToken::new();
         let listening = Arc::new(AtomicBool::new(false));
-        let listener = tokio::spawn(listen(config, |_| {}, Arc::clone(&listening), stop.clone()));
+        let listener =
+            tokio::spawn(listen(config, None, |_| {}, Arc::clone(&listening), stop.clone()));
         tokio::time::timeout(Duration::from_secs(5), accepted.recv())
             .await
             .expect("the listener never connected")
@@ -210,5 +287,64 @@ mod tests {
             .expect("the listener waited on a server that never answers")
             .unwrap();
         assert!(!listening.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn custom_listen_tls_connector_is_invoked() {
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone)]
+        struct CountingTls(Arc<AtomicUsize>);
+
+        #[derive(Debug)]
+        struct TlsRefused;
+
+        impl std::fmt::Display for TlsRefused {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("tls refused by test connector")
+            }
+        }
+
+        impl std::error::Error for TlsRefused {}
+
+        impl MakeTlsConnect<Socket> for CountingTls {
+            type Stream = tokio_postgres::tls::NoTlsStream;
+            type TlsConnect = tokio_postgres::tls::NoTls;
+            type Error = TlsRefused;
+
+            fn make_tls_connect(&mut self, _domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(TlsRefused)
+            }
+        }
+
+        let (port, mut accepted) = silent_server();
+        let mut config = tokio_postgres::Config::new();
+        config
+            .host("127.0.0.1")
+            .port(port)
+            .user("unused")
+            .dbname("unused")
+            .ssl_mode(tokio_postgres::config::SslMode::Require);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tls = ListenTls::new(CountingTls(Arc::clone(&calls)));
+        let stop = CancellationToken::new();
+        let listener = tokio::spawn(listen(
+            config,
+            Some(tls),
+            |_| {},
+            Arc::new(AtomicBool::new(false)),
+            stop.clone(),
+        ));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while calls.load(Ordering::SeqCst) == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "custom TLS connector was not invoked");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Dropping accepted / cancelling stop ends the listener cleanly.
+        let _ = accepted.try_recv();
+        stop.cancel();
+        listener.await.unwrap();
+        assert!(calls.load(Ordering::SeqCst) >= 1);
     }
 }

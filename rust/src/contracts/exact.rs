@@ -62,7 +62,8 @@ impl Exact {
     fn is_held(&self) -> bool {
         match self {
             Exact::Number(token) => {
-                Decimal::parse(token) == Some(Decimal::of(&nearest_number(token)))
+                let parsed = Decimal::parse(token);
+                parsed.is_some() && parsed == Decimal::of(&nearest_number(token))
             }
             Exact::Array(items) => items.iter().all(Exact::is_held),
             Exact::Object(members) => members.iter().all(|(_, value)| value.is_held()),
@@ -280,8 +281,13 @@ pub(super) struct Decimal {
     exponent: i64,
 }
 
+/// Maximum magnitude of a parsed decimal exponent. Covers IEEE 754 doubles and PostgreSQL
+/// `numeric` values while rejecting extreme exponents in untrusted JSON schemas.
+const MAX_EXPONENT: i64 = 1_000_000;
+
 impl Decimal {
-    /// The exact value of a JSON number token, or `None` for text outside the JSON grammar.
+    /// The exact value of a JSON number token, or `None` for text outside the JSON grammar or
+    /// outside the supported exponent range.
     fn parse(token: &str) -> Option<Decimal> {
         let (negative, unsigned) = match token.strip_prefix('-') {
             Some(rest) => (true, rest),
@@ -294,7 +300,11 @@ impl Decimal {
                 if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
                     return None;
                 }
-                (&unsigned[..index], text.parse::<i64>().ok()?)
+                let parsed = text.parse::<i64>().ok()?;
+                if !(-MAX_EXPONENT..=MAX_EXPONENT).contains(&parsed) {
+                    return None;
+                }
+                (&unsigned[..index], parsed)
             }
             None => (unsigned, 0),
         };
@@ -309,26 +319,30 @@ impl Decimal {
         }
         let digits: Vec<u8> = whole.bytes().chain(fraction.bytes()).collect();
         let exponent = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
-        Some(Decimal::normalized(negative, digits, exponent))
+        let decimal = Decimal::normalized(negative, digits, exponent)?;
+        if !(-MAX_EXPONENT..=MAX_EXPONENT).contains(&decimal.exponent) {
+            return None;
+        }
+        Some(decimal)
     }
 
-    fn normalized(negative: bool, mut digits: Vec<u8>, mut exponent: i64) -> Decimal {
+    fn normalized(negative: bool, mut digits: Vec<u8>, mut exponent: i64) -> Option<Decimal> {
         let leading = digits.iter().take_while(|&&digit| digit == b'0').count();
         digits.drain(..leading);
+        if digits.is_empty() {
+            return Some(Decimal { negative: false, digits, exponent: 0 });
+        }
         while digits.last() == Some(&b'0') {
             digits.pop();
-            exponent += 1;
+            exponent = exponent.checked_add(1)?;
         }
-        if digits.is_empty() {
-            return Decimal { negative: false, digits, exponent: 0 };
-        }
-        Decimal { negative, digits, exponent }
+        Some(Decimal { negative, digits, exponent })
     }
 
-    /// The decimal of a `serde_json` number: the integer, or the shortest decimal that reads back
-    /// as the same `f64`, which serde_json writes to PostgreSQL.
-    fn of(number: &Number) -> Decimal {
-        Decimal::parse(&number.to_string()).expect("serde_json writes a JSON number")
+    /// The decimal of a `serde_json` number, or `None` when its exponent lies outside the
+    /// supported range (possible if another crate enables `serde_json/arbitrary_precision`).
+    fn of(number: &Number) -> Option<Decimal> {
+        Decimal::parse(&number.to_string())
     }
 
     fn is_zero(&self) -> bool {
@@ -351,33 +365,73 @@ impl Decimal {
             return true;
         }
         // digits have no trailing zero, so a smaller exponent leaves a fraction.
-        let Ok(shift) = u64::try_from(self.exponent - unit.exponent) else { return false };
-        let zeros = std::iter::repeat_n(b'0', usize::try_from(shift).unwrap_or(usize::MAX));
-        let mut digits = self.digits.iter().copied().chain(zeros);
+        let diff = i128::from(self.exponent) - i128::from(unit.exponent);
+        let Ok(shift) = u128::try_from(diff) else { return false };
         if unit.digits.len() <= 36 {
             let divisor =
                 unit.digits.iter().fold(0u128, |sum, digit| sum * 10 + u128::from(digit - b'0'));
             let mut remainder = 0u128;
-            for digit in digits.by_ref().take(self.digits.len()) {
+            for &digit in &self.digits {
                 remainder = (remainder * 10 + u128::from(digit - b'0')) % divisor;
             }
-            for _ in 0..shift {
-                if remainder == 0 {
-                    return true;
-                }
-                remainder = remainder * 10 % divisor;
-            }
-            return remainder == 0;
-        }
-        let mut remainder: Vec<u8> = Vec::new();
-        for (index, digit) in digits.enumerate() {
-            if index >= self.digits.len() && remainder.is_empty() {
+            if remainder == 0 {
                 return true;
             }
+            return mul_mod(remainder, pow_mod(10, shift, divisor), divisor) == 0;
+        }
+        let mut remainder: Vec<u8> = Vec::new();
+        for &digit in &self.digits {
             remainder_step(&mut remainder, digit, &unit.digits);
+        }
+        if remainder.is_empty() {
+            return true;
+        }
+        // `unit.digits` has no trailing zero, so it is divisible by at most one of 2 or 5.
+        // Multiplying by 10^shift can only clear factors of 2 (at most 4 * len) or 5 (at most
+        // 2 * len); any factor coprime to 10 never clears.
+        let max_steps: usize = match unit.digits.last().copied().unwrap_or(b'1') {
+            b'2' | b'4' | b'6' | b'8' => unit.digits.len().saturating_mul(4),
+            b'5' => unit.digits.len().saturating_mul(2),
+            _ => 0,
+        };
+        let steps = usize::try_from(shift).unwrap_or(usize::MAX).min(max_steps);
+        for _ in 0..steps {
+            remainder_step(&mut remainder, b'0', &unit.digits);
+            if remainder.is_empty() {
+                return true;
+            }
         }
         remainder.is_empty()
     }
+}
+
+/// `(a * b) % modulus` for `modulus < 10^36 < u128::MAX / 2` without overflowing `u128`.
+fn mul_mod(mut a: u128, mut b: u128, modulus: u128) -> u128 {
+    a %= modulus;
+    b %= modulus;
+    let mut result = 0u128;
+    while b > 0 {
+        if b & 1 == 1 {
+            result = (result + a) % modulus;
+        }
+        a = (a + a) % modulus;
+        b >>= 1;
+    }
+    result
+}
+
+/// `(base^exp) % modulus` in O(log exp) steps.
+fn pow_mod(mut base: u128, mut exp: u128, modulus: u128) -> u128 {
+    let mut result = 1u128 % modulus;
+    base %= modulus;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            result = mul_mod(result, base, modulus);
+        }
+        base = mul_mod(base, base, modulus);
+        exp >>= 1;
+    }
+    result
 }
 
 /// `remainder = (remainder * 10 + digit) mod divisor` on ASCII digit strings without leading zeros.
@@ -439,6 +493,9 @@ pub(super) enum Canonical {
     Null,
     Bool(bool),
     Number(Decimal),
+    /// A JSON number outside `Decimal`'s exponent range (possible under
+    /// `serde_json/arbitrary_precision`).
+    RawNumber(String),
     String(String),
     Array(Vec<Canonical>),
     Object(BTreeMap<String, Canonical>),
@@ -449,7 +506,10 @@ impl From<&Value> for Canonical {
         match value {
             Value::Null => Canonical::Null,
             Value::Bool(value) => Canonical::Bool(*value),
-            Value::Number(number) => Canonical::Number(Decimal::of(number)),
+            Value::Number(number) => match Decimal::of(number) {
+                Some(decimal) => Canonical::Number(decimal),
+                None => Canonical::RawNumber(number.to_string()),
+            },
             Value::String(value) => Canonical::String(value.clone()),
             Value::Array(items) => Canonical::Array(items.iter().map(Canonical::from).collect()),
             Value::Object(members) => Canonical::Object(
@@ -576,7 +636,9 @@ impl<'i> Keyword<'i> for Bound {
 
     fn is_valid(&self, instance: &'i Value) -> bool {
         match instance {
-            Value::Number(number) => (self.holds)(Decimal::of(number).cmp(&self.limit)),
+            Value::Number(number) => {
+                Decimal::of(number).is_some_and(|decimal| (self.holds)(decimal.cmp(&self.limit)))
+            }
             _ => true,
         }
     }
@@ -595,7 +657,9 @@ impl<'i> Keyword<'i> for MultipleOf {
 
     fn is_valid(&self, instance: &'i Value) -> bool {
         match instance {
-            Value::Number(number) => Decimal::of(number).is_multiple_of(&self.0),
+            Value::Number(number) => {
+                Decimal::of(number).is_some_and(|decimal| decimal.is_multiple_of(&self.0))
+            }
             _ => true,
         }
     }
@@ -716,5 +780,47 @@ mod tests {
             assert!(parse(invalid).is_err(), "{invalid}");
         }
         assert!(parse(&format!("{}{}", "[".repeat(129), "]".repeat(129))).is_err());
+    }
+
+    #[test]
+    fn rejects_extreme_exponents_and_avoids_overflow_and_linear_loops() {
+        assert!(Decimal::parse("1e1000001").is_none());
+        assert!(Decimal::parse("1e-1000001").is_none());
+        assert!(Decimal::parse("10e1000000").is_none());
+        assert!(Decimal::parse("10e9223372036854775807").is_none());
+        assert!(Decimal::normalized(false, b"10".to_vec(), i64::MAX).is_none());
+
+        // Opposite-sign i64 exponents must not overflow when computing the shift.
+        let huge = Decimal { negative: false, digits: b"1".to_vec(), exponent: i64::MAX };
+        let tiny_coprime = Decimal { negative: false, digits: b"7".to_vec(), exponent: i64::MIN };
+        let tiny_power_of_two =
+            Decimal { negative: false, digits: b"16".to_vec(), exponent: i64::MIN };
+        assert!(!huge.is_multiple_of(&tiny_coprime));
+        assert!(huge.is_multiple_of(&tiny_power_of_two));
+        assert!(!tiny_coprime.is_multiple_of(&huge));
+
+        // Large parsed exponent shifts finish immediately via pow_mod and valuation bounds.
+        assert!(!decimal("1e1000000").is_multiple_of(&decimal("7e-1000000")));
+        assert!(decimal("1e1000000").is_multiple_of(&decimal("16e-1000000")));
+        let wide_odd = format!("{}1e-1000000", "1".repeat(40));
+        assert!(!decimal("1e1000000").is_multiple_of(&decimal(&wide_odd)));
+        // 2^128 = 340282366920938463463374607431768211456 (39 digits, > 36)
+        let two_pow_128 = "340282366920938463463374607431768211456";
+        assert!(decimal("1e1000000").is_multiple_of(&decimal(&format!("{two_pow_128}e-1000000"))));
+        assert!(!decimal("1e127").is_multiple_of(&decimal(two_pow_128)));
+        assert!(decimal("1e128").is_multiple_of(&decimal(two_pow_128)));
+
+        // Out-of-range exponents on Value::Number (e.g. under serde_json/arbitrary_precision)
+        // must be rejected cleanly instead of panicking.
+        let schema = crate::contracts::compile_stored_contract_schema(
+            r#"{"type":"number","minimum":0,"multipleOf":2}"#,
+        )
+        .unwrap();
+        assert!(schema.is_valid(&serde_json::json!(4)));
+        assert!(!schema.is_valid(&serde_json::json!(3)));
+        if let Ok(extreme) = serde_json::from_str::<Value>("1e1000001") {
+            assert!(!schema.is_valid(&extreme));
+            assert!(matches!(Canonical::from(&extreme), Canonical::RawNumber(_)));
+        }
     }
 }

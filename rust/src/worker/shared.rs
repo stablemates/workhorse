@@ -75,6 +75,7 @@ pub(super) struct Request {
 #[derive(Clone)]
 pub(super) struct Listen {
     pub(super) config: tokio_postgres::Config,
+    pub(super) tls: Option<notifications::ListenTls>,
     pub(super) queues: Vec<String>,
     pub(super) wake: Arc<Notify>,
 }
@@ -129,6 +130,17 @@ pub(super) async fn subscribe(
     }
 }
 
+fn same_tls(
+    left: Option<&notifications::ListenTls>,
+    right: Option<&notifications::ListenTls>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.same_connector(right),
+        _ => false,
+    }
+}
+
 fn try_subscribe(pool: &deadpool_postgres::Pool, request: Request) -> Result<Joined, Error> {
     let key = pool_key(pool);
     let mut registry = lock(&REGISTRY);
@@ -137,6 +149,15 @@ fn try_subscribe(pool: &deadpool_postgres::Pool, request: Request) -> Result<Joi
             if entry.listener.as_ref().is_some_and(|listener| listener.config != listen.config) {
                 return Err(Error::invalid(
                     "worker listen_config differs from the listen_config of another worker on the same pool; the workers on one pool share one listener connection",
+                ));
+            }
+            if entry
+                .listener
+                .as_ref()
+                .is_some_and(|listener| !same_tls(listener.tls.as_ref(), listen.tls.as_ref()))
+            {
+                return Err(Error::invalid(
+                    "worker listen_tls differs from the listen_tls of another worker on the same pool; the workers on one pool share one listener connection",
                 ));
             }
             if let Some(closing) = &entry.listener_closing {
@@ -166,8 +187,9 @@ fn try_subscribe(pool: &deadpool_postgres::Pool, request: Request) -> Result<Joi
     let heartbeat = Arc::clone(connection);
     let listener = request.listen.map(|listen| {
         entry.listener_users += 1;
-        let listener =
-            entry.listener.get_or_insert_with(|| SharedListener::open(listen.config.clone()));
+        let listener = entry
+            .listener
+            .get_or_insert_with(|| SharedListener::open(listen.config.clone(), listen.tls.clone()));
         lock(&listener.subscribers)
             .insert(id, Subscriber { queues: listen.queues, wake: listen.wake });
         Arc::clone(listener)
@@ -868,6 +890,7 @@ async fn keep(state: Arc<HeartbeatState>, pool: deadpool_postgres::WeakPool) {
 /// and every subscriber for the `*` wildcard.
 pub(super) struct SharedListener {
     config: tokio_postgres::Config,
+    tls: Option<notifications::ListenTls>,
     listening: Arc<AtomicBool>,
     subscribers: Arc<Mutex<HashMap<u64, Subscriber>>>,
     stop: StopToken,
@@ -892,7 +915,7 @@ fn deliver(subscribers: &Mutex<HashMap<u64, Subscriber>>, payload: Option<&str>)
 }
 
 impl SharedListener {
-    fn open(config: tokio_postgres::Config) -> Arc<Self> {
+    fn open(config: tokio_postgres::Config, tls: Option<notifications::ListenTls>) -> Arc<Self> {
         let subscribers: Arc<Mutex<HashMap<u64, Subscriber>>> = Arc::default();
         let listening = Arc::new(AtomicBool::new(false));
         let stop = StopToken::new();
@@ -902,11 +925,12 @@ impl SharedListener {
         };
         let task = tokio::spawn(notifications::listen(
             config.clone(),
+            tls.clone(),
             deliver,
             Arc::clone(&listening),
             stop.clone(),
         ));
-        Arc::new(Self { config, listening, subscribers, stop, task: Mutex::new(Some(task)) })
+        Arc::new(Self { config, tls, listening, subscribers, stop, task: Mutex::new(Some(task)) })
     }
 
     /// Stops the listener and waits until it ends. Only the cleanup task calls it. The listener
@@ -1283,7 +1307,12 @@ mod tests {
         let listen = |dbname: &str| {
             let mut config = tokio_postgres::Config::new();
             config.host("127.0.0.1").port(1).user("unused").dbname(dbname);
-            Some(Listen { config, queues: vec!["default".into()], wake: Arc::new(Notify::new()) })
+            Some(Listen {
+                config,
+                tls: None,
+                queues: vec!["default".into()],
+                wake: Arc::new(Notify::new()),
+            })
         };
         let first = joined(&pool, Request { listen: listen("one"), ..request() });
         let same = joined(&pool, Request { listen: listen("one"), ..request() });
@@ -1301,6 +1330,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_different_listen_tls_refuses_to_start() {
+        let pool = pool();
+        let make = |tls: Option<notifications::ListenTls>| {
+            let mut config = tokio_postgres::Config::new();
+            config.host("127.0.0.1").port(1).user("unused").dbname("one");
+            Some(Listen {
+                config,
+                tls,
+                queues: vec!["default".into()],
+                wake: Arc::new(Notify::new()),
+            })
+        };
+        let tls_a = notifications::ListenTls::new(tokio_postgres::NoTls);
+        let tls_b = notifications::ListenTls::new(tokio_postgres::NoTls);
+
+        // None vs Some is rejected.
+        let plain = joined(&pool, Request { listen: make(None), ..request() });
+        let error =
+            try_subscribe(&pool, Request { listen: make(Some(tls_a.clone())), ..request() })
+                .err()
+                .expect("a conflicting listen_tls was accepted");
+        assert!(error.to_string().starts_with("worker listen_tls differs"), "{error}");
+        plain.release(None).await;
+
+        // Same ListenTls clone is shared; different ListenTls instance or None is rejected.
+        let first = joined(&pool, Request { listen: make(Some(tls_a.clone())), ..request() });
+        let same = joined(&pool, Request { listen: make(Some(tls_a.clone())), ..request() });
+        let err_other = try_subscribe(&pool, Request { listen: make(Some(tls_b)), ..request() })
+            .err()
+            .expect("a different ListenTls connector was accepted");
+        assert!(err_other.to_string().starts_with("worker listen_tls differs"), "{err_other}");
+        let err_none = try_subscribe(&pool, Request { listen: make(None), ..request() })
+            .err()
+            .expect("None listen_tls was accepted alongside Some");
+        assert!(err_none.to_string().starts_with("worker listen_tls differs"), "{err_none}");
+        assert_eq!(entry_of(&pool).map(|entry| entry.2), Some(2), "one listener, two users");
+        for subscription in [first, same] {
+            subscription.release(None).await;
+        }
+        assert_eq!(entry_of(&pool), None);
+    }
+
+    #[tokio::test]
     async fn the_listener_wakes_only_the_subscribers_of_the_named_queue() {
         let pool = pool();
         let mut config = tokio_postgres::Config::new();
@@ -1309,6 +1381,7 @@ mod tests {
             let wake = Arc::new(Notify::new());
             let listen = Listen {
                 config: config.clone(),
+                tls: None,
                 queues: vec![queue.into()],
                 wake: Arc::clone(&wake),
             };
@@ -2074,7 +2147,8 @@ mod tests {
         let pool = database_pool(&database, 3);
         // The listener's UNLISTEN never gets an answer, so the listener waits for it.
         let (config, unlisten_sent) = swallowing_proxy(&database, b"UNLISTEN").await;
-        let listen = Listen { config, queues: vec!["lifetime".into()], wake: Arc::default() };
+        let listen =
+            Listen { config, tls: None, queues: vec!["lifetime".into()], wake: Arc::default() };
         let subscription = joined(&pool, Request { listen: Some(listen), ..request() });
         let listening = subscription.listening().unwrap();
         eventually("the listener never listened", || listening.load(Ordering::SeqCst)).await;

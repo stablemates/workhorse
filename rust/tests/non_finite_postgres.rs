@@ -12,8 +12,8 @@ use support::{scratch_database, ScratchDatabase};
 use tokio_postgres::Client;
 use uuid::Uuid;
 use workhorse::{
-    Admin, BatchItem, BatchOptions, BatchResult, EnqueueOptions, Error, HandlerContext,
-    HandlerError, Queue, Worker,
+    Admin, BatchItem, BatchOptions, BatchResult, ChildTaskRequest, DeliveryOptions, EnqueueOptions,
+    Error, HandlerContext, HandlerError, Queue, Worker,
 };
 
 const QUEUE: &str = "rust-non-finite";
@@ -141,4 +141,64 @@ async fn a_batch_member_cannot_write_a_non_finite_checkpoint_or_progress() {
     assert!(harness.worker.run_once().await.unwrap(), "run_once() processed nothing");
     assert_eq!(harness.result(task).await, Some(expected()));
     harness.assert_nothing_written(task, "step").await;
+}
+
+#[tokio::test]
+async fn public_serialize_entry_points_refuse_non_finite_floats() {
+    let bad_child = ChildTaskRequest::new("c1", "child", &f64::NAN);
+    assert!(
+        matches!(bad_child, Err(Error::InvalidArgument(message)) if refused(&message, "child task payload"))
+    );
+
+    let Some(harness) = harness("non_finite_entry_points").await else { return };
+    let bad_enqueue = harness
+        .queue
+        .enqueue(
+            "work",
+            &Reading { name: "x".into(), value: f64::INFINITY },
+            EnqueueOptions::default(),
+        )
+        .await;
+    assert!(
+        matches!(bad_enqueue, Err(Error::InvalidArgument(message)) if refused(&message, "task payload"))
+    );
+
+    let dummy = Uuid::new_v4();
+    let bad_signal = harness
+        .queue
+        .send_signal(dummy, "sig", &f64::NEG_INFINITY, DeliveryOptions::new("sig-1", "test"))
+        .await;
+    assert!(
+        matches!(bad_signal, Err(Error::InvalidArgument(message)) if refused(&message, "signal payload"))
+    );
+
+    let bad_human = harness
+        .queue
+        .complete_human_wait(dummy, "approve", &f64::NAN, DeliveryOptions::new("human-1", "test"))
+        .await;
+    assert!(
+        matches!(bad_human, Err(Error::InvalidArgument(message)) if refused(&message, "human wait result"))
+    );
+
+    // Handler result encoding, wait_for_human, and run_child must also reject non-finite floats.
+    let mut once = EnqueueOptions::default();
+    once.max_attempts = 1;
+    let task_id = harness.queue.enqueue("inspect", &Value::Null, once).await.unwrap().task_id;
+    harness.worker.handle("inspect", |_: Value, context: HandlerContext| async move {
+        let human_err = context.wait_for_human::<_, Value>("review", &f64::NAN, None).await;
+        assert!(
+            matches!(human_err, Err(Error::InvalidArgument(message)) if refused(&message, "human wait context"))
+        );
+        let child_err = context
+            .run_child::<_, Value>("sub", "child", &f64::INFINITY, EnqueueOptions::default())
+            .await;
+        assert!(
+            matches!(child_err, Err(Error::InvalidArgument(message)) if refused(&message, "child task payload"))
+        );
+        Ok::<_, HandlerError>(f64::NAN)
+    });
+    assert!(harness.worker.run_once().await.unwrap(), "run_once() processed nothing");
+    let detail = harness.admin.get_task(task_id).await.unwrap().expect("task exists");
+    assert_eq!(detail.result, None, "non-finite handler result must not be stored as null");
+    assert_eq!(detail.state.as_str(), "failed");
 }
