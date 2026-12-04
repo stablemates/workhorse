@@ -1,0 +1,74 @@
+# CodeQL static analysis for this repository (SM-2097).
+#
+# CodeQL is the static analysis tool of GitHub. It reads the source code, finds security defects,
+# and sends each one to the Security tab as a code scanning alert. An alert does not block a merge.
+#
+# The workflow runs each week and on request, not on each pull request. The SAST check of OpenSSF
+# Scorecard gives 7 of 10 when the repository has a CodeQL workflow. It gives the other 3 only
+# when CodeQL scans each merged pull request, and that costs CI minutes on each change.
+#
+# The scan includes each language that CodeQL can read without a build. Java and Kotlin are not in
+# the scan: CodeQL reads Kotlin only from a Gradle build. Go has no scan mode without a build, so
+# CodeQL builds the Go module with the toolchain that go/go.mod names.
+name: CodeQL
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    # GitHub-hosted minutes are free for a public repository. Nobody waits for a weekly scan, so
+    # a faster runner gives nothing.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      # Uploads the alerts to the Security tab.
+      security-events: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: csharp
+            build-mode: none
+          - language: go
+            build-mode: autobuild
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: ruby
+            build-mode: none
+          - language: rust
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

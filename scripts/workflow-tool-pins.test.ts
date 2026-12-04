@@ -152,6 +152,7 @@ describe("the workflow tool pins", () => {
     expect(workflows.map(({ file }) => file)).toEqual([
       "benchmark.yml",
       "ci.yml",
+      "codeql.yml",
       "release-python.yml",
       "release.yml",
       "scorecard.yml",
