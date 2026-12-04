@@ -1,0 +1,61 @@
+# OpenSSF Scorecard for this repository.
+#
+# Scorecard gives the repository a security score from 0 to 10. Package registries and supply-chain
+# tools, for example JFrog Curation and deps.dev, show this score for each Workhorse package,
+# because each package manifest links to this repository. A user's policy can block all Workhorse
+# packages when the score is low.
+#
+# This workflow publishes the score to the public Scorecard API and sends each failed check to the
+# Security tab as a code scanning alert. The private operations repository reads the public API
+# each week and keeps the history of the score.
+#
+# `publish_results` makes the Scorecard API verify this file. The verification accepts no
+# top-level `env` or `defaults`, no write permission other than `security-events` and `id-token`,
+# no container or service, and only GitHub-hosted runners. Keep the file in that shape, or the
+# publish step fails.
+name: Scorecard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, before the history job of the operations repository reads the published result.
+    - cron: "41 4 * * 1"
+  # Scorecard reads the branch protection settings. A change to them changes the score.
+  branch_protection_rule:
+  workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # Uploads the SARIF result to the Security tab.
+      security-events: write
+      # Signs the published result, so that the Scorecard API accepts it.
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          # Without this input, the action reports a rejected publish only as a warning.
+          fail_on_publish_error: true
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif

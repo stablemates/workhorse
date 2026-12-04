@@ -8,6 +8,7 @@ same workers, the same durable waits, and the same dashboard, with no broker or 
 PostgreSQL.
 
 [![Build status](https://github.com/stablemates/workhorse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/stablemates/workhorse/actions/workflows/ci.yml?query=branch%3Amain)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/stablemates/workhorse/badge)](https://scorecard.dev/viewer/?uri=github.com/stablemates/workhorse)
 
 [Documentation](https://workhorse.run/docs) · [Quickstart](https://workhorse.run/docs/quickstart) ·
 [Live demo](https://demo.workhorse.run) · [Compatibility](docs/compatibility.md) ·
