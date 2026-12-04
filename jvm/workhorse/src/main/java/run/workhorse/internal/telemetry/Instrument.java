@@ -3,9 +3,17 @@ package run.workhorse.internal.telemetry;
 /**
  * The instruments the Java SDK records, with the kind, unit, and description of {@code
  * api/telemetry.txt}. Ruby's {@code Telemetry::INSTRUMENTS} plus {@code
- * workhorse.maintenance.drift}.
+ * workhorse.maintenance.drift}, {@code workhorse.tasks.enqueue.outcomes}, and {@code
+ * workhorse.tasks.enqueued}.
  */
 public enum Instrument {
+  TASKS_ENQUEUE_OUTCOMES(
+      "workhorse.tasks.enqueue.outcomes",
+      Kind.COUNTER,
+      "{request}",
+      "Enqueue requests by PostgreSQL acceptance outcome"),
+  TASKS_ENQUEUED(
+      "workhorse.tasks.enqueued", Kind.COUNTER, "{task}", "Tasks accepted for durable execution"),
   TASKS_CLAIMED(
       "workhorse.tasks.claimed", Kind.COUNTER, "{task}", "Tasks claimed for handler execution"),
   TASKS_COMPLETED(

@@ -11,8 +11,9 @@ import org.jspecify.annotations.Nullable;
  * {@code TelemetrySurfaceTest} fails when one is not.
  *
  * <p>The set is the Ruby reference set ({@code ruby/lib/stablemates/workhorse/worker.rb}), the
- * {@code workhorse.enqueue} span of the TypeScript queue, and the attributes of the log records
- * that the worker and the queue emit with the TypeScript event names.
+ * {@code workhorse.enqueue} and {@code workhorse.schedule.synchronize} spans of the TypeScript
+ * queue, and the attributes of the log records that the worker, the queue, and the admin emit with
+ * the TypeScript event names.
  */
 public final class Names {
   /** The span around one enqueue or one batch enqueue. */
@@ -35,6 +36,9 @@ public final class Names {
 
   /** The span around the recovery phases of one maintenance pass. */
   public static final String SPAN_RECOVERY = "workhorse.recovery";
+
+  /** The span around one recurring schedule synchronization. */
+  public static final String SPAN_SCHEDULE_SYNCHRONIZE = "workhorse.schedule.synchronize";
 
   public static final String ATTEMPT_OUTCOME = "workhorse.attempt.outcome";
   public static final String CANCEL_ACCEPTED = "workhorse.cancel.accepted";
@@ -79,6 +83,7 @@ public final class Names {
   public static final String RELEASE_STATUS = "workhorse.release.status";
   public static final String RETRY_OUTCOME = "workhorse.retry.outcome";
   public static final String SCHEDULE_COUNT = "workhorse.schedule.count";
+  public static final String SCHEDULE_DEFINITION_COUNT = "workhorse.schedule.definition_count";
   public static final String SCHEDULE_NAME = "workhorse.schedule.name";
   public static final String SCHEDULE_NAMESPACE = "workhorse.schedule.namespace";
   public static final String SIGNAL_NAME = "workhorse.signal.name";

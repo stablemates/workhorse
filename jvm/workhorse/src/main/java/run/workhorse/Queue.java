@@ -33,6 +33,7 @@ import run.workhorse.internal.Row;
 import run.workhorse.internal.Sql;
 import run.workhorse.internal.SqlCatalogue;
 import run.workhorse.internal.Values;
+import run.workhorse.internal.telemetry.Instrument;
 import run.workhorse.internal.telemetry.Names;
 import run.workhorse.internal.telemetry.Telemetry;
 import run.workhorse.internal.telemetry.TelemetrySpan;
@@ -188,7 +189,7 @@ public final class Queue {
               requests,
               document -> Sql.rows(call.connection, SqlCatalogue.ENQUEUE_MANY_V1, document));
       List<EnqueueResult> results = enqueueResults(rows, requests.size());
-      logEnqueued(rows, requests);
+      recordEnqueued(rows, requests);
       if (results.size() == 1) {
         span.setAttribute(Names.TASK_ID, results.get(0).taskId());
         span.setAttribute(
@@ -219,38 +220,53 @@ public final class Queue {
   }
 
   /**
-   * Emits the debug log record of each enqueue outcome, as the TypeScript queue does for every
-   * enqueue and every task group member. The queue writes it only to OpenTelemetry. It never
-   * carries the payload or the idempotency key.
+   * Records the enqueue metrics and debug log record of each enqueue outcome, as the TypeScript
+   * queue does for every enqueue and every task group member. The queue writes the log record only
+   * to OpenTelemetry. It never carries the payload or the idempotency key.
    */
-  private void logEnqueued(List<Row> rows, List<EnqueueRequest> requests) {
-    if (!telemetry.logEnabled(Telemetry.Severity.DEBUG)) {
-      return;
-    }
+  private void recordEnqueued(List<Row> rows, List<EnqueueRequest> requests) {
+    boolean debugLog = telemetry.logEnabled(Telemetry.Severity.DEBUG);
     for (Row row : rows) {
       EnqueueRequest request = requests.get((int) row.requiredLong("ordinal") - 1);
       EnqueueOutcome outcome = enqueueResult(row).outcome();
-      String event =
-          switch (outcome) {
-            case ACCEPTED -> "workhorse.task.enqueued";
-            case REPLAYED -> "workhorse.task.enqueue_replayed";
-            case REPLACED -> "workhorse.task.debounced";
-            case NON_REPLACEABLE -> "workhorse.task.debounce_rejected";
-            case COALESCED -> "workhorse.task.throttled";
-          };
-      String body =
-          switch (outcome) {
-            case ACCEPTED -> "Task enqueued";
-            case REPLAYED -> "Idempotent enqueue replayed";
-            case REPLACED -> "Pending task replaced";
-            case NON_REPLACEABLE -> "Debounced task not replaceable";
-            case COALESCED -> "Throttled enqueue coalesced";
-          };
-      Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
-      attributes.put(Names.TASK_ID, row.requiredUuid("task_id").toString());
-      attributes.put(Names.TASK_TYPE, request.taskType());
-      attributes.put(Names.QUEUE_NAME, queueOf(request));
-      telemetry.log(Telemetry.Severity.DEBUG, event, body, attributes);
+      String queueName = queueOf(request);
+      if (debugLog) {
+        String event =
+            switch (outcome) {
+              case ACCEPTED -> "workhorse.task.enqueued";
+              case REPLAYED -> "workhorse.task.enqueue_replayed";
+              case REPLACED -> "workhorse.task.debounced";
+              case NON_REPLACEABLE -> "workhorse.task.debounce_rejected";
+              case COALESCED -> "workhorse.task.throttled";
+            };
+        String body =
+            switch (outcome) {
+              case ACCEPTED -> "Task enqueued";
+              case REPLAYED -> "Idempotent enqueue replayed";
+              case REPLACED -> "Pending task replaced";
+              case NON_REPLACEABLE -> "Debounced task not replaceable";
+              case COALESCED -> "Throttled enqueue coalesced";
+            };
+        Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
+        attributes.put(Names.TASK_ID, row.requiredUuid("task_id").toString());
+        attributes.put(Names.TASK_TYPE, request.taskType());
+        attributes.put(Names.QUEUE_NAME, queueName);
+        telemetry.log(Telemetry.Severity.DEBUG, event, body, attributes);
+      }
+      telemetry.add(
+          Instrument.TASKS_ENQUEUE_OUTCOMES,
+          1,
+          Map.of(
+              Names.QUEUE_NAME,
+              queueName,
+              Names.ENQUEUE_OUTCOME,
+              outcome.name().toLowerCase(Locale.ROOT)));
+      if (outcome == EnqueueOutcome.ACCEPTED) {
+        telemetry.add(
+            Instrument.TASKS_ENQUEUED,
+            1,
+            Map.of(Names.QUEUE_NAME, queueName, Names.TASK_TYPE, request.taskType()));
+      }
     }
   }
 
@@ -463,7 +479,7 @@ public final class Queue {
       }
     }
     List<EnqueueResult> results = enqueueResults(members, requests.size());
-    logEnqueued(members, requests);
+    recordEnqueued(members, requests);
     return new TaskGroupBlockResult(group, results);
   }
 
@@ -540,7 +556,7 @@ public final class Queue {
                     member.get(1),
                     member.get(2)));
     List<EnqueueResult> results = enqueueResults(rows, requests.size());
-    logEnqueued(rows, requests);
+    recordEnqueued(rows, requests);
     return results;
   }
 
@@ -1043,23 +1059,34 @@ public final class Queue {
               type -> Optional.ofNullable(Contracts.load(call.connection, type, null)));
       stampContract(document.get(index), task.taskType(), contract.orElse(null));
     }
-    Sql.rows(
-        call.connection,
-        SqlCatalogue.SYNC_SCHEDULE_DEFINITIONS_V2,
-        namespace,
-        Json.write(document),
-        Boolean.toString(prune));
-    if (telemetry.logEnabled(Telemetry.Severity.INFO)) {
-      Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
-      attributes.put(Names.SCHEDULE_NAMESPACE, namespace);
-      attributes.put(Names.SCHEDULE_COUNT, (long) schedules.size());
-      telemetry.log(
-          Telemetry.Severity.INFO,
-          "workhorse.schedules.synchronized",
-          "Recurring schedules synchronized",
-          attributes);
+    TelemetrySpan span =
+        telemetry.span(
+            Names.SPAN_SCHEDULE_SYNCHRONIZE,
+            Map.of(Names.SCHEDULE_DEFINITION_COUNT, (long) schedules.size()));
+    try {
+      Sql.rows(
+          call.connection,
+          SqlCatalogue.SYNC_SCHEDULE_DEFINITIONS_V2,
+          namespace,
+          Json.write(document),
+          Boolean.toString(prune));
+      if (telemetry.logEnabled(Telemetry.Severity.INFO)) {
+        Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
+        attributes.put(Names.SCHEDULE_NAMESPACE, namespace);
+        attributes.put(Names.SCHEDULE_COUNT, (long) schedules.size());
+        telemetry.log(
+            Telemetry.Severity.INFO,
+            "workhorse.schedules.synchronized",
+            "Recurring schedules synchronized",
+            attributes);
+      }
+      return null;
+    } catch (RuntimeException error) {
+      span.recordError(error.getClass().getSimpleName());
+      throw error;
+    } finally {
+      span.close();
     }
-    return null;
   }
 
   private Map<String, @Nullable Object> scheduleDocument(ScheduleDefinition definition) {
