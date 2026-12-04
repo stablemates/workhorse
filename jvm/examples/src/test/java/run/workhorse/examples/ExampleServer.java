@@ -40,21 +40,24 @@ final class ExampleServer implements AutoCloseable {
     ((StandardContext) context).setClearReferencesRmiTargets(false);
     ((StandardContext) context).setClearReferencesThreadLocals(false);
     context.addServletContainerInitializer(
-        (classes, servletContext) -> register.accept(servletContext), null);
-    Tomcat.addServlet(
-        context,
-        "app",
-        new HttpServlet() {
-          private static final long serialVersionUID = 1L;
+        (classes, servletContext) -> {
+          servletContext
+              .addServlet(
+                  "app",
+                  new HttpServlet() {
+                    private static final long serialVersionUID = 1L;
 
-          @Override
-          protected void service(HttpServletRequest request, HttpServletResponse response)
-              throws IOException {
-            response.setContentType("text/plain");
-            response.getOutputStream().write("app".getBytes(StandardCharsets.UTF_8));
-          }
-        });
-    context.addServletMappingDecoded("/", "app");
+                    @Override
+                    protected void service(HttpServletRequest request, HttpServletResponse response)
+                        throws IOException {
+                      response.setContentType("text/plain");
+                      response.getOutputStream().write("app".getBytes(StandardCharsets.UTF_8));
+                    }
+                  })
+              .addMapping("/");
+          register.accept(servletContext);
+        },
+        null);
     tomcat.start();
     port = tomcat.getConnector().getLocalPort();
   }
