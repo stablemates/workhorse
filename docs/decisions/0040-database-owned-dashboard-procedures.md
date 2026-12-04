@@ -63,3 +63,18 @@ shared, so one function gives one implementation at a small cost.
 3. Every SDK statement catalogue names the function, so the SDK schema floor rises from 73 to 75.
    A process from an earlier release keeps its own statement, which reads tables that the migration
    does not change.
+
+## Amendment: hosts add the queue capability flags (2026-12-04)
+
+The Queues page must know which queue mutations the host provides, before the operator uses one.
+SM-1610 adds four flags to the `queues` response: `canPause`, `canPurge`, `canSetTier`, and
+`canSetHistory`. A flag describes the process, not the database. The process knows its operator
+mode and its queue controller, and PostgreSQL knows neither.
+
+1. Each host adds the four flags to the document that `dashboard_queues_v1` returns. This is a
+   second exception to the rule that a host enriches a document only from an explicit application
+   callback.
+2. `dashboard_queues_v1` does not change, so the schema version and the SDK schema floor do not
+   change. Passing the flags through the function input, as `canManageWorkers` does, needs a
+   migration and gives no better result.
+3. Each mutation keeps its own authorization check. A flag changes only what the page shows.

@@ -120,7 +120,7 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
   queues: {
     summary: "List queues with their policies",
     description:
-      "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. Takes no input.",
+      "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. canPause, canPurge, canSetTier, and canSetHistory report whether setQueuePaused, purgeQueue, setQueueTier, and setQueueHistory are available. Takes no input.",
   },
   system: {
     summary: "Report system health for a window",

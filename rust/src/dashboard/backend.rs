@@ -330,7 +330,17 @@ impl<E: Executor> Backend<E> {
     async fn queues(&self) -> Procedure {
         let health = self.queue_health().await?;
         let input = json!({ "health": health });
-        self.json_query(DASHBOARD_QUEUES_V1_WITH_INPUT, Some(input)).await
+        let Value::Object(mut page) =
+            self.json_query(DASHBOARD_QUEUES_V1_WITH_INPUT, Some(input)).await?
+        else {
+            return Err(Error::invalid("dashboard_queues_v1 did not return an object").into());
+        };
+        // This host provides every queue mutation, so writable mode alone sets the flags.
+        let writable = !self.read_only;
+        for flag in ["canPause", "canPurge", "canSetTier", "canSetHistory"] {
+            page.insert(flag.into(), writable.into());
+        }
+        Ok(page.into())
     }
 
     async fn settings(&self, writable: bool) -> Procedure {

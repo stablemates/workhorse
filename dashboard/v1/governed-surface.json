@@ -1911,6 +1911,18 @@
         "budgets[].saturated": {
           "type": "boolean"
         },
+        "canPause": {
+          "type": "boolean"
+        },
+        "canPurge": {
+          "type": "boolean"
+        },
+        "canSetHistory": {
+          "type": "boolean"
+        },
+        "canSetTier": {
+          "type": "boolean"
+        },
         "capturedAt": {
           "type": "string"
         },

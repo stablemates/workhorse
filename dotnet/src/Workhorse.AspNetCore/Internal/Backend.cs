@@ -174,11 +174,23 @@ internal sealed class Backend
     private async Task<string?> QueuesAsync(JsonObject input, string actor, CancellationToken cancellationToken)
     {
         var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
-        return await _statements.ReadResultAsync(
+        var result = await _statements.ReadResultAsync(
             DashboardSqlCatalogue.DashboardQueuesV1.Name,
             QueuesWithHealthSql,
             [Statements.Text(Write(new JsonObject { ["health"] = health }))],
             cancellationToken).ConfigureAwait(false);
+        if (result is null || JsonNode.Parse(result) is not JsonObject page)
+        {
+            throw new InvalidOperationException("dashboard_queues_v1 did not return an object.");
+        }
+
+        // This host provides every queue mutation, so writable mode alone sets the flags.
+        var writable = !_readOnly;
+        page["canPause"] = writable;
+        page["canPurge"] = writable;
+        page["canSetTier"] = writable;
+        page["canSetHistory"] = writable;
+        return Write(page);
     }
 
     private async Task<string?> SettingsAsync(JsonObject input, string actor, CancellationToken cancellationToken)

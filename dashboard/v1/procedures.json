@@ -4116,6 +4116,18 @@
         },
         "budgetsCapped": {
           "type": "boolean"
+        },
+        "canPause": {
+          "type": "boolean"
+        },
+        "canPurge": {
+          "type": "boolean"
+        },
+        "canSetTier": {
+          "type": "boolean"
+        },
+        "canSetHistory": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -4124,7 +4136,11 @@
         "concurrencyPoliciesCapped",
         "rateLimitPoliciesCapped",
         "budgets",
-        "budgetsCapped"
+        "budgetsCapped",
+        "canPause",
+        "canPurge",
+        "canSetTier",
+        "canSetHistory"
       ]
     },
     "DashboardRateLimitPolicySummary": {

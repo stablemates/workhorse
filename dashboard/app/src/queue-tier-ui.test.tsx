@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   DashboardManagedQueueRow,
   DashboardQueuesPage,
@@ -44,10 +44,18 @@ function queuesPage(queues: DashboardManagedQueueRow[]): DashboardQueuesPage {
     rateLimitPoliciesCapped: false,
     budgets: [],
     budgetsCapped: false,
+    canPause: true,
+    canPurge: true,
+    canSetTier: true,
+    canSetHistory: true,
   };
 }
 
-async function renderQueues(data: DashboardQueuesPage): Promise<string> {
+async function renderQueues(
+  data: DashboardQueuesPage,
+  confirmingQueue: string | null = null,
+  tierCapabilities = { canSetTier: true, canSetHistory: true },
+): Promise<string> {
   const { QueuesPage } = await import("./dashboard.js");
   return renderToStaticMarkup(
     createElement(
@@ -57,12 +65,12 @@ async function renderQueues(data: DashboardQueuesPage): Promise<string> {
         data,
         togglingQueue: null,
         purgingQueue: null,
-        confirmingQueue: null,
+        confirmingQueue,
         setQueuePaused: () => undefined,
         setConfirmingQueue: () => undefined,
         purgeQueue: () => undefined,
         changingQueue: null,
-        tierCapabilities: { canSetTier: true, canSetHistory: true },
+        tierCapabilities,
         setQueueTier: () => undefined,
         setQueueHistory: () => undefined,
       }),
@@ -190,5 +198,145 @@ describe("queues page tier menu", () => {
     const markup = await renderQueues(queuesPage([queueRow({ queue: "events", tier: "fast" })]));
     expect(markup).toContain('aria-label="Tier and history for events"');
     expect(markup).toContain("from the queue&#x27;s menu in the Actions column");
+  });
+});
+
+/** Whether the one control with this accessible label renders with the disabled attribute. */
+function disabledControl(markup: string, label: string): boolean {
+  const tags = markup.match(/<(?:button|input)\b[^>]*>/g) ?? [];
+  const matching = tags.filter((tag) => tag.includes(`aria-label="${label}"`));
+  expect(matching).toHaveLength(1);
+  return /\sdisabled=""/.test(matching[0] ?? "");
+}
+
+describe("queues page capability flags", () => {
+  const readOnly = { canPause: false, canPurge: false, canSetTier: false, canSetHistory: false };
+
+  it("keeps every queue action available on a writable host", async () => {
+    const markup = await renderQueues(queuesPage([queueRow({ queue: "mail" })]));
+    expect(markup).not.toContain("This host does not provide");
+    expect(disabledControl(markup, "Clear mail")).toBe(false);
+    expect(disabledControl(markup, "Pause mail")).toBe(false);
+  });
+
+  it("disables pause and clear and states the reason on a read-only host", async () => {
+    const markup = await renderQueues({
+      ...queuesPage([queueRow({ queue: "mail" })]),
+      ...readOnly,
+    });
+    expect(markup).toContain(
+      "This host does not provide the pause, clear, tier switch and history change actions for queues, so those controls are disabled.",
+    );
+    expect(disabledControl(markup, "Clear mail")).toBe(true);
+    expect(disabledControl(markup, "Pause mail")).toBe(true);
+  });
+
+  it("does not offer an open Clear confirmation after the host stops providing purge", async () => {
+    const page = queuesPage([queueRow({ queue: "mail" })]);
+    expect(await renderQueues(page, "mail")).toContain("Confirm clear");
+
+    const markup = await renderQueues({ ...page, canPurge: false }, "mail");
+    expect(markup).not.toContain("Confirm clear");
+    expect(disabledControl(markup, "Clear mail")).toBe(true);
+  });
+
+  it("names only the action that the host does not provide", async () => {
+    const markup = await renderQueues({
+      ...queuesPage([queueRow({ queue: "mail" })]),
+      canPurge: false,
+    });
+    expect(markup).toContain(
+      "This host does not provide the clear action for queues, so those controls are disabled.",
+    );
+    expect(disabledControl(markup, "Pause mail")).toBe(false);
+    expect(disabledControl(markup, "Clear mail")).toBe(true);
+  });
+});
+
+/**
+ * Mount the whole Queues page with each tier menu open.
+ *
+ * A static render does not show a closed Mantine menu, and this package has no DOM test
+ * environment. The mock keeps every Mantine menu part and the page code. It only opens each menu
+ * and renders it in place instead of in a portal.
+ */
+describe("queues page tier menu with the menu open", () => {
+  beforeAll(() => {
+    vi.resetModules();
+    vi.doMock("./dropdown-activity.js", async () => {
+      const actual =
+        await vi.importActual<typeof import("./dropdown-activity.js")>("./dropdown-activity.js");
+      const { Menu: MantineMenu } =
+        await vi.importActual<typeof import("@mantine/core")>("@mantine/core");
+      const OpenMenu = ({
+        blocksRefresh: _blocksRefresh,
+        ...props
+      }: Parameters<typeof actual.Menu>[0]) =>
+        createElement(MantineMenu, {
+          ...props,
+          opened: true,
+          withinPortal: false,
+          transitionProps: { duration: 0 },
+        });
+      return { ...actual, Menu: Object.assign(OpenMenu, MantineMenu) };
+    });
+  });
+
+  afterAll(() => {
+    vi.doUnmock("./dropdown-activity.js");
+    vi.resetModules();
+  });
+
+  const fastQueue = queuesPage([queueRow({ queue: "events", tier: "fast" })]);
+  const menuLabels = ["Move to the full tier", "Record attempts", "Record claims"];
+
+  /** Every menu item label with the same disabled state. */
+  function allMenuItems(disabled: boolean): Record<string, boolean> {
+    return Object.fromEntries(menuLabels.map((label) => [label, disabled]));
+  }
+
+  /** Each menu item label with the disabled state that the static markup gives it. */
+  function menuItems(markup: string): Map<string, boolean> {
+    const items = new Map<string, boolean>();
+    for (const [tag, body] of markup.matchAll(
+      /<button[^>]*role="menuitem"[^>]*>([\s\S]*?)<\/button>/g,
+    )) {
+      const label = menuLabels.find((candidate) => body?.includes(`>${candidate}<`));
+      if (label !== undefined)
+        items.set(label, /\sdisabled=""/.test(tag.slice(0, tag.indexOf(">"))));
+    }
+    expect([...items.keys()].toSorted()).toEqual(menuLabels.toSorted());
+    return items;
+  }
+
+  it("enables each tier and history action when the server and the client allow it", async () => {
+    const items = menuItems(await renderQueues(fastQueue));
+
+    expect(Object.fromEntries(items)).toEqual(allMenuItems(false));
+  });
+
+  it("disables each tier and history action with the reason when the server flags are false", async () => {
+    const markup = await renderQueues({ ...fastQueue, canSetTier: false, canSetHistory: false });
+    const items = menuItems(markup);
+
+    expect(Object.fromEntries(items)).toEqual(allMenuItems(true));
+    expect(markup).toContain("This host cannot change the tier of a queue.");
+    expect(markup).toContain("This host cannot change the history of a queue.");
+  });
+
+  it("disables only the tier action when only canSetTier is false", async () => {
+    const items = menuItems(await renderQueues({ ...fastQueue, canSetTier: false }));
+
+    expect(items.get("Move to the full tier")).toBe(true);
+    expect(items.get("Record attempts")).toBe(false);
+    expect(items.get("Record claims")).toBe(false);
+  });
+
+  it("disables each tier and history action when the client has no such method", async () => {
+    const markup = await renderQueues(fastQueue, null, { canSetTier: false, canSetHistory: false });
+    const items = menuItems(markup);
+
+    expect(Object.fromEntries(items)).toEqual(allMenuItems(true));
+    expect(markup).toContain("This host cannot change the tier of a queue.");
   });
 });

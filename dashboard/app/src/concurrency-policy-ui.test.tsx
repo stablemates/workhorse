@@ -68,6 +68,10 @@ function queuesPage(overrides: Partial<DashboardQueuesPage> = {}): DashboardQueu
     rateLimitPoliciesCapped: false,
     budgets: [],
     budgetsCapped: false,
+    canPause: true,
+    canPurge: true,
+    canSetTier: true,
+    canSetHistory: true,
     ...overrides,
   };
 }

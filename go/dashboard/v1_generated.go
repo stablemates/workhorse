@@ -365,6 +365,10 @@ type DashboardQueuesPage struct {
 	RateLimitPoliciesCapped   bool                       `json:"rateLimitPoliciesCapped"`
 	Budgets                   []DashboardBudgetSummary   `json:"budgets"`
 	BudgetsCapped             bool                       `json:"budgetsCapped"`
+	CanPause                  bool                       `json:"canPause"`
+	CanPurge                  bool                       `json:"canPurge"`
+	CanSetTier                bool                       `json:"canSetTier"`
+	CanSetHistory             bool                       `json:"canSetHistory"`
 }
 
 type DashboardRateLimitPolicySummary struct {

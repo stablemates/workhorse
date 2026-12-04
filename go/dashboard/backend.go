@@ -164,11 +164,25 @@ func (service *backend) queues(ctx context.Context, _ any, _ string) (any, error
 	if err != nil {
 		return nil, err
 	}
-	return service.jsonQuery(
+	result, err := service.jsonQuery(
 		ctx,
 		"SELECT workhorse.dashboard_queues_v1($1::jsonb) AS result",
 		string(mustJSON(map[string]any{"health": health})),
 	)
+	if err != nil {
+		return nil, err
+	}
+	page, ok := result.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("dashboard_queues_v1 returned %T, not an object", result)
+	}
+	// This host provides every queue mutation, so writable mode alone sets the flags.
+	writable := !service.readOnly
+	page["canPause"] = writable
+	page["canPurge"] = writable
+	page["canSetTier"] = writable
+	page["canSetHistory"] = writable
+	return page, nil
 }
 
 func oneRow(rows []workhorse.Row, name string) (workhorse.Row, error) {

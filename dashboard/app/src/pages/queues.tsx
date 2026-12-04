@@ -4,6 +4,7 @@ import type {
 } from "@stablemates/workhorse-dashboard-server/wire";
 import {
   ActionIcon,
+  Box,
   Button,
   Code,
   Group,
@@ -14,6 +15,7 @@ import {
   Switch,
   Table,
   Text,
+  Tooltip,
 } from "@mantine/core";
 import { DotsThreeVertical } from "@phosphor-icons/react";
 import { Menu } from "../dropdown-activity.js";
@@ -62,7 +64,10 @@ export function QueuesPage({
   changingQueue: string | null;
   /** The queue whose history change is in flight. */
   changingQueueHistory?: string | null;
-  /** What this host can change. An absent capability keeps its action visible and disabled. */
+  /**
+   * What the client can call. The page also reads the capability flags of `data`, and an action is
+   * available only when both allow it. An absent capability keeps its action visible and disabled.
+   */
   tierCapabilities: QueueTierCapabilities;
   setQueueTier: (queue: string, tier: DashboardQueueTier) => void;
   setQueueHistory: (
@@ -70,6 +75,11 @@ export function QueuesPage({
     change: { recordAttempts?: boolean; recordClaims?: boolean },
   ) => void;
 }) {
+  const capabilities: QueueTierCapabilities = {
+    canSetTier: data.canSetTier && tierCapabilities.canSetTier,
+    canSetHistory: data.canSetHistory && tierCapabilities.canSetHistory,
+  };
+  const unavailableNote = queueActionsUnavailableNote(data, capabilities);
   return (
     <Stack gap="xl">
       <PageHeader
@@ -175,19 +185,23 @@ export function QueuesPage({
                         </Code>
                       </Table.Td>
                       <Table.Td>
-                        <Switch
-                          size="sm"
-                          checked={!queue.paused}
-                          disabled={togglingQueue === queue.queue}
-                          label={queue.paused ? "Paused" : "Running"}
-                          styles={{
-                            label: { fontSize: "var(--mantine-font-size-xs)" },
-                          }}
-                          aria-label={`${queue.paused ? "Resume" : "Pause"} ${queue.queue}`}
-                          onChange={(event) =>
-                            setQueuePaused(queue.queue, !event.currentTarget.checked)
-                          }
-                        />
+                        <Tooltip label={pauseUnavailable} disabled={data.canPause}>
+                          <Box component="span" display="inline-block">
+                            <Switch
+                              size="sm"
+                              checked={!queue.paused}
+                              disabled={!data.canPause || togglingQueue === queue.queue}
+                              label={queue.paused ? "Paused" : "Running"}
+                              styles={{
+                                label: { fontSize: "var(--mantine-font-size-xs)" },
+                              }}
+                              aria-label={`${queue.paused ? "Resume" : "Pause"} ${queue.queue}`}
+                              onChange={(event) =>
+                                setQueuePaused(queue.queue, !event.currentTarget.checked)
+                              }
+                            />
+                          </Box>
+                        </Tooltip>
                       </Table.Td>
                       <Table.Td>
                         <ExplainedValue size="sm" explanation={tier.title}>
@@ -262,7 +276,7 @@ export function QueuesPage({
                       </Table.Td>
                       <Table.Td ta="right">
                         <Group gap={4} justify="flex-end" wrap="nowrap">
-                          {confirmingQueue === queue.queue ? (
+                          {data.canPurge && confirmingQueue === queue.queue ? (
                             <Group gap={4} justify="flex-end" wrap="nowrap">
                               <Button
                                 color="red"
@@ -283,18 +297,24 @@ export function QueuesPage({
                               </Button>
                             </Group>
                           ) : (
-                            <Button
-                              variant="light"
-                              color="red"
-                              size="compact-xs"
-                              onClick={() => setConfirmingQueue(queue.queue)}
-                            >
-                              Clear
-                            </Button>
+                            <Tooltip label={purgeUnavailable} disabled={data.canPurge}>
+                              <Box component="span" display="inline-block">
+                                <Button
+                                  variant="light"
+                                  color="red"
+                                  size="compact-xs"
+                                  disabled={!data.canPurge}
+                                  aria-label={`Clear ${queue.queue}`}
+                                  onClick={() => setConfirmingQueue(queue.queue)}
+                                >
+                                  Clear
+                                </Button>
+                              </Box>
+                            </Tooltip>
                           )}
                           <QueueTierMenu
                             queue={queue}
-                            capabilities={tierCapabilities}
+                            capabilities={capabilities}
                             pending={
                               changingQueue === queue.queue || changingQueueHistory === queue.queue
                             }
@@ -325,6 +345,11 @@ export function QueuesPage({
       <Text c="dimmed" size="xs">
         Clear removes tasks that are scheduled or ready. It does not interrupt active tasks.
       </Text>
+      {unavailableNote === null ? null : (
+        <Text c="dimmed" size="xs">
+          {unavailableNote}
+        </Text>
+      )}
       {data.concurrencyPoliciesCapped ? (
         <Text c="dimmed" size="xs">
           {concurrencyCappedFootnote}
@@ -343,6 +368,33 @@ export function QueuesPage({
       ) : null}
     </Stack>
   );
+}
+
+const pauseUnavailable = "This host cannot pause or resume a queue.";
+const purgeUnavailable = "This host cannot clear a queue.";
+
+/**
+ * One sentence that names each queue action this host does not provide, or null when it provides
+ * all of them. A read-only host provides none. The page shows the sentence before the operator
+ * tries an action, so the server does not have to refuse it.
+ */
+function queueActionsUnavailableNote(
+  data: Pick<DashboardQueuesPage, "canPause" | "canPurge">,
+  capabilities: QueueTierCapabilities,
+): string | null {
+  const unavailable = [
+    data.canPause ? null : "pause",
+    data.canPurge ? null : "clear",
+    capabilities.canSetTier ? null : "tier switch",
+    capabilities.canSetHistory ? null : "history change",
+  ].filter((entry) => entry !== null);
+  if (unavailable.length === 0) return null;
+  const list =
+    unavailable.length === 1
+      ? unavailable[0]
+      : `${unavailable.slice(0, -1).join(", ")} and ${unavailable.at(-1)}`;
+  const noun = unavailable.length === 1 ? "action" : "actions";
+  return `This host does not provide the ${list} ${noun} for queues, so those controls are disabled.`;
 }
 
 /**

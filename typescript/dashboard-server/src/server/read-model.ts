@@ -121,17 +121,33 @@ export async function readDashboardTaskCounts(
   return expectOneRow(rows, "the dashboard task counts procedure").result;
 }
 
+/** The capability flags of the queues page. The host sets them, not the SQL procedure. */
+type DashboardQueueCapabilities = Pick<
+  DashboardQueuesPage,
+  "canPause" | "canPurge" | "canSetTier" | "canSetHistory"
+>;
+
+const noQueueCapabilities: DashboardQueueCapabilities = {
+  canPause: false,
+  canPurge: false,
+  canSetTier: false,
+  canSetHistory: false,
+};
+
 /** Queue management rows keep hot live-state counts exact and estimate cold outcomes at scale. */
 export async function readDashboardQueues(
   database: DashboardDatabase,
   readQueueHealth?: DashboardQueueHealthReader,
+  capabilities: DashboardQueueCapabilities = noQueueCapabilities,
 ): Promise<DashboardQueuesPage> {
   const health = await readQueueHealth?.();
   const input = JSON.stringify({ health });
-  const result = await database.execute<{ result: DashboardQueuesPage }>(sql`
+  const result = await database.execute<{
+    result: Omit<DashboardQueuesPage, keyof DashboardQueueCapabilities>;
+  }>(sql`
     SELECT workhorse.dashboard_queues_v1(${input}::jsonb) AS result
   `);
-  return expectOneRow(result, "the dashboard queues procedure").result;
+  return { ...expectOneRow(result, "the dashboard queues procedure").result, ...capabilities };
 }
 
 /** Bucketed task activity over a trailing window, grouped by queue, worker, task type, or status. */

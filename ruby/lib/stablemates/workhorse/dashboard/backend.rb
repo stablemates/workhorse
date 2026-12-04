@@ -94,7 +94,14 @@ module Stablemates
           result(SqlCatalogue::DASHBOARD_TASK_FACETS_V1, query)
         end
 
-        def queues(_input, _actor) = result(DASHBOARD_QUEUES_WITH_HEALTH, {"health" => queue_health})
+        # This host provides every queue mutation, so writable mode alone sets the flags.
+        def queues(_input, _actor)
+          writable = !@read_only
+          result(DASHBOARD_QUEUES_WITH_HEALTH, {"health" => queue_health}).merge(
+            "canPause" => writable, "canPurge" => writable,
+            "canSetTier" => writable, "canSetHistory" => writable
+          )
+        end
 
         def workers(_input, _actor)
           result(SqlCatalogue::DASHBOARD_WORKERS_V1,
