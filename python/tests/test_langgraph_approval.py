@@ -370,7 +370,11 @@ def test_lock_connection_loss_disables_old_checkpointer_and_tool(harness: Harnes
     harness.step()
     with bridge.driver(harness.database_url, harness.task_id, lambda: None) as old:
         backend = old.connection.info.backend_pid
-        harness.connection.execute("SELECT pg_terminate_backend(%s)", (backend,))
+        # Wait for PostgreSQL to end the backend and release its session advisory lock.
+        terminated = harness.connection.execute(
+            "SELECT pg_terminate_backend(%s, 5000)", (backend,)
+        ).fetchone()
+        assert terminated == {"pg_terminate_backend": True}
         with bridge.driver(harness.database_url, harness.task_id, lambda: None) as successor:
             assert successor.graph.get_state(successor.config).interrupts
         with pytest.raises(psycopg.Error):

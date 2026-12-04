@@ -94,11 +94,17 @@ async def test_async_psycopg_worker_uses_async_handlers_and_durable_context(
             }
 
         worker = AsyncWorker.from_psycopg(
-            async_psycopg_pool, worker_id="python-async-psycopg"
+            async_psycopg_pool,
+            worker_id="python-async-psycopg",
+            maintenance_interval_ms=100,
         ).handle("async.psycopg", handler)
 
-        assert await worker.run_once() is True
-        await eventually_async(worker.run_once, "the durable sleep did not wake the task")
+        # A slow first pass can tick again after the 20 ms sleep and finish the task itself.
+        async def run_until_succeeded() -> bool:
+            await worker.run_once()
+            return await asyncio.to_thread(task_state, database_url, task_id) == "succeeded"
+
+        await eventually_async(run_until_succeeded, "the durable sleep did not wake the task")
         assert operations == 1
         assert outcome(database_url, task_id) == (
             "succeeded",

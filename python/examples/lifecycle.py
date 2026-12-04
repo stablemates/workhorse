@@ -22,7 +22,7 @@ class Order(TypedDict):
     orderId: str
 
 
-def run_until(condition: Callable[[], bool], *workers: Worker, timeout: float = 2.0) -> None:
+def run_until(condition: Callable[[], bool], *workers: Worker, timeout: float = 10.0) -> None:
     deadline = monotonic() + timeout
     while monotonic() < deadline:
         if condition():
