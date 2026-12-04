@@ -65,26 +65,27 @@ final class TestServer implements AutoCloseable {
     // The checks need --add-opens, and the test stops the whole server anyway.
     ((StandardContext) context).setClearReferencesRmiTargets(false);
     ((StandardContext) context).setClearReferencesThreadLocals(false);
-    Tomcat.addServlet(
-        context,
-        "host",
-        new HttpServlet() {
-          private static final long serialVersionUID = 1L;
-
-          @Override
-          protected void service(HttpServletRequest request, HttpServletResponse response)
-              throws IOException {
-            response.setContentType("text/plain");
-            response.getOutputStream().write("host".getBytes(StandardCharsets.UTF_8));
-          }
-        });
-    context.addServletMappingDecoded("/*", "host");
     context.addServletContainerInitializer(
-        (classes, servletContext) ->
-            servletContext
-                .addFilter("workhorse-dashboard", dashboard)
-                .addMappingForUrlPatterns(
-                    EnumSet.of(jakarta.servlet.DispatcherType.REQUEST), false, "/*"),
+        (classes, servletContext) -> {
+          servletContext
+              .addServlet(
+                  "host",
+                  new HttpServlet() {
+                    private static final long serialVersionUID = 1L;
+
+                    @Override
+                    protected void service(HttpServletRequest request, HttpServletResponse response)
+                        throws IOException {
+                      response.setContentType("text/plain");
+                      response.getOutputStream().write("host".getBytes(StandardCharsets.UTF_8));
+                    }
+                  })
+              .addMapping("/*");
+          servletContext
+              .addFilter("workhorse-dashboard", dashboard)
+              .addMappingForUrlPatterns(
+                  EnumSet.of(jakarta.servlet.DispatcherType.REQUEST), false, "/*");
+        },
         null);
     tomcat.start();
     port = tomcat.getConnector().getLocalPort();
