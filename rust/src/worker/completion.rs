@@ -1,5 +1,5 @@
-//! Batches the fast-tier completions that finish together into one `complete_many_and_claim_v1`
-//! statement per queue and cohort (ADR 0076, rule 12).
+//! Batches the fast-tier completions that finish together into one `complete_many_and_claim_v2`
+//! statement per queue, cohort, and list of claimed task types (ADR 0076, rule 12).
 //!
 //! Each completion may also claim successors for its cohort. The statement claims the sum of
 //! those limits, and each completion receives its own share in submission order.
@@ -33,15 +33,16 @@ struct Entry {
 /// The claim gate of the run that submitted a batch, by address, so two runs never share one.
 type RunKey = usize;
 
-/// Completions waiting for the next statement, keyed by queue, cohort, and run. Each batch keeps the
-/// gate of its run, so a batch that outlives its run claims nothing.
+/// Completions waiting for the next statement, keyed by queue, cohort, run, and claimed task types.
+/// Each batch keeps the gate of its run, so a batch that outlives its run claims nothing.
 #[derive(Default)]
 pub(super) struct Batcher {
     pending: Mutex<HashMap<BatchKey, Batch>>,
 }
 
-/// The queue, the cohort, and the run of a batch.
-type BatchKey = (String, usize, RunKey);
+/// The queue, the cohort, the run, and the claimed task types of a batch. A statement claims for
+/// one list of task types, so two completions that read different lists do not share one.
+type BatchKey = (String, usize, RunKey, Vec<String>);
 
 /// The gate of the run that submitted a batch, and its completions.
 type Batch = (Option<Arc<RunGate>>, Vec<Entry>);
@@ -66,7 +67,7 @@ impl Inner {
         };
         let gate = self.run_gate();
         let run = gate.as_ref().map_or(0, |gate| Arc::as_ptr(gate) as usize);
-        let key = (task.queue.clone(), cohort, run);
+        let key = (task.queue.clone(), cohort, run, self.claim_task_types());
         let first = {
             let mut pending = lock(&self.completions.pending);
             let (_, entries) = pending.entry(key.clone()).or_insert_with(|| (gate, Vec::new()));
@@ -80,7 +81,7 @@ impl Inner {
                 tokio::task::yield_now().await;
                 let (gate, entries) =
                     lock(&inner.completions.pending).remove(&key).unwrap_or_default();
-                inner.flush(&key.0, gate.as_deref(), entries).await;
+                inner.flush(&key.0, &key.3, gate.as_deref(), entries).await;
             });
         }
         answer
@@ -89,7 +90,13 @@ impl Inner {
     }
 
     /// Sends the entries in statements of at most 100 completions that claim at most 100 tasks.
-    async fn flush(&self, queue: &str, gate: Option<&RunGate>, entries: Vec<Entry>) {
+    async fn flush(
+        &self,
+        queue: &str,
+        task_types: &[String],
+        gate: Option<&RunGate>,
+        entries: Vec<Entry>,
+    ) {
         let mut chunks: Vec<(Vec<Entry>, usize)> = Vec::new();
         for entry in entries {
             match chunks.last_mut() {
@@ -106,7 +113,9 @@ impl Inner {
             }
         }
         futures_util::future::join_all(
-            chunks.into_iter().map(|(chunk, limit)| self.flush_chunk(queue, gate, chunk, limit)),
+            chunks
+                .into_iter()
+                .map(|(chunk, limit)| self.flush_chunk(queue, task_types, gate, chunk, limit)),
         )
         .await;
     }
@@ -114,6 +123,7 @@ impl Inner {
     async fn flush_chunk(
         &self,
         queue: &str,
+        task_types: &[String],
         gate: Option<&RunGate>,
         mut chunk: Vec<Entry>,
         limit: usize,
@@ -122,7 +132,7 @@ impl Inner {
         chunk.sort_unstable_by_key(|entry| entry.id);
         // The fused claim gives up a lock wait before it can deadlock (SM-934). If PostgreSQL
         // still rolls the chunk back as a deadlock victim, fenced_rows sends it again.
-        match self.send_chunk(queue, gate, &chunk, limit).await {
+        match self.send_chunk(queue, task_types, gate, &chunk, limit).await {
             Ok((accepted, claimed)) => {
                 let mut claimed = claimed.into_iter();
                 for entry in chunk {
@@ -141,6 +151,7 @@ impl Inner {
     async fn send_chunk(
         &self,
         queue: &str,
+        task_types: &[String],
         gate: Option<&RunGate>,
         chunk: &[Entry],
         limit: usize,
@@ -149,7 +160,7 @@ impl Inner {
         let fences: Vec<i64> = chunk.iter().map(|entry| entry.fence).collect();
         let results: Vec<Value> = chunk.iter().map(|entry| entry.result.clone()).collect();
         let sent_at = Instant::now();
-        let statement = (queue, ids.as_slice(), fences.as_slice(), results.as_slice());
+        let statement = (queue, ids.as_slice(), fences.as_slice(), results.as_slice(), task_types);
         // Only an attempt that can claim asks the gate, and it asks the gate of the run that
         // submitted the batch, after its checkout. A completion that waited while the heartbeat
         // connection went, or while its run ended, then settles and claims nothing (ADR 0071,
@@ -189,16 +200,17 @@ impl Inner {
         Ok((accepted, claimed))
     }
 
-    /// Sends `complete_many_and_claim_v1` for one chunk through `executor`, claiming up to `limit`.
+    /// Sends `complete_many_and_claim_v2` for one chunk through `executor`, claiming up to `limit`
+    /// tasks of `task_types`.
     async fn send_completions(
         &self,
         executor: &BoundedPool<'_>,
-        (queue, ids, fences, results): (&str, &[Uuid], &[i64], &[Value]),
+        (queue, ids, fences, results, task_types): (&str, &[Uuid], &[i64], &[Value], &[String]),
         limit: usize,
     ) -> Result<Vec<tokio_postgres::Row>, Error> {
         fenced_rows(
             executor,
-            sql::COMPLETE_MANY_AND_CLAIM_V1,
+            sql::COMPLETE_MANY_AND_CLAIM_V2,
             &[
                 &self.worker_id,
                 &ids,
@@ -207,6 +219,7 @@ impl Inner {
                 &queue,
                 &(limit as i32),
                 &millis_i32(self.options.lease_duration),
+                &task_types,
             ],
         )
         .await

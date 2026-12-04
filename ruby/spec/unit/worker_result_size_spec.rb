@@ -5,11 +5,11 @@ require "spec_helper"
 # PostgreSQL refuses a completion whose result's jsonb text exceeds the task's result_max_bytes.
 # The worker measures that text first, so the refusal fails one attempt and never stops the worker.
 RSpec.describe W::Worker do
-  fast_claim = W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1
+  fast_claim = W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2
   let(:default_limit) { 1_048_576 }
 
   # Answers as PostgreSQL would. A claim hands out the pending tasks. complete_v1 raises for a
-  # result over its task's limit, and complete_many_and_claim_v1 leaves such a result unaccepted.
+  # result over its task's limit, and complete_many_and_claim_v2 leaves such a result unaccepted.
   # The size check stands in for octet_length(result::jsonb::text). PostgreSQL measured each text
   # in jsonb_sizes, so those cases do not rely on the measure under test; an integration spec holds
   # Values.jsonb_text_bytes to PostgreSQL for the rest.
@@ -46,7 +46,7 @@ RSpec.describe W::Worker do
         claimed = pending.shift(params[5].to_i)
         claimed = [{"task_id" => nil}] if claimed.empty?
         [claimed.first.merge("accepted" => W::Values.text_array(accepted, "accepted")), *claimed.drop(1)]
-      when W::SqlCatalogue::CLAIM_MANY_V1 then pending.shift(params[2].to_i)
+      when W::SqlCatalogue::CLAIM_MANY_V2 then pending.shift(params[2].to_i)
       when W::SqlCatalogue::COMPLETE_V1
         raise W::DatabaseError.new("result exceeds its configured size limit", "P0001") if oversized?(params[0], params[3])
 

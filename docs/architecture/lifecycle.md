@@ -935,13 +935,14 @@ A claim moves admissible ready work to active under a new fence.
 
 #### Entry points and limits
 
-- `Queue.claim` uses `claim_v1`, which is `claim_many_v1` with a limit of 1.
-- `claim_many_v1(queue, worker, limit, lease_ms)` accepts a limit from 1 through 100 and a lease
+- `Queue.claim` uses `claim_v1`, which is `claim_many_v1` with a limit of 1. `claim_many_v1` is
+  `claim_many_v2` with a null task-type filter ([Task-type filter](#task-type-filter)).
+- `claim_many_v2(queue, worker, limit, lease_ms, task_types)` accepts a limit from 1 through 100 and a lease
   from 100 through 86,400,000 ms.
-- On either tier, if either value is NULL or outside its range, `claim_many_v1` raises before any
+- On either tier, if either value is NULL or outside its range, `claim_many_v2` raises before any
   lock. Since migration 0047, every function that bounds a required limit or lease rejects NULL in
   the same way.
-- On a fast-tier queue, `claim_many_v1` branches to `fast_claim_v1` instead ([Fast
+- On a fast-tier queue, `claim_many_v2` branches to `fast_claim_v2` instead ([Fast
   claim](fast-tier.md#fast-claim)).
 
 A claim skips a ready row that another transaction locks. `heartbeat_many_v2` does not wait for the
@@ -964,7 +965,7 @@ No transaction stays open while user code runs.
 
 #### Claim clock
 
-`claim_policy_batch_v1` and `claim_one_v1` read `clock_timestamp()` two times in each claim round:
+`claim_policy_batch_v2` and `claim_one_v1` read `clock_timestamp()` two times in each claim round:
 
 1. Admission reads the clock after its advisory locks. The active-lease count, the deadline filter of
    the ready window, the deadline test of the activating update, the token room, and the charge of
@@ -995,12 +996,12 @@ These waits can still come after the second sample, so a long one still shortens
 `SKIP LOCKED` passes over a locked row, but a row lock can still wait for the update chain of a
 concurrent transaction. The full-tier claim sets no `lock_timeout`. Before migration 0094 (schema
 version 93), the lease came from the first sample, so after a long wait the returned
-`lease_expires_at` could already be in the past (SM-1963). `fast_claim_v1` limits its wait with a
+`lease_expires_at` could already be in the past (SM-1963). `fast_claim_v2` limits its wait with a
 `lock_timeout` ([Fast claim](fast-tier.md#fast-claim)).
 
 #### Isolation requirement
 
-Every claim entry point, `claim_v1`, `claim_many_v1`, and `complete_many_and_claim_v1`, requires
+Every claim entry point, `claim_v1`, `claim_many_v2`, and `complete_many_and_claim_v2`, requires
 read committed isolation.
 
 Admission counts active leases after it takes its locks. Only a statement snapshot taken after those
@@ -1166,7 +1167,7 @@ A release below the limit has a similar count. See [Count cost](#count-cost).
 
 #### Budgets
 
-If the first 100 ready rows of the queue name budgets, `claim_policy_batch_v1` also takes one
+If the first 100 ready rows of the queue name budgets, `claim_policy_batch_v2` also takes one
 exclusive advisory lock for each budget name. It takes them in name order, before it reads the
 clock. See [`budget`](data-model.md#budget-and-budget_bucket).
 
@@ -1179,8 +1180,11 @@ clock. See [`budget`](data-model.md#budget-and-budget_bucket).
 
 #### Key limits and the policy window
 
-If concurrency-key or rate-key limits apply, `claim_policy_batch_v1` inspects at most the first 100
-ready rows. It orders them by priority descending, FIFO sequence, and task identity. It selects the
+If concurrency-key or rate-key limits apply, `claim_policy_batch_v2` inspects at most the first 100
+ready rows. It orders them by priority descending, FIFO sequence, and task identity. A claim with a
+task-type list inspects the first 100 rows of the listed types among the first 1,000 ready rows
+([Task-type filter](#task-type-filter)). In this section, "the first 100 ready rows" means that
+window. It selects the
 earliest candidate whose queue-scoped key has concurrency capacity and a rate token.
 
 - Saturated or throttled candidates stay ready. Thus later admissible work can continue without an
@@ -1191,7 +1195,7 @@ earliest candidate whose queue-scoped key has concurrency capacity and a rate to
 - If the claim reads the full window and admits nothing, it returns null. The Worker then enters
   its normal bounded empty-claim wait, not a claim loop.
 
-That window reads without locking. `claim_policy_batch_v1` takes a row lock, with
+That window reads without locking. `claim_policy_batch_v2` takes a row lock, with
 `FOR NO KEY UPDATE SKIP LOCKED`, only on the candidates that it admits. Thus, if a claim admits
 nothing, another claim can lock every row that it read.
 
@@ -1208,7 +1212,7 @@ records.
 
 #### Batched admission rounds
 
-On every full-tier queue, `claim_many_v1` admits the batch as a set through `claim_policy_batch_v1`.
+On every full-tier queue, `claim_many_v2` admits the batch as a set through `claim_policy_batch_v2`.
 Before schema version 41, a queue with no concurrency or rate-limit policy row called `claim_one_v1`
 once per task. That repeated the policy locks, the budget sample, and the key-bucket prune for every
 start (SM-948).
@@ -1278,7 +1282,7 @@ claim round.
 
 #### Plan caching
 
-The declarations of `claim_many_v1` and `claim_policy_batch_v1` include
+The declarations of `claim_many_v2` and `claim_policy_batch_v2` include
 `SET plan_cache_mode = force_generic_plan`. Their statements over the batch arrays have a
 pessimistic generic row estimate. Thus, under the default mode, PL/pgSQL planned them again on every
 call. That planning doubled the latency of a limit-1 policy claim. Every such claim holds a shard
@@ -1344,11 +1348,11 @@ One worker identity, pause state, and `concurrency` budget cover the complete co
 
 #### Dispatch loop
 
-Each claim requests a number of slots through `claim_many_v1`. Every task in the batch passes
+Each claim requests a number of slots through `claim_many_v2`. Every task in the batch passes
 ordering, policy, rate-token, and fence checks inside that call. The batch admits the tasks in the
 batch in rounds ([Claim](#claim)). The worker advances the queue cursor after every batched queue
 attempt. Each claimed task starts one independent per-task handler task. On a queue whose tier
-probe answers fast, the worker claims and completes through `complete_many_and_claim_v1` instead
+probe answers fast, the worker claims and completes through `complete_many_and_claim_v2` instead
 ([Workers on a fast-tier queue](fast-tier.md#workers-on-a-fast-tier-queue)).
 
 `dispatchLoop` in `typescript/core/src/worker.ts` keeps more than one claim in flight, as [ADR
@@ -1467,7 +1471,7 @@ The handler returns one `BatchHandlerOutcome` for each task in the batch, in the
 
 ##### Batch admission
 
-PostgreSQL admits each task in the batch inside `claim_many_v1` before the process-local
+PostgreSQL admits each task in the batch inside `claim_many_v2` before the process-local
 rendezvous. The batch is not an atomic admission unit. Every admitted task in the batch consumes:
 
 - one worker slot;
@@ -1568,8 +1572,8 @@ across worker processes.
 
 #### Claim errors
 
-A claim error is an error from a claim statement: `claim_many_v1`, or the fast-tier claim that
-sends `complete_many_and_claim_v1` with no completion. A lost connection, a failed connection
+A claim error is an error from a claim statement: `claim_many_v2`, or the fast-tier claim that
+sends `complete_many_and_claim_v2` with no completion. A lost connection, a failed connection
 checkout, and a cancelled statement are examples. A claim error ends the worker run in every SDK
 except Rust. Thus the caller and the process runner see the database failure.
 
@@ -1637,12 +1641,12 @@ These failures are not claim errors, and the run continues:
   `errHeartbeatClaimGateClosed`, Ruby `ClaimWithdrawn`, and .NET `ClaimWithdrawnException` mark this
   case. In Rust and the JVM, the claim returns no error.
 - The fast-tier claim fails with SQLSTATE `P1007` on a full-tier queue. The worker claims from that
-  queue through `claim_many_v1` instead.
+  queue through `claim_many_v2` instead.
 - In the JVM and .NET, a claim fails with `IsolationLevelException`, SQLSTATE `0A000`. The worker logs
   `workhorse.worker.claim_isolation` and treats the claim as empty. In TypeScript, Python, Go, and
   Ruby, a `0A000` claim error ends the run.
 
-A failed `complete_many_and_claim_v1` that completes a task is a failed settlement write, not a claim
+A failed `complete_many_and_claim_v2` that completes a task is a failed settlement write, not a claim
 error. Except in Rust, it ends the run as a failed settlement write does
 ([Database failures that stop a worker](operations.md#database-failures-that-stop-a-worker)).
 
@@ -1652,8 +1656,8 @@ A maintenance pass and a claim can wait for a lock that another session holds. T
 how long each SDK waits for these statements, and when a stop ends the wait.
 
 No SDK sets `statement_timeout`, `lock_timeout`, or a client timeout on `tick_v1`,
-`fire_due_schedules_v2`, `run_maintenance_v1`, `claim_v1`, `claim_many_v1`, or
-`complete_many_and_claim_v1`. Only the heartbeat round sets `statement_timeout`, as
+`fire_due_schedules_v2`, `run_maintenance_v1`, `claim_v1`, `claim_many_v2`, or
+`complete_many_and_claim_v2`. Only the heartbeat round sets `statement_timeout`, as
 [Heartbeat round deadline](#heartbeat-round-deadline) states. In .NET, Npgsql applies the
 `Command Timeout` of the connection string to these commands, 30 seconds by default, because the
 worker sets no `CommandTimeout`. A statement that passes it fails, and the run ends as for any
@@ -1666,7 +1670,7 @@ The SQL functions skip or limit some lock waits:
 - A claim selects ready tasks with `SKIP LOCKED`, so it skips a locked `task_runtime` or
   `fast_task_runtime` row. A full-tier claim locks with `FOR NO KEY UPDATE`, and a fast-tier claim
   locks with `FOR UPDATE`. It can still wait while it follows the update chain of a row that another
-  worker leased at the same time. `fast_claim_v1` limits that wait with a `lock_timeout` of 50 ms
+  worker leased at the same time. `fast_claim_v2` limits that wait with a `lock_timeout` of 50 ms
   ([ADR 0081](../decisions/0081-release-a-fused-claim-lock-before-it-can-deadlock.md)).
 - `run_maintenance_v1` sets a `lock_timeout` of 250 ms when it prepares or retires history
   partitions. If the time ends, it skips that step.
@@ -1689,7 +1693,7 @@ delay the statement.
 - `workhorse.worker.id` names the worker.
 - `workhorse.worker.statement` is `maintenance` for one maintenance pass (`tick_v1`,
   `fire_due_schedules_v2`, and `run_maintenance_v1`) or `claim` for one claim statement
-  (`claim_v1`, `claim_many_v1`, the fast-tier claim, or `complete_many_and_claim_v1`). The
+  (`claim_v1`, `claim_many_v2`, the fast-tier claim, or `complete_many_and_claim_v2`). The
   registration refresh is not part of a maintenance pass.
 - `workhorse.worker.elapsed_ms` is the integer number of milliseconds that the statement waited at
   the moment of the warning. The statement can continue to wait after it.
@@ -1720,7 +1724,7 @@ Each SDK times the statements as follows:
 - .NET uses one `Timer` for each statement. The default `Command Timeout` of 30 seconds is longer
   than the default grace, so the warning comes first.
 
-The worker watches a `complete_many_and_claim_v1` as a claim only if it asks for at least one task
+The worker watches a `complete_many_and_claim_v2` as a claim only if it asks for at least one task
 when the worker starts it. A statement that only completes tasks gets no warning. If the heartbeat
 gate closes before the send, the statement claims nothing, but the worker still watches it.
 
@@ -2524,7 +2528,7 @@ A busy lease does not close the gate.
 
 The gate can close while a claim waits for a pooled connection, or while a fast-tier completion
 waits for its batch. Thus the worker reads the gate again immediately before each attempt of
-`claim_v1`, `claim_many_v1`, and `complete_many_and_claim_v1`, a deadlock resend included. The
+`claim_v1`, `claim_many_v2`, and `complete_many_and_claim_v2`, a deadlock resend included. The
 worker calls the public claim and completion methods of its queue inside `withClaimGate`, and the
 queue sends each claim statement through `claimDatabase`. So a wrapper of these methods still sees
 every call. The queue borrows the connection itself, from the pool that the reservation comes
@@ -2687,7 +2691,7 @@ A Go worker starts and claims under these rules (ADR 0071, SM-1576).
 10. While the pool holds no heartbeat connection, `heartbeatReady` is false, and the worker claims
     no task. The dispatch loop starts no claim. A claim first takes its pooled connection
     (`holdClaimConnection`). Then it reads the gate before each statement attempt: each queue, each
-    deadlock resend (`queryFencedWriteEach`), and the `claim_many_v1` fallback after a refused fast
+    deadlock resend (`queryFencedWriteEach`), and the `claim_many_v2` fallback after a refused fast
     claim. If the gate is closed, it sends no more claim statements. The closed gate does not make
     the claim count as empty or failed, and the tasks that it already claimed run. A fused
     completion gets no reservation. If the gate closes after the reservation, `completeChunk` reads
@@ -2769,7 +2773,7 @@ is closed, the run claims nothing:
   only when no permit is active. Thus a stop that stopped waiting for a claim does not release the
   heartbeat connection under that claim's statement.
 - A fast-tier completion reads the gate of its run in the same way, also when it waited behind
-  another statement of its batch. A closed gate makes it send `complete_many_and_claim_v1` with a
+  another statement of its batch. A closed gate makes it send `complete_many_and_claim_v2` with a
   claim limit of 0. A completion that can claim also holds a permit until its statement settles.
 
 When the connection is ready again, the thread wakes the dispatch of each worker on the pool. Thus a
@@ -3431,8 +3435,10 @@ retry span and retry count.
 #### Owned release
 
 `release_owned_v1(task, worker, fence)` returns an owned task to its queue without consuming
-`current_attempt`. A claim has no task-type filter. Thus a worker can hold a task of a type that it
-has no handler for. The attempt belongs to the worker that reaches the handler.
+`current_attempt`. A worker of this release names the types of its handlers in each claim, so it
+does not claim a task of another type ([Task-type filter](#task-type-filter)). A claim without that
+filter can still return such a task, for example a claim of an earlier release or a direct call of
+`claim_many_v1`. The attempt belongs to the worker that reaches the handler.
 
 `release_owned_v1` locks the matching unexpired active generation, then:
 
@@ -3466,8 +3472,8 @@ retained. Thus a later release does not erase it. Before schema version 56, `can
 released task. Also, `terminalize_deadline_v1` rolled back the whole recovery pass that reached a
 released task.
 
-Each SDK releases a task of an unregistered type through `release_owned_v1` and records the
-`released` handler outcome. If the release loses its lease, the worker records `lease_lost` and
+If a claim returns a task of an unregistered type, each SDK releases it through
+`release_owned_v1` and records the `released` handler outcome. If the release loses its lease, the worker records `lease_lost` and
 continues, as [A stale failure or release](#a-stale-failure-or-release) states. A claim whose tasks
 were all released made no progress. The continuous loop then claims again at once in a release run,
 and starts a release wait that a notification does not end when the run ends
@@ -3512,10 +3518,10 @@ default 5,000 ms poll interval and an active listener, a fleet of N such workers
 most 2N times in about 5 s. The [Polling cadence](operations.md#polling-cadence) table gives the wait.
 
 A release keeps the priority of its task. If a task that the worker cannot run has a higher priority
-than the tasks that it can run, each claim returns that task first. The run ends at the second
-claim, and the worker does not reach the lower-priority tasks until a worker with the handler claims
-the task. Only a claim with a task-type filter can change this, and that needs a schema change
-(SM-2085).
+than the tasks that it can run, each unfiltered claim returns that task first. The run ends at the
+second claim, and the worker does not reach the lower-priority tasks until a worker with the handler
+claims the task. The task-type filter removes this case for a worker of this release, because its
+claims do not return that task.
 
 The release wait replaces an empty wait that a notification could end. Thus the notification of the
 release cannot end the wait early. While the release wait is active, a notification for new work
@@ -3550,10 +3556,94 @@ eleventh release is at least 800 ms. Each released task stays `ready` with its a
 Each runner also requires a session in `pg_stat_activity` whose last query is
 `LISTEN workhorse_tasks`, because the fixture proves nothing without a listener.
 
+A worker of this release does not claim the tasks of these fixtures, because its claims name only
+the registered type. Thus the three release fixtures, the two above and
+`missing-handler-releases-the-task-with-its-attempt-intact`, replace `claim_many_v2` with a claim
+that ignores the filter for the whole fixture. Their field `unfilteredClaim` holds that function
+body. The runner restores the function after the fixture.
+
 A pause ends a release wait. Thus a resume claims at once, as it does after an ordinary empty wait.
 
 A fused completion claim does not start while an empty wait is active. In every SDK, a fused claim
 that returns only tasks of unregistered types releases them and does not change the backoff.
+
+##### Task-type filter
+
+`claim_many_v2` and `complete_many_and_claim_v2` take `p_task_types text[]` (SM-2085). A claim
+takes only the ready tasks whose type the list names. A null list names every type, and an empty
+list names none. The continuous loop and the single-pass call of each SDK pass the types of the
+single and batch handlers that the worker has at the time of the claim. The batch claim, the
+fast-tier probe, and the fused completion claim pass the same list. A worker with no handler
+passes an empty list and claims nothing.
+
+The SDKs differ in when a handler can join the list:
+
+- TypeScript, Python, Go, Rust, and Ruby read the list at each claim. A handler that the worker
+  registers later takes part in the next claim.
+- The JVM fixes the handlers at `Worker.Builder.build()` (ADR 0103), so the list does not change.
+- .NET refuses a registration after the first run starts (ADR 0107), so the list does not change
+  during a run.
+
+Only TypeScript gives the list as a public option: `ClaimOptions.taskTypes` of `Queue.claim`,
+`Queue.claimMany`, and `Queue.claimFast`, and `CompletionClaim.taskTypes`. `Queue.claim` with a
+list calls `claim_many_v2` with a limit of 1, because `claim_v1` takes no list. A custom
+`WorkerQueueApi` that leaves out the list claims every type, and the worker releases a task without
+a handler as before. The other six SDKs have no public claim call, so the list stays inside the
+worker. Go, Rust, Ruby, the JVM, and .NET send the list sorted. TypeScript and Python send it in the
+order of registration. The order does not change which tasks a claim takes. TypeScript, Go, Rust,
+Ruby, and .NET put the list in the key that groups fused completions into one statement. Python
+reads the list when it sends the statement, and the JVM list does not change, so their key has no
+list.
+
+**Example.** A queue holds a task of type `order.ship-v2` at priority 5 and two tasks of type
+`order.ship` at priority 0. A worker has a handler for `order.ship` only.
+
+1. The worker claims with the list `["order.ship"]`.
+2. The claim passes over the `order.ship-v2` task and returns the first `order.ship` task.
+3. The worker runs it. The `order.ship-v2` task stays `ready` at its first attempt, with no
+   `claimed` or `released` event.
+
+`claim_policy_batch_v2` and `fast_claim_v2` do the filtered claim on the two tiers. A claim with a
+filter reads the first 1,000 ready rows of the queue in claim order, without a row lock. It uses
+only the rows whose type the list names, and it locks only the rows that it takes. On the full tier,
+that read is `task_runtime_ready_idx` and a primary-key lookup of `task` for each row, because
+`task_runtime` has no task type. On the fast tier, it is `fast_task_runtime_ready_idx`. The budget
+sample and the admission window are the first 100 rows of that read that the list names.
+
+A row that the filter passes over:
+
+- gets no row lock, so a worker with its handler claims it at once;
+- holds no line on the direct path, as a row with a budget does;
+- takes no rank of its concurrency key or its budget;
+- changes no bucket of the queue rate, the key rate, or a budget.
+
+The bound of 1,000 rows keeps each claim finite when many ready rows of other types come first. The
+1,000 rows are the first ready rows of the queue in claim order before any other check. Thus a row
+whose deadline passed, a row whose execution budget is over, and a fast-tier row whose `run_at` is
+still in the future also count. The claim then passes over such a row, and the lock rechecks the
+state, `run_at`, and deadline of the row that it takes. A claim reads at most 1,000 entries of the
+ready index for each read. If a ready row of a full-tier queue names a budget, the budget sample of
+a round reads the same head before the pick reads it. Thus such a round reads at most 2,000
+entries. The pick must read the rows after the budget locks and the clock sample, so it does not
+use the rows of the sample. If 1,000 or more such rows or rows of other types come before the first
+row that the list names, the claim returns no task, and the worker starts its empty wait. It reaches the row after some of the rows before it leave the ready
+state. No index on the task type is added, because each write of a ready row would pay for it.
+
+`claim_many_v1`, `complete_many_and_claim_v1`, `claim_policy_batch_v1`, and `fast_claim_v1` call
+their successors with a null list, so they claim every type, as before. The release of
+[Owned release](#owned-release) and the release run stay for a task that such a claim returns.
+
+`typescript/core/test/integration-type-filtered-claim.test.ts` counts the ready index entries
+that one claim reads with `pg_stat_get_xact_tuples_returned`. With 3,000 ready rows of another type
+first, a filtered claim on each tier reads from 1,000 to 1,010 entries and returns no task.
+
+The shared runtime fixture
+`a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run` runs a
+listening worker with one slot on a full-tier and on a fast-tier queue. Each queue holds 3 tasks of
+an unregistered type at priority 5 and 2 tasks of the registered type at priority 0. The 2 tasks
+must succeed within 5,000 ms. After 1,500 ms more, the 3 tasks must have no `claimed` or `released`
+event, a fast-tier fence token of 0, and the `ready` state at attempt 1. The SQL scenario
+`type-filtered-claim` pins the same claims without a worker.
 
 ##### Single-pass call
 

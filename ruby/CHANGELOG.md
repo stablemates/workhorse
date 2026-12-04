@@ -5,6 +5,20 @@ other SDKs carry, because every tag names one release of all of them.
 
 ## Unreleased
 
+### A worker claims only the task types that it has handlers for
+
+Before, a claim took the ready tasks of every type. A higher-priority task without a handler thus
+came first in each claim, and the worker released it each time. The lower-priority tasks that the
+worker could run waited behind it (SM-2085). Now each claim of the worker names the types of its
+single and batch handlers, through `claim_many_v2` and `complete_many_and_claim_v2`. A task of
+another type stays ready, keeps its attempt, and gets no `claimed` or `released` event. The worker
+reads the types at each claim, so a handler that you register after the worker starts joins the next
+claim. A claim without a filter, as an older worker sends, still releases a task that the worker
+cannot run, and the release run of ADR 0126 does not change.
+
+Requires **schema v109**. Migration 0110 adds the two functions and moves the SDK compatibility
+floor from **99** to **109**. Run the schema tool of this release before you deploy the gem.
+
 ### The gem carries a Sigstore attestation again
 
 0.7.1 through 1.0.0 are on RubyGems.org without a Sigstore attestation. Each one is the gem that the

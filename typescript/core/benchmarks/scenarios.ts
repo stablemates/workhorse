@@ -1057,7 +1057,7 @@ class QueryPressureProbe implements Queryable {
     text: string,
     values?: readonly unknown[],
   ): Promise<QueryResult<R>> {
-    const claim = text.includes("workhorse.claim_v1") || text.includes("workhorse.claim_many_v1");
+    const claim = text.includes("workhorse.claim_v1") || text.includes("workhorse.claim_many_v2");
     const claimStartedAt = claim ? performance.now() : 0;
     this.queries += 1;
     this.activeQueries += 1;

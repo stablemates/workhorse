@@ -39,7 +39,7 @@ async function changeBudgetDuringCharge(
   try {
     claim = queue.claimMany("sync-worker", 3, { queue: queueName });
     claim.catch(() => undefined);
-    await waitForStatementOnAdvisoryLock(pool, "claim_many_v1", () => false);
+    await waitForStatementOnAdvisoryLock(pool, "claim_many_v2", () => false);
 
     const state = { settled: false };
     changed = change(budget).finally(() => {

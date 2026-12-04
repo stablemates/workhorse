@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 108,
-    "minimumVersion": 99,
-    "maximumVersion": 108,
+    "installedVersion": 109,
+    "minimumVersion": 109,
+    "maximumVersion": 109,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -94,6 +94,7 @@
     "missing-handler-release",
     "unrunnable-task-release-wait",
     "unrunnable-task-release-run",
+    "type-filtered-claim",
     "json-value-round-trip",
     "heartbeat-failure-tolerance",
     "heartbeat-busy-retry",
@@ -145,14 +146,14 @@
       "contract": "SELECT * FROM workhorse.claim_v1($1::text, $2::text, $3::integer)"
     },
     {
-      "name": "claim_many_v1",
-      "arity": 4,
-      "contract": "SELECT * FROM workhorse.claim_many_v1($1::text, $2::text, $3::integer, $4::integer)"
+      "name": "claim_many_v2",
+      "arity": 5,
+      "contract": "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])"
     },
     {
-      "name": "complete_many_and_claim_v1",
-      "arity": 7,
-      "contract": "SELECT * FROM workhorse.complete_many_and_claim_v1($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer)"
+      "name": "complete_many_and_claim_v2",
+      "arity": 8,
+      "contract": "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])"
     },
     {
       "name": "record_batch_dispatch_v1",
@@ -322,17 +323,17 @@
       "catalogues": ["protocol"]
     },
     {
-      "name": "claim_many_v1",
+      "name": "claim_many_v2",
       "pythonBinding": "claim_many",
-      "arity": 4,
-      "contract": "SELECT * FROM workhorse.claim_many_v1($1::text, $2::text, $3::integer, $4::integer)",
+      "arity": 5,
+      "contract": "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])",
       "catalogues": ["protocol"]
     },
     {
-      "name": "complete_many_and_claim_v1",
+      "name": "complete_many_and_claim_v2",
       "pythonBinding": "complete_many_and_claim",
-      "arity": 7,
-      "contract": "SELECT * FROM workhorse.complete_many_and_claim_v1($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer)",
+      "arity": 8,
+      "contract": "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])",
       "catalogues": ["protocol"]
     },
     {

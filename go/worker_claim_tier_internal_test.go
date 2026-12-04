@@ -44,7 +44,7 @@ func TestClaimQueueReadsTheTierBeforeTheFastLimit(t *testing.T) {
 		protocolStatementRegistry[claimManyStatementName],
 	}
 	if !reflect.DeepEqual(full.statements, want) {
-		t.Fatalf("statements = %q, want the tier read and claim_many_v1", full.statements)
+		t.Fatalf("statements = %q, want the tier read and claim_many_v2", full.statements)
 	}
 
 	fastWorker := newDefaultWorker(t, WorkerOptions{})

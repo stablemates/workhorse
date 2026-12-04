@@ -6,8 +6,8 @@ import type { HandlerContext } from "../src/worker.js";
 import { answerSchemaCheck } from "./support/schema-check.js";
 import { unreservedQueue } from "../src/worker-internal.js";
 
-// SM-993: a full-tier probe answer sends a worker to claim_many_v1 for the probe interval. If an
-// operator moves the queue to the fast tier in that interval, claim_many_v1 returns fast-tier tasks
+// SM-993: a full-tier probe answer sends a worker to claim_many_v2 for the probe interval. If an
+// operator moves the queue to the fast tier in that interval, claim_many_v2 returns fast-tier tasks
 // with no tier marker. A durable context call must then reject before it runs any user code.
 
 const QUEUE = "fallback";
@@ -43,7 +43,7 @@ interface FakeDatabaseOptions {
   claimed?: readonly string[];
 }
 
-// Answers the tier read of the probe as full tier, then returns `claimed` once from claim_many_v1.
+// Answers the tier read of the probe as full tier, then returns `claimed` once from claim_many_v2.
 function fakeDatabase(options: FakeDatabaseOptions) {
   const statements: string[] = [];
   let pending = [...(options.claimed ?? ["fast-task"])];
@@ -51,10 +51,10 @@ function fakeDatabase(options: FakeDatabaseOptions) {
   let contextReads = 0;
   const query = (async (text: string) => {
     statements.push(text);
-    if (text === SQL_STATEMENTS.complete_many_and_claim_v1) {
+    if (text === SQL_STATEMENTS.complete_many_and_claim_v2) {
       return result([{ accepted: [], task_id: null }]);
     }
-    if (text === SQL_STATEMENTS.claim_many_v1) {
+    if (text === SQL_STATEMENTS.claim_many_v2) {
       const rows = pending.map(claimRow);
       pending = [];
       return result(rows);
@@ -132,7 +132,7 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
       return null;
     });
 
-    expect(fake.count(SQL_STATEMENTS.claim_many_v1)).toBe(1);
+    expect(fake.count(SQL_STATEMENTS.claim_many_v2)).toBe(1);
     expect(rejection).toBeInstanceOf(FastTierUnsupportedError);
     expect(rejection).toMatchObject({ queue: QUEUE, feature: "checkpoints" });
     expect(callbacks).toBe(0);
@@ -171,8 +171,8 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
     expect(rejection).toBeInstanceOf(FastTierUnsupportedError);
     expect(rejection).toMatchObject({ queue: QUEUE, feature });
     const reads = new Set<string>([
-      SQL_STATEMENTS.complete_many_and_claim_v1,
-      SQL_STATEMENTS.claim_many_v1,
+      SQL_STATEMENTS.complete_many_and_claim_v2,
+      SQL_STATEMENTS.claim_many_v2,
       SQL_STATEMENTS.queue_tier,
       SQL_STATEMENTS.complete_v1,
       SQL_STATEMENTS.tick_v1,
@@ -220,7 +220,7 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
       return null;
     });
 
-    expect(fake.count(SQL_STATEMENTS.claim_many_v1)).toBe(1);
+    expect(fake.count(SQL_STATEMENTS.claim_many_v2)).toBe(1);
     expect(rejections).toBe(4);
     expect(fake.contextReads()).toBe(1);
   });
@@ -288,12 +288,12 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
     await worker.runOnce();
 
     // The fast answer ends the probe interval, so the next claim is a fast claim with no read.
-    expect(fake.count(SQL_STATEMENTS.complete_many_and_claim_v1)).toBe(1);
+    expect(fake.count(SQL_STATEMENTS.complete_many_and_claim_v2)).toBe(1);
     expect(fake.count(SQL_STATEMENTS.queue_tier)).toBe(2);
-    expect(fake.count(SQL_STATEMENTS.claim_many_v1)).toBe(1);
+    expect(fake.count(SQL_STATEMENTS.claim_many_v2)).toBe(1);
   });
 
-  it("keeps claiming through claim_many_v1 when the read answers full", async () => {
+  it("keeps claiming through claim_many_v2 when the read answers full", async () => {
     const fake = fakeDatabase({ tier: () => "full" });
     const worker = await runOnce(fake.database, async (_payload, context) => {
       await context.setProgress({ step: 1 });
@@ -302,7 +302,7 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
 
     await worker.runOnce();
 
-    expect(fake.count(SQL_STATEMENTS.complete_many_and_claim_v1)).toBe(0);
-    expect(fake.count(SQL_STATEMENTS.claim_many_v1)).toBe(2);
+    expect(fake.count(SQL_STATEMENTS.complete_many_and_claim_v2)).toBe(0);
+    expect(fake.count(SQL_STATEMENTS.claim_many_v2)).toBe(2);
   });
 });

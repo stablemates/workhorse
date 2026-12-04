@@ -266,7 +266,7 @@ batch. Each admitted task keeps its lease and its share of policy capacity while
 <details>
 <summary>Reference: admission</summary>
 
-PostgreSQL admits each task inside `claim_many_v1`, before the in-process batch selection. Every
+PostgreSQL admits each task inside `claim_many_v2`, before the in-process batch selection. Every
 admitted task consumes:
 
 - one worker slot;

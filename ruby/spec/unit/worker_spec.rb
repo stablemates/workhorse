@@ -21,7 +21,7 @@ RSpec.describe W::Worker do
       **options)
   end
 
-  claim_statements = [W::SqlCatalogue::CLAIM_MANY_V1, W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1].freeze
+  claim_statements = [W::SqlCatalogue::CLAIM_MANY_V2, W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2].freeze
 
   define_method(:claims) { pool.statements.count { |sql, _| claim_statements.include?(sql) } }
 
@@ -271,8 +271,19 @@ RSpec.describe W::Worker do
 
   it "claims once per queue in a pass and reports that nothing ran" do
     expect(described_class.new(pool, queues: %w[a b], polling_only: true, disable_registry: true).run_once).to be(false)
-    expect(pool.statements.select { |sql, _| sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1 }.map { |_, params| params[4] })
+    expect(pool.statements.select { |sql, _| sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2 }.map { |_, params| params[4] })
       .to contain_exactly("a", "b")
+  end
+
+  it "type filter: names the types of its handlers in each claim, read at the claim" do
+    subject = worker.handle("b") { nil }
+    subject.handle_batch("a", max_size: 1, linger: 0) { |items| items.map { {status: :succeeded, result: nil} } }
+    subject.run_once
+    subject.handle("c") { nil }
+    subject.run_once
+
+    expect(pool.statements.filter_map { |sql, params| params.last if claim_statements.include?(sql) })
+      .to eq(["{a,b}", "{a,b,c}"])
   end
 
   it "claims nothing while paused and resumes claiming" do

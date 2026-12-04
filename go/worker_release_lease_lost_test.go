@@ -45,6 +45,9 @@ func TestALostLeaseOfAReleaseLetsTheWorkerContinue(t *testing.T) {
 
 func testALostLeaseOfARelease(t *testing.T, name, functions string) {
 	pool := outcomeTestPool(t, name+"-release-lease-lost")
+	// A worker of this release does not claim a type without a handler (SM-2085). The helper
+	// stands in for a worker of an earlier release, whose claims name no types.
+	withoutTaskTypeFilter(t, pool)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, functions); err != nil {
 		t.Fatal(err)
@@ -139,6 +142,9 @@ func testALostLeaseOfARelease(t *testing.T, name, functions string) {
 // TypeScript, and the attempt has no outcome.
 func TestAFailedReleaseIsAnErrorOfTheRun(t *testing.T) {
 	pool := outcomeTestPool(t, "failed-release")
+	// A worker of this release does not claim a type without a handler (SM-2085). The helper
+	// stands in for a worker of an earlier release, whose claims name no types.
+	withoutTaskTypeFilter(t, pool)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `CREATE OR REPLACE FUNCTION workhorse.release_owned_v1(
 	  p_task_id uuid, p_worker_id text, p_fence_token bigint)

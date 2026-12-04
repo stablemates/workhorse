@@ -347,7 +347,7 @@ func TestAClaimSendsNoDeadlockRetryAfterTheHeartbeatConnectionWentAway(t *testin
 }
 
 // SM-1576: PostgreSQL refuses a fast claim because the queue left the fast tier, and the heartbeat
-// connection goes away during that attempt. The worker sends no claim_many_v1 fallback.
+// connection goes away during that attempt. The worker sends no claim_many_v2 fallback.
 func TestAClaimSendsNoFullTierFallbackAfterTheHeartbeatConnectionWentAway(t *testing.T) {
 	worker, connection := gatedWorker(t)
 	executor := &stallingExecutor{

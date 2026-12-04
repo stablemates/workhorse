@@ -8,7 +8,7 @@ require "connection_pool"
 # registers, keeps it while it runs, and claims nothing while it has no usable reservation. No
 # example sleeps for a fixed time: each one waits for a state that it can observe.
 RSpec.describe "Worker heartbeat reservation" do
-  fast_claim = W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V1
+  fast_claim = W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2
 
   def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -26,11 +26,11 @@ RSpec.describe "Worker heartbeat reservation" do
     }
   end
 
-  # The claim statements in +statements+: every claim_many_v1, and every
-  # complete_many_and_claim_v1 with a claim limit above zero.
+  # The claim statements in +statements+: every claim_many_v2, and every
+  # complete_many_and_claim_v2 with a claim limit above zero.
   define_method(:claims_in) do |statements|
     statements.select do |sql, params|
-      sql == W::SqlCatalogue::CLAIM_MANY_V1 || (sql == fast_claim && params[5].to_i.positive?)
+      sql == W::SqlCatalogue::CLAIM_MANY_V2 || (sql == fast_claim && params[5].to_i.positive?)
     end
   end
 

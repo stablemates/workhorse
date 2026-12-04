@@ -204,8 +204,9 @@ accepted task.
 - A `perKey` policy gives every non-null `task.concurrency_key` an independent bucket within its
   queue.
 - `concurrency_key` is 1 to 256 UTF-8 bytes.
-- `claim_policy_batch_v1` inspects at most the first 100 ready rows. It orders them by priority
-  descending, FIFO sequence, and task identity.
+- `claim_policy_batch_v2` inspects at most the first 100 ready rows. It orders them by priority
+  descending, FIFO sequence, and task identity. A worker claim names the types of its handlers. It
+  then inspects the first 100 rows of those types among the first 1,000 ready rows.
 - It selects candidates whose key has concurrency capacity and a rate token.
 - The claim consumes the queue token and the key token only after its runtime update selects the
   candidate.

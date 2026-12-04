@@ -456,7 +456,7 @@ func TestWorkerReadsTheTierAndSendsNoFastClaimToAFullTierQueue(t *testing.T) {
 		if snapshot == nil || snapshot.State != "succeeded" {
 			t.Fatalf("unexpected full-tier snapshot %#v", snapshot)
 		}
-		// The tier read holds the queue on claim_many_v1 until the next probe interval.
+		// The tier read holds the queue on claim_many_v2 until the next probe interval.
 		if !workhorse.FullTierQueueForTest(worker, "go-full-queue") {
 			t.Fatal("the worker does not hold the queue as full tier")
 		}

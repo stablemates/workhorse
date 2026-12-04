@@ -89,7 +89,7 @@ PostgreSQL enforces the limits itself:
 #### Results jsonb cannot store
 
 A handler result must also be a value jsonb can represent. `complete_v1` and
-`complete_many_and_claim_v1` cast the result with `::jsonb`. jsonb refuses two escapes:
+`complete_many_and_claim_v2` cast the result with `::jsonb`. jsonb refuses two escapes:
 
 - `\u0000`, with SQLSTATE 22P05
 - an unpaired UTF-16 surrogate escape, with SQLSTATE 22P02
@@ -786,7 +786,7 @@ Each SDK sends these fenced writes through its helper:
 
 - `complete_v1`, `fail_v2`, `release_owned_v1`, `acknowledge_cancel_v1`
 - `expire_owned_telemetry_v1`
-- `complete_many_and_claim_v1`, `record_batch_dispatch_v1`, `record_batch_failure_v1`
+- `complete_many_and_claim_v2`, `record_batch_dispatch_v1`, `record_batch_failure_v1`
 - `create_child_v2`, `create_children_v2`
 - `save_checkpoint_v3`, `update_progress_v1`
 - `schedule_wait_v2`, `wait_for_signal_v1`, `wait_for_human_v1`
@@ -810,7 +810,7 @@ The TypeScript heartbeat methods of `Queue` also send `heartbeat_v1`, `heartbeat
 - The helper raises any other error after one send.
 
 Every SDK sends a statement without a fence once. `enqueue_batch_v1`, `cancel_v1`, `send_signal_v1`,
-`complete_human_wait_v1`, `claim_many_v1`, `recover_expired_v1`, and every administrative statement
+`complete_human_wait_v1`, `claim_many_v2`, `recover_expired_v1`, and every administrative statement
 raise `40P01` to their caller.
 
 The one administrative exception is `sync_concurrency_policies_v1`. Every SDK sends it through the
@@ -2786,7 +2786,8 @@ These reads return persisted rows ordered by `budget_name` without an implicit r
 
 #### Claim admission
 
-`claim_v1` is `claim_many_v1` with a limit of 1. `claim_many_v1` admits every full-tier batch in
+`claim_v1` is `claim_many_v1` with a limit of 1, and `claim_many_v1` is `claim_many_v2` with a null
+task-type filter. `claim_many_v2` admits every full-tier batch in
 rounds ([Claim](lifecycle.md#claim)).
 
 `claim_one_v1(queue, worker, lease_ms, wait_for_budgets)` applies the same budget rules to one
@@ -2806,12 +2807,12 @@ That claim does not admit a candidate whose budget first appears after the sampl
 count it reads therefore includes every start another claim committed before PostgreSQL granted the
 lock.
 
-`claim_many_v1` lets only its first round wait for a budget lock.
+`claim_many_v2` lets only its first round wait for a budget lock.
 
 - Each later round uses `pg_try_advisory_xact_lock` and skips any budget it cannot lock at once. The
   batch already holds budget locks, and waiting on another could deadlock against a batch that holds
   them in a different order.
-- `claim_many_v1` computes each locked budget's room from the same count and bucket instead of
+- `claim_many_v2` computes each locked budget's room from the same count and bucket instead of
   calling `budget_admission_v1`.
 
 #### Counting and charging

@@ -28,7 +28,7 @@ function deadlock(): Error {
   return Object.assign(new Error("deadlock detected"), { code: "40P01" });
 }
 
-// Answers complete_many_and_claim_v1 with the given failures first, then accepts the task.
+// Answers complete_many_and_claim_v2 with the given failures first, then accepts the task.
 function database(failures: Error[]): { queryable: Queryable; calls: () => number } {
   let calls = 0;
   const queryable: Queryable = {

@@ -272,7 +272,7 @@ class WorkerFastTierDatabaseTest {
     for (int index = 0; index < 2; index++) {
       taskIds.add(enqueue("full", Map.of("index", index)));
       assertTrue(worker.runOnce());
-      // The tier read holds the queue on claim_many_v1 until the next probe.
+      // The tier read holds the queue on claim_many_v2 until the next probe.
       assertTrue(fullTierUntil.containsKey(queueName));
       // End the interval, so the next claim probes the tier again.
       fullTierUntil.remove(queueName);
@@ -283,7 +283,7 @@ class WorkerFastTierDatabaseTest {
     assertEquals(List.of(), statements, "a full-tier queue accepts no fused statement");
     // Each probe read the tier, and no probe sent a fast claim that PostgreSQL rejects.
     assertEquals(List.of(), recording.errors());
-    assertEquals(0, recording.count(SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V1));
+    assertEquals(0, recording.count(SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2));
     assertEquals(2, recording.count(SqlCatalogue.QUEUE_TIER));
 
     // A queue that moves to the fast tier reaches the worker at its next probe.

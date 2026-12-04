@@ -87,13 +87,13 @@ func requireQueryPanicOrStop(t *testing.T, err error) {
 	}
 }
 
-// SM-2010: a tracer panic in complete_many_and_claim_v1 ran on a completion flush goroutine,
+// SM-2010: a tracer panic in complete_many_and_claim_v2 ran on a completion flush goroutine,
 // which did not recover it, so the process ended. The statement now fails with the panic as its
 // error. Each entry of the chunk gets that answer, so each execution ends and Run returns at the
 // stop. The grace period is longer than the wait for Run, so an entry without an answer fails the
 // test instead of the grace period ending it.
 func TestWorkerAnswersEachCompletionEntryWhenTheQueryTracerPanics(t *testing.T) {
-	tracer := &statementPanicTracer{statement: "workhorse.complete_many_and_claim_v1("}
+	tracer := &statementPanicTracer{statement: "workhorse.complete_many_and_claim_v2("}
 	pool, observer := queryPanicPool(t, "worker-completion-tracer-panic", tracer)
 	ctx := context.Background()
 	queueName := "go-completion-tracer-panic"
@@ -204,7 +204,7 @@ func TestWorkerGoroutinesSurviveAQueryTracerPanic(t *testing.T) {
 		{name: "maintenance", statement: "workhorse.tick_v1("},
 		// Run registers once on its own goroutine before the registry goroutine starts.
 		{name: "registry", statement: "workhorse.register_worker_v1(", skip: 1},
-		{name: "claim", statement: "workhorse.claim_many_v1("},
+		{name: "claim", statement: "workhorse.claim_many_v2("},
 		{name: "listener", statement: "LISTEN workhorse_tasks"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

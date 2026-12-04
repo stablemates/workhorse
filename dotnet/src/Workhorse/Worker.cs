@@ -186,7 +186,10 @@ public sealed partial class Worker : IAsyncDisposable
 
     /// <summary>
     /// Registers the handler of <paramref name="taskType"/>. Registering a task type again replaces
-    /// its handler.
+    /// its handler. Each claim of the worker names the task types that have a handler or a batch
+    /// handler, so the worker does not claim a task of another type (SM-2085). If a claim still
+    /// returns a task without a handler, the worker releases the task to its queue and charges no
+    /// attempt.
     /// </summary>
     /// <exception cref="InvalidOperationException">The worker has already run.</exception>
     public void Handle<TPayload, TResult>(string taskType, Func<HandlerContext, TPayload, Task<TResult>> handler)

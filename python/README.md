@@ -103,6 +103,8 @@ context variables and current OpenTelemetry span, so its spans are children of t
   as `context.checkpoint(name, operation, input=...)`. If a later run gives a different input, the
   call raises `CheckpointInputConflictError`, the task fails, and the operation does not run again.
   If the stored checkpoint or the call has no input, Workhorse compares nothing.
+- A worker claims only the task types that it has a handler for. Thus a higher-priority task of
+  another type does not stop the worker from the tasks that it can run.
 - `run_once()` returns `True` only when a handler ran. It returns `False` after a pass that only
   [released the tasks that it
   claimed](https://workhorse.run/docs/workers#return-a-task-that-the-worker-cannot-run). If you call

@@ -6,7 +6,7 @@ import "time"
 // queue of unknown tier.
 var QueueTierStatementForTest = internalStatementRegistry[queueTierStatementName]
 
-// FastClaimStatementForTest is the SQL of the fast claim, complete_many_and_claim_v1.
+// FastClaimStatementForTest is the SQL of the fast claim, complete_many_and_claim_v2.
 var FastClaimStatementForTest = protocolStatementRegistry[completeManyAndClaimStatementName]
 
 // EndFullTierIntervalForTest ends the full-tier interval of queue, so the next claim of worker

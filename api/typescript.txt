@@ -54,6 +54,7 @@ class ChildResultLimitExceededError
 interface ChildTask
 type ChildTaskOptions
 interface ChildTaskRequest
+interface ClaimOptions
 interface ClaimedTask
 type ColdExportDataset
 interface ColdExportDatasetStatus
@@ -1228,6 +1229,18 @@ interface ChildTaskRequest<TPayload extends Json = Json> {
   options?: ChildTaskOptions;
 }
 
+interface ClaimOptions {
+  /** The queue to claim from. The default is the default queue of the `Queue`. */
+  queue?: string;
+  leaseMs?: number;
+  /**
+  * The task types to claim (SM-2085). The claim does not take a task of another type, so such a
+  * task does not take a worker slot or hide lower-priority tasks. A worker passes the types that
+  * it has handlers for. Omit it to claim every type. An empty list claims no task.
+  */
+  taskTypes?: readonly string[];
+}
+
 interface ClaimedTask<TPayload extends Json = Json> {
   /** Stable task identity across all attempts. */
   id: string;
@@ -1306,6 +1319,8 @@ interface CompletionClaim {
   * one cohort, so each cohort's handlers keep running while another cohort's completion waits.
   */
   cohort?: number | undefined;
+  /** The task types that the claim takes, as in {@link ClaimOptions.taskTypes}. */
+  taskTypes?: readonly string[] | undefined;
 }
 
 interface CompletionClaimResult<TPayload extends Json = Json> {
@@ -3815,7 +3830,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 108;
+const MAXIMUM_SCHEMA_VERSION = 109;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -3893,7 +3908,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 99;
+const MINIMUM_SCHEMA_VERSION = 109;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4266,14 +4281,8 @@ class Queue {
   fireSchedule(namespace: string, name: string, revision: bigint, occurrenceAt: Date): Promise<string | null>;
   fireDueSchedules(namespaces: readonly string[], now: Date | null, catchupLimit: number, evaluationWindowMs: number): Promise<void>;
   cancel(taskId: string, request?: CancellationRequest): Promise<CancelResult>;
-  claim<TPayload extends Json = Json>(workerId: string, options?: {
-    queue?: string;
-    leaseMs?: number;
-  }): Promise<ClaimedTask<TPayload> | null>;
-  claimMany<TPayload extends Json = Json>(workerId: string, limit: number, options?: {
-    queue?: string;
-    leaseMs?: number;
-  }): Promise<ClaimedTask<TPayload>[]>;
+  claim<TPayload extends Json = Json>(workerId: string, options?: ClaimOptions): Promise<ClaimedTask<TPayload> | null>;
+  claimMany<TPayload extends Json = Json>(workerId: string, limit: number, options?: ClaimOptions): Promise<ClaimedTask<TPayload>[]>;
   heartbeat(task: ClaimedTask, workerId: string, leaseMs?: number): Promise<boolean>;
   heartbeatStatus(task: ClaimedTask, workerId: string, leaseMs?: number): Promise<HeartbeatStatus>;
   /**
@@ -4312,10 +4321,7 @@ class Queue {
   * Claims up to `limit` tasks from a fast-tier queue. Rejects with `FastTierUnsupportedError` when
   * the queue is full-tier; `claimMany` claims from either tier.
   */
-  claimFast<TPayload extends Json = Json>(workerId: string, limit: number, options?: {
-    queue?: string;
-    leaseMs?: number;
-  }): Promise<ClaimedTask<TPayload>[]>;
+  claimFast<TPayload extends Json = Json>(workerId: string, limit: number, options?: ClaimOptions): Promise<ClaimedTask<TPayload>[]>;
   [workerQueueTierRead](queueName: string): Promise<boolean>;
   [workerCompletionPrepare](task: ClaimedTask, workerId: string, result: Json): Promise<(claim?: CompletionClaim) => Promise<CompletionClaimResult>>;
   [workerHeartbeatReservationProblem](): string | undefined;
@@ -5623,7 +5629,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 108;
+const WORKHORSE_SCHEMA_VERSION = 109;
 
 const WORKHORSE_VERSION = "1.0.0";
 
@@ -5930,22 +5936,13 @@ interface WorkerQueueApi {
   readonly defaultQueue: string;
   supportsTaskNotifications?(): boolean;
   subscribeToTaskNotifications?(queueName: string, wake: () => void, error: (error: unknown) => void): Promise<TaskNotificationSubscription | null>;
-  claim(workerId: string, options?: {
-    queue?: string;
-    leaseMs?: number;
-  }): Promise<ClaimedTask | null>;
-  claimMany?(workerId: string, limit: number, options?: {
-    queue?: string;
-    leaseMs?: number;
-  }): Promise<ClaimedTask[]>;
+  claim(workerId: string, options?: ClaimOptions): Promise<ClaimedTask | null>;
+  claimMany?(workerId: string, limit: number, options?: ClaimOptions): Promise<ClaimedTask[]>;
   /**
   * Claims from a fast-tier queue (ADR 0077) and rejects with `FastTierUnsupportedError` for a
   * full-tier one. A worker uses it to learn which of its queues are fast-tier.
   */
-  claimFast?(workerId: string, limit: number, options?: {
-    queue?: string;
-    leaseMs?: number;
-  }): Promise<ClaimedTask[]>;
+  claimFast?(workerId: string, limit: number, options?: ClaimOptions): Promise<ClaimedTask[]>;
   /** Completes a fast-tier attempt and claims replacements in the same round trip. */
   completeAndClaim?(task: ClaimedTask, workerId: string, result: Json, claim: CompletionClaim): Promise<CompletionClaimResult>;
   recordBatchDispatch?(batch: BatchExecutionRecord): Promise<void>;

@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import sys
 import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
@@ -26,6 +27,7 @@ from typing import Any, cast
 
 import asyncpg
 import psycopg
+from psycopg.rows import dict_row
 import pytest
 from psycopg_pool import AsyncConnectionPool, ConnectionPool
 from opentelemetry import trace
@@ -77,6 +79,7 @@ ASYNC_RUNTIME_FIXTURE_KINDS = frozenset(
         "release-run",
         "release-wait",
         "subscription-recovery",
+        "type-filtered-claim",
     }
 )
 SYNC_ONLY_RUNTIME_FIXTURE_KINDS = frozenset(
@@ -206,9 +209,122 @@ def execute_runtime_fixture(
         "heartbeat-failure": execute_heartbeat_failure_fixture,
         "heartbeat-busy": execute_heartbeat_busy_fixture,
         "maintenance-phase-error": execute_maintenance_phase_error_fixture,
+        "type-filtered-claim": execute_type_filtered_claim_fixture,
     }
     assert fixture["kind"] in executors, f"Unsupported runtime fixture kind: {fixture['kind']}"
-    executors[fixture["kind"]](connection, fixture)
+    with unfiltered_claim(connection, fixture):
+        executors[fixture["kind"]](connection, fixture)
+
+
+def unfiltered_claim(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any]
+) -> AbstractContextManager[None]:
+    """Makes claim_many_v2 ignore the task-type filter of the worker for one fixture.
+
+    A worker names the task types of its handlers in each claim (SM-2085), so it never claims a
+    task that it cannot run. The release fixtures of ADR 0126 thus replace the claim with one that
+    takes every type. A fixture without that injection runs unchanged.
+    """
+    injection = fixture.get("unfilteredClaim")
+    return nullcontext() if injection is None else injected_function_body(connection, injection)
+
+
+def type_filtered_claim_queue(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any], tier: str
+) -> str:
+    """Puts the queue of one tier of a type-filtered-claim fixture on that tier, and names it."""
+    queue_name = f"{runtime_queue(fixture)}-{tier}"
+    if tier == "fast":
+        audit = AdminAudit(actor="runtime-fixture", reason=fixture["id"], request_id=fixture["id"])
+        Admin(connection).set_queue_tier(queue_name, "fast", audit)
+    return queue_name
+
+
+def enqueue_type_filtered_claim(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any], queue_name: str
+) -> None:
+    """Enqueues the higher-priority tasks without a handler, and then the handled tasks."""
+    queue = Queue(connection)
+    for _ in range(fixture["unhandledTasks"]):
+        queue.enqueue(
+            fixture["taskType"],
+            {},
+            EnqueueOptions(queue=queue_name, priority=fixture["unhandledPriority"]),
+        )
+    for _ in range(fixture["handledTasks"]):
+        queue.enqueue(
+            fixture["registeredTaskType"],
+            {},
+            EnqueueOptions(queue=queue_name, priority=fixture["handledPriority"]),
+        )
+
+
+def fixture_query(
+    connection: psycopg.Connection[Any], query: str, *parameters: object
+) -> dict[str, Any]:
+    """Runs a fixture query that takes $1, $2, ... parameters, and returns its one row."""
+    with connection.cursor(row_factory=dict_row) as cursor:
+        row = cursor.execute(
+            re.sub(r"\$(\d+)", r"%(p\1)s", query),
+            {f"p{index}": value for index, value in enumerate(parameters, start=1)},
+        ).fetchone()
+    assert row is not None
+    return row
+
+
+def wait_for_type_filtered_handled(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any], queue_name: str
+) -> None:
+    deadline = monotonic() + fixture["expectedHandledWithinMs"] / 1000
+    while (
+        fixture_query(
+            connection, fixture["succeededQuery"], queue_name, fixture["registeredTaskType"]
+        )["succeeded"]
+        != fixture["handledTasks"]
+    ):
+        assert monotonic() < deadline, (
+            f"the handled tasks of {queue_name} did not succeed in "
+            f"{fixture['expectedHandledWithinMs']} ms behind the tasks without a handler"
+        )
+        sleep(0.02)
+
+
+def assert_type_filtered_claim(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any], queue_name: str
+) -> None:
+    unhandled = fixture_query(
+        connection, fixture["unhandledQuery"], queue_name, fixture["taskType"]
+    )
+    assert (unhandled["claims"], unhandled["ready"]) == (
+        fixture["expectedUnhandledClaims"],
+        fixture["expectedUnhandledReady"],
+    ), f"the worker claimed a task of {queue_name} that it has no handler for"
+
+
+def execute_type_filtered_claim_fixture(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any]
+) -> None:
+    for tier in fixture["tiers"]:
+        queue_name = type_filtered_claim_queue(connection, fixture, tier)
+        enqueue_type_filtered_claim(connection, fixture, queue_name)
+        worker = Worker(
+            worker_pool,
+            queue=queue_name,
+            worker_id=f"python-{fixture['id']}-{tier}",
+            concurrency=fixture["concurrency"],
+            lease_ms=fixture["leaseMs"],
+            poll_ms=fixture["pollMs"],
+        ).handle(fixture["registeredTaskType"], lambda _payload, _context: None)
+        errors: list[BaseException] = []
+        thread = run_in_thread(worker.run, errors)
+        try:
+            wait_for_type_filtered_handled(connection, fixture, queue_name)
+            sleep(fixture["observeAfterHandledMs"] / 1000)
+        finally:
+            worker.stop()
+            join(thread)
+        assert errors == []
+        assert_type_filtered_claim(connection, fixture, queue_name)
 
 
 def execute_trace_propagation_fixture(
@@ -985,7 +1101,7 @@ class HeldPollConnection:
         self.holding = True
         self.reached: SimpleQueue[None] = SimpleQueue()
         self.released: SimpleQueue[None] = SimpleQueue()
-        # Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+        # Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
         self.claims: list[tuple[float, float, bool]] = []
 
     @property
@@ -1016,7 +1132,7 @@ class HeldPollCursor:
         return getattr(self._cursor, name)
 
     def execute(self, sql: str, parameters: Any = ()) -> object:
-        self._claim_started = monotonic() if "claim_many_v1" in sql else None
+        self._claim_started = monotonic() if "claim_many_v2" in sql else None
         return self._cursor.execute(sql, parameters)
 
     def fetchall(self) -> Any:
@@ -1083,7 +1199,7 @@ def execute_poll_cadence_fixture(
             join(running)
     claims = sorted(gate.claims)
     found = next((index for index, claim in enumerate(claims) if claim[2]), None)
-    assert found, "no claim_many_v1 call after an empty poll returned the enqueued task"
+    assert found, "no claim_many_v2 call after an empty poll returned the enqueued task"
     empty = sum(1 for claim in claims[:found] if not claim[2])
     assert empty == fixture["emptyPollsBeforeEnqueue"], (
         f"the worker claimed the task after {empty} empty polls, "
@@ -2670,8 +2786,41 @@ async def execute_async_runtime_fixture(
         "release-wait": execute_async_release_wait_fixture,
         "release-run": execute_async_release_run_fixture,
         "subscription-recovery": execute_async_subscription_recovery_fixture,
+        "type-filtered-claim": execute_async_type_filtered_claim_fixture,
     }
-    await executors[fixture["kind"]](connection, fixture, database_url)
+    with unfiltered_claim(connection, fixture):
+        await executors[fixture["kind"]](connection, fixture, database_url)
+
+
+async def execute_async_type_filtered_claim_fixture(
+    connection: psycopg.Connection[Any], fixture: Mapping[str, Any], database_url: str
+) -> None:
+    async def registered(_payload: object, _context: AsyncHandlerContext) -> None:
+        return None
+
+    for tier in fixture["tiers"]:
+        queue_name = type_filtered_claim_queue(connection, fixture, tier)
+        enqueue_type_filtered_claim(connection, fixture, queue_name)
+        async with async_worker(
+            database_url,
+            fixture,
+            f"-{tier}",
+            queue=queue_name,
+            concurrency=fixture["concurrency"],
+            lease_ms=fixture["leaseMs"],
+            poll_ms=fixture["pollMs"],
+        ) as worker:
+            worker.handle(fixture["registeredTaskType"], registered)
+            running = asyncio.create_task(worker.run())
+            try:
+                await asyncio.to_thread(
+                    wait_for_type_filtered_handled, connection, fixture, queue_name
+                )
+                await asyncio.sleep(fixture["observeAfterHandledMs"] / 1000)
+            finally:
+                worker.stop()
+                await returned(running)
+        assert_type_filtered_claim(connection, fixture, queue_name)
 
 
 @asynccontextmanager
@@ -2684,7 +2833,7 @@ async def async_worker(
     ) as pool:
         yield AsyncWorker.from_psycopg(
             pool,
-            queue=runtime_queue(fixture),
+            queue=options.pop("queue", runtime_queue(fixture)),
             worker_id=f"python-async-{fixture['id']}{suffix}",
             **options,
         )

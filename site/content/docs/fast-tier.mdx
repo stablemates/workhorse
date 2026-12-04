@@ -179,7 +179,7 @@ The request does not fail.
 `reject_fast_feature_v1`. A full-tier task that names a fast-tier task as a prerequisite is also
 rejected, with feature `dependencies` and no `queue` key.
 
-**Combined completion.** `complete_many_and_claim_v1` serves only fast-tier queues. On a full-tier
+**Combined completion.** `complete_many_and_claim_v2` serves only fast-tier queues. On a full-tier
 queue it raises `P1007` with feature `batched completion` and the message
 `queue <name> is not a fast-tier queue`. ADR 0077 measured fused completion only on the fast tier.
 
@@ -226,7 +226,7 @@ that is not valid with an argument error before the tier check.
 | `child tasks`                                 | `create_single_child_v1` and `create_children_v1`      |
 | `concurrency policies`, `rate-limit policies` | Policy synchronization and `set_queue_tier_v1`         |
 | `tier change`                                 | `set_queue_tier_v1` while live tasks exist             |
-| `batched completion`                          | `complete_many_and_claim_v1` on a full-tier queue      |
+| `batched completion`                          | `complete_many_and_claim_v2` on a full-tier queue      |
 
 **SDK errors**
 
@@ -380,9 +380,9 @@ that is too large only because of a defect. On the full tier, a result that is t
 **Tier probe.** Before a worker claims from a queue of unknown tier, it reads `queue_control.tier`
 through the `queue_tier` statement. A queue without a `queue_control` row reads as `full`.
 
-- A `fast` answer sends the claim through `complete_many_and_claim_v1`.
+- A `fast` answer sends the claim through `complete_many_and_claim_v2`.
 - A `full` answer marks the queue full-tier for 30 seconds. The worker then claims through
-  `claim_many_v1` until the next probe.
+  `claim_many_v2` until the next probe.
 - A queue whose last claim answered on the fast tier gets no read.
 - A queue that moved to the full tier after the read rejects the fast claim with `P1007`. That
   answer also marks the queue full-tier for 30 seconds.
@@ -396,7 +396,7 @@ through the `queue_tier` statement. A queue without a `queue_control` row reads 
 | Java       | `TIER_PROBE_NANOS`             |
 | .NET       | `TierProbeNanos`               |
 
-**Combined completion.** `complete_many_and_claim_v1` completes up to 100 tasks and claims up to
+**Combined completion.** `complete_many_and_claim_v2` completes up to 100 tasks and claims up to
 `p_limit` more from one fast-tier queue. `p_limit` is 0 to 100. `p_lease_ms` is 100 to 86,400,000,
 with a default of 30,000. The combined claim of a worker asks for its free slots plus one. A
 `batched completion` rejection sends the worker back to `complete_v1`.
@@ -434,7 +434,7 @@ and 10 connections give a concurrency-64 worker 1, 2, 4, and 8 cohorts.
 
 An explicit count is never capped.
 
-More detail: [Fast tier: Workers on a fast-tier queue](https://github.com/stablemates/workhorse/blob/main/docs/architecture/fast-tier.md#workers-on-a-fast-tier-queue), [Fast tier: `complete_many_and_claim_v1`](https://github.com/stablemates/workhorse/blob/main/docs/architecture/fast-tier.md#complete_many_and_claim_v1), [Fast tier: Oversized results](https://github.com/stablemates/workhorse/blob/main/docs/architecture/fast-tier.md#oversized-results), [Schema and SQL protocol: JVM worker](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#jvm-worker), and [Schema and SQL protocol: .NET worker](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#net-worker).
+More detail: [Fast tier: Workers on a fast-tier queue](https://github.com/stablemates/workhorse/blob/main/docs/architecture/fast-tier.md#workers-on-a-fast-tier-queue), [Fast tier: `complete_many_and_claim_v2`](https://github.com/stablemates/workhorse/blob/main/docs/architecture/fast-tier.md#complete_many_and_claim_v2), [Fast tier: Oversized results](https://github.com/stablemates/workhorse/blob/main/docs/architecture/fast-tier.md#oversized-results), [Schema and SQL protocol: JVM worker](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#jvm-worker), and [Schema and SQL protocol: .NET worker](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#net-worker).
 
 </details>
 

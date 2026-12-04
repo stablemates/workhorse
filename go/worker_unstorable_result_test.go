@@ -132,7 +132,7 @@ func TestWorkerFailsAnUnstorableResultUnderItsRetryPolicyAndKeepsRunning(t *test
 
 			completion := "workhorse.complete_v1("
 			if fast {
-				completion = "workhorse.complete_many_and_claim_v1("
+				completion = "workhorse.complete_many_and_claim_v2("
 			}
 			completed := 0
 			for _, statement := range tracer.matching(completion) {

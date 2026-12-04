@@ -78,9 +78,16 @@ pub async fn run_runtime(fixture: &Value) -> Outcome {
             "queue-fairness" => queue_fairness(database, fixture).await,
             "queue-fairness-cost" => queue_fairness_cost(database, fixture).await,
             "budget-admission-race" => budget_admission_race(database, fixture).await,
-            "missing-handler" => missing_handler(database, fixture).await,
-            "release-wait" => release_wait(database, fixture).await,
-            "release-run" => release_run(database, fixture).await,
+            "missing-handler" => {
+                without_type_filter(database, fixture, missing_handler(database, fixture)).await
+            }
+            "release-wait" => {
+                without_type_filter(database, fixture, release_wait(database, fixture)).await
+            }
+            "release-run" => {
+                without_type_filter(database, fixture, release_run(database, fixture)).await
+            }
+            "type-filtered-claim" => type_filtered_claim(database, fixture).await,
             "json-round-trip" => json_round_trip(database, fixture).await,
             "checkpoint-no-value" => checkpoint_no_value(database, fixture).await,
             "durable-script" => {
@@ -858,14 +865,14 @@ async fn expiration(database: &ScratchDatabase, fixture: &Value) -> Checked {
 /// last empty claim to the start of the next claim. That span is the worker's own cadence. It
 /// leaves out the enqueue, the claim that finds the task, and the dispatch to the handler, so a
 /// slow runner or a slow database cannot charge that latency to the backoff.
-/// Wraps `claim_many_v1` so each call records its start, its end, and whether it found a task in
+/// Wraps `claim_many_v2` so each call records its start, its end, and whether it found a task in
 /// `workhorse.runtime_poll_claims`. If `hold` is true, each empty claim waits at its end until the
 /// test advances `workhorse.runtime_poll_released`. `runtime_poll_control` turns the hold off.
 pub(crate) async fn record_claims(client: &Client, hold: bool) -> Checked {
     let row = client
         .query_one(
             "SELECT pg_get_function_arguments(oid), pg_get_function_result(oid), pronargs
-               FROM pg_proc WHERE oid = 'workhorse.claim_many_v1'::regproc",
+               FROM pg_proc WHERE oid = 'workhorse.claim_many_v2'::regproc",
             &[],
         )
         .await
@@ -883,8 +890,8 @@ pub(crate) async fn record_claims(client: &Client, hold: bool) -> Checked {
              );
              CREATE SEQUENCE workhorse.runtime_poll_reached;
              CREATE SEQUENCE workhorse.runtime_poll_released;
-             ALTER FUNCTION workhorse.claim_many_v1 RENAME TO claim_many_v1_inner;
-             CREATE FUNCTION workhorse.claim_many_v1({arguments}) RETURNS {result}
+             ALTER FUNCTION workhorse.claim_many_v2 RENAME TO claim_many_v2_inner;
+             CREATE FUNCTION workhorse.claim_many_v2({arguments}) RETURNS {result}
                LANGUAGE plpgsql AS $$
              #variable_conflict use_column
              DECLARE
@@ -892,7 +899,7 @@ pub(crate) async fn record_claims(client: &Client, hold: bool) -> Checked {
                v_found boolean;
                v_reached bigint;
              BEGIN
-               RETURN QUERY SELECT * FROM workhorse.claim_many_v1_inner({forwarded});
+               RETURN QUERY SELECT * FROM workhorse.claim_many_v2_inner({forwarded});
                v_found := FOUND;
                IF NOT v_found AND (SELECT hold_claims FROM workhorse.runtime_poll_control) THEN
                  v_reached := nextval('workhorse.runtime_poll_reached');
@@ -1259,14 +1266,14 @@ async fn queue_fairness_cost(database: &ScratchDatabase, fixture: &Value) -> Che
     })
 }
 
-/// Wraps `claim_many_v1` so every claim records its limit and in-flight count in sequences, which
+/// Wraps `claim_many_v2` so every claim records its limit and in-flight count in sequences, which
 /// the runner reads while a claim is still open, and can be held before it claims anything.
 async fn slot_refill(database: &ScratchDatabase, fixture: &Value) -> Checked {
     let client = database.connect().await;
     let row = client
         .query_one(
             "SELECT pg_get_function_arguments(oid), pg_get_function_result(oid), pronargs
-               FROM pg_proc WHERE oid = 'workhorse.claim_many_v1'::regproc",
+               FROM pg_proc WHERE oid = 'workhorse.claim_many_v2'::regproc",
             &[],
         )
         .await
@@ -1285,8 +1292,8 @@ async fn slot_refill(database: &ScratchDatabase, fixture: &Value) -> Checked {
              CREATE SEQUENCE workhorse.runtime_slot_most_in_flight;
              CREATE SEQUENCE workhorse.runtime_slot_with_tasks;
              {limit_sequences}
-             ALTER FUNCTION workhorse.claim_many_v1 RENAME TO claim_many_v1_inner;
-             CREATE FUNCTION workhorse.claim_many_v1({arguments}) RETURNS {result}
+             ALTER FUNCTION workhorse.claim_many_v2 RENAME TO claim_many_v2_inner;
+             CREATE FUNCTION workhorse.claim_many_v2({arguments}) RETURNS {result}
                LANGUAGE plpgsql AS $$
              #variable_conflict use_column
              DECLARE
@@ -1309,7 +1316,7 @@ async fn slot_refill(database: &ScratchDatabase, fixture: &Value) -> Checked {
                WHILE (SELECT hold_claims FROM workhorse.runtime_slot_control) LOOP
                  PERFORM pg_sleep(0.005);
                END LOOP;
-               RETURN QUERY SELECT * FROM workhorse.claim_many_v1_inner({forwarded});
+               RETURN QUERY SELECT * FROM workhorse.claim_many_v2_inner({forwarded});
                GET DIAGNOSTICS v_rows = ROW_COUNT;
                IF v_rows > 0 THEN
                  PERFORM nextval('workhorse.runtime_slot_with_tasks');
@@ -1555,6 +1562,18 @@ async fn budget_admission_race(database: &ScratchDatabase, fixture: &Value) -> C
     })
 }
 
+/// Runs a release fixture while `claim_many_v2` ignores its task-type list, as the
+/// `unfilteredClaim` injection of the fixture states (SM-2085). A worker claims only the types of
+/// its handlers, so only a claim without that list reaches the release path.
+async fn without_type_filter(
+    database: &ScratchDatabase,
+    fixture: &Value,
+    observe: impl std::future::Future<Output = Checked>,
+) -> Checked {
+    let client = database.connect().await;
+    with_injected_body(&client, &fixture["unfilteredClaim"], observe).await
+}
+
 async fn missing_handler(database: &ScratchDatabase, fixture: &Value) -> Checked {
     let client = database.connect().await;
     let queue = queue(database, fixture).await?;
@@ -1763,6 +1782,86 @@ async fn release_run(database: &ScratchDatabase, fixture: &Value) -> Checked {
         assert_state(&client, *task, &fixture["expectedAfterRelease"]).await?;
     }
     assert_state(&client, handled, &fixture["expectedAfterHandled"]).await
+}
+
+/// Each claim names the task types that the worker has handlers for. Thus the worker reaches the
+/// tasks that it can run behind higher-priority tasks that it cannot run, and never claims those
+/// (SM-2085). The fixture runs once on each tier that it names.
+async fn type_filtered_claim(database: &ScratchDatabase, fixture: &Value) -> Checked {
+    let client = database.connect().await;
+    let queue = queue(database, fixture).await?;
+    let admin = Admin::connect(database.url()).await.map_err(driver)?;
+    let (task_type, registered) = (text(fixture, "taskType"), text(fixture, "registeredTaskType"));
+    let handled_tasks = number(fixture, "handledTasks");
+    for tier in strings(&fixture["tiers"]) {
+        let name = format!("{}-{tier}", queue_name(fixture));
+        if tier == "fast" {
+            let audit = AdminAudit {
+                actor: "runtime-fixture".into(),
+                reason: text(fixture, "id").into(),
+                request_id: format!("{}-{name}", text(fixture, "id")),
+            };
+            admin.set_queue_tier(&name, QueueTier::Fast, &audit).await.map_err(driver)?;
+        }
+        for (count, task, priority) in [
+            ("unhandledTasks", task_type, "unhandledPriority"),
+            ("handledTasks", registered, "handledPriority"),
+        ] {
+            let mut on = EnqueueOptions::default();
+            on.queue = Some(name.clone());
+            on.priority = i32::try_from(number(fixture, priority)).map_err(|e| e.to_string())?;
+            for index in 0..number(fixture, count) {
+                queue
+                    .enqueue(task, &json!({ "index": index }), on.clone())
+                    .await
+                    .map_err(driver)?;
+            }
+        }
+        let worker = worker(database, 4, {
+            let mut worker_options = options(fixture);
+            worker_options.queues = vec![name.clone()];
+            worker_options.worker_id = Some(format!("rust-{}-{tier}", text(fixture, "id")));
+            worker_options.concurrency =
+                usize::try_from(number(fixture, "concurrency")).expect("a positive concurrency");
+            worker_options.lease_duration = millis(fixture, "leaseMs");
+            worker_options.poll_interval = Some(millis(fixture, "pollMs"));
+            worker_options
+        })?;
+        worker.handle(registered, |_: Value, _| async { Ok(Value::Null) });
+        let (stop, running) = run(&worker);
+        let succeeded = eventually_within(
+            millis(fixture, "expectedHandledWithinMs"),
+            &format!("the handled tasks of the {tier} tier did not succeed"),
+            || {
+                let (client, name) = (&client, &name);
+                async move {
+                    let row = client
+                        .query_one(text(fixture, "succeededQuery"), &[name, &registered])
+                        .await
+                        .map_err(sql)?;
+                    Ok(i64::from(row.get::<_, i32>("succeeded")) >= handled_tasks)
+                }
+            },
+        )
+        .await;
+        if succeeded.is_ok() {
+            tokio::time::sleep(millis(fixture, "observeAfterHandledMs")).await;
+        }
+        let _ = stop.send(());
+        running.await.map_err(|error| error.to_string())?.map_err(driver)?;
+        succeeded?;
+        let row = client
+            .query_one(text(fixture, "unhandledQuery"), &[&name, &task_type])
+            .await
+            .map_err(sql)?;
+        let found = (i64::from(row.get::<_, i32>("claims")), i64::from(row.get::<_, i32>("ready")));
+        let expected =
+            (number(fixture, "expectedUnhandledClaims"), number(fixture, "expectedUnhandledReady"));
+        check(found == expected, || {
+            format!("the unhandled tasks of the {tier} tier have (claims, ready) = {found:?}, want {expected:?}")
+        })?;
+    }
+    Ok(())
 }
 
 async fn json_round_trip(database: &ScratchDatabase, fixture: &Value) -> Checked {

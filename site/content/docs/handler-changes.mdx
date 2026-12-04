@@ -366,40 +366,44 @@ More detail: [Data model: `concurrency_policy`](https://github.com/stablemates/w
 
 </details>
 
-## Do not use a new task type on the same queue
+## Prefer a new queue for a new task type
 
-A new task type on the old queue looks simpler, but it is weaker than a new queue. A claim does not
-filter by task type. Thus a version 1 worker can claim a task that it has no handler for.
+A new task type on the old queue works, but a new queue is still clearer. Each claim of a worker
+names the task types that the worker has handlers for. Thus a version 1 worker does not claim an
+`order.ship-v2` task, also when that task has a higher priority.
 
-**Example.** Version 2 enqueues `order.ship-v2` on `orders`. Version 1 workers still serve
-`orders`.
+**Example.** Version 2 enqueues `order.ship-v2` on `orders` at a higher priority than
+`order.ship`. Version 1 workers still serve `orders`.
 
-1. A version 1 worker claims an `order.ship-v2` task. It has no handler for that type.
-2. The worker gives the task back to the queue. The task goes behind the other ready tasks of its
-   priority, and the attempt stays the same.
-3. The worker claims again at once. It gets the `order.ship` task that is next, and runs it.
-4. Later, the worker claims the `order.ship-v2` task again and gives it back. If no other task is
-   ready, the worker waits for its poll interval before it claims again.
-5. A version 2 worker claims the task and runs it.
+1. A version 1 worker claims from `orders`. Its claim names `order.ship` only.
+2. The claim passes over the `order.ship-v2` task and returns the next `order.ship` task.
+3. The version 1 worker runs the `order.ship` task. The `order.ship-v2` task stays ready, and its
+   attempt stays the same.
+4. A version 2 worker claims the `order.ship-v2` task and runs it.
 
-Thus the task runs, but later than necessary. Until a version 2 worker claims the task, version 1
-workers claim it and give it back again. A version 1 worker claims past a bounded number of such
-tasks before it waits, so the old tasks behind them still run. The worker logs
-`workhorse.handler.missing` for each release. Each release uses a slot of an old worker. The time
-for which an old worker held the task counts against the execution timeout of the task.
-
-A new task type with a higher priority than the old types is worse. The release keeps the priority,
-so each claim of a version 1 worker returns the new task first. That worker then runs no old task
-until a version 2 worker claims the new one. A new queue keeps the old workers away from the new
-tasks.
+Thus the old tasks keep running, and the new task waits only for a version 2 worker. Two limits
+stay. A claim reads a bounded number of ready tasks. If very many `order.ship-v2` tasks are ready
+before the old tasks, a version 1 worker claims nothing from `orders` until some of them run. A
+worker of a Workhorse release before 1.1.0 does not name its types. It claims the new task, gives
+it back, and logs `workhorse.handler.missing`. The new task with a higher priority then hides the
+old tasks from that worker until a version 2 worker claims it. A new queue keeps the old workers
+away from the new tasks in both cases.
 
 <details>
-<summary>Reference: a claim without a handler</summary>
+<summary>Reference: a claim and the task types</summary>
 
+- `claim_many_v2` and `complete_many_and_claim_v2` take `p_task_types text[]`. A worker passes the
+  types of its registered handlers in each claim. A null list names every type, and an empty list
+  names none.
+- A claim with a list reads at most the first 1,000 ready tasks of its queue, ordered by priority,
+  then by `sequence`. It takes only the tasks whose type the list names. A task that it passes over
+  gets no row lock and changes no admission count.
+- `claim_many_v1` and `complete_many_and_claim_v1` claim every type. A worker of an earlier
+  release calls them.
 - A worker that claims a task of an unregistered type calls `release_owned_v1`.
 - `release_owned_v1` sets the task to `ready` with a new `sequence` and without a change to
   `current_attempt`. It adds the elapsed lease to `execution_used_ms` and appends a `released`
-  event. A claim orders the ready tasks by priority, then by `sequence`.
+  event.
 - If each claim of a single pass had no handler, the pass returns `false`.
 - If every task of a claim was released, the run loop of each SDK claims again at once. This release
   run ends at a claim that returns a task that the run already released, at its 10th claim, or at a
@@ -409,9 +413,9 @@ tasks.
 - `release_owned_v1` notifies `workhorse_tasks`. That notification does not end the release wait.
 - A listening worker waits for its poll interval between two release runs: 5,000 ms by default,
   ±10% jitter. A worker without an active listener waits for its poll backoff.
-- The release keeps the priority of the task. A claim has no task-type filter.
+- The release keeps the priority of the task.
 
-More detail: [Task lifecycle: Owned release](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#owned-release) and [Operations: Polling cadence](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#polling-cadence).
+More detail: [Task lifecycle: Owned release](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#owned-release), [Task lifecycle: Task-type filter](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#task-type-filter), and [Operations: Polling cadence](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#polling-cadence).
 
 </details>
 

@@ -82,8 +82,11 @@ them against PostgreSQL.
   as `context.checkpoint(name, input: input) { ... }`. If a later run gives a different input, the
   call raises `CheckpointInputConflictError`, the task fails, and the operation does not run again.
   If the stored checkpoint or the call has no input, Workhorse compares nothing.
-- `Worker#run_once` returns true only when a handler ran. It returns false after a pass that only
-  [released the tasks that it
+- A worker claims only the task types that it has handlers for. Thus a higher-priority task of
+  another type does not hide the tasks that the worker can run. A handler that you register after
+  the worker starts joins its next claim.
+- `Worker#run_once` returns true only when a handler ran. It returns false after a pass that claimed
+  nothing, or that only [released the tasks that it
   claimed](https://workhorse.run/docs/workers#return-a-task-that-the-worker-cannot-run). If you call
   it in a loop, wait after false.
 

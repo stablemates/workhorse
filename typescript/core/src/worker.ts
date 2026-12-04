@@ -59,6 +59,7 @@ import type {
   ChildTaskRequest,
   BatchExecutionRecord,
   ClaimedTask,
+  ClaimOptions,
   CompletionClaim,
   CompletionClaimResult,
   CreateChildResult,
@@ -362,24 +363,13 @@ export interface WorkerQueueApi {
     wake: () => void,
     error: (error: unknown) => void,
   ): Promise<TaskNotificationSubscription | null>;
-  claim(
-    workerId: string,
-    options?: { queue?: string; leaseMs?: number },
-  ): Promise<ClaimedTask | null>;
-  claimMany?(
-    workerId: string,
-    limit: number,
-    options?: { queue?: string; leaseMs?: number },
-  ): Promise<ClaimedTask[]>;
+  claim(workerId: string, options?: ClaimOptions): Promise<ClaimedTask | null>;
+  claimMany?(workerId: string, limit: number, options?: ClaimOptions): Promise<ClaimedTask[]>;
   /**
    * Claims from a fast-tier queue (ADR 0077) and rejects with `FastTierUnsupportedError` for a
    * full-tier one. A worker uses it to learn which of its queues are fast-tier.
    */
-  claimFast?(
-    workerId: string,
-    limit: number,
-    options?: { queue?: string; leaseMs?: number },
-  ): Promise<ClaimedTask[]>;
+  claimFast?(workerId: string, limit: number, options?: ClaimOptions): Promise<ClaimedTask[]>;
   /** Completes a fast-tier attempt and claims replacements in the same round trip. */
   completeAndClaim?(
     task: ClaimedTask,
@@ -811,7 +801,7 @@ export class Worker {
   private readonly fullTierUntil = new Map<string, number>();
   // Queues whose last claim answered as fast-tier.
   private readonly fastTierQueues = new Set<string>();
-  // Tasks from a claim_many_v1 result, with the tier read they share. claim_many_v1 claims from a
+  // Tasks from a claim_many_v2 result, with the tier read they share. claim_many_v2 claims from a
   // queue that became fast-tier after its probe, and its tasks carry no tier marker.
   private readonly tierReads = new WeakMap<ClaimedTask, () => Promise<boolean>>();
   // The cohort each running task belongs to, so a completion the loop declines still batches with
@@ -1611,7 +1601,11 @@ export class Worker {
           this.queueAskedAt.set(queueName, sentAt);
           const task = await this.warnIfSlow("claim", () =>
             this.gated(() =>
-              this.queue.claim(this.workerId, { queue: queueName, leaseMs: this.leaseMs }),
+              this.queue.claim(this.workerId, {
+                queue: queueName,
+                leaseMs: this.leaseMs,
+                taskTypes: this.claimTaskTypes(),
+              }),
             ),
           );
           if (task) {
@@ -1645,7 +1639,7 @@ export class Worker {
   }
 
   // Claims through the fast-tier path first. Before it probes a queue of unknown tier, the worker
-  // reads the tier. A full-tier answer makes the worker claim through claim_many_v1 until the next
+  // reads the tier. A full-tier answer makes the worker claim through claim_many_v2 until the next
   // probe. Thus a full-tier queue never receives the fast claim, which PostgreSQL rejects with an
   // error that it writes to its log. A queue that moved to the full tier after the read still
   // rejects the fast claim, and the worker then marks it full-tier.
@@ -1654,7 +1648,7 @@ export class Worker {
     limit: number,
     fastLimit = limit,
   ): Promise<ClaimedTask[]> {
-    const options = { queue: queueName, leaseMs: this.leaseMs };
+    const options = { queue: queueName, leaseMs: this.leaseMs, taskTypes: this.claimTaskTypes() };
     const probedAt = monotonicNow();
     let claimed: ClaimedTask[] | undefined;
     let fast =
@@ -1695,6 +1689,15 @@ export class Worker {
     return claimed;
   }
 
+  // The task types that each claim of this worker names: the types that it has a handler for
+  // (SM-2085). A claim thus does not take a task of another type, so a higher-priority task without a
+  // handler does not hide the tasks that this worker can run. The list is read at each claim, so a
+  // handler registered later takes part in the next claim. The release of ADR 0126 stays for a task
+  // that a claim without this list returned.
+  private claimTaskTypes(): string[] {
+    return [...this.handlers.keys()];
+  }
+
   // Reports whether a probe can send a fast claim to the queue. A queue whose last claim answered
   // as fast-tier needs no read. A queue without a tier read keeps the probe by fast claim.
   private async readsFastTier(queueName: string): Promise<boolean> {
@@ -1704,7 +1707,7 @@ export class Worker {
     return this.warnIfSlow("claim", () => this.gated(() => read.call(this.queue, queueName)));
   }
 
-  // Gives the tasks of one claim_many_v1 result one shared tier read. Their first durable context
+  // Gives the tasks of one claim_many_v2 result one shared tier read. Their first durable context
   // call makes it, so a handler without one costs no round trip. Only an answer is cached: a failed
   // read rejects that call, and the next call reads again. A fast answer ends the probe interval.
   private trackFullTierClaim(queueName: string, claimed: readonly ClaimedTask[]): void {
@@ -2003,6 +2006,7 @@ export class Worker {
           limit: 0,
           leaseMs: this.leaseMs,
           cohort: this.taskCohorts.get(task),
+          taskTypes: this.claimTaskTypes(),
         }),
       };
       // Not enumerable, so a custom WorkerQueueApi receives the same claim fields as before.
@@ -2979,7 +2983,13 @@ export class Worker {
       handedOver.add(task);
       cohortHandedOver[cohort]! += 1;
       return {
-        claim: { queue: task.queue, limit, leaseMs: this.leaseMs, cohort },
+        claim: {
+          queue: task.queue,
+          limit,
+          leaseMs: this.leaseMs,
+          cohort,
+          taskTypes: this.claimTaskTypes(),
+        },
         settle: (claimed) => {
           reserved -= limit;
           cohortReserved[cohort]! -= limit;

@@ -948,6 +948,32 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "worker_test.go", pattern: "UnregisteredType" },
   },
   {
+    capability: "Claim only the task types that the worker has handlers for",
+    dotnet: {
+      fixtures: [
+        "runtime/a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run",
+      ],
+    },
+    jvm: {
+      fixtures: [
+        "runtime/a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run",
+      ],
+    },
+    ruby: {
+      fixtures: [
+        "runtime/a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run",
+      ],
+    },
+    rust: {
+      fixtures: [
+        "runtime/a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run",
+      ],
+    },
+    typescript: { file: "integration-claim-lease-fence.test.ts", pattern: "type filter" },
+    python: { file: "test_worker_type_filter.py", pattern: "type_filter" },
+    go: { file: "worker_type_filter_test.go", pattern: "TypeFilter" },
+  },
+  {
     capability: "Heartbeats, lease recovery, fenced ownership",
     dotnet: {
       fixtures: [

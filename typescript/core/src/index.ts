@@ -248,6 +248,7 @@ export type {
 export type {
   BatchExecutionRecord,
   ClaimedTask,
+  ClaimOptions,
   CompletionClaim,
   CompletionClaimResult,
   ChildTask,

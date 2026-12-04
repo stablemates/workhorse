@@ -2795,7 +2795,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 108,
+                "schemaVersion": 109,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -3392,6 +3392,183 @@
                   "ran": true
                 }
               }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "type-filtered-claim",
+    "steps": [
+      {
+        "id": "enqueue-full",
+        "sql": "SELECT count(*)::integer AS count FROM workhorse.enqueue_many_v1($1::jsonb)",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-filter-full",
+              "type": "protocol.filter-unhandled",
+              "payload": {},
+              "priority": 5
+            },
+            {
+              "queue": "protocol-filter-full",
+              "type": "protocol.filter-unhandled",
+              "payload": {},
+              "priority": 5
+            },
+            {
+              "queue": "protocol-filter-full",
+              "type": "protocol.filter-handled",
+              "payload": {},
+              "priority": 0
+            },
+            {
+              "queue": "protocol-filter-full",
+              "type": "protocol.filter-handled",
+              "payload": {},
+              "priority": 0
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "count": 4
+            }
+          ]
+        }
+      },
+      {
+        "id": "claim-the-handled-type-behind-a-higher-priority",
+        "covers": ["claim"],
+        "sql": "SELECT task_type, priority FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, ARRAY(SELECT jsonb_array_elements_text($5::jsonb)))",
+        "parameters": [
+          "protocol-filter-full",
+          "protocol-filter-worker",
+          10,
+          30000,
+          ["protocol.filter-handled"]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "task_type": "protocol.filter-handled",
+              "priority": 0
+            },
+            {
+              "task_type": "protocol.filter-handled",
+              "priority": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "claim-no-type",
+        "sql": "SELECT task_type, priority FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, ARRAY(SELECT jsonb_array_elements_text($5::jsonb)))",
+        "parameters": ["protocol-filter-full", "protocol-filter-worker", 10, 30000, []],
+        "expect": {
+          "rows": []
+        }
+      },
+      {
+        "id": "leave-the-skipped-tasks-ready",
+        "sql": "SELECT count(*)::integer AS count FROM workhorse.task_runtime runtime JOIN workhorse.task task ON task.id = runtime.task_id WHERE runtime.queue_name = $1 AND task.task_type = $2 AND runtime.state = 'ready' AND runtime.current_attempt = 1",
+        "parameters": ["protocol-filter-full", "protocol.filter-unhandled"],
+        "expect": {
+          "rows": [
+            {
+              "count": 2
+            }
+          ]
+        }
+      },
+      {
+        "id": "set-tier",
+        "sql": "SELECT workhorse.set_queue_tier_v1($1::text, $2::text, $3::text, $4::text) AS tier",
+        "parameters": ["protocol-filter-fast", "fast", "protocol-operator", "conformance"],
+        "expect": {
+          "rows": [
+            {
+              "tier": "fast"
+            }
+          ]
+        }
+      },
+      {
+        "id": "enqueue-fast",
+        "sql": "SELECT count(*)::integer AS count FROM workhorse.enqueue_many_v1($1::jsonb)",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-filter-fast",
+              "type": "protocol.filter-unhandled",
+              "payload": {},
+              "priority": 5
+            },
+            {
+              "queue": "protocol-filter-fast",
+              "type": "protocol.filter-unhandled",
+              "payload": {},
+              "priority": 5
+            },
+            {
+              "queue": "protocol-filter-fast",
+              "type": "protocol.filter-handled",
+              "payload": {},
+              "priority": 0
+            },
+            {
+              "queue": "protocol-filter-fast",
+              "type": "protocol.filter-handled",
+              "payload": {},
+              "priority": 0
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "count": 4
+            }
+          ]
+        }
+      },
+      {
+        "id": "fused-claim-the-handled-type-behind-a-higher-priority",
+        "sql": "SELECT task_type, priority FROM workhorse.complete_many_and_claim_v2($1::text, ARRAY(SELECT jsonb_array_elements_text($2::jsonb)::uuid), ARRAY(SELECT jsonb_array_elements_text($3::jsonb)::bigint), ARRAY(SELECT jsonb_array_elements($4::jsonb)), $5::text, $6::integer, $7::integer, ARRAY(SELECT jsonb_array_elements_text($8::jsonb))) WHERE task_id IS NOT NULL",
+        "parameters": [
+          "protocol-filter-worker",
+          [],
+          [],
+          [],
+          "protocol-filter-fast",
+          10,
+          30000,
+          ["protocol.filter-handled"]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "task_type": "protocol.filter-handled",
+              "priority": 0
+            },
+            {
+              "task_type": "protocol.filter-handled",
+              "priority": 0
+            }
+          ]
+        }
+      },
+      {
+        "id": "leave-the-skipped-fast-tasks-unclaimed",
+        "sql": "SELECT count(*)::integer AS count FROM workhorse.fast_task_runtime runtime WHERE runtime.queue_name = $1 AND runtime.task_type = $2 AND runtime.state = 'ready' AND runtime.fence_token = 0",
+        "parameters": ["protocol-filter-fast", "protocol.filter-unhandled"],
+        "expect": {
+          "rows": [
+            {
+              "count": 2
             }
           ]
         }

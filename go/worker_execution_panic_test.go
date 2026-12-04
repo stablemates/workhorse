@@ -326,9 +326,13 @@ func TestWorkerSettlesAResultEncodingPanicInTheShutdownWindow(t *testing.T) {
 // registration after Run started was a data race, and the Go runtime could end the process. The
 // worker now guards the map. A goroutine registers handlers in a loop for the whole run. The tasks
 // are enqueued before their handler exists, so the worker claims and releases them while that loop
-// writes the map. Run this test with -race.
+// writes the map. Each claim also reads the map for its task types (SM-2085). Run this test with
+// -race.
 func TestWorkerAcceptsAHandlerRegistrationWhileItRuns(t *testing.T) {
 	pool, observer := panicTestPool(t, "worker-late-registration")
+	// A worker of this release does not claim a type without a handler (SM-2085). The helper
+	// stands in for a worker of an earlier release, whose claims name no types.
+	withoutTaskTypeFilter(t, pool)
 	ctx := context.Background()
 	queueName := "go-late-registration"
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)

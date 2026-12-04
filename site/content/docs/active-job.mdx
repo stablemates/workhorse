@@ -210,11 +210,9 @@ More detail: [Schema and protocol: Handlers](https://github.com/stablemates/work
 
 ## List every typed job in `jobs:`
 
-A worker can claim a task of a type that it has no handler for. Then Workhorse releases the task.
-Thus a typed job that is not in `jobs:` never runs. Each time a worker claims its task, the worker
-releases the task again. The release puts the task behind the other ready tasks, so the worker can
-still run the jobs behind it. If the task is the only ready task, each worker claims it at most
-twice in each poll interval.
+Each claim of `Worker#run` names the task types that the worker has handlers for. Thus a typed job
+that is not in `jobs:` never runs: no worker of this release claims its task. The task stays ready
+and does not hide the jobs behind it, also when it has a higher priority.
 
 List every typed job in `jobs:`. Do not depend on Rails to load the job classes for you. In
 development, Rails does not load job classes eagerly.
@@ -222,9 +220,12 @@ development, Rails does not load job classes eagerly.
 <details>
 <summary>Reference: tasks without a handler</summary>
 
-- A claim has no task-type filter.
-- Each SDK releases a task of an unregistered type through `release_owned_v1` and records the
-  `released` handler outcome. The release does not use an attempt.
+- A worker claims through `claim_many_v2` and `complete_many_and_claim_v2` with the types of its
+  registered handlers in `p_task_types`. A claim with that list reads at most the first 1,000 ready
+  tasks of its queue.
+- A claim without that list, for example of a worker before 1.1.0, can return a task without a
+  handler. Each SDK releases such a task through `release_owned_v1` and records the `released`
+  handler outcome. The release does not use an attempt.
 - `release_owned_v1` gives the task a new `sequence`, so the task goes behind the other ready tasks
   of its priority. It keeps the priority.
 - If every task of a claim was released, `Worker#run` claims again at once. This release run ends
@@ -236,7 +237,7 @@ development, Rails does not load job classes eagerly.
 - A listening worker waits for its poll interval between two release runs: 5,000 ms by default,
   ±10% jitter. A worker without an active listener waits for its poll backoff.
 
-More detail: [Task lifecycle: Owned release](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#owned-release) and [Operations: Polling cadence](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#polling-cadence).
+More detail: [Task lifecycle: Owned release](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#owned-release), [Task lifecycle: Task-type filter](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#task-type-filter), and [Operations: Polling cadence](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#polling-cadence).
 
 </details>
 

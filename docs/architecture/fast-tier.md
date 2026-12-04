@@ -246,7 +246,7 @@ PostgreSQL raises the rejection through
 | `child tasks`                                 | `create_single_child_v1` and `create_children_v1`             |
 | `concurrency policies`, `rate-limit policies` | Policy synchronization and `set_queue_tier_v1`                |
 | `tier change`                                 | `set_queue_tier_v1` while live tasks exist                    |
-| `batched completion`                          | `complete_many_and_claim_v1` on a full-tier queue             |
+| `batched completion`                          | `complete_many_and_claim_v2` on a full-tier queue             |
 | `task groups`                                 | `add_task_group_members_v1` for a member on a fast-tier queue |
 
 Two rejections differ from that shape:
@@ -311,8 +311,10 @@ full-tier batch does.
 
 ### Fast claim
 
-`claim_one_v1` and `claim_many_v1` branch to `fast_claim_v1(p_queue_name, p_worker_id, p_limit,
-p_lease_ms, p_record_claims)` when the queue is fast-tier. A paused queue claims nothing.
+`claim_many_v2` and `complete_many_and_claim_v2` claim through `fast_claim_v2(p_queue_name,
+p_worker_id, p_limit, p_lease_ms, p_record_claims, p_task_types)` when the queue is fast-tier.
+`claim_one_v1` and `fast_claim_v1` call it with a null `p_task_types`. A paused queue claims nothing.
+[Task-type filter](lifecycle.md#task-type-filter) gives the read of a claim with a list.
 
 The claim selects ready rows whose `run_at` has arrived and whose deadline has not passed,
 in `priority DESC,
@@ -321,7 +323,7 @@ It sets `expires_at` from the lease and `attempt_timeout_at` from `execution_tim
 
 The timeout restarts on every claim, because the tier keeps no execution budget.
 
-`fast_claim_v1` selects one of two statements. Thus a queue that does not record claims pays for no
+`fast_claim_v2` selects one of two statements. Thus a queue that does not record claims pays for no
 `task_event` write.
 
 #### Lock waits and deadlock avoidance
@@ -340,7 +342,7 @@ deadlock occurs in these steps:
 
 In that cycle, PostgreSQL rolled one statement back with SQLSTATE `40P01` (SM-934).
 
-`fast_claim_v1` therefore guards its claim:
+`fast_claim_v2` therefore guards its claim:
 
 - It runs with `SET lock_timeout = '50ms'`.
 - It runs its claim inside a PL/pgSQL `BEGIN ... EXCEPTION WHEN lock_not_available` block.
@@ -351,7 +353,7 @@ In that cycle, PostgreSQL rolled one statement back with SQLSTATE `40P01` (SM-93
 - The claim collects its rows into an array before it returns any, because a set-returning function
   cannot withdraw a row it has returned.
 
-In `complete_many_and_claim_v1` the completion is outside that block and still commits.
+In `complete_many_and_claim_v2` the completion is outside that block and still commits.
 
 The timeout is far below the PostgreSQL default `deadlock_timeout` of 1 s. Thus the claim leaves
 the cycle before the deadlock detector runs. If the `deadlock_timeout` of a server is below 50 ms,
@@ -426,7 +428,7 @@ handles oversized results in these steps:
    ([Clock sample after the lock](#clock-sample-after-the-lock)). It completes each other task in the
    completion batch whose lease, deadline, and attempt timeout are still live at that reading.
 
-`complete_many_and_claim_v1` still runs its claim.
+`complete_many_and_claim_v2` still runs its claim.
 
 Thus the effect of an oversized result differs by tier:
 
@@ -513,11 +515,14 @@ In a mixed batch, each `heartbeat_v1` call samples the clock after its own row l
 one lease follows only the locks of the leases before it. An earlier lease can therefore
 be accepted before the call waits for a later lease's lock.
 
-#### `complete_many_and_claim_v1`
+#### `complete_many_and_claim_v2`
 
-`complete_many_and_claim_v1(p_worker_id, p_task_ids, p_fence_tokens, p_results, p_queue_name,
-p_limit, p_lease_ms)` completes up to 100 tasks and claims up to `p_limit` more from one fast-tier
-queue in one round trip.
+`complete_many_and_claim_v2(p_worker_id, p_task_ids, p_fence_tokens, p_results, p_queue_name,
+p_limit, p_lease_ms, p_task_types)` completes up to 100 tasks and claims up to `p_limit` more from
+one fast-tier queue in one round trip. The claim takes only the task types that `p_task_types`
+names, and a null list names every type
+([Task-type filter](lifecycle.md#task-type-filter)). `complete_many_and_claim_v1` is this function with a null
+list.
 
 | Parameter    | Range                                  |
 | ------------ | -------------------------------------- |
@@ -695,8 +700,8 @@ the queue has ended. The probe works in these steps:
    returns one row: `SELECT COALESCE((SELECT tier FROM workhorse.queue_control WHERE queue_name =
    $1::text), 'full') AS tier`. Thus a queue without a `queue_control` row reads as `full`.
 3. If the read answers `full`, the worker marks the queue full-tier for 30 seconds. It then claims
-   through `claim_many_v1` until the next probe. It sends no fast claim.
-4. If the read answers `fast`, the worker claims through `complete_many_and_claim_v1`.
+   through `claim_many_v2` until the next probe. It sends no fast claim.
+4. If the read answers `fast`, the worker claims through `complete_many_and_claim_v2`.
 
 The read runs on the connection, claim gate, and slow-statement watch of the claim. The worker
 measures the lease of a claimed task from the send of its claim, not from the read. Thus a slow
@@ -786,7 +791,7 @@ Two runtime fixtures pin the rule in every SDK:
   task must start before the 101st hot task. Without the rule, it starts after all 200.
 - `a-fairness-skip-costs-few-plain-claims-at-a-refill-batch-above-one`: at concurrency 5 and a poll
   interval of 25 ms, a worker serves a hot queue of 800 tasks of 10 ms and an empty cold queue. An
-  injected `complete_many_and_claim_v1` records and delays by 10 ms each plain claim, and records
+  injected `complete_many_and_claim_v2` records and delays by 10 ms each plain claim, and records
   each call that completes tasks with a claim limit of 0. Once every slot ran a hot task, the runner
   measures for 1 s. In that time it requires at most 20 plain claims, at most 10 tasks completed
   with limit 0, and more hot starts. With a fused claim of limit 0 beside a plain claim in flight,
@@ -865,7 +870,7 @@ The Go worker splits its slots the same way.
 - An explicit `Cohorts` is never capped.
 
 The worker's `completionBatcher` collects concurrent fast-tier completions by queue and cohort. It
-keeps one `complete_many_and_claim_v1` call in flight for each queue and cohort.
+keeps one `complete_many_and_claim_v2` call in flight for each queue and cohort.
 
 - A call carries at most `completionBatchLimit` (100) completions, and its claim limits sum to at
   most 100.
@@ -897,7 +902,7 @@ The Rust worker follows the same rules.
 - The fused claim limit follows the Go rule.
 
 `Inner::complete_batched` sends the completions of one queue and cohort that finish in the same
-scheduler turn as one `complete_many_and_claim_v1` statement of at most 100 completions.
+scheduler turn as one `complete_many_and_claim_v2` statement of at most 100 completions.
 
 - When that statement raises `FastTierUnsupported`, each completion falls back to `complete_v1`.
 - The worker sorts each statement's task ids.
@@ -922,7 +927,7 @@ Claims and fused completion work as follows:
 - `reserve_claim` plans a plain claim and reserves its slots under one `@state_lock` hold, so a
   fused claim cannot reserve the same slots in between.
 - `reserve_completion_claim` asks for the free slots of the completing task's cohort plus one.
-- `send_batched_completion` keeps one `complete_many_and_claim_v1` statement in flight per queue and
+- `send_batched_completion` keeps one `complete_many_and_claim_v2` statement in flight per queue and
   cohort.
 - Completions that arrive during that time share the next statement. The worker splits that
   statement into chunks of at most `COMPLETION_BATCH_LIMIT` (100) tasks and 100 claimed slots.
@@ -1003,10 +1008,10 @@ raise the same error before any durable write.
 #### Deferred tier read after a full-tier claim
 
 A queue can move to the fast tier while the Ruby, TypeScript, or .NET worker still claims it
-through `claim_many_v1`. That statement then returns fast-tier tasks with no tier marker. The
+through `claim_many_v2`. That statement then returns fast-tier tasks with no tier marker. The
 deferred tier read lets the handler context reject durable calls for those tasks.
 
-In Ruby, `Worker#track_full_tier_claim` gives the tasks of a non-empty `claim_many_v1` result one
+In Ruby, `Worker#track_full_tier_claim` gives the tasks of a non-empty `claim_many_v2` result one
 shared, deferred tier read.
 
 - The first durable call of any of those handlers runs it through the internal `queue_control`
@@ -1019,7 +1024,7 @@ shared, deferred tier read.
 
 The TypeScript worker does the same:
 
-- `Worker.trackFullTierClaim` gives the tasks of a non-empty `claim_many_v1` result one shared tier
+- `Worker.trackFullTierClaim` gives the tasks of a non-empty `claim_many_v2` result one shared tier
   read, which caches only an answer.
 - `createHandlerContext` awaits that read at the start of each call in the table, before any read,
   write, or callback. `waitForHuman` first measures its context, so an oversized context raises
@@ -1031,7 +1036,7 @@ The TypeScript worker does the same:
 
 The .NET worker reads the tier once for each handler context, not once for each claim:
 
-- `Worker.TierRead` gives each context of a task that `claim_many_v1` claimed a read of
+- `Worker.TierRead` gives each context of a task that `claim_many_v2` claimed a read of
   `queue_control`. A task that a fast-tier statement claimed reads nothing.
 - The first durable call of the context runs the read, and the context caches the answer.
 - On `tier = 'fast'`, the call throws `FastTierUnsupportedException`.
@@ -1039,7 +1044,7 @@ The .NET worker reads the tier once for each handler context, not once for each 
 
 The read runs inside the handler, where the heartbeat already renews the lease.
 
-- A slow read therefore cannot expire a lease that `claim_many_v1` committed.
+- A slow read therefore cannot expire a lease that `claim_many_v2` committed.
 - The worker does not cache a failed read. It raises from the durable call before any durable
   write, and the next durable call retries it.
 - A handler that makes no durable call never reads the tier, and its task completes through

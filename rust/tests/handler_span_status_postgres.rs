@@ -127,6 +127,9 @@ fn cases() -> Vec<Case> {
 #[tokio::test]
 async fn the_handler_span_gets_the_error_status_only_for_a_handler_error_or_a_failed_statement() {
     let Some(database) = scratch_database("handler_span_status").await else { return };
+    // A worker claims only the types of its handlers (SM-2085). An unfiltered claim, as an older
+    // SDK sends, reaches the release of a task without a handler.
+    database.claim_every_task_type().await;
     let spans = InMemorySpanExporter::default();
     let tracer_provider = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
     let layer = tracing_opentelemetry::layer().with_tracer(tracer_provider.tracer("workhorse"));

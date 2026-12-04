@@ -104,9 +104,10 @@ module Conformance
       when "queue-fairness" then queue_fairness(fixture)
       when "queue-fairness-cost" then queue_fairness_cost(fixture)
       when "budget-admission-race" then budget_race(fixture)
-      when "missing-handler" then missing_handler(fixture)
-      when "release-wait" then release_wait(fixture)
-      when "release-run" then release_run(fixture)
+      when "missing-handler" then unfiltered_claim(fixture) { missing_handler(fixture) }
+      when "release-wait" then unfiltered_claim(fixture) { release_wait(fixture) }
+      when "release-run" then unfiltered_claim(fixture) { release_run(fixture) }
+      when "type-filtered-claim" then type_filtered_claim(fixture)
       when "json-round-trip" then json_round_trip(fixture)
       when "checkpoint-no-value" then checkpoint_no_value(fixture)
       when "durable-script" then DurableScript.new(@url, fixture).run("all")
@@ -311,7 +312,7 @@ module Conformance
             (attempt_answers[params[2]] ||= []).concat(rows.map { |row| row["status"] })
           end
           # A fixture with a following task claims that task too. It keeps its own expiry.
-          next rows unless sql == W::SqlCatalogue::CLAIM_MANY_V1 && rows.any? && rows.first["task_id"] == task_id
+          next rows unless sql == W::SqlCatalogue::CLAIM_MANY_V2 && rows.any? && rows.first["task_id"] == task_id
 
           field = deadline ? "deadline_at" : "attempt_timeout_at"
           anchor = if deadline
@@ -468,7 +469,7 @@ module Conformance
       reached = ::Queue.new
       released = ::Queue.new
       holding = Concurrent::AtomicBoolean.new(true)
-      # Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+      # Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
       claims = Concurrent::Array.new
       handled = Concurrent::Event.new
       maximum = fixture["expectedMaximumDelayMs"] / 1000.0
@@ -479,7 +480,7 @@ module Conformance
           nil
         end
         wrap_rows(subject) do |original, sql, params|
-          next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V1
+          next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V2
 
           started = monotonic
           rows = original.call(sql, params)
@@ -511,7 +512,7 @@ module Conformance
         end
       end
       found = claims.index { |_, _, any| any }
-      check(found, "no claim_many_v1 call returned the enqueued task")
+      check(found, "no claim_many_v2 call returned the enqueued task")
       empty = claims.take(found).count { |_, _, any| !any }
       check(empty == polls, "the worker claimed the task after #{empty} empty polls, want #{polls}")
       delay = (claims[found][0] - claims[found - 1][1]) * 1000
@@ -538,7 +539,7 @@ module Conformance
       # The backend pid of the connection that runs LISTEN.
       listener_pid = Concurrent::AtomicReference.new
       recording = Concurrent::AtomicBoolean.new(true)
-      # Each claim_many_v1 call's start, its return to the worker, and whether it found a task.
+      # Each claim_many_v2 call's start, its return to the worker, and whether it found a task.
       claims = Concurrent::Array.new
       handled = Concurrent::Array.new
       recovery_end = 0
@@ -569,7 +570,7 @@ module Conformance
             nil
           end
         wrap_rows(subject) do |original, sql, params|
-          next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V1
+          next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V2
 
           started = monotonic
           rows = original.call(sql, params)
@@ -787,7 +788,7 @@ module Conformance
         end
         # Holding a claim keeps it in flight, so the next claim is observed while the first is open.
         wrap_rows(subject) do |original, sql, params|
-          next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V1
+          next original.call(sql, params) unless sql == W::SqlCatalogue::CLAIM_MANY_V2
 
           # A claim passes its parameters as a callable. The gate is open here.
           params = params.call if params.respond_to?(:call)
@@ -1168,6 +1169,53 @@ module Conformance
         "the release wait after the run lasted only #{gaps[limit - 1].round} ms")
       unhandled.each { |task_id| expect_state(task_id, fixture["expectedAfterRelease"]) }
       expect_state(handled, fixture["expectedAfterHandled"])
+    end
+
+    # A worker claims only the types of its handlers (SM-2085), so only a claim without that filter
+    # reaches the release path. The fixture's unfilteredClaim injection gives claim_many_v2 a NULL
+    # filter for the whole fixture.
+    def unfiltered_claim(fixture, &)
+      injection = fixture["unfilteredClaim"]
+      injection ? injected_body(injection, &) : yield
+    end
+
+    # Each claim names the types that the worker has handlers for, so the worker reaches the tasks
+    # that it can run behind higher-priority tasks that it cannot run, and never claims those
+    # (SM-2085). Mirrors executeTypeFilteredClaimRuntimeFixture in
+    # typescript/core/test/sql-protocol-conformance.test.ts.
+    def type_filtered_claim(fixture)
+      fixture.fetch("tiers").each do |tier|
+        name = "#{queue_name(fixture)}-#{tier}"
+        value(W::SqlCatalogue::SET_QUEUE_TIER_V1, name, "fast", "runtime-fixture", fixture["id"]) if tier == "fast"
+        fixture["unhandledTasks"].times do |index|
+          queue.enqueue(fixture["taskType"], {"index" => index}, queue: name, priority: fixture["unhandledPriority"])
+        end
+        fixture["handledTasks"].times do |index|
+          queue.enqueue(fixture["registeredTaskType"], {"index" => index}, queue: name, priority: fixture["handledPriority"])
+        end
+        succeeded = -> { Integer(value(fixture["succeededQuery"], name, fixture["registeredTaskType"]), 10) }
+        with_pool do |pool|
+          subject = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}-#{tier}", disable_registry: true,
+            concurrency: fixture["concurrency"], lease: fixture["leaseMs"] / 1000.0,
+            poll_interval: fixture["pollMs"] / 1000.0, shutdown_grace: JOIN_GRACE)
+            .handle(fixture["registeredTaskType"]) { nil }
+          thread = Thread.new { subject.run }
+          begin
+            eventually("the handled tasks of the #{tier} tier did not succeed", fixture["expectedHandledWithinMs"] / 1000.0) do
+              succeeded.call >= fixture["handledTasks"]
+            end
+            sleep(fixture["observeAfterHandledMs"] / 1000.0)
+          ensure
+            subject.stop
+            check(thread.join(RUN_WAIT), "the worker did not stop")
+          end
+          thread.value
+        end
+        row = @connection.exec_params(fixture["unhandledQuery"], [name, fixture["taskType"]]).first
+        unhandled = [Integer(row["claims"], 10), Integer(row["ready"], 10)]
+        expected = [fixture["expectedUnhandledClaims"], fixture["expectedUnhandledReady"]]
+        check(unhandled == expected, "the unhandled tasks of the #{tier} tier had [claims, ready] #{unhandled}, want #{expected}")
+      end
     end
 
     def json_round_trip(fixture)

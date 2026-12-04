@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 99;
-  public static final int MAXIMUM_SCHEMA_VERSION = 108;
+  public static final int MINIMUM_SCHEMA_VERSION = 109;
+  public static final int MAXIMUM_SCHEMA_VERSION = 109;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -93,21 +93,21 @@ public final class SqlCatalogue {
           3,
           new int[] {1, 2, 3});
 
-  /** {@code claim_many_v1} (protocol). */
-  public static final Statement CLAIM_MANY_V1 =
+  /** {@code claim_many_v2} (protocol). */
+  public static final Statement CLAIM_MANY_V2 =
       new Statement(
-          "claim_many_v1",
-          "SELECT * FROM workhorse.claim_many_v1(?::text, ?::text, ?::integer, ?::integer)",
-          4,
-          new int[] {1, 2, 3, 4});
+          "claim_many_v2",
+          "SELECT * FROM workhorse.claim_many_v2(?::text, ?::text, ?::integer, ?::integer, ?::text[])",
+          5,
+          new int[] {1, 2, 3, 4, 5});
 
-  /** {@code complete_many_and_claim_v1} (protocol). */
-  public static final Statement COMPLETE_MANY_AND_CLAIM_V1 =
+  /** {@code complete_many_and_claim_v2} (protocol). */
+  public static final Statement COMPLETE_MANY_AND_CLAIM_V2 =
       new Statement(
-          "complete_many_and_claim_v1",
-          "SELECT * FROM workhorse.complete_many_and_claim_v1(?::text, ?::uuid[], ?::bigint[], ?::jsonb[], ?::text, ?::integer, ?::integer)",
-          7,
-          new int[] {1, 2, 3, 4, 5, 6, 7});
+          "complete_many_and_claim_v2",
+          "SELECT * FROM workhorse.complete_many_and_claim_v2(?::text, ?::uuid[], ?::bigint[], ?::jsonb[], ?::text, ?::integer, ?::integer, ?::text[])",
+          8,
+          new int[] {1, 2, 3, 4, 5, 6, 7, 8});
 
   /** {@code claim_v1} (protocol). */
   public static final Statement CLAIM_V1 =
@@ -1466,8 +1466,8 @@ public final class SqlCatalogue {
       List.of(
           ACKNOWLEDGE_CANCEL_V1,
           CANCEL_V1,
-          CLAIM_MANY_V1,
-          COMPLETE_MANY_AND_CLAIM_V1,
+          CLAIM_MANY_V2,
+          COMPLETE_MANY_AND_CLAIM_V2,
           CLAIM_V1,
           COMPLETE_HUMAN_WAIT_V1,
           COMPLETE_V1,

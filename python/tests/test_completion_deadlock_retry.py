@@ -45,7 +45,7 @@ def claimed(sequence: int) -> ClaimedTask:
 
 
 class ScriptedCompletions:
-    """Answer complete_many_and_claim_v1 with the given failures first, then accept every task."""
+    """Answer complete_many_and_claim_v2 with the given failures first, then accept every task."""
 
     dialect = "psycopg"
 

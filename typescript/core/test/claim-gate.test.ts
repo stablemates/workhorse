@@ -10,8 +10,8 @@ import { answerSchemaCheck } from "./support/schema-check.js";
 // the heartbeat gate after it has its connection and immediately before each attempt. The fakes
 // hold each acquisition until the test lets it go, so every step happens at a checkpoint.
 
-const FUSED = "workhorse.complete_many_and_claim_v1(";
-const CLAIM_MANY = "workhorse.claim_many_v1(";
+const FUSED = "workhorse.complete_many_and_claim_v2(";
+const CLAIM_MANY = "workhorse.claim_many_v2(";
 const QUEUE_TIER = "FROM workhorse.queue_control WHERE queue_name";
 
 type Sent = { text: string; values: readonly unknown[] };
@@ -20,7 +20,7 @@ function result(rows: object[]): QueryResult {
   return { command: "", rowCount: rows.length, oid: 0, fields: [], rows };
 }
 
-// One row of complete_many_and_claim_v1 that accepts the completion and claims nothing.
+// One row of complete_many_and_claim_v2 that accepts the completion and claims nothing.
 function fusedRow(task: ClaimedTask) {
   return { accepted: [task.id], task_id: null };
 }

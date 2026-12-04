@@ -27,7 +27,7 @@ do not run a separate service for it.
 
 | Step    | Function             | Effect on `task_runtime`                                          |
 | ------- | -------------------- | ----------------------------------------------------------------- |
-| Claim   | `claim_many_v1`      | Sets `worker_id`, `expires_at`, and a new `fence_token`.          |
+| Claim   | `claim_many_v2`      | Sets `worker_id`, `expires_at`, and a new `fence_token`.          |
 | Renew   | `heartbeat_many_v2`  | Moves `expires_at` for each accepted lease.                       |
 | Recover | `recover_expired_v1` | Returns expired rows to `ready` or `scheduled`. Clears the owner. |
 

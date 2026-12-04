@@ -89,7 +89,8 @@ struct Coordinator<P, R> {
 impl Worker {
     /// Registers a batch handler for `task_type`, replacing any earlier handler.
     ///
-    /// The handler returns one [`BatchResult`] per item, in item order.
+    /// The handler returns one [`BatchResult`] per item, in item order. Each claim of the worker
+    /// names `task_type` from the next claim after this call, as for [`Worker::handle`].
     ///
     /// # Panics
     ///

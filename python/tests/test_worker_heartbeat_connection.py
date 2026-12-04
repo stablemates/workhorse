@@ -420,7 +420,7 @@ def test_a_dispatch_pass_leaves_promotion_and_recovery_to_the_tick(
         assert worker.run_once() is True
         dispatch_pass = log.statements()[before:]
 
-    assert any("claim_many_v1" in statement for statement in dispatch_pass)
+    assert any("claim_many_v2" in statement for statement in dispatch_pass)
     for statement in dispatch_pass:
         assert "promote_v1" not in statement, dispatch_pass
         assert "recover_expired" not in statement, dispatch_pass

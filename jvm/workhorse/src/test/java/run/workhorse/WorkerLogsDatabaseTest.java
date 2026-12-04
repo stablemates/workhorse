@@ -308,8 +308,15 @@ class WorkerLogsDatabaseTest {
         enqueue(
             "slow",
             EnqueueOptions.builder().executionTimeout(Duration.ofMillis(300)).maxAttempts(1));
+    // A worker of this release claims no type without a handler (SM-2085). The unfiltered claim
+    // stands in for an earlier release, so the claim returns the unhandled task.
     Worker subject =
-        worker()
+        Worker.builder(UnfilteredClaims.withoutTaskTypeFilter(dataSource))
+            .queues(queueName)
+            .pollingOnly(true)
+            .pollInterval(Duration.ofMillis(10))
+            .disableRegistry(true)
+            .telemetry(telemetry)
             .handle(
                 "slow",
                 Object.class,

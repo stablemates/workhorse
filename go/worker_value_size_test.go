@@ -15,7 +15,7 @@ import (
 	workhorse "github.com/stablemates/workhorse/go"
 )
 
-// completeStatementFragment matches complete_v1 without matching complete_many_and_claim_v1.
+// completeStatementFragment matches complete_v1 without matching complete_many_and_claim_v2.
 const completeStatementFragment = "workhorse.complete_v1("
 
 func tracedValueSizePool(t *testing.T, name string) (*pgxpool.Pool, *statementRecordingTracer) {
@@ -377,7 +377,7 @@ func TestFastWorkerFailsOnlyTheOversizedMemberOfABatch(t *testing.T) {
 
 	oversizedID := taskIDs[oversizedSequence]
 	batched := 0
-	for _, statement := range tracer.matching("workhorse.complete_many_and_claim_v1(") {
+	for _, statement := range tracer.matching("workhorse.complete_many_and_claim_v2(") {
 		ids, _ := statement.args[1].([]string)
 		batched += len(ids)
 		if slices.Contains(ids, oversizedID) {

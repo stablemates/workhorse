@@ -507,6 +507,9 @@ public sealed class LogEventTests(ScratchDatabase database) : IClassFixture<Scra
         var unknown = (await queue.EnqueueAsync("unknown", 1, Token)).TaskId;
         await queue.EnqueueAsync("batched", 1, Token);
         await using var worker = Worker();
+        // A claim that names the handled types never returns the unknown task (SM-2085). An unfiltered
+        // claim, as an older worker sends, reaches the release.
+        worker.UnfilteredClaims = true;
         worker.Handle<int>("mail", (_, _) => Task.CompletedTask);
         worker.Handle<int>("failing", (_, _) => throw new InvalidOperationException("never-log-this"));
         worker.HandleBatch<int>(
@@ -547,7 +550,10 @@ public sealed class LogEventTests(ScratchDatabase database) : IClassFixture<Scra
         await using (var connection = await DataSource.OpenConnectionAsync(Token))
         {
             Assert.Single(await Sql.RowsAsync(
-                connection, SqlCatalogue.ClaimManyV1, [Parameters.Text(_queue), Parameters.Text("gone-worker"), Parameters.Integer(1), Parameters.Integer(30_000)], Token));
+                connection,
+                SqlCatalogue.ClaimManyV2,
+                [Parameters.Text(_queue), Parameters.Text("gone-worker"), Parameters.Integer(1), Parameters.Integer(30_000), Parameters.TextArray(["abandoned"])],
+                Token));
         }
 
         await ScalarAsync(DataSource, "UPDATE workhorse.task_runtime SET expires_at = clock_timestamp() - interval '1 millisecond' WHERE task_id = $1", taskId);

@@ -1004,7 +1004,7 @@ async fn shutdown_discards_the_connection_of_a_claim_it_abandons() {
         let stalled: i64 = observer
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                 AND wait_event_type = 'Lock' AND query LIKE '%claim_many_v1%'",
+                 AND wait_event_type = 'Lock' AND query LIKE '%claim_many_v2%'",
                 &[],
             )
             .await

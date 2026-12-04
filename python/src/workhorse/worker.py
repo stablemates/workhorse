@@ -510,7 +510,7 @@ def _dispatch_cohorts(concurrency: int, spare_connections: int | None = None) ->
     return cohorts if spare_connections is None else max(1, min(cohorts, spare_connections))
 
 
-# Completions and claimed tasks one batched statement carries at most. complete_many_and_claim_v1
+# Completions and claimed tasks one batched statement carries at most. complete_many_and_claim_v2
 # rejects longer arrays and a larger claim limit.
 _COMPLETION_BATCH_LIMIT = 100
 
@@ -3094,7 +3094,13 @@ class Worker:
                     with self._statement_watch.watch("claim"):
                         rows = self._claim_executor(generation).rows(
                             _STATEMENTS.claim_many,
-                            (queue_name, self.worker_id, limit - len(claimed), self.lease_ms),
+                            (
+                                queue_name,
+                                self.worker_id,
+                                limit - len(claimed),
+                                self.lease_ms,
+                                self._claim_task_types(),
+                            ),
                         )
                 claimed_tasks = tuple(_claimed_task(row, queue_name) for row in rows)
                 _record_claim(
@@ -3131,7 +3137,7 @@ class Worker:
         The answer holds the claimed rows and the time the fast claim was sent, which is the lease
         start of those tasks. probed_at is the time of the probe, which sets the probe interval.
 
-        The fast claim is complete_many_and_claim_v1 with no completions, and asks for at most
+        The fast claim is complete_many_and_claim_v2 with no completions, and asks for at most
         fast_limit tasks. Before it sends a fast claim to a queue of unknown tier, the worker reads
         the tier. A full-tier answer makes the worker claim that queue through claim_many until the
         next probe. Thus a full-tier queue never receives the fast claim, which PostgreSQL rejects
@@ -3154,7 +3160,16 @@ class Worker:
                 rows = _fenced_write_rows(
                     self._claim_executor(generation),
                     _STATEMENTS.complete_many_and_claim,
-                    (self.worker_id, [], [], [], queue_name, fast_limit, self.lease_ms),
+                    (
+                        self.worker_id,
+                        [],
+                        [],
+                        [],
+                        queue_name,
+                        fast_limit,
+                        self.lease_ms,
+                        self._claim_task_types(),
+                    ),
                 )
         except Exception as error:
             if not isinstance(_translate_database_error(error), FastTierUnsupportedError):
@@ -3168,6 +3183,17 @@ class Worker:
             self._fast_tier_queues.add(queue_name)
             self._fast_task_ids.update(str(row["task_id"]) for row in claimed)
         return claimed, sent_at
+
+    def _claim_task_types(self) -> list[str]:
+        """Return the task types that each claim of this worker names (SM-2085).
+
+        These are the types that the worker has a single or batch handler for. A claim thus does
+        not take a task of another type, so a higher-priority task without a handler does not hide
+        the tasks that this worker can run. The worker reads the list at each claim, so a handler
+        that it registers later takes part in the next claim. The release of ADR 0126 stays for a
+        task that a claim without this list returned.
+        """
+        return list(self._handlers)
 
     def _reads_fast_tier(self, queue_name: str, generation: int | None) -> bool:
         """Read the tier of a queue. A queue without a queue_control row is full-tier."""
@@ -3385,12 +3411,16 @@ class Worker:
     def _send_completion_chunk(
         self, queue_name: str, chunk: list[_PendingCompletion], claim_limit: int
     ) -> None:
-        """Send one complete_many_and_claim_v1 statement and answer every completion in it.
+        """Send one complete_many_and_claim_v2 statement and answer every completion in it.
 
         The chunk names its tasks in task ID order, as a heartbeat names its leases, so the two
         statements lock shared runtime rows in the same order. The fused claim can still keep a
         lock on a row that another worker leased first. PostgreSQL then rolls back the whole
         statement with 40P01, and _fenced_write_rows sends the chunk again.
+
+        The fused claim names the task types that the worker has handlers for when the chunk is
+        sent. Every completion of a batch key belongs to this worker, so the key does not need the
+        task types.
         """
         chunk.sort(key=lambda pending: pending.task.id)
         parameters = (
@@ -3401,6 +3431,7 @@ class Worker:
             queue_name,
             claim_limit,
             self.lease_ms,
+            self._claim_task_types(),
         )
         sent_at = monotonic()
         # The claim limit each attempt sent. A completion that waited behind another batch, or

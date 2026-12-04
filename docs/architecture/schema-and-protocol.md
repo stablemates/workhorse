@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 108 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 109 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 108 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 109 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0109`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0110`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 
 Step 25 ships without the usual retention window, as
@@ -119,7 +119,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 108.
+- An installed version below the baseline 6 or above the current 109.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -139,14 +139,17 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 99 and newer inside the major line, and client protocol 5 only. The installed
-version is 108. Schema versions 100 to 108 change function bodies and add one index, three tables,
-and internal functions. They add no function that an SDK calls, so they keep the floor. A dashboard
+schema versions 109 and newer inside the major line, and client protocol 5 only. The installed
+version is 109. Schema version 109 is the floor because it adds `claim_many_v2` and
+`complete_many_and_claim_v2`, which every SDK catalogue names. A worker claims through them with
+the task types that it has handlers for (SM-2085). Before that, schema version 99 was the floor.
+Schema versions 100 to 108 change function bodies and add one index, three tables, and internal
+functions. They add no function that an SDK calls, so they kept the floor at 99. A dashboard
 host of this release sends `taskId` to `dashboard_event_detail_v1`. Schema version 103 and earlier
 ignore that key, so the host still finds each record there. A dashboard host of this release can
 send `facet` to `dashboard_task_facets_v1`. Schema version 105 and earlier ignore that key and
 return all four lists, and the host uses only the list that it asked for. Schema version 99
-is the floor because it adds `fail_v2` and `save_checkpoint_v3`, which every SDK catalogue names.
+was the floor because it adds `fail_v2` and `save_checkpoint_v3`, which every SDK catalogue names.
 Before that, schema version 98 was the floor because it adds `override_retention_policy_v2` and the
 three other audited policy functions, which every SDK catalogue also names. Before that, schema
 version 97 was the floor because it adds `schedule_wait_v2`, `send_signal_v2`,
@@ -310,7 +313,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 99, includes it.
+Thus workers require schema version 54 or newer. The current floor, 109, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -1063,7 +1066,7 @@ supplies both, `Worker` raises `ValueError`.
 
 #### Claims and slots
 
-The dispatcher fills slots again with overlapping batched `claim_many_v1` calls. It follows the
+The dispatcher fills slots again with overlapping batched `claim_many_v2` calls. It follows the
 rules that
 [ADR 0076](../decisions/0076-keep-overlapping-batched-claims-in-flight-to-fill-worker-slots.md)
 sets for every SDK. The claim passes of the TypeScript worker describe these rules.
@@ -1194,9 +1197,9 @@ The worker reads the gate again after a statement borrows its connection, and be
 of the statement, also before a deadlock resend. The heartbeat connection can be lost while a claim
 waits for a pool connection.
 
-- A `claim_many_v1` or a fast-tier claim that finds the gate closed sends nothing. It does not
+- A `claim_many_v2` or a fast-tier claim that finds the gate closed sends nothing. It does not
   count as an empty claim, and the reservation wakes dispatch when the connection is ready.
-- A fused completion that finds the gate closed sends `complete_many_and_claim_v1` with a claim
+- A fused completion that finds the gate closed sends `complete_many_and_claim_v2` with a claim
   limit of 0. It settles its tasks and claims nothing. This also applies to a completion that
   waited behind another batch.
 
@@ -2091,7 +2094,7 @@ deadline. The listener then ends its `UNLISTEN` and returns its connection on it
    claim path sends no separate `promote_v1`.
 3. Before it claims, it evaluates every configured schedule namespace. It does this also if the tick
    skipped.
-4. It checks configured queues in round-robin order until one `claim_many_v1(..., 1, ...)` succeeds
+4. It checks configured queues in round-robin order until one `claim_many_v2(..., 1, ...)` succeeds
    or every queue is empty. If the pool holds no heartbeat connection, it claims nothing and
    reports no progress.
 5. It runs at most one matching handler outside a transaction.
@@ -2102,7 +2105,7 @@ It reports whether the pass ran a handler. Thus a pass that only released report
 
 #### Claims with `Run`
 
-`Worker.Run` fills free semaphore slots with `claim_many_v1`. Each successful claim starts one
+`Worker.Run` fills free semaphore slots with `claim_many_v2`. Each successful claim starts one
 handler goroutine. The queue cursor advances after every claim attempt. Thus a busy queue cannot
 prevent checks of another configured queue.
 
@@ -2281,7 +2284,7 @@ panic. The goroutine then takes the path that it takes for any other database er
 | ------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `Run` at startup                                  | The compatibility check                                     | `Run` returns the startup failure.                                                |
 | `Run` at startup and at the stop                  | `register_worker_v1` and `deregister_worker_v2`             | `OnRegistrationError` gets the registration error. The deregistration ignores it. |
-| Completion flush of the fast tier                 | The pool wait and `complete_many_and_claim_v1`              | Each entry of the chunk gets the error as its answer. `Run` returns the error.    |
+| Completion flush of the fast tier                 | The pool wait and `complete_many_and_claim_v2`              | Each entry of the chunk gets the error as its answer. `Run` returns the error.    |
 | Expiry request of the ownership supervisor        | `expire_owned_telemetry_v1`                                 | `workhorse.worker.expiration_request_failed`, and the worker asks again           |
 | Heartbeat round, and the connection that it keeps | Each statement of the round, the prepare, and `BeforeClose` | The round fails and discards the connection. The acquisition loop tries again.    |
 | Maintenance loop                                  | Each maintenance pass                                       | `Run` returns the error.                                                          |

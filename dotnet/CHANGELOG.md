@@ -12,6 +12,28 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+Requires **schema v109**.
+
+### A worker claims only the task types that it has handlers for
+
+Before, a claim took the ready tasks of every type. A higher-priority task without a handler thus
+came first in each claim, and the worker released it each time. The lower-priority tasks that the
+worker could run waited behind it (SM-2085). Now each claim of `Worker.RunAsync` and
+`Worker.RunOnceAsync` names the task types that the worker has a `Handle` or `HandleBatch`
+registration for. The full-tier claim uses `claim_many_v2`, and the fast-tier claim uses
+`complete_many_and_claim_v2`. A task of another type stays ready, keeps its attempt, and gets no
+`claimed` or `released` event.
+
+The worker still releases a task that a claim returns without a handler, and the release run of
+[ADR 0126](../docs/decisions/0126-claim-past-the-tasks-that-no-handler-serves-before-the-release-wait.md)
+does not change.
+
+### Upgrade
+
+Apply migration 0110 before you deploy this version. Migration 0110 adds the two functions and moves
+the schema floor of the packages from **99** to **109**, so `AssertCompatibleAsync` refuses an older
+schema.
+
 ### An EF Core strategy can run the block again after a transient enqueue failure
 
 The caller form of `Queue` throws `DatabaseException` for a driver error, with the

@@ -10,6 +10,32 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+Requires **schema v109**.
+
+### A worker claims only the task types that it has handlers for
+
+Before, a claim took the ready tasks of every type. A higher-priority task without a handler thus
+came first in each claim, and the worker released it each time. The lower-priority tasks that the
+worker could run waited behind it (SM-2085). Now each claim of `Worker.run()` and
+`Worker.runOnce()` names the task types of the handlers and batch handlers of the worker. The
+full-tier claim uses `claim_many_v2`, and the fast-tier claim uses `complete_many_and_claim_v2`. A
+task of another type stays ready, keeps its attempt, and gets no `claimed` or `released` event. The
+handlers of a worker do not change after `Worker.Builder.build()`, so each claim names the same
+types. A worker without a handler claims no task.
+
+The worker still releases a task that a claim returns without a handler. A claim without a filter,
+as an older worker sends, can return one. The release run of [ADR
+0126](../docs/decisions/0126-claim-past-the-tasks-that-no-handler-serves-before-the-release-wait.md)
+does not change.
+
+### Upgrade
+
+Apply migration 0110 before you deploy this version. Migration 0110 adds the two functions and
+moves the SDK compatibility floor from **99** to **109**, so `Queue.assertCompatible()` refuses an
+older schema.
+
 ## 1.0.0 — 2026-11-25
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

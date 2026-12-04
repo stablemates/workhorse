@@ -14,6 +14,7 @@ import {
 import { SQL_STATEMENTS } from "../src/queue/sql-catalogue.generated.js";
 import { workerHeartbeatReservation } from "../src/worker-internal.js";
 import { createIntegrationTestContext } from "./support/integration.js";
+import { withoutTaskTypeFilter } from "./support/unfiltered-claims.js";
 import { unreservedQueue } from "../src/worker-internal.js";
 
 const { databaseUrl, deferred, pool, queue, waitForDatabaseCondition, admin, adminAudit } =
@@ -379,6 +380,61 @@ describe("claim lease fence", () => {
   // filter. The old worker must hand a task of the new release's type back untouched: failing it
   // would spend the attempt, and a task allowed one attempt would be dead-lettered without ever
   // running.
+  it("type filter: claims a handled task behind a higher-priority task of another type", async () => {
+    const queueName = `type-filter-${randomUUID()}`;
+    const unhandled = await queue.enqueue("order.ship-v2", {}, { queue: queueName, priority: 5 });
+    const handled = await queue.enqueue("order.ship", {}, { queue: queueName, priority: 0 });
+    const ran: string[] = [];
+    const worker = new Worker(queue, {
+      workerId: "type-filter-worker",
+      queue: queueName,
+      leaseMs: 5_000,
+      registryIntervalMs: 0,
+    }).handle("order.ship", async (_payload, context) => {
+      ran.push(context.task.id);
+      return null;
+    });
+
+    await expect(worker.runOnce()).resolves.toBe(true);
+    expect(ran).toEqual([handled]);
+    await expect(worker.runOnce()).resolves.toBe(false);
+    expect(await admin.getTask(unhandled)).toMatchObject({ state: "ready", currentAttempt: 1 });
+    const events = await pool.query<{ events: number }>(
+      `SELECT count(*)::integer AS events FROM workhorse.task_event
+        WHERE task_id = $1 AND event_type IN ('claimed', 'released')`,
+      [unhandled],
+    );
+    expect(events.rows[0]!.events).toBe(0);
+  });
+
+  it("type filter: a queue API without claimMany claims one task of a handled type", async () => {
+    const queueName = `type-filter-single-${randomUUID()}`;
+    const unhandled = await queue.enqueue("order.ship-v2", {}, { queue: queueName, priority: 5 });
+    const handled = await queue.enqueue("order.ship", {}, { queue: queueName, priority: 0 });
+    // The worker falls back to one claim at a time when the queue API has no batch claim.
+    const singleClaims = new Proxy(queue, {
+      get(target, property) {
+        if (property === "claimMany" || property === "claimFast") return undefined;
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const ran: string[] = [];
+    const worker = new Worker(singleClaims, {
+      workerId: "type-filter-single-worker",
+      queue: queueName,
+      leaseMs: 5_000,
+      registryIntervalMs: 0,
+    }).handle("order.ship", async (_payload, context) => {
+      ran.push(context.task.id);
+      return null;
+    });
+
+    await expect(worker.runOnce()).resolves.toBe(true);
+    expect(ran).toEqual([handled]);
+    expect(await admin.getTask(unhandled)).toMatchObject({ state: "ready", currentAttempt: 1 });
+  });
+
   it("releases a task of an unregistered type with its attempt intact", async () => {
     const queueName = `unknown-type-${randomUUID()}`;
     const id = await queue.enqueue(
@@ -390,7 +446,9 @@ describe("claim lease fence", () => {
       },
     );
 
-    const oldRelease = new Worker(queue, {
+    // A worker of this release does not claim a type without a handler (SM-2085). The wrapper
+    // stands in for a worker of an earlier release, whose claims name no types.
+    const oldRelease = new Worker(withoutTaskTypeFilter(queue), {
       workerId: "release-old-worker",
       queue: queueName,
       leaseMs: 5_000,
@@ -1707,10 +1765,16 @@ describe("claim lease fence", () => {
 
     for (const queueName of [fullQueue, fastQueue]) {
       await expect(
-        pool.query(SQL_STATEMENTS.claim_many_v1, [queueName, "null-limit-worker", null, 30_000]),
+        pool.query(SQL_STATEMENTS.claim_many_v2, [
+          queueName,
+          "null-limit-worker",
+          null,
+          30_000,
+          null,
+        ]),
       ).rejects.toMatchObject({ code: "P0001", message: "limit must be between 1 and 100" });
       await expect(
-        pool.query(SQL_STATEMENTS.claim_many_v1, [queueName, "null-lease-worker", 1, null]),
+        pool.query(SQL_STATEMENTS.claim_many_v2, [queueName, "null-lease-worker", 1, null, null]),
       ).rejects.toMatchObject({
         code: "P0001",
         message: "lease_ms must be between 100 and 86400000",
@@ -2200,7 +2264,7 @@ describe("claim lease fence", () => {
         );
         await holder.query("BEGIN");
         await expect(
-          holder.query(SQL_STATEMENTS.claim_many_v1, [queueName, "shard-holder", 1, 30_000]),
+          holder.query(SQL_STATEMENTS.claim_many_v2, [queueName, "shard-holder", 1, 30_000, null]),
         ).resolves.toMatchObject({ rowCount: 1 });
         notifications.length = 0;
 
@@ -2337,7 +2401,7 @@ describe("claim lease fence", () => {
       await listener.query("LISTEN workhorse_tasks");
       await claimer.query("BEGIN");
       await expect(
-        claimer.query(SQL_STATEMENTS.claim_many_v1, [queueName, "race-claimer", 1, 30_000]),
+        claimer.query(SQL_STATEMENTS.claim_many_v2, [queueName, "race-claimer", 1, 30_000, null]),
       ).resolves.toMatchObject({ rowCount: 1 });
 
       await completer.query("BEGIN");
@@ -2468,7 +2532,13 @@ describe("claim lease fence", () => {
       // A claim would succeed now. The probe rolls back so the slot stays free.
       await probe.query("BEGIN");
       await expect(
-        probe.query(SQL_STATEMENTS.claim_many_v1, [queueName, "lease-expiry-probe", 1, 30_000]),
+        probe.query(SQL_STATEMENTS.claim_many_v2, [
+          queueName,
+          "lease-expiry-probe",
+          1,
+          30_000,
+          null,
+        ]),
       ).resolves.toMatchObject({ rowCount: 1 });
       await probe.query("ROLLBACK");
 

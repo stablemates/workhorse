@@ -192,7 +192,7 @@ describe("OpenTelemetry", () => {
         }
         const tier = fullTierRead(sql);
         if (tier) return tier as never;
-        if (sql.includes("claim_many_v1")) {
+        if (sql.includes("claim_many_v2")) {
           if (claimed) return { rows: [] };
           claimed = true;
           return {
@@ -329,7 +329,7 @@ describe("OpenTelemetry", () => {
         }
         const tier = fullTierRead(sql);
         if (tier) return tier as never;
-        if (sql.includes("claim_many_v1")) {
+        if (sql.includes("claim_many_v2")) {
           if (claimed) return { rows: [] };
           claimed = true;
           return {
