@@ -1165,23 +1165,62 @@ async fn a_heartbeat_statement_that_waits_on_a_lock_ends_on_the_server_by_its_de
 
 // SM-1444: a round falls due one interval after the previous round started, so one timed-out
 // round does not move the next round toward the end of the lease. The lease is 2.3 intervals,
-// shorter than the default of 3. The table lock makes the first round end on the server at about 1.4
-// intervals. The fixed schedule sends the next round at 2 intervals, inside the lease. A schedule
-// that waits one interval after the failed round ends sends it at about 2.4 intervals, after the
-// lease.
+// shorter than the default of 3. The table lock makes the first round time out on the server after
+// 3/16 of an interval, at about 1.2 intervals. The fixed schedule sends the next round at 2
+// intervals, inside the lease. A schedule that waits one interval after the failed round ends sends
+// it at about 2.2 intervals. That is also inside the lease, so the test also reads from PostgreSQL
+// when the second round arrived. The second round must arrive less than `SCHEDULE_SLACK` later than
+// one interval after the first round started.
 //
 // The lease starts when the claim leaves, so the claim, the start of the handler, and the second
 // round must end in 0.3 intervals. The delays of a loaded host are absolute, so the interval is
 // 4 s, which gives them 1.2 s. A trace of the TypeScript test ran at a 1-minute load of 46 on 32
 // cores. The delay from the claim to the handler was up to 654 ms, and the second round took up to
 // 221 ms (SM-1479).
+//
+// SM-1755: a host stall can make the second round late with a correct schedule. Each attempt thus
+// measures the host stalls with a probe. If a check fails after `MARGIN_STALL_LIMIT` or more of
+// stalls, the attempt is not judged and runs again. A schedule that waits one interval after the
+// failed round fails a check in each attempt, so it fails the test with or without stalls.
 #[tokio::test]
 async fn one_timed_out_heartbeat_round_leaves_a_renewal_margin() {
     let Some(harness) = harness("worker_heartbeat_margin").await else { return };
-    let task = harness.enqueue("rust.margin", json!({}), EnqueueOptions::default()).await;
-    let interval = Duration::from_secs(4);
+    // A wait without a bound fails the test here, not after the CI step timeout.
+    let judged = tokio::time::timeout(Duration::from_secs(150), async {
+        for _ in 0..STALLED_ATTEMPTS {
+            if timed_out_round_keeps_the_lease(&harness).await {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("the renewal margin test waited without a bound");
+    assert!(judged, "a host stall made the second heartbeat round late in every attempt");
+}
+
+/// The heartbeat interval of the renewal margin test.
+const MARGIN_INTERVAL: Duration = Duration::from_secs(4);
+/// How much later than one interval after the first round the second round can arrive.
+///
+/// The first round waits on the server for 3/16 of an interval, 750 ms, before it times out. A
+/// schedule that waits one interval after the failed round thus adds at least that much. The slack
+/// stays below it, and gives the host 500 ms for the second round. The probe sees no delay of the
+/// heartbeat backend alone, so the slack does not depend on the probe.
+const SCHEDULE_SLACK: Duration = Duration::from_millis(500);
+/// Host stalls of this sum or more can make the second round late with a correct schedule. It is
+/// half of `SCHEDULE_SLACK`.
+const MARGIN_STALL_LIMIT: Duration = Duration::from_millis(250);
+
+/// One attempt of the test above. Returns false when a host stall leaves the attempt unjudged.
+///
+/// Each attempt has its own queue, so a task that an earlier attempt lost is not claimed here.
+async fn timed_out_round_keeps_the_lease(harness: &Harness) -> bool {
+    let queue = format!("rust-margin-{}", Uuid::new_v4());
+    let task = harness.enqueue("rust.margin", json!({}), on(&queue)).await;
+    let interval = MARGIN_INTERVAL;
     let worker = harness.worker({
-        let mut worker_options = options();
+        let mut worker_options = serving(&queue);
         worker_options.lease_duration = Duration::from_millis(9200);
         worker_options.heartbeat_interval = Some(interval);
         worker_options
@@ -1199,6 +1238,9 @@ async fn one_timed_out_heartbeat_round_leaves_a_renewal_margin() {
             Ok::<Value, HandlerError>(json!({}))
         }
     });
+    // The probe starts before the claim, because a stall before the first round also delays the
+    // second round.
+    let (stop_probe, probe) = stall_probe(harness.database.connect().await);
     let (stop, mut running) = run(&worker);
     started(&mut running_handlers, &mut running).await;
     let handler_started = tokio::time::Instant::now();
@@ -1220,59 +1262,133 @@ async fn one_timed_out_heartbeat_round_leaves_a_renewal_margin() {
     );
     // Hold the lock until the first round waits on it and then stops. While the lock is held, the
     // statement stops only when its round times out. Then release the lock before the second round.
-    assert!(
-        heartbeats_reach(&observer, blocker, true, handler_started + interval * 3 / 2).await,
-        "precondition not met: the first round did not wait on the table lock"
-    );
-    assert!(
-        heartbeats_reach(&observer, blocker, false, handler_started + interval * 19 / 10).await,
-        "precondition not met: the first round did not time out"
-    );
+    let first_round =
+        heartbeats_reach(&observer, blocker, true, handler_started + interval * 3 / 2)
+            .await
+            .expect("precondition not met: the first round did not wait on the table lock")
+            .expect("a waiting statement has a start");
+    heartbeats_reach(&observer, blocker, false, handler_started + interval * 19 / 10)
+        .await
+        .expect("precondition not met: the first round did not time out");
     lock.commit().await.unwrap();
     let released = handler_started.elapsed();
     assert!(
         released <= interval * 19 / 10,
         "precondition not met: the table lock ended {released:?} after the handler started"
     );
+    // The lease from the claim ends before 2.3 intervals after the handler started. A stall after
+    // that time cannot make the second round late.
+    tokio::time::sleep_until(handler_started + interval * 23 / 10).await;
+    let sample = observer
+        .query_one(
+            "SELECT heartbeat_at, clock_timestamp() FROM workhorse.task_runtime WHERE task_id = $1",
+            &[&task],
+        )
+        .await
+        .unwrap();
+    let renewed: Option<std::time::SystemTime> = sample.get(0);
+    let sampled: std::time::SystemTime = sample.get(1);
+    let _ = stop_probe.send(());
+    let stalled = probe.await.unwrap();
     // Run past the end of the lease from the claim, so only a renewal keeps the task.
     tokio::time::sleep_until(handler_started + interval * 26 / 10).await;
     release.notify_one();
-    let returned = tokio::time::timeout(WAIT, reason.recv()).await;
-    assert_eq!(
-        returned.expect("the released handler never returned"),
-        Some(None),
-        "the handler lost its lease"
-    );
-    harness.wait_for(task, TaskState::Succeeded).await;
-    stop.send(()).unwrap();
-    tokio::time::timeout(WAIT, running)
+    let returned = tokio::time::timeout(WAIT, reason.recv())
         .await
-        .expect("the worker run did not stop")
-        .unwrap()
-        .unwrap();
+        .expect("the released handler never returned")
+        .expect("the handler was dropped");
+
+    // The third round falls due 2 intervals after the first round. A sample from 1.75 intervals or
+    // later can hold the renewal of the third round, so it does not tell the time of the second.
+    let sampled_late =
+        sampled.duration_since(first_round).is_ok_and(|after| after >= interval * 7 / 4);
+    if sampled_late {
+        eprintln!("the host delayed the sample of the second round to {sampled:?}; rerunning");
+        stop.send(()).unwrap();
+        let _ = tokio::time::timeout(WAIT, running).await.expect("the worker run did not stop");
+        return false;
+    }
+    // An earlier renewal, or the claim, gives no time after the first round.
+    let gap = renewed.and_then(|renewed| renewed.duration_since(first_round).ok());
+    let on_schedule = gap.is_some_and(|gap| gap < interval + SCHEDULE_SLACK);
+    if returned.is_none() && on_schedule {
+        harness.wait_for(task, TaskState::Succeeded).await;
+        stop.send(()).unwrap();
+        tokio::time::timeout(WAIT, running)
+            .await
+            .expect("the worker run did not stop")
+            .unwrap()
+            .unwrap();
+        return true;
+    }
+    let verdict = format!(
+        "the handler must keep its lease and the second round must renew less than {limit:?} after \
+         the first round started. The cancellation reason was {returned:?}, the second round \
+         renewed {gap:?} after the first round started, and the host stalled for {stalled:?}",
+        limit = interval + SCHEDULE_SLACK,
+    );
+    assert!(stalled >= MARGIN_STALL_LIMIT, "{verdict}");
+    eprintln!("{verdict}; rerunning");
+    stop.send(()).unwrap();
+    let _ = tokio::time::timeout(WAIT, running).await.expect("the worker run did not stop");
+    false
 }
 
-/// Whether a heartbeat statement waits on the lock of the backend `blocker` (`waits` true), or no
-/// statement waits on it (`waits` false). An answer after `deadline` does not count, and a query
-/// that has no answer by `deadline` gives `false`.
+/// How long the stall probe sleeps between two of its queries.
+const PROBE_PERIOD: Duration = Duration::from_millis(20);
+/// The delay of a probe step that does not count as a stall.
+const PROBE_TOLERANCE: Duration = Duration::from_millis(50);
+
+/// Starts a probe that measures host stalls until the returned sender fires.
+///
+/// Each step sleeps for `PROBE_PERIOD` and then sends `SELECT 1` on `client`. The probe shares the
+/// current-thread runtime with the worker. Thus a step is late if the runtime or PostgreSQL stops.
+/// The probe returns the sum of the step delays past `PROBE_TOLERANCE`.
+fn stall_probe(client: Client) -> (oneshot::Sender<()>, tokio::task::JoinHandle<Duration>) {
+    let (stop, mut stopped) = oneshot::channel::<()>();
+    let probe = tokio::spawn(async move {
+        let mut stalled = Duration::ZERO;
+        // The delay of a step past `PROBE_PERIOD` and `PROBE_TOLERANCE`.
+        let late = |began: tokio::time::Instant| {
+            began.elapsed().saturating_sub(PROBE_PERIOD + PROBE_TOLERANCE)
+        };
+        loop {
+            let began = tokio::time::Instant::now();
+            tokio::select! {
+                biased;
+                // A stall can be in the step that the stop ends, so that step also counts.
+                _ = &mut stopped => return stalled + late(began),
+                () = tokio::time::sleep(PROBE_PERIOD) => {}
+            }
+            client.query_one("SELECT 1", &[]).await.unwrap();
+            stalled += late(began);
+        }
+    });
+    (stop, probe)
+}
+
+/// Waits until a heartbeat statement waits on the lock of the backend `blocker` (`waits` true), or
+/// until no statement waits on it (`waits` false). Returns the start of the oldest waiting
+/// statement as PostgreSQL records it, or `None` when no statement waits. An answer after
+/// `deadline` does not count, and no matching answer by `deadline` gives `Err`.
 async fn heartbeats_reach(
     observer: &Client,
     blocker: i32,
     waits: bool,
     deadline: tokio::time::Instant,
-) -> bool {
+) -> Result<Option<std::time::SystemTime>, ()> {
     loop {
-        let statement = "SELECT count(*) FROM pg_stat_activity \
+        let statement = "SELECT min(query_start) FROM pg_stat_activity \
                          WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%heartbeat_many%'";
         let params: [&(dyn tokio_postgres::types::ToSql + Sync); 1] = [&blocker];
         let answer = tokio::time::timeout_at(deadline, observer.query_one(statement, &params));
-        let Ok(row) = answer.await else { return false };
-        let waiting: i64 = row.unwrap().get(0);
+        let Ok(row) = answer.await else { return Err(()) };
+        let waiting: Option<std::time::SystemTime> = row.unwrap().get(0);
         if tokio::time::Instant::now() > deadline {
-            return false;
+            return Err(());
         }
-        if (waiting > 0) == waits {
-            return true;
+        if waiting.is_some() == waits {
+            return Ok(waiting);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
