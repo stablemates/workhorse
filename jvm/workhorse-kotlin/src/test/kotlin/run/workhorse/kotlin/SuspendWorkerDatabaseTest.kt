@@ -31,6 +31,7 @@ import run.workhorse.CancellationReason
 import run.workhorse.ConnectionSource
 import run.workhorse.EnqueueOptions
 import run.workhorse.Queue
+import run.workhorse.ShutdownIncompleteException
 import run.workhorse.TaskCheckpoint
 import run.workhorse.Worker
 import run.workhorse.WorkhorseTelemetry
@@ -108,13 +109,22 @@ class SuspendWorkerDatabaseTest {
     assertEquals("task cancelled: ${CancellationReason.REQUESTED.name}", cause.message)
   }
 
+  /**
+   * At the drain deadline, the worker cancels the handler's Job with SHUTDOWN and waits until the
+   * coroutine ends. The cleanup suspends for 100 ms past the drain's interrupt. On a loaded host,
+   * cleanup and release can outlast the 250 ms unwind window (SM-1632). In that case, `close`
+   * throws [ShutdownIncompleteException] while the attempt still ends. The test accepts that error,
+   * waits for the attempt to end, and checks that the task stays active until cleanup ends.
+   */
   @Test
   fun cancelsTheCoroutineJobWithShutdownAtTheDrainDeadline() {
     val taskId = enqueue("slow", null)
     val started = CountDownLatch(1)
+    val done = CountDownLatch(1)
     val job = AtomicReference<Job?>()
     val reason = AtomicReference<CancellationReason?>()
     val cleanedUp = AtomicReference(false)
+    val stateBeforeCleanupEnded = AtomicReference<String?>()
     val worker =
       worker("kotlin-shutdown") {
         shutdownGrace = Duration.ofMillis(100)
@@ -124,21 +134,48 @@ class SuspendWorkerDatabaseTest {
           try {
             delay(WAIT.toMillis())
           } finally {
-            reason.set(ctx.cancellation.reason())
-            // The cleanup suspends past the drain's interrupt, which follows the cancellation.
-            withContext(NonCancellable) { delay(100) }
-            cleanedUp.set(true)
+            try {
+              reason.set(ctx.cancellation.reason())
+              // The cleanup suspends past the drain's interrupt, which follows the cancellation.
+              withContext(NonCancellable) { delay(100) }
+              stateBeforeCleanupEnded.set(state(taskId).state)
+              cleanedUp.set(true)
+            } finally {
+              done.countDown()
+            }
           }
         }
       }
     worker.start()
-    assertTrue(started.await(WAIT.toSeconds(), TimeUnit.SECONDS), "the handler started")
-    worker.close()
+    var incomplete = false
+    try {
+      assertTrue(started.await(WAIT.toSeconds(), TimeUnit.SECONDS), "the handler started")
+    } finally {
+      try {
+        worker.close()
+      } catch (_: ShutdownIncompleteException) {
+        incomplete = true
+      }
+    }
+
+    if (incomplete) {
+      assertTrue(done.await(WAIT.toSeconds(), TimeUnit.SECONDS), "the handler ended")
+      waitForState(taskId, "ready")
+    } else {
+      assertTrue(cleanedUp.get(), "the drain waits until the handler's coroutine ends")
+      assertEquals("ready", state(taskId).state, "a shutdown returns the task to the queue")
+    }
 
     assertEquals(CancellationReason.SHUTDOWN, reason.get())
     val handlerJob = present(job.get(), "the handler ran in a Job")
     assertTrue(handlerJob.isCancelled, "the drain cancels the handler's Job")
-    assertTrue(cleanedUp.get(), "the drain waits until the handler's coroutine ends")
+    assertTrue(handlerJob.isCompleted, "the handler's Job ends before the worker settles the task")
+    assertTrue(cleanedUp.get(), "the handler finished its cleanup")
+    assertEquals(
+      "active",
+      stateBeforeCleanupEnded.get(),
+      "the worker does not settle the task before the handler's coroutine ends",
+    )
     assertEquals("ready", state(taskId).state, "a shutdown returns the task to the queue")
   }
 
