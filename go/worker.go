@@ -760,24 +760,36 @@ func (worker *Worker) Run(ctx context.Context) error {
 		worker.registrationLoop(registryContext, guarded, registryWake)
 	}()
 	notificationWake := make(chan struct{}, 1)
-	// Every worker on the pool shares one listener connection. The subscription ends when the run's
-	// context does, so a stopped worker no longer holds a share while it drains.
-	notifications := subscribeToTaskNotifications(
-		ctx, worker.pool, worker.queues, worker.pollingOnly, worker.logger, notificationWake,
-	)
-	if worker.pollingOnly {
-		// Polling stays correct without a listener, so the worker runs on, but it says so once.
+	logPollingOnly := func() {
 		logWorkerEvent(ctx, worker.logger, slog.LevelWarn, workerPollingOnlyEvent, workerPollingOnlyLogMessage,
 			func() []any {
 				return append(worker.workerQueueAttributes(),
 					slog.Int(workerPoolMaxSizeAttribute, int(worker.pool.Config().MaxConns)))
 			})
 	}
-	stopNotificationsAtCancel := context.AfterFunc(ctx, notifications.close)
+	var pollingMonitor *pollingOnlyMonitor
+	var onListening func(bool)
+	if worker.pollingOnly {
+		// Polling stays correct without a listener, so the worker runs on, but it says so once.
+		logPollingOnly()
+	} else {
+		pollingMonitor = startPollingOnlyMonitor(listenerStartupGrace, logPollingOnly)
+		onListening = pollingMonitor.onListening
+	}
+	// Every worker on the pool shares one listener connection. The subscription ends when the run's
+	// context does, so a stopped worker no longer holds a share while it drains.
+	notifications := subscribeToTaskNotifications(
+		ctx, worker.pool, worker.queues, worker.pollingOnly, worker.logger, notificationWake, onListening,
+	)
+	stopNotificationsAtCancel := context.AfterFunc(ctx, func() {
+		pollingMonitor.stop()
+		notifications.close()
+	})
 	// stopDeadline is the grace period plus the handler unwind window, from the start of the grace.
 	// No step of the stop path waits past it. startGrace sets it before Run returns.
 	var stopDeadline time.Time
 	defer func() {
+		pollingMonitor.stop()
 		stopNotificationsAtCancel()
 		// The last subscriber stops the listener, which can wait for its UNLISTEN. That wait ends
 		// at the stop deadline; the listener then returns its connection on its own.

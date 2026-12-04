@@ -107,6 +107,7 @@ import { TaskAttempt } from "./task-attempt.js";
 const DEFAULT_POLL_MS = 250;
 const DEFAULT_NOTIFICATION_FALLBACK_POLL_MS = 5_000;
 const MAX_EMPTY_POLL_MS = 5_000;
+const LISTENER_STARTUP_GRACE_MS = 5_000;
 const NOTIFICATION_CLAIM_DELAY_MS = 50;
 /**
  * Claims in a row that only release their tasks before the run loop starts a release wait. A
@@ -1109,6 +1110,8 @@ export class Worker {
   private consecutiveEmptyClaims = 0;
   // Whether the subscription was live when the worker chose its last wait.
   private listenedAtLastWait = false;
+  private listenerStartupGraceMs = LISTENER_STARTUP_GRACE_MS;
+  private observeListenerState: (() => void) | undefined;
   private notificationClaimDelayPending = false;
   private notificationSubscriptions: TaskNotificationSubscription[] = [];
 
@@ -2522,6 +2525,13 @@ export class Worker {
     const stopWork: Promise<unknown>[] = [];
     let maintenance: Promise<unknown> | undefined;
     let registration: Promise<unknown> | undefined;
+    let listenerGraceTimer: NodeJS.Timeout | undefined;
+    const clearListenerGraceTimer = (): void => {
+      if (listenerGraceTimer !== undefined) {
+        clearTimeout(listenerGraceTimer);
+        listenerGraceTimer = undefined;
+      }
+    };
     const runFailure = await (async () => {
       if (shouldStop()) return;
       if (!(await this.settlePreviousRun(stopSignal.signal)) || shouldStop()) return;
@@ -2554,6 +2564,7 @@ export class Worker {
             queueName,
             () => {
               this.notificationClaimDelayPending = true;
+              this.observeListenerState?.();
               this.wakeDispatch();
             },
             (error) =>
@@ -2564,19 +2575,40 @@ export class Worker {
       }
       // Polling stays correct without a listener, so the worker runs on, but it says so once.
       if (notificationSubscriptions.length === 0) {
-        logWarn(
-          "workhorse.worker.polling_only",
-          "Worker has no notification listener and dispatches by polling",
-          {
-            ...this.workerQueueAttributes,
-            "workhorse.worker.id": this.workerId,
-            // An adapter can resolve its pool after the constructor, so the size is read now.
-            "workhorse.worker.pool_max_size":
-              (this.queue as { [workerListenerPoolMaxSize]?: () => number | undefined })[
-                workerListenerPoolMaxSize
-              ]?.() ?? "unknown",
-          },
-        );
+        this.logPollingOnly();
+      } else if (
+        notificationSubscriptions.some(
+          (subscription) => typeof subscription.isListening === "function",
+        )
+      ) {
+        const graceDeadline = monotonicNow() + this.listenerStartupGraceMs;
+        let everListened = false;
+        let warnedPollingOnly = false;
+        const observe = (): void => {
+          if (ended || shouldStop()) return;
+          const listening = notificationSubscriptions.some(
+            (subscription) => subscription.isListening?.() === true,
+          );
+          if (listening) {
+            everListened = true;
+            warnedPollingOnly = false;
+            clearListenerGraceTimer();
+            return;
+          }
+          if (!warnedPollingOnly && (everListened || monotonicNow() >= graceDeadline)) {
+            warnedPollingOnly = true;
+            this.logPollingOnly();
+          }
+        };
+        this.observeListenerState = observe;
+        observe();
+        if (!everListened && !warnedPollingOnly) {
+          listenerGraceTimer = setTimeout(() => {
+            listenerGraceTimer = undefined;
+            observe();
+          }, this.listenerStartupGraceMs);
+          listenerGraceTimer.unref();
+        }
       }
 
       // The first claim does not wait for the startup maintenance pass.
@@ -2597,6 +2629,8 @@ export class Worker {
     );
 
     ended = true;
+    clearListenerGraceTimer();
+    this.observeListenerState = undefined;
     this.abortRun = undefined;
     stopSignal.dispose();
     this.running = false;
@@ -2998,6 +3032,7 @@ export class Worker {
 
     while (true) {
       if (shouldStop() || firstFailure || claimError !== undefined) break;
+      this.observeListenerState?.();
       if (this.paused) {
         // A pause ends the empty wait, so a resume claims at once. A release wait ignores the
         // wake of the resume, so it must end here.
@@ -3131,6 +3166,22 @@ export class Worker {
       clearTimeout(timer);
       void work.catch(() => undefined);
     }
+  }
+
+  private logPollingOnly(): void {
+    logWarn(
+      "workhorse.worker.polling_only",
+      "Worker has no notification listener and dispatches by polling",
+      {
+        ...this.workerQueueAttributes,
+        "workhorse.worker.id": this.workerId,
+        // An adapter can resolve its pool after the constructor, so the size is read now.
+        "workhorse.worker.pool_max_size":
+          (this.queue as { [workerListenerPoolMaxSize]?: () => number | undefined })[
+            workerListenerPoolMaxSize
+          ]?.() ?? "unknown",
+      },
+    );
   }
 
   private nextDispatchPollMs(): number {

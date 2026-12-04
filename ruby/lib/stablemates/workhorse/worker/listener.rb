@@ -136,7 +136,8 @@ module Stablemates
             connection.wait_for_notify(READ_TIMEOUT) { |_channel, _pid, payload| wake_matching(payload) }
           end
         ensure
-          @listening.make_false
+          was_listening = @listening.make_false
+          wake_all if was_listening && !stop.set?
           unlisten(connection)
         end
 

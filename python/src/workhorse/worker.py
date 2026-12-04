@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
 from queue import Empty, SimpleQueue
-from threading import Event, Lock, Thread, current_thread
+from threading import Event, Lock, Thread, Timer, current_thread
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Literal, Never, TypeVar, cast
 from uuid import uuid4
@@ -1682,6 +1682,13 @@ class Worker:
         self._pool = pool
         self._notification_wake = Event()
         self._notification_listening = Event()
+        self._listener_startup_grace_seconds = 5.0
+        self._polling_monitor_active = False
+        self._polling_monitor_generation = 0
+        self._polling_monitor_ever_listened = False
+        self._polling_monitor_warned = False
+        self._polling_monitor_deadline = 0.0
+        self._polling_monitor_timer: Timer | None = None
         self._on_notification_error = on_notification_error
         self._on_registration_error = on_registration_error
         self._reporter_failures = _ReporterFailures(self.worker_id)
@@ -2677,13 +2684,16 @@ class Worker:
             self._run_errors.clear()
             self._fatal_error_reported = False
         listener = self._start_notification_listener(hub) if continuous else None
+        # Polling stays correct without a listener, so the worker runs on, but it says so once.
+        # An AsyncWorker subscribes to the listener itself, and logs there.
+        if continuous and self._listens:
+            if listener is None:
+                self._log_polling_only()
+            else:
+                self._start_polling_monitor()
         # Every claim of this run keeps this generation through its last statement.
         run_generation = self._current_generation()
         self._refresh_registration(force=True)
-        # Polling stays correct without a listener, so the worker runs on, but it says so once.
-        # An AsyncWorker subscribes to the listener itself, and logs there.
-        if continuous and self._listens and listener is None:
-            self._log_polling_only()
         # Keeps the slots full without one serial claim round trip per task (ADR 0076). A claim
         # reserves the slots it asks for, so claimed tasks never exceed the concurrency. With no
         # claim in flight, any free slot starts one. While one is in flight, another starts only
@@ -2918,6 +2928,7 @@ class Worker:
         finally:
             if stop_deadline is None:
                 stop_deadline = self._stop_deadline_from_now()
+            self._stop_polling_monitor()
             maintenance_stopped.set()
             if maintenance is not None:
                 # A pass that waits for a pool connection keeps its thread. Its next pass does
@@ -3846,6 +3857,73 @@ class Worker:
             self._notification_listening.set()
         else:
             self._notification_listening.clear()
+        self._observe_notification_listening(listening)
+
+    def _start_polling_monitor(self) -> None:
+        with self._state_lock:
+            self._polling_monitor_generation += 1
+            generation = self._polling_monitor_generation
+            self._polling_monitor_active = True
+            self._polling_monitor_ever_listened = self._notification_listening.is_set()
+            self._polling_monitor_warned = False
+            self._polling_monitor_deadline = monotonic() + self._listener_startup_grace_seconds
+            if self._polling_monitor_timer is not None:
+                self._polling_monitor_timer.cancel()
+                self._polling_monitor_timer = None
+            if not self._polling_monitor_ever_listened:
+                timer = Timer(
+                    self._listener_startup_grace_seconds,
+                    self._on_polling_grace_elapsed,
+                    args=(generation,),
+                )
+                timer.daemon = True
+                self._polling_monitor_timer = timer
+                timer.start()
+
+    def _stop_polling_monitor(self) -> None:
+        with self._state_lock:
+            self._polling_monitor_generation += 1
+            self._polling_monitor_active = False
+            if self._polling_monitor_timer is not None:
+                self._polling_monitor_timer.cancel()
+                self._polling_monitor_timer = None
+
+    def _observe_notification_listening(self, listening: bool) -> None:
+        should_warn = False
+        with self._state_lock:
+            if not self._polling_monitor_active or self._stopping:
+                return
+            if listening:
+                self._polling_monitor_ever_listened = True
+                self._polling_monitor_warned = False
+                if self._polling_monitor_timer is not None:
+                    self._polling_monitor_timer.cancel()
+                    self._polling_monitor_timer = None
+                return
+            if not self._polling_monitor_warned and (
+                self._polling_monitor_ever_listened or monotonic() >= self._polling_monitor_deadline
+            ):
+                self._polling_monitor_warned = True
+                should_warn = True
+        if should_warn:
+            self._log_polling_only()
+
+    def _on_polling_grace_elapsed(self, generation: int) -> None:
+        should_warn = False
+        with self._state_lock:
+            if generation != self._polling_monitor_generation:
+                return
+            self._polling_monitor_timer = None
+            if not self._polling_monitor_active or self._stopping:
+                return
+            if self._notification_listening.is_set():
+                self._polling_monitor_ever_listened = True
+                return
+            if not self._polling_monitor_warned:
+                self._polling_monitor_warned = True
+                should_warn = True
+        if should_warn:
+            self._log_polling_only()
 
     def _start_notification_listener(
         self, hub: _PoolHub | None

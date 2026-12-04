@@ -185,10 +185,13 @@ checks the pool's shape, not its pooling mode, so it still reports the capabilit
 - A worker never polls because its pool is small. A worker on a pool below 3, or on a pool of
   unknown size, fails at construction. A JVM `DataSource` with no declared `poolMaxSize` and a .NET
   data source with `Pooling=false` are the exceptions: the startup check is their guard.
-- Every language: when a continuous `run` starts with no notification subscription, the worker
-  logs `workhorse.worker.polling_only` at warn level once, after `workhorse.worker.started`. A
-  worker under the polling-only option of its SDK also logs it. A one-pass run logs nothing. The
-  record carries `workhorse.worker.pool_max_size`: the size that the worker found, or `unknown`.
+- Every language: if a continuous `run` starts with no notification subscription, or under the
+  polling-only option of its SDK, the worker logs `workhorse.worker.polling_only` at warn level
+  once after `workhorse.worker.started`. If a continuous `run` has a notification subscription, the
+  worker waits up to a 5,000 ms startup grace period for `LISTEN` to succeed and logs
+  `workhorse.worker.polling_only` only if the listener is still not listening after 5,000 ms, or at
+  once if the listener drops after it connected. A one-pass run logs nothing. The record carries
+  `workhorse.worker.pool_max_size`: the size that the worker found, or `unknown`.
 - TypeScript: a custom `WorkerQueueApi` that returns no subscription causes this warning.
 - Go also logs "PostgreSQL notification listener unavailable; worker is using polling" when its
   listener fails after the start.

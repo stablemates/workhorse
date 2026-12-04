@@ -234,6 +234,7 @@ class TaskNotificationHub {
         this.wakeAll();
         const disconnection = await raceAbort(disconnected.promise, signal);
         if (disconnection !== ABORTED) {
+          this.listening = false;
           connectionError = disconnection;
           this.report(connectionError);
           this.wakeAll();
