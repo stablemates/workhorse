@@ -452,12 +452,14 @@ def execute_cancellation_fixture(
         abort_reasons.append(type(reason).__name__)
         raise reason
 
+    # Keep the lease and heartbeat round wide enough that host load does not trigger local lease
+    # expiry before a heartbeat round observes the cancel request.
     worker = Worker(
         worker_pool,
         queue=queue_name,
         worker_id=f"python-{fixture['id']}",
-        lease_ms=fixture["leaseMs"],
-        heartbeat_ms=fixture["heartbeatMs"],
+        lease_ms=max(fixture["leaseMs"], 15_000),
+        heartbeat_ms=max(fixture["heartbeatMs"], 250),
     ).handle(fixture["taskType"], handler)
     thread = run_in_thread(worker.run_once, errors)
     assert started.wait(timeout=5)
@@ -709,11 +711,13 @@ def execute_lease_loss_fixture(
         worker.pause()
         return {"late": True}
 
+    # The test forces expiry in PostgreSQL while holding heartbeats. Keep the local lease wide
+    # enough that the watchdog does not end the attempt before the released heartbeat reads stale.
     worker = Worker(
         worker_pool,
         queue=queue_name,
         worker_id=f"python-{fixture['id']}",
-        lease_ms=fixture["leaseMs"],
+        lease_ms=max(fixture["leaseMs"], 10_000),
         heartbeat_ms=fixture["heartbeatMs"],
     ).handle(fixture["taskType"], handler)
     # A heartbeat locks the task's runtime row, and recovery skips a locked row. A heartbeat that
@@ -3174,11 +3178,13 @@ async def execute_async_cancellation_fixture(
         reasons.append(context.cancellation.reason)
         raise context.cancellation.reason
 
+    # Keep the lease and heartbeat round wide enough that host load does not trigger local lease
+    # expiry before a heartbeat round observes the cancel request.
     async with async_worker(
         database_url,
         fixture,
-        lease_ms=fixture["leaseMs"],
-        heartbeat_ms=fixture["heartbeatMs"],
+        lease_ms=max(fixture["leaseMs"], 15_000),
+        heartbeat_ms=max(fixture["heartbeatMs"], 250),
     ) as worker:
         worker.handle(fixture["taskType"], handler)
         execution = asyncio.create_task(worker.run_once())

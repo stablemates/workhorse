@@ -125,11 +125,13 @@ def test_worker_fires_cron_catchup_through_the_configured_limit(database_url: st
             (seed,),
         )
 
+        # One maintenance pass must run during run_once so a slow pass does not fire another batch.
         worker = Worker(
             worker_pool,
             worker_id="python-schedule-catchup-worker",
             schedule_namespaces=["python-worker"],
             schedule_catchup_limit=2,
+            maintenance_interval_ms=3_600_000,
         ).handle("billing.rollup", lambda _payload, _context: {"fired": True})
 
         assert worker.run_once() is True
