@@ -72,6 +72,9 @@ dependencies {
   testImplementation(libs.spring.boot.starter.test)
   testImplementation(libs.spring.boot.starter.jdbc)
   testImplementation(libs.spring.boot.jackson)
+  // The jackson-databind floor of the starter's `jackson` feature, above the version of each tested
+  // BOM. Without it, the tests run on the 3.1.5 of the Spring Boot BOM (SM-2096).
+  testImplementation(libs.jackson.databind)
 }
 
 // `WithoutSpringTest`, tagged `without-spring`, runs on a class path with no Spring jar, so it

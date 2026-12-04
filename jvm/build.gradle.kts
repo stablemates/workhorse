@@ -15,6 +15,17 @@ import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 //   `gradle/verification-metadata.xml`. After a dependency change, `pnpm jvm:verification-metadata`
 //   writes that file again (SM-1489).
 
+// The build-only floors of `gradle/libs.versions.toml` (SM-2096). Plugins load Jackson 2, Bouncy
+// Castle, and Guava into the Gradle build that signs the release, at versions with known advisories.
+// Each floor is a dependency constraint, and Gradle's conflict resolution selects the higher of the
+// constraint and the request. So a floor only raises a version, also past a prerelease, and a
+// plugin update to a newer version wins. No published POM or Gradle module metadata changes.
+//
+// The plugin class path takes the floors as constraints here.
+buildscript {
+  dependencies { constraints { libs.bundles.build.only.floors.get().forEach { classpath(it) } } }
+}
+
 plugins {
   base
   alias(libs.plugins.kotlin.jvm) apply false
@@ -27,6 +38,32 @@ val javaFloor = 21
 val lint = providers.gradleProperty("workhorse.lint").isPresent
 val catalogue = the<VersionCatalogsExtension>().named("libs")
 val schema = file("../sql/schema/current.sql")
+
+/**
+ * Adds each build-only floor as a dependency constraint to each variant of each component that the
+ * build resolves. A constraint takes effect only where the graph has the module, and it can only
+ * raise the version. A component metadata rule also reaches the detached configurations in which
+ * Spotless resolves google-java-format and ktfmt, which a configuration rule does not reach.
+ */
+abstract class BuildOnlyFloors @Inject constructor(private val floors: List<String>) :
+  ComponentMetadataRule {
+  override fun execute(context: ComponentMetadataContext) {
+    val self = context.details.id.module.toString()
+    val constraints = floors.filter { it.substringBeforeLast(':') != self }
+    context.details.allVariants {
+      withDependencyConstraints {
+        constraints.forEach { add(it) { because("SM-2096: a build-only floor past known advisories") } }
+      }
+    }
+  }
+}
+
+val buildOnlyFloors =
+  libs.bundles.build.only.floors.get().map { "${it.module}:${it.versionConstraint.requiredVersion}" }
+
+allprojects {
+  dependencies.components.all(BuildOnlyFloors::class.java) { params(buildOnlyFloors) }
+}
 
 subprojects {
   group = "run.workhorse"

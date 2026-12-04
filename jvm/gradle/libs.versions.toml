@@ -46,6 +46,18 @@ kotlinx-coroutines = "1.10.2"
 # The documentation engine for the KDoc of `workhorse-kotlin`. Its HTML goes into the module's
 # `-javadoc.jar`, because the module has no Java sources for the javadoc tool (SM-1507).
 dokka = "2.3.0"
+# Build-only floors (SM-2096). Plugins load these libraries into the Gradle build that signs the
+# release. Each floor is the first release past the advisories that OSV reports for the version that
+# a plugin asks for. `build.gradle.kts` makes each floor a dependency constraint, so it only raises a
+# version. No published POM names these libraries.
+# - Jackson 2, which Dokka loads at 2.22.2: GHSA-7hhh-6rmp-j9qf, GHSA-p6pp-m3f8-5c89,
+#   GHSA-cxp5-3px4-pw24, GHSA-wv8q-qhhj-9h54.
+# - Bouncy Castle, which the Kotlin plugin loads at 1.84: GHSA-9pwp-9qqc-pr26, GHSA-qp49-qgx5-5m26.
+# - Guava, which google-java-format and ktfmt load at 32.1.3-jre and 33.5.0-jre:
+#   GHSA-xxph-c9ww-hj94. 33.8.0-jre is the version that the rest of the build resolves.
+floor-jackson2 = "2.22.3"
+floor-bouncycastle = "1.86"
+floor-guava = "33.8.0-jre"
 
 [libraries]
 pgjdbc = { module = "org.postgresql:postgresql", version.ref = "pgjdbc" }
@@ -77,6 +89,31 @@ jackson-databind = { module = "tools.jackson.core:jackson-databind", version.ref
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
 # The Kotlin parser of the API snapshot reader, at the version of the Kotlin compiler.
 kotlin-compiler-embeddable = { module = "org.jetbrains.kotlin:kotlin-compiler-embeddable", version.ref = "kotlin" }
+# The build-only floors. The comment on `floor-jackson2` tells why.
+floor-jackson2-bom = { module = "com.fasterxml.jackson:jackson-bom", version.ref = "floor-jackson2" }
+floor-jackson2-core = { module = "com.fasterxml.jackson.core:jackson-core", version.ref = "floor-jackson2" }
+floor-jackson2-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "floor-jackson2" }
+floor-jackson2-kotlin = { module = "com.fasterxml.jackson.module:jackson-module-kotlin", version.ref = "floor-jackson2" }
+floor-jackson2-xml = { module = "com.fasterxml.jackson.dataformat:jackson-dataformat-xml", version.ref = "floor-jackson2" }
+floor-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "floor-bouncycastle" }
+floor-bcutil = { module = "org.bouncycastle:bcutil-jdk18on", version.ref = "floor-bouncycastle" }
+floor-bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "floor-bouncycastle" }
+floor-bcpg = { module = "org.bouncycastle:bcpg-jdk18on", version.ref = "floor-bouncycastle" }
+floor-guava = { module = "com.google.guava:guava", version.ref = "floor-guava" }
+
+[bundles]
+build-only-floors = [
+  "floor-jackson2-bom",
+  "floor-jackson2-core",
+  "floor-jackson2-databind",
+  "floor-jackson2-kotlin",
+  "floor-jackson2-xml",
+  "floor-bcprov",
+  "floor-bcutil",
+  "floor-bcpkix",
+  "floor-bcpg",
+  "floor-guava",
+]
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

@@ -1,0 +1,27 @@
+# OSV-Scanner reads this file for the lockfiles in this directory: Cargo.lock and pnpm-lock.yaml.
+# The Vulnerabilities check of OpenSSF Scorecard runs OSV-Scanner on the repository, and it does
+# not count an advisory that this file ignores (SM-2096).
+#
+# The advisory gates of this repository are `pnpm rust:vuln`, `pnpm npm:vuln`, and the other
+# `*:vuln` scripts. Each reads the dependency graph that a user or a release job resolves, and each
+# has its own acceptance file with a reason and a review date. OSV-Scanner reads every package in a
+# lockfile, also a package that no build compiles. Thus this file accepts only advisories that a
+# gate already accepts, or that no gate can see because no build uses the package.
+#
+# Each entry has a reason and an `effectiveUntil` date. After that date, Scorecard counts the
+# advisory again. `scripts/osv-scanner-config.test.ts` checks the entries.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-02-17
+reason = "chrono is unmaintained. This is a notice, not a vulnerability. scripts/rust-advisory-acceptances.json accepts it for pnpm rust:vuln with the same review date, and records why."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0459"
+effectiveUntil = 2027-03-04
+reason = "libsqlite3-sys is in Cargo.lock only. sqlx 0.8 names sqlx-sqlite as an optional dependency in a weak feature, and Cargo writes such a dependency to the lockfile also when no feature enables it. The workhorse crate enables only the PostgreSQL driver of sqlx, so no build compiles libsqlite3-sys. cargo tree -i libsqlite3-sys --all-features --target all finds no path."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+effectiveUntil = 2027-03-04
+reason = "rsa is in Cargo.lock only. sqlx 0.8 names sqlx-mysql as an optional dependency in a weak feature, and Cargo writes such a dependency to the lockfile also when no feature enables it. The workhorse crate enables only the PostgreSQL driver of sqlx, so no build compiles rsa. cargo tree -i rsa --all-features --target all finds no path."
