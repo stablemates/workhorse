@@ -216,6 +216,7 @@ describe("the lane-input map and the repository", () => {
     "python/tests/test_landing_snippets.py reads site/scripts/check-language-examples.ts",
     "python/tests/test_worker_defaults.py reads docs/parity.md",
     "typescript/dashboard-server/spec/compatibility.ts reads api/README.md",
+    "typescript/dashboard-server/spec/outside-values.ts reads api/README.md",
   ]);
 
   // Helpers in the TypeScript tree that another lane runs.

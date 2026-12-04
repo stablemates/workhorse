@@ -252,14 +252,26 @@ Two sections of `cli.txt` come from running the built CLI, not from the declarat
   "--json encoding" states the JSON type, and the format when a script depends on it, that the
   writer of the admin subcommands gives each value kind that JSON lacks: `bigint`, `Date`, and
   `undefined`, as a field and as an item of an array. The generator runs the built `toAdminJson` on
-  one sample of each kind. Then it runs the writer of each admin `--json` command on each field name
-  that a payload type declares, with each kind. If one command or one field gets another JSON type
-  than the table states, or the writer changes a value of a kind that JSON has, the generator stops.
-  The kinds that JSON has are a string, a number, a boolean, `null`, an array, and an object. The
-  generator also stops if a payload type holds another kind that JSON lacks, such as `Map`.
+  one sample of each kind. Then it builds a full sample payload of each admin `--json` command
+  from its type, with a value in each field. A union at the top gets one sample for each member.
+  A union of objects inside the payload gets one more sample for each other branch.
+  The generator puts each kind in each field of that payload in turn, and runs the writer of the
+  command. So a writer that reads the other fields of a payload gets them. If one command or one
+  field gets another JSON type than the table states, the generator stops. It also stops if the
+  writer changes a value of a kind that JSON has. The kinds that JSON has are a string, a number, a
+  boolean, `null`, an array, and an object.
+- The generator reads the value kinds of each payload type with the TypeScript type checker, not
+  from the text. So a string literal type such as `"symbol"` and a property named `bigint` are not
+  value kinds. The generator stops if a payload type holds a kind that JSON lacks and that has no
+  sample, such as `Map`, `Set`, `symbol`, or `Uint8Array`.
 - `schema status` and `health` write with `JSON.stringify` and no replacer. That call writes a
   `Date` as the table states and throws on a `bigint`, so the generator stops if one of their
-  payload types holds a `bigint`.
+  payload types holds a `bigint`. These writers need a database, so the generator reads their source
+  with the type checker. It follows each expression of the payload type into a variable of that
+  type, through a field read, and into `JSON.stringify`. The replacer of that call must have the
+  type `null` or `undefined`. The generator stops if the payload goes into a variable of a wider
+  type, if the source writes to a field of the payload, or if the payload reaches another place,
+  such as a call, a cast, or a new object.
 
 The payload shapes in `cli.txt` repeat shapes `typescript.txt` also prints, because most `--json`
 payloads are public types. That is deliberate: a script reading `--json` should be able to read one
@@ -301,7 +313,8 @@ The check gives each finding one of two classes:
   upper bound, and a new numeric or length bound are breaking.
 - `cannot prove compatible`: the change can refuse a request, but the check cannot tell. A new or
   changed `pattern` or `format`, a changed `multipleOf`, and each change of a check that JSON Schema
-  cannot state are in this class. A maintainer reviews such a change, as "Known limits" says.
+  cannot state are in this class. A new pattern that matches each string is not, because it
+  refuses no request. A maintainer reviews such a change, as "Known limits" says.
 
 Both classes fail the check.
 
@@ -318,16 +331,35 @@ check of the whole input. `typescript/dashboard-server/spec/custom-validation.ts
 the router. A field keeps all its checks in the order that Zod runs them, because a `trim` before a
 length limit accepts more than a `trim` after it. A stated check shows its kind and its parameters.
 A refinement or a normalization shows the tokens of its function, joined with one space. A token
-keeps its text, so a string or a regular expression keeps each character. The reader writes the
-choices of a compiler one way: the spelling of a number and a string, `void 0`, the parentheses
-around one arrow parameter, a trailing comma, and the `;` that ends a statement. So a new compiler,
-or a change of layout, is not a change of the check.
+keeps its text, so a string or a regular expression keeps each character. A check that has a `when`
+function shows the tokens of that function after `when`. Zod gives each length and size check a
+`when` function of its own, and the file leaves out that default. If a change takes away the `when`
+that the router gave a check, the check runs for more values. So the change cannot be proved
+compatible. The reader writes the choices of a compiler one way: the spelling of a number and a
+string, `void 0`, the parentheses around one arrow parameter, a trailing comma, and the `;` that
+ends a statement. So a new compiler, or a change of layout, is not a change of the check.
+
+A function can read a value from outside itself, such as `utf8` in `value => utf8 . encode ( value )
+. length <= 512`. `customValidationValues` records each such value by the name that the function
+reads it with. It also records each value that a recorded value reads in turn.
+`typescript/dashboard-server/spec/outside-values.ts` finds the source of each function with the
+TypeScript type checker, also in another module of the repository. To find a write to a value, it
+reads each source file of the server, also a file that the router does not import. A value that a
+dependency or the JavaScript runtime declares has no line, because the dependency range governs it.
 
 A field whose checks keep their order, and only lose validation checks, accepts more. Each other
 change of the checks of an existing field cannot be proved compatible. A check on a new field
-changes no request that a caller sent before.
+changes no request that a caller sent before. A check that accepts each value refuses no request, so
+the check leaves it out of the comparison. Examples are `min_length 0` and a pattern that matches
+each string, such as `^` or `.*`. A changed value in `customValidationValues` cannot be proved
+compatible. A value that the record lost cannot be proved compatible either, if a current check or
+value still names it. A global of the runtime, such as `parseInt`, can take the place of such a
+value without a change to the check. In the same way, a new value cannot be proved compatible if a
+promised check or value already names it, such as a new local `parseInt`.
 
 `recordsValidationBounds` marks a file that records the bounds and the custom checks.
+`recordsOutsideValues` marks a file that records `customValidationValues`. A promise without it
+predates that record, so the check does not compare a value that it lacks.
 
 ## What the snapshots do not cover
 
@@ -353,49 +385,61 @@ change does not break the surface. And a check can miss a change that breaks the
 
 ### When a check stops on a construct that it cannot read
 
-Each of these stops has a message that names the construct, says that the stop is a limit of the
-reader and not a judged break, and points here.
+Each of these stops has a message. The message names the construct and says that the stop is a
+limit of the reader, not a judged break. It also points here.
 
-- **CLI: a value-kind word in a literal.** The generator reads the payload types as text. If the
-  word `bigint`, `symbol`, `Map`, `Set`, `Uint8Array`, `Buffer`, or `RegExp` is in a string literal
-  type or in a quoted property name, such as `kind?: "symbol"` or `"bigint"?: string`, it reads the
-  word as that type and stops. Write the property name without quotes. If a literal value must hold
-  the word, a maintainer changes the scan in `scripts/cli-surface.ts` after a review. If the payload
-  really holds that kind, add a sample of it to `encodingSamples`.
-- **Kotlin: an expression in `@file:JvmName`.** The reader reads a string literal without a
-  template, with its escapes, or the name of a `const val` of the same file. It stops on another
-  expression, such as `("Stable")` or `"Sta" + "ble"`. Write the name as a string literal, such as
+- **CLI: a plain `--json` writer that the reader cannot follow.** The reader follows the payload of
+  `schema status` and `health` into a variable of its type, a field read, and `JSON.stringify`
+  only. It does not read the code of another place. So it stops if the payload goes into a call, a
+  cast, a new object, or a wider variable. It also stops on a write to a field of the payload.
+  Give the payload directly to `JSON.stringify` with no replacer.
+- **Kotlin: an expression in `@file:JvmName` that the reader does not evaluate.** The reader
+  evaluates string literals, templates, and parentheses. It also evaluates the `+` of a string and a
+  constant, decimal numbers, Booleans, and each `const val` of the same file. It reads one file at a
+  time, so it does not resolve a name of another file, such as `Names.FACADE`. It does not evaluate
+  arithmetic, such as `VERSION + 1`. Write the name as a string literal, such as
   `@file:JvmName("QueueSuspend")`.
-- **Dashboard: a change that the checker cannot prove.** The checker does not evaluate a pattern, a
-  format, or the function of a check, and it does not join several branches. So it reports a new
-  or changed pattern, format, or check as `cannot prove compatible`, also when the change refuses
-  no request, such as a new `pattern: "^"` or a new `min_length 0` after a `trim`. Review the
-  change. If it refuses no request that the promise accepted, record it with
-  `pnpm exec tsx --conditions=workhorse-source typescript/dashboard-server/spec/generate.ts --accept-breaking`,
-  as `docs/versioning.md` describes, and state the review in the pull request.
+- **Dashboard: a change that the checker cannot prove.** The checker does not evaluate a format or
+  the function of a check. It evaluates a pattern only to find one that matches each string. It does
+  not join several branches. So it reports a new or changed pattern, format, or check as
+  `cannot prove compatible`, also when the change refuses no request. Review the change. If the
+  change refuses no request that the promise accepted, record it with this command:
+  `pnpm exec tsx --conditions=workhorse-source typescript/dashboard-server/spec/generate.ts --accept-breaking`.
+  `docs/versioning.md` describes this procedure. State the review in the pull request.
+- **Dashboard: an outside value that the reader cannot record.** The reader records a `const` with
+  a value, a function, a class, and an enum of the repository. A value of another kind can change
+  at run time, or it has no source to read. So the reader stops if a check reads a `let`, a `var`,
+  or a parameter of an outer function. It also stops on a value that only a declaration file
+  states. It stops if the source writes a part of a `const`, such as `LIMITS.max = 2`. It stops if
+  the source gives an object `const`, or an object part of it, a new name or a call. It also stops
+  if no function of the server source has the tokens of the check. Declare the value as a `const`
+  of a module of the dashboard server, and read only its fields.
 
 ### When a check can miss a break
 
 The surface promises the facts below, but a check does not see each change to them. A change here
 needs a careful review, because a check can pass on a break.
 
-- **CLI `--json` writer that reads other fields.** The generator gives the admin writer one field
-  at a time. A writer that changes the JSON type of a field only when the object also has another
-  field passes the check.
-- **CLI writers of `schema status` and `health`.** The generator does not run them, because each
-  one needs a database. It reads their source and stops if a `JSON.stringify` of their payload
-  gets a replacer. A writer that changes the payload in another way, for example through a second
-  variable, passes the check.
-- **Dashboard values outside a check.** The file records the source of each refinement, transform,
-  and normalization of a request. A value that the function reads from outside itself, such as a
-  constant that another module declares, has no line. A change to that value passes the check.
-- **Dashboard `when` on a stated check.** Zod gives each length and size check a `when` function of
-  its own, so the file records the `when` of a refinement only. A `when` that a change gives to a
-  length or size check passes the check.
+- **CLI `--json` writer that reads the values of other fields.** The full sample payload has one
+  value in each field. A writer that changes the JSON type of a field only for some values of
+  another field, such as one `status`, can pass the check. The generator cannot try each
+  combination of values, because their number grows with each field.
+- **CLI: a change to a field of a plain `--json` payload through another name.** The reader follows
+  the payload itself, but not a field after the field leaves the payload. So a write such as
+  `const at = health.capturedAt; at.toJSON = …` passes the check. To follow each field, the reader
+  would need a data-flow analysis. A strict rule would stop on the real writers, because
+  `workhorse.ts` gives fields of the payload to functions for the text output.
+- **A method call that changes a value.** Neither the CLI reader nor the dashboard reader reads the
+  code of a method. So a call such as `health.capturedAt.setTime(0)` or `LIMITS.add("x")` passes
+  the check. Such a call can change what a writer writes or what a check accepts.
 - **Python attribute types that the source does not state.** An attribute whose type the tool
   cannot read shows `<unannotated>`, as "How the Python file reads the package" says. A retype of
-  such an attribute passes the check. An attribute that a method other than `__init__` assigns has
-  no line.
-- **Union branches that cover each other together.** If no single current branch accepts each value
-  of a promised branch, the dashboard check reports a change it cannot prove, also when several
-  branches together accept each value. A maintainer reviews it.
+  such an attribute passes the check. The tool reads the source without a type checker, so it
+  cannot find the type of a call or of an expression. If the tool typed such a line later, the
+  check would report the old `<unannotated>` line as gone. An attribute that a method other than
+  `__init__` assigns has no line.
+- **Union branches that cover each other together.** The dashboard check compares each promised
+  branch with each current branch. If no single current branch accepts each value of a promised
+  branch, the check reports a change that it cannot prove. It does so also when several branches
+  together accept each value. A maintainer reviews such a change. The checker does not evaluate a
+  pattern, so it cannot compare patterns and numeric ranges across branches.

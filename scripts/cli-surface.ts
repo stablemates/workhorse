@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -301,9 +300,6 @@ const encodingSamples: readonly EncodingSample[] = [
   { kind: "object", value: { nested: 7 }, native: true },
 ];
 
-/** A value kind that JSON lacks and that has no sample. A payload that holds one stops the generator. */
-const unsampledKinds = ["Map", "Set", "Uint8Array", "Buffer", "RegExp", "symbol"];
-
 /** The JSON type of a written value, and its format when a script depends on the format. */
 function describeWritten(value: unknown): string {
   if (value === null) return "null";
@@ -327,15 +323,334 @@ function typeShape(value: unknown): string {
   return value === null ? "null" : typeof value;
 }
 
-/** What one write of `{ [name]: value }` gives for the field: a description, or `left out`. */
-function writtenAs(
+/** A value kind that JSON lacks and that has no sample, by the name of its runtime class. */
+const unsampledKinds: Readonly<Record<string, string>> = {
+  Map: "Map",
+  ReadonlyMap: "Map",
+  Set: "Set",
+  ReadonlySet: "Set",
+  WeakMap: "WeakMap",
+  WeakSet: "WeakSet",
+  Uint8Array: "Uint8Array",
+  Buffer: "Buffer",
+  RegExp: "RegExp",
+};
+
+/** Whether a file declares a type of the JavaScript runtime or of a dependency. */
+function isExternal(file: ts.SourceFile): boolean {
+  return file.hasNoDefaultLib || file.fileName.split(/[\\/]/).includes("node_modules");
+}
+
+/** The name of a runtime or dependency class that an object type is, such as `Date`. */
+function externalName(type: ts.Type): string | undefined {
+  // A class or an interface only: `Record<string, T>` is a type literal that the runtime declares,
+  // and its parts are the parts of the payload.
+  const symbol = type.getSymbol();
+  const declarations = symbol?.declarations ?? [];
+  const named = ts.SymbolFlags.Class | ts.SymbolFlags.Interface;
+  if (symbol === undefined || declarations.length === 0 || (symbol.flags & named) === 0) {
+    return undefined;
+  }
+  return declarations.every((declaration) => isExternal(declaration.getSourceFile()))
+    ? symbol.getName()
+    : undefined;
+}
+
+/** Whether a type holds only `null` and `undefined`. */
+function onlyNullish(type: ts.Type): boolean {
+  if (type.isUnion()) return type.types.every(onlyNullish);
+  return (type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void)) !== 0;
+}
+
+function isArrayLike(checker: ts.TypeChecker, type: ts.Type): type is ts.TypeReference {
+  return checker.isArrayType(type) || checker.isTupleType(type);
+}
+
+/** The types of the parts of a value: each property, each index value, and each array item. */
+function partTypes(checker: ts.TypeChecker, type: ts.Type): ts.Type[] {
+  if (isArrayLike(checker, type)) return [...checker.getTypeArguments(type)];
+  return [
+    ...checker.getPropertiesOfType(type).map((property) => checker.getTypeOfSymbol(property)),
+    ...checker.getIndexInfosOfType(type).map((info) => info.type),
+  ];
+}
+
+/**
+ * Each value kind that JSON lacks and that a payload type can hold, read with the type checker.
+ *
+ * The checker reads a type, not its text. So a string literal type such as `"symbol"` and a
+ * property named `bigint` are not the kinds that they spell. The kinds are `bigint`, `symbol`,
+ * `Date`, and the runtime classes in `unsampledKinds`. The checker does not read into a runtime or
+ * dependency class, because the payload type does not declare its parts.
+ */
+export function valueKinds(checker: ts.TypeChecker, root: ts.Type): Set<string> {
+  const kinds = new Set<string>();
+  const seen = new Set<ts.Type>();
+  const visit = (type: ts.Type): void => {
+    if (seen.has(type)) return;
+    seen.add(type);
+    if ((type.flags & ts.TypeFlags.BigIntLike) !== 0) kinds.add("bigint");
+    if ((type.flags & ts.TypeFlags.ESSymbolLike) !== 0) kinds.add("symbol");
+    if (type.isUnionOrIntersection()) {
+      for (const member of type.types) visit(member);
+      return;
+    }
+    if ((type.flags & ts.TypeFlags.Object) === 0) return;
+    const external = isArrayLike(checker, type) ? undefined : externalName(type);
+    if (external !== undefined) {
+      const kind = external === "Date" ? "Date" : unsampledKinds[external];
+      if (kind !== undefined) kinds.add(kind);
+      return;
+    }
+    for (const part of partTypes(checker, type)) visit(part);
+  };
+  visit(root);
+  return kinds;
+}
+
+/** The kinds that JSON lacks and that `encodingSamples` has a sample of. */
+const sampledKinds = new Set(["bigint", "Date"]);
+
+/**
+ * Refuse a payload type that holds a value kind that JSON lacks and that has no sample, because the
+ * encoding section could not then state the JSON type that a script receives.
+ */
+export function refuseUnsampledKinds(command: string, kinds: ReadonlySet<string>): void {
+  for (const kind of kinds) {
+    if (sampledKinds.has(kind)) continue;
+    throw new Error(
+      `The ${command} --json payload type holds a ${kind}, which JSON lacks. If the payload ` +
+        "must hold that kind, add a sample of it to encodingSamples in scripts/cli-surface.ts.",
+    );
+  }
+}
+
+/**
+ * Refuse a `bigint` in the payload of a command that writes with `JSON.stringify` and no replacer,
+ * because that call throws on a `bigint`.
+ */
+export function refusePlainBigints(command: string, kinds: ReadonlySet<string>): void {
+  if (kinds.has("bigint")) {
+    throw new Error(
+      `The ${command} --json payload type holds a bigint, and its writer has no replacer for a ` +
+        "bigint.",
+    );
+  }
+}
+
+/**
+ * One sample value of a type: a full value, with a value in each property that the type declares.
+ *
+ * Of a union, the sample takes an object or an array before another member, and any member before
+ * `null` and `undefined`, so the sample has as many fields as the type allows. A type that reaches
+ * itself again gets `null` there.
+ */
+/**
+ * The branch that one sample takes at each union of objects. `choices` sets a branch, and `met`
+ * hears each union that the sample reaches, with its object branches and the branch it took.
+ */
+interface SamplePlan {
+  readonly choices: ReadonlyMap<ts.Type, ts.Type>;
+  met(union: ts.Type, branches: readonly ts.Type[], chosen: ts.Type): void;
+}
+
+const defaultPlan: SamplePlan = { choices: new Map(), met() {} };
+
+function sampleOf(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  stack: readonly ts.Type[],
+  plan: SamplePlan = defaultPlan,
+): unknown {
+  if (stack.includes(type)) return null;
+  const inner = [...stack, type];
+  if (type.isStringLiteral() || type.isNumberLiteral()) return type.value;
+  if ((type.flags & ts.TypeFlags.BooleanLiteral) !== 0) {
+    return type === checker.getTrueType();
+  }
+  if ((type.flags & ts.TypeFlags.BigIntLiteral) !== 0) {
+    const { negative, base10Value } = (type as ts.BigIntLiteralType).value;
+    return BigInt(`${negative ? "-" : ""}${base10Value}`);
+  }
+  if ((type.flags & ts.TypeFlags.StringLike) !== 0) return "text";
+  if ((type.flags & ts.TypeFlags.NumberLike) !== 0) return 7;
+  if ((type.flags & ts.TypeFlags.BigIntLike) !== 0) return 7n;
+  if ((type.flags & ts.TypeFlags.Null) !== 0) return null;
+  if (onlyNullish(type)) return undefined;
+  if (type.isUnion()) {
+    const members = type.types.filter((member) => !onlyNullish(member));
+    const objects = members.filter((member) => (member.flags & ts.TypeFlags.Object) !== 0);
+    const chosen = plan.choices.get(type) ?? objects[0] ?? members[0];
+    if (chosen === undefined) return null;
+    if (objects.length > 1) plan.met(type, objects, chosen);
+    return sampleOf(checker, chosen, inner, plan);
+  }
+  if (type.isIntersection()) {
+    const primitive = type.types.find((member) => (member.flags & ts.TypeFlags.Object) === 0);
+    if (primitive !== undefined) return sampleOf(checker, primitive, inner, plan);
+  } else if ((type.flags & ts.TypeFlags.Object) === 0) {
+    // `unknown`, `any`, and a type parameter: a string is one value that each of them allows.
+    return "text";
+  }
+  if (checker.isTupleType(type)) {
+    return checker
+      .getTypeArguments(type as ts.TypeReference)
+      .map((item) => sampleOf(checker, item, inner, plan));
+  }
+  if (checker.isArrayType(type)) {
+    const [item] = checker.getTypeArguments(type as ts.TypeReference);
+    return item === undefined ? [] : [sampleOf(checker, item, inner, plan)];
+  }
+  const external = type.isIntersection() ? undefined : externalName(type);
+  if (external === "Date") return new Date(0);
+  if (external !== undefined) return {};
+  const value: Record<string, unknown> = {};
+  for (const property of checker.getPropertiesOfType(type)) {
+    const propertyType = checker.getTypeOfSymbol(property);
+    if (propertyType.getCallSignatures().length > 0) continue;
+    value[property.getName()] = sampleOf(checker, propertyType, inner, plan);
+  }
+  // A key of an index signature: `key` for a string key, and `7` for a number key, which JSON
+  // writes as the string "7".
+  for (const info of checker.getIndexInfosOfType(type)) {
+    const key =
+      (info.keyType.flags & ts.TypeFlags.StringLike) !== 0
+        ? "key"
+        : (info.keyType.flags & ts.TypeFlags.NumberLike) !== 0
+          ? "7"
+          : undefined;
+    if (key !== undefined && !Object.hasOwn(value, key)) {
+      value[key] = sampleOf(checker, info.type, inner, plan);
+    }
+  }
+  return value;
+}
+
+/**
+ * The full sample payloads of a payload type, so that each field of each object branch is in one
+ * sample. A union at the top, such as `readonly TaskWait[] | TaskWait`, gives one sample for each
+ * member. A union of objects inside, such as the items of `TaskTimelinePage`, gives one more
+ * sample for each other branch. That sample changes only the branch at that union, from a sample
+ * that reached it. So the number of samples grows with the number of branches, not with their
+ * combinations.
+ */
+export function samplePayloads(checker: ts.TypeChecker, type: ts.Type): unknown[] {
+  const members = type.isUnion() ? type.types.filter((member) => !onlyNullish(member)) : [type];
+  const samples: unknown[] = [];
+  for (const member of members) {
+    const taken = new Map<ts.Type, Set<ts.Type>>();
+    const pending: ReadonlyMap<ts.Type, ts.Type>[] = [new Map()];
+    for (let choices = pending.shift(); choices !== undefined; choices = pending.shift()) {
+      const reached: [ts.Type, readonly ts.Type[], ts.Type][] = [];
+      samples.push(
+        sampleOf(checker, member, [], {
+          choices,
+          met: (union, branches, chosen) => reached.push([union, branches, chosen]),
+        }),
+      );
+      for (const [union, branches, chosen] of reached) {
+        const seen = taken.get(union) ?? new Set();
+        taken.set(union, seen);
+        seen.add(chosen);
+        for (const branch of branches) {
+          if (seen.has(branch)) continue;
+          seen.add(branch);
+          pending.push(new Map([...choices, [union, branch]]));
+        }
+      }
+    }
+  }
+  return samples;
+}
+
+/** One step into a sample: a property name, or the position of an item in an array. */
+type Step = string | number;
+
+/**
+ * Each path to a property inside a sample value, through objects and each item of arrays. A
+ * sample of an array has one item, and a sample of a tuple has one item for each position.
+ */
+function propertyPaths(
+  value: unknown,
+  prefix: readonly Step[] = [],
+  into: Step[][] = [],
+): Step[][] {
+  if (Array.isArray(value)) {
+    for (const [position, item] of value.entries()) {
+      // Each item is a field of its own, which the item rows of the table describe.
+      into.push([...prefix, position]);
+      propertyPaths(item, [...prefix, position], into);
+    }
+    return into;
+  }
+  if (value === null || typeof value !== "object" || value instanceof Date) return into;
+  for (const [key, part] of Object.entries(value)) {
+    const steps = [...prefix, key];
+    into.push(steps);
+    propertyPaths(part, steps, into);
+  }
+  return into;
+}
+
+/** A path as a message names it, such as `items[0].fenceToken`. */
+function renderPath(steps: readonly Step[]): string {
+  return steps
+    .map((step) => (typeof step === "number" ? `[${step}]` : `.${step}`))
+    .join("")
+    .replace(/^\./, "");
+}
+
+/** A copy of a sample with one value at a path. */
+function withValue(base: unknown, steps: readonly Step[], value: unknown): unknown {
+  const copy: unknown = structuredClone(base);
+  let container = copy as Record<string | number, unknown>;
+  for (const step of steps.slice(0, -1)) {
+    container = container[step] as Record<string | number, unknown>;
+  }
+  const last = steps.at(-1);
+  if (last !== undefined) container[last] = value;
+  return copy;
+}
+
+/**
+ * What one write of a full sample payload gives at a path: a description, `left out`, or what the
+ * writer wrote in place of an object or an array on the way.
+ */
+function writtenAt(
   write: (command: string, payload: unknown) => string,
   command: string,
-  name: string,
+  base: unknown,
+  steps: readonly Step[],
   sample: EncodingSample,
 ): string {
-  const written = JSON.parse(write(command, { [name]: sample.value })) as Record<string, unknown>;
-  if (!Object.hasOwn(written, name)) return "left out";
+  let container: unknown = JSON.parse(write(command, withValue(base, steps, sample.value)));
+  for (const [index, step] of steps.slice(0, -1).entries()) {
+    const next: unknown =
+      container !== null && typeof container === "object"
+        ? (container as Record<string | number, unknown>)[step]
+        : undefined;
+    const position = steps[index + 1];
+    const array = typeof position === "number";
+    const kept = array
+      ? Array.isArray(next) && next.length > position
+      : typeShape(next).startsWith("object");
+    if (!kept) {
+      const at = renderPath(steps.slice(0, index + 1));
+      return `${next === undefined ? "nothing" : describeWritten(next)} in place of the ${array ? "array" : "object"} at ${at}`;
+    }
+    container = next;
+  }
+  const name = steps.at(-1);
+  if (typeof name === "number") {
+    // A position of a tuple: JSON keeps the position, so the value is the item that it holds.
+    const items = Array.isArray(container) ? container : [];
+    if (items.length <= name) return "left out";
+    const item: unknown = items[name];
+    if (sample.native && typeShape(item) === typeShape(sample.value)) return "unchanged";
+    return describeWritten(item);
+  }
+  const written = container as Record<string, unknown>;
+  if (name === undefined || !Object.hasOwn(written, name)) return "left out";
   const field = written[name];
   // ADR 0054 governs the JSON type of a field, not its value. So a value that JSON has must keep
   // the type of itself and of each part, and the writer can change the value.
@@ -346,13 +661,10 @@ function writtenAs(
   return describeWritten(field);
 }
 
-/** Each property name that a rendered payload declaration gives a field. */
-function fieldNames(declarations: string): string[] {
-  const names = new Set<string>();
-  for (const match of declarations.matchAll(/^\s+(?:readonly\s+)?([A-Za-z_$][\w$]*)\??:/gm)) {
-    if (match[1] !== undefined) names.add(match[1]);
-  }
-  return [...names].toSorted(compare);
+/** The full sample payloads of one admin `--json` command. */
+export interface SampledPayload {
+  readonly command: string;
+  readonly samples: readonly unknown[];
 }
 
 /**
@@ -361,45 +673,44 @@ function fieldNames(declarations: string): string[] {
  * The payload types are TypeScript types, so `fenceToken: bigint` is the type before the writer
  * runs. The table runs the built writer on one sample of each kind that JSON lacks and states the
  * JSON type that comes out, so a script can read the type that it receives. The generator then
- * runs the writer of each command on each field name that a payload declares, with each kind. If
- * one command or one field gets another type than the table states, the generator stops, because
- * one line for each kind could not then describe the writer.
+ * builds a full sample payload of each command from its type, with a value in each field. It puts
+ * each kind in each field of that payload in turn and runs the writer of the command, so a writer
+ * that reads the other fields of a payload gets them. If one command or one field gets another
+ * type than the table states, the generator stops, because one line for each kind could not then
+ * describe the writer.
  */
 export function renderJsonEncoding(
   write: (command: string, payload: unknown) => string,
-  commands: readonly string[],
-  declarations: string,
+  payloads: readonly SampledPayload[],
 ): string {
-  for (const kind of unsampledKinds) {
-    if (usesKind(declarations, kind)) {
-      throw new Error(
-        `A --json payload type uses the word ${kind} outside a property name. ` +
-          readerLimit(
-            `The reader reads the word as the type ${kind}, also inside a string literal or a quoted property name`,
-          ),
-      );
-    }
-  }
-  const [first] = commands;
+  const [first] = payloads;
   if (first === undefined) throw new Error("No --json command uses the admin writer");
   const table = new Map(
-    encodingSamples.map((sample) => [sample.kind, writtenAs(write, first, "field", sample)]),
+    encodingSamples.map((sample) => [
+      sample.kind,
+      writtenAt(write, first.command, {}, ["field"], sample),
+    ]),
   );
   for (const { kind, native } of encodingSamples) {
     if (native && table.get(kind) !== "unchanged") {
       throw new Error(`The --json writer changes a ${kind}, which JSON writes as it is`);
     }
   }
-  for (const command of commands) {
-    for (const name of fieldNames(declarations)) {
-      for (const sample of encodingSamples) {
-        const { kind } = sample;
-        const written = writtenAs(write, command, name, sample);
-        if (written !== table.get(kind)) {
-          throw new Error(
-            `${command} --json writes the ${kind} sample in ${name} as ${written}, not as ${String(table.get(kind))}. ` +
-              "Record that field in the encoding section of scripts/cli-surface.ts.",
-          );
+  for (const { command, samples } of payloads) {
+    for (const base of samples) {
+      for (const steps of propertyPaths(base)) {
+        const position = typeof steps.at(-1) === "number";
+        for (const sample of encodingSamples) {
+          // A value at a position of a tuple is an item, so the item row of its kind states it.
+          if (position && sample.item === true) continue;
+          const kind = position && !sample.native ? `${sample.kind} item` : sample.kind;
+          const written = writtenAt(write, command, base, steps, sample);
+          if (written !== table.get(kind)) {
+            throw new Error(
+              `${command} --json writes the ${kind} sample in ${renderPath(steps)} as ${written}, not as ${String(table.get(kind))}. ` +
+                "Record that field in the encoding section of scripts/cli-surface.ts.",
+            );
+          }
         }
       }
     }
@@ -415,16 +726,8 @@ const plainWriterSources = [
   "typescript/core/src/cli/workhorse.ts",
 ];
 
-/** The command of a type written as `CliJsonPayloads["<command>"]`, in any spelling. */
-function payloadCommand(type: ts.TypeNode): string | undefined {
-  if (!ts.isIndexedAccessTypeNode(type)) return undefined;
-  const { objectType, indexType } = type;
-  if (!ts.isTypeReferenceNode(objectType) || objectType.typeName.getText() !== payloadInterface) {
-    return undefined;
-  }
-  if (!ts.isLiteralTypeNode(indexType) || !ts.isStringLiteral(indexType.literal)) return undefined;
-  return indexType.literal.text;
-}
+/** The source of the declaration that the plain writers state their payloads as. */
+const surfaceSource = "typescript/core/src/cli/surface.ts";
 
 /**
  * The rest of a message that a construct the reader cannot read stops the generator with. It says
@@ -433,59 +736,218 @@ function payloadCommand(type: ts.TypeNode): string | undefined {
 function readerLimit(construct: string): string {
   return (
     `${construct}. This is a limit of the snapshot reader, not a judged break of the CLI API. ` +
-    'See "Known limits" in api/README.md: write the field with an unquoted property name and ' +
-    "without the word as a literal, or add a sample of the kind to encodingSamples in " +
-    "scripts/cli-surface.ts if the payload holds that kind."
+    'See "Known limits" in api/README.md: give the payload directly to JSON.stringify with no ' +
+    "replacer."
   );
 }
 
-/** Whether a rendered declaration uses a kind as a type, not as the name of a property. */
-function usesKind(declarations: string, kind: string): boolean {
-  return new RegExp(`(?<![\\w$])${kind}(?![\\w$])(?!\\s*\\??\\s*:)`).test(declarations);
+/** Whether a call is `JSON.stringify`, by the signature that the type checker resolves. */
+function callsStringify(checker: ts.TypeChecker, call: ts.CallExpression): boolean {
+  const declaration = checker.getResolvedSignature(call)?.getDeclaration();
+  if (declaration === undefined || !ts.isMethodSignature(declaration)) return false;
+  const owner = declaration.parent;
+  return (
+    ts.isIdentifier(declaration.name) &&
+    declaration.name.text === "stringify" &&
+    ts.isInterfaceDeclaration(owner) &&
+    owner.name.text === "JSON" &&
+    isExternal(declaration.getSourceFile())
+  );
+}
+
+/** The type of each plain `--json` payload, read from `CliJsonPayloads` in the source program. */
+function sourcePayloadTypes(
+  program: ts.Program,
+  surfaceFile: string,
+  commands: readonly string[],
+): Map<string, ts.Type> {
+  const checker = program.getTypeChecker();
+  const declaration = program
+    .getSourceFile(surfaceFile)
+    ?.statements.find(
+      (statement): statement is ts.InterfaceDeclaration =>
+        ts.isInterfaceDeclaration(statement) && statement.name.text === payloadInterface,
+    );
+  if (declaration === undefined) {
+    throw new Error(`${surfaceFile} no longer declares ${payloadInterface}`);
+  }
+  const types = new Map<string, ts.Type>();
+  for (const member of declaration.members) {
+    if (!ts.isPropertySignature(member) || member.type === undefined) continue;
+    const command = ts.isStringLiteralLike(member.name) ? member.name.text : member.name.getText();
+    if (commands.includes(command)) types.set(command, checker.getTypeFromTypeNode(member.type));
+  }
+  return types;
+}
+
+/** Whether a field access, or an access through it, is the target of a write. */
+function writesTo(access: ts.Expression): boolean {
+  let outer: ts.Node = access;
+  while (
+    ((ts.isPropertyAccessExpression(outer.parent) || ts.isElementAccessExpression(outer.parent)) &&
+      outer.parent.expression === outer) ||
+    ts.isParenthesizedExpression(outer.parent) ||
+    ts.isNonNullExpression(outer.parent)
+  ) {
+    outer = outer.parent;
+  }
+  // A field inside a destructuring pattern, such as `({ at: health.capturedAt } = other)`.
+  while (
+    (ts.isPropertyAssignment(outer.parent) && outer.parent.initializer === outer) ||
+    ts.isShorthandPropertyAssignment(outer.parent) ||
+    ts.isArrayLiteralExpression(outer.parent) ||
+    ts.isObjectLiteralExpression(outer.parent) ||
+    ts.isSpreadElement(outer.parent) ||
+    ts.isSpreadAssignment(outer.parent) ||
+    ts.isParenthesizedExpression(outer.parent)
+  ) {
+    outer = outer.parent;
+  }
+  const parent = outer.parent;
+  if (
+    (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) &&
+    parent.initializer === outer
+  ) {
+    return true;
+  }
+  if (ts.isDeleteExpression(parent)) return true;
+  if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+    return (
+      parent.operator === ts.SyntaxKind.PlusPlusToken ||
+      parent.operator === ts.SyntaxKind.MinusMinusToken
+    );
+  }
+  return (
+    ts.isBinaryExpression(parent) &&
+    parent.left === outer &&
+    parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+    parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+  );
+}
+
+/** Whether a node only passes its operand on, so that the node itself is followed. */
+function passesOn(parent: ts.Node, node: ts.Node): boolean {
+  if (
+    ts.isParenthesizedExpression(parent) ||
+    ts.isAwaitExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    ts.isSatisfiesExpression(parent)
+  ) {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) {
+    return parent.expression === node;
+  }
+  if (
+    (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) &&
+    parent.name === node
+  ) {
+    return true;
+  }
+  if (ts.isVariableDeclaration(parent)) return parent.initializer === node;
+  return (
+    ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isIdentifier(parent.left)
+  );
 }
 
 /**
  * Hold each `--json` writer that does not use `toAdminJson` to `JSON.stringify` with no replacer.
  *
  * `schema status` and `health` write their payloads directly, and running them needs a database.
- * So the generator reads their source: each variable that a file declares as the payload of one of
- * these commands must reach `JSON.stringify` at least once, and never with a replacer. A replacer
- * could change the JSON type of a field, and the encoding table would not show it.
+ * So the generator reads their source with the type checker. It follows each expression whose type
+ * is the payload of one of these commands: into a variable, through a field read, and into
+ * `JSON.stringify`. The replacer of that call must have the type `null` or `undefined`, in any
+ * spelling. The payload must reach `JSON.stringify` at least once. If the payload reaches another
+ * place, such as a call, a cast, or a new object, the generator stops. A replacer or another writer
+ * there could change the JSON type of a field, and the encoding table would not show it.
  */
 export function checkPlainWriters(
+  program: ts.Program,
+  surfaceFile: string,
+  writerFiles: readonly string[],
   commands: readonly string[],
-  sources: readonly { readonly filename: string; readonly text: string }[],
 ): void {
+  const checker = program.getTypeChecker();
+  const payloadTypes = sourcePayloadTypes(program, surfaceFile, commands);
   const written = new Set<string>();
-  for (const { filename, text } of sources) {
-    const file = ts.createSourceFile(filename, text, ts.ScriptTarget.Latest, true);
-    const payloads = new Map<string, string>();
-    const visit = (node: ts.Node): void => {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.type) {
-        const command = payloadCommand(node.type);
-        if (command !== undefined) payloads.set(node.name.text, command);
+  const skipped = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never;
+  for (const filename of writerFiles) {
+    const file = program.getSourceFile(filename);
+    if (file === undefined) throw new Error(`The source program has no ${filename}`);
+    const where = (node: ts.Node): string => {
+      const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
+      return `${path.basename(filename)}:${line + 1}`;
+    };
+    const stop = (command: string, node: ts.Node, construct: string): never => {
+      throw new Error(
+        readerLimit(
+          `The ${command} --json payload ${construct} at ${where(node)}, and the reader follows a ` +
+            "payload only into a variable of its type, a field read, and JSON.stringify",
+        ),
+      );
+    };
+    const keepsType = (target: ts.Node, command: string): boolean => {
+      const payload = payloadTypes.get(command);
+      const type = checker.getTypeAtLocation(target);
+      return (
+        payload !== undefined &&
+        (type.flags & ts.TypeFlags.Any) === 0 &&
+        checker.isTypeAssignableTo(type, payload)
+      );
+    };
+    const judge = (node: ts.Expression, command: string): void => {
+      const parent = node.parent;
+      // A variable of a wider type, such as `object`, hides the payload from the reader.
+      if (ts.isVariableDeclaration(parent) && parent.initializer === node) {
+        if (!keepsType(parent.name, command)) stop(command, node, "goes into a wider variable");
       }
+      if (ts.isBinaryExpression(parent) && parent.right === node) {
+        if (!keepsType(parent.left, command)) stop(command, node, "goes into a wider variable");
+      }
+      // A write to a field, such as a new `toJSON`, changes what JSON.stringify writes.
       if (
-        ts.isCallExpression(node) &&
-        node.expression.getText(file) === "JSON.stringify" &&
-        node.arguments[0] !== undefined &&
-        ts.isIdentifier(node.arguments[0])
+        (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+        parent.expression === node &&
+        writesTo(parent)
       ) {
-        const command = payloads.get(node.arguments[0].text);
-        if (command !== undefined) {
-          const replacer = node.arguments[1];
-          const none =
-            replacer === undefined ||
-            replacer.kind === ts.SyntaxKind.NullKeyword ||
-            (ts.isIdentifier(replacer) && replacer.text === "undefined") ||
-            (ts.isVoidExpression(replacer) && ts.isNumericLiteral(replacer.expression));
-          if (!none) {
-            throw new Error(
-              `The ${command} --json writer in ${filename} passes a replacer to JSON.stringify. ` +
-                "Run its payload through toAdminJson, or record its encoding in scripts/cli-surface.ts.",
-            );
+        stop(command, parent, "gets a write to a field");
+      }
+      if (passesOn(parent, node)) return;
+      if (
+        ts.isCallExpression(parent) &&
+        parent.arguments[0] === node &&
+        callsStringify(checker, parent)
+      ) {
+        const replacer = parent.arguments[1];
+        const type = replacer === undefined ? undefined : checker.getTypeAtLocation(replacer);
+        if (type !== undefined && ((type.flags & ts.TypeFlags.Any) !== 0 || !onlyNullish(type))) {
+          throw new Error(
+            `The ${command} --json writer at ${where(parent)} passes a replacer to JSON.stringify. ` +
+              "Run its payload through toAdminJson, or record its encoding in scripts/cli-surface.ts.",
+          );
+        }
+        written.add(command);
+        return;
+      }
+      stop(command, node, `reaches a ${ts.SyntaxKind[parent.kind]}`);
+    };
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isTypeNode(node) ||
+        ts.isImportDeclaration(node) ||
+        ts.isTypeAliasDeclaration(node) ||
+        ts.isInterfaceDeclaration(node)
+      ) {
+        return;
+      }
+      if (ts.isExpression(node) && !ts.isPartOfTypeNode(node)) {
+        const type = checker.getTypeAtLocation(node);
+        if ((type.flags & skipped) === 0) {
+          for (const [command, payload] of payloadTypes) {
+            if (checker.isTypeAssignableTo(type, payload)) judge(node, command);
           }
-          written.add(command);
         }
       }
       ts.forEachChild(node, visit);
@@ -495,26 +957,10 @@ export function checkPlainWriters(
   for (const command of commands) {
     if (!written.has(command)) {
       throw new Error(
-        `No JSON.stringify call in ${plainWriterSources.join(" or ")} writes the ${command} payload. ` +
-          "Update plainWriterSources in scripts/cli-surface.ts.",
+        `No JSON.stringify call in ${writerFiles.map((file) => path.basename(file)).join(" or ")} ` +
+          `writes the ${command} payload. Update plainWriterSources in scripts/cli-surface.ts.`,
       );
     }
-  }
-}
-
-/**
- * Refuse a `bigint` in the payload of a command that writes with `JSON.stringify` and no replacer,
- * because that call throws on a `bigint`.
- */
-export function refusePlainBigints(command: string, declarations: string): void {
-  if (usesKind(declarations, "bigint")) {
-    throw new Error(
-      `The ${command} --json payload uses the word bigint outside a property name, and its ` +
-        "writer has no replacer for a bigint. " +
-        readerLimit(
-          "The reader reads the word as the type bigint, also inside a string literal or a quoted property name",
-        ),
-    );
   }
 }
 
@@ -531,33 +977,34 @@ export async function renderCliSurface(): Promise<string> {
   )) as FormatModule;
   const declarations = path.join(repositoryRoot, surfaceDeclarations);
   const program = declarationProgram([declarations]);
-  const collector = new DeclarationCollector(program.getTypeChecker());
-  // `schema status` and `health` write with `JSON.stringify` and no replacer, so each gets its own
-  // closure to check for a bigint. Every admin subcommand writes through `toAdminJson`.
-  const plainPayloads = new Map<string, DeclarationCollector>();
+  const checker = program.getTypeChecker();
+  const collector = new DeclarationCollector(checker);
+  const sampled: SampledPayload[] = [];
+  const plainCommands: string[] = [];
   const payloads = readPayloads(
     collector,
     requireSourceFile(program, declarations),
-    (command, type) => {
-      if (command.startsWith("admin ")) return;
-      const own = new DeclarationCollector(program.getTypeChecker());
-      own.recordReferences(type);
-      plainPayloads.set(command, own);
+    (command, typeNode) => {
+      const type = checker.getTypeFromTypeNode(typeNode);
+      const kinds = valueKinds(checker, type);
+      refuseUnsampledKinds(command, kinds);
+      // Every admin subcommand writes through `toAdminJson`. `schema status` and `health` write
+      // with `JSON.stringify` and no replacer, which throws on a bigint.
+      if (command.startsWith("admin ")) {
+        sampled.push({ command, samples: samplePayloads(checker, type) });
+      } else {
+        refusePlainBigints(command, kinds);
+        plainCommands.push(command);
+      }
     },
   );
   collector.closeOver();
-  for (const [command, own] of plainPayloads) {
-    own.closeOver();
-    refusePlainBigints(command, renderBlocks(own.declarations));
-  }
+  const writerFiles = plainWriterSources.map((file) => path.join(repositoryRoot, file));
   checkPlainWriters(
-    [...plainPayloads.keys()],
-    await Promise.all(
-      plainWriterSources.map(async (filename) => ({
-        filename,
-        text: await readFile(path.join(repositoryRoot, filename), "utf8"),
-      })),
-    ),
+    declarationProgram(writerFiles),
+    path.join(repositoryRoot, surfaceSource),
+    writerFiles,
+    plainCommands,
   );
 
   const commands = module.CLI_COMMANDS.map((command) => usage(command.name, command.positionals));
@@ -575,8 +1022,7 @@ export async function renderCliSurface(): Promise<string> {
   const adminFlags = await renderAdminFlags(admin, module.ADMIN_COMMANDS, adminOptions);
   const encoding = renderJsonEncoding(
     (command, payload) => format.toAdminJson(command, payload),
-    payloads.map((payload) => payload.command).filter((command) => command.startsWith("admin ")),
-    payloadTypes,
+    sampled,
   );
 
   return [

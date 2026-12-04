@@ -60,6 +60,11 @@ interface ProcedureSurface {
    * each one validates. `custom-validation.ts` reads them from the router.
    */
   customValidation?: Record<string, string[]>;
+  /**
+   * The values that the functions of `customValidation` read from outside themselves, by name, such
+   * as a `const` of the router module. `outside-values.ts` reads them from the server source.
+   */
+  customValidationValues?: Record<string, string>;
   request: Record<string, RequestField>;
   response: Record<string, FieldShape>;
 }
@@ -72,6 +77,12 @@ export interface DashboardSurface {
    * recorded rather than absent.
    */
   recordsValidationBounds?: true;
+  /**
+   * Set when each procedure records the values that its checks read from outside their functions.
+   * A procedure without `customValidationValues` then reads no such value. A promise without the
+   * flag predates the record, so a value that it lacks was not recorded rather than absent.
+   */
+  recordsOutsideValues?: true;
   procedures: Record<string, ProcedureSurface>;
 }
 
@@ -324,6 +335,7 @@ function sortedRecord<Value>(entries: Iterable<[string, Value]>): Record<string,
 export function describeDashboardSurface(
   document: ProceduresDocument,
   customValidation: Readonly<Record<string, Record<string, string[]>>> = {},
+  customValidationValues: Readonly<Record<string, Record<string, string>>> = {},
 ): DashboardSurface {
   const definitions = document.$defs ?? {};
   const procedures = new Map<string, ProcedureSurface>();
@@ -331,10 +343,12 @@ export function describeDashboardSurface(
     const request = flatten(procedure.input, definitions);
     const response = flatten(procedure.output, definitions);
     const custom = customValidation[name] ?? {};
+    const values = customValidationValues[name] ?? {};
     procedures.set(name, {
       mutation: procedure.mutation,
       // Each new key sits before `request`, so a promise that predates it gains whole lines.
       ...(Object.keys(custom).length > 0 ? { customValidation: custom } : {}),
+      ...(Object.keys(values).length > 0 ? { customValidationValues: values } : {}),
       // The bounds sit between the type and `required`, so a promise that predates them gains
       // whole lines and changes none.
       request: sortedRecord(
@@ -349,6 +363,7 @@ export function describeDashboardSurface(
   return {
     formatVersion: 1,
     recordsValidationBounds: true,
+    recordsOutsideValues: true,
     procedures: sortedRecord(procedures),
   };
 }
@@ -400,6 +415,40 @@ function tightenedBounds(promised: Bounds, current: Bounds): string[] {
     if (now !== undefined && !Object.is(was, now)) describe(key, was, now);
   }
   return changes;
+}
+
+/**
+ * Whether a pattern matches each string. `RegExp.test` finds a match at any position, so a pattern
+ * that can match the empty string at the start matches each string. The checker reads a pattern of
+ * that kind only: an optional `^`, then items that each can match nothing, such as `.*` or `a?`.
+ * It reads no group, alternative, lookaround, or other anchor.
+ */
+export function matchesEachString(pattern: string): boolean {
+  try {
+    if (!(new RegExp(pattern, "u") instanceof RegExp)) return false;
+  } catch {
+    return false;
+  }
+  const atom = String.raw`(?:\\[^bBpPkcux0-9]|\[(?:[^\]\\]|\\.)*\]|[^\\^$|()[\]{}*+?])`;
+  const optional = String.raw`(?:[*?]|\{0(?:,\d*)?\})\??`;
+  return new RegExp(`^\\^?(?:${atom}${optional})*$`, "u").test(pattern);
+}
+
+/** Whether a check accepts each value, so a new one refuses no request. */
+function acceptsEachValue(check: string): boolean {
+  const stated = statedCheck(check);
+  if (stated === null) return false;
+  const { kind, parameters } = stated;
+  if (kind === "min_length" || kind === "min_size") {
+    const minimum = numericParameter(parameters, "minimum");
+    return minimum !== undefined && minimum <= 0;
+  }
+  if (kind === "string_format" && parameters.format === "regex") {
+    const written =
+      typeof parameters.pattern === "string" ? /^\/(.*)\/[a-z]*$/s.exec(parameters.pattern) : null;
+    return written?.[1] !== undefined && matchesEachString(written[1]);
+  }
+  return false;
 }
 
 /** Whether a check can prove that the current rule accepts each value that the promise accepted. */
@@ -529,6 +578,8 @@ function coverage(promised: Branch, current: Branch): Coverage {
     const was = promised[key];
     const now = current[key];
     if (now === undefined || Object.is(was, now)) continue;
+    // A pattern that matches each string refuses no value.
+    if (key === "pattern" && matchesEachString(now)) continue;
     // A new pattern or format usually refuses values, but the checker does not evaluate it.
     result = "unknown";
   }
@@ -611,17 +662,30 @@ function tightenedValidation(promised: FieldShape, current: FieldShape): Change[
  *
  * Zod runs the checks of a field in order, and a normalization such as `trim` changes the value
  * that the later checks see. So the current list must be the promised list in the same order, with
- * only validation checks left out or made looser in place. A check that went away accepts more. A normalization that went
- * away, a new check, and a new order can each refuse a request.
+ * only validation checks left out or made looser in place. A check that went away accepts more. A
+ * normalization that went away, a new check, and a new order can each refuse a request. A check that
+ * accepts each value, such as `min_length 0` or the pattern `^`, refuses no request, so the
+ * comparison leaves it out.
  */
-function keepsCustomChecks(promised: readonly string[], current: readonly string[]): boolean {
+function keepsCustomChecks(promised: readonly string[], all: readonly string[]): boolean {
+  const current = all.filter((check) => !acceptsEachValue(check));
   let index = 0;
-  for (const check of promised) {
+  for (const check of promised.filter((each) => !acceptsEachValue(each))) {
     const now = current[index];
     if (now !== undefined && (now === check || loosens(check, now))) index += 1;
-    else if (check.startsWith("overwrite ")) return false;
+    else if (check.startsWith("overwrite ") || conditionalStatedCheck(check)) return false;
   }
   return index === current.length;
+}
+
+/**
+ * Whether a check is a stated check with a `when` of the router, such as a length limit that runs
+ * only for some values. Without its `when`, such a check runs for each value and has no entry, but
+ * JSON Schema still states its bound. So a missing entry does not show that the check went away.
+ */
+function conditionalStatedCheck(check: string): boolean {
+  const [stated] = check.split(" when ");
+  return stated !== undefined && stated !== check && statedCheck(stated) !== null;
 }
 
 /** The kind and parameters of a stated check, as `custom-validation.ts` writes it. */
@@ -777,6 +841,45 @@ export function classifyDashboardSurface(
           unproven: true,
         });
       }
+      // Each token that a current check or a current value names.
+      const named = new Set(
+        [
+          ...Object.values(now.customValidation ?? {}).flat(),
+          ...Object.values(now.customValidationValues ?? {}),
+        ].flatMap((text) => text.split(" ")),
+      );
+      for (const [value, before] of Object.entries(was.customValidationValues ?? {})) {
+        const after = now.customValidationValues?.[value];
+        if (after === before) continue;
+        // A value that no check names now left with its check, and that check is compared above. A
+        // value that a check still names, but that has no record now, can be a global of the
+        // runtime that took the place of a declaration, such as `parseInt`.
+        if (after === undefined && !named.has(value)) continue;
+        report(`request of ${name}`, {
+          change: `value ${value} that a check reads changed from [${before}] to [${after ?? "a value that the record does not hold"}], so the check cannot prove that each request is still accepted`,
+          unproven: true,
+        });
+      }
+      // A new value under a name that a promised check or value already read can take the place
+      // of a global of the runtime, such as a local `parseInt`. A promise that predates the record
+      // of values has no such values, so each value is new to it, and none is compared.
+      if (promised.recordsOutsideValues === true) {
+        const promisedNames = new Set(
+          [
+            ...Object.values(was.customValidation ?? {}).flat(),
+            ...Object.values(was.customValidationValues ?? {}),
+          ].flatMap((text) => text.split(" ")),
+        );
+        for (const [value, after] of Object.entries(now.customValidationValues ?? {})) {
+          if (was.customValidationValues?.[value] !== undefined || !promisedNames.has(value)) {
+            continue;
+          }
+          report(`request of ${name}`, {
+            change: `value ${value} that a check reads changed from [a value that the record does not hold] to [${after}], so the check cannot prove that each request is still accepted`,
+            unproven: true,
+          });
+        }
+      }
     }
     for (const [path, field] of Object.entries(now.request)) {
       if (field.required && was.request[path] === undefined) {
@@ -805,6 +908,9 @@ export function mergeDashboardSurface(
     procedures.set(name, {
       mutation: now.mutation,
       ...(now.customValidation === undefined ? {} : { customValidation: now.customValidation }),
+      ...(now.customValidationValues === undefined
+        ? {}
+        : { customValidationValues: now.customValidationValues }),
       request: sortedRecord([...Object.entries(was.request), ...Object.entries(now.request)]),
       response: sortedRecord([...Object.entries(was.response), ...Object.entries(now.response)]),
     });
@@ -812,6 +918,7 @@ export function mergeDashboardSurface(
   return {
     formatVersion: 1,
     ...(current.recordsValidationBounds === true ? { recordsValidationBounds: true as const } : {}),
+    ...(current.recordsOutsideValues === true ? { recordsOutsideValues: true as const } : {}),
     procedures: sortedRecord(procedures),
   };
 }

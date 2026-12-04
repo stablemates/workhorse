@@ -1,11 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import ts from "typescript";
+import { afterAll, describe, expect, it } from "vitest";
 
 import {
   checkPlainWriters,
   refusePlainBigints,
+  refuseUnsampledKinds,
   renderAdminFlags,
   renderJsonEncoding,
+  samplePayloads,
+  valueKinds,
 } from "./cli-surface.js";
+import { declarationProgram } from "./typescript-declarations.js";
 
 /**
  * The two parts of `api/cli.txt` that the generator reads by running code (SM-2047): the flags that
@@ -148,12 +157,58 @@ function oneCommand(command: string, payload: unknown): string {
   return command === "admin waits" ? numbers(command, payload) : writer(command, payload);
 }
 
-const payloadTypes = "interface TaskWait {\n  readonly fenceToken: bigint;\n  createdAt: Date;\n}";
-const jsonCommands = ["admin task", "admin waits"];
+/** Each directory that a test program writes, removed after the tests. */
+const directories: string[] = [];
+afterAll(() => {
+  for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+});
+
+/** A type-checked program of the given files, in a new directory. */
+function programOf(files: Readonly<Record<string, string>>): {
+  program: ts.Program;
+  at: (name: string) => string;
+} {
+  const directory = mkdtempSync(path.join(tmpdir(), "workhorse-cli-surface-"));
+  directories.push(directory);
+  const at = (name: string): string => path.join(directory, name);
+  for (const [name, text] of Object.entries(files)) writeFileSync(at(name), text);
+  return { program: declarationProgram(Object.keys(files).map(at)), at };
+}
+
+/** The type that `type Payload = …` declares in a program of one file. */
+function payloadType(source: string): { checker: ts.TypeChecker; type: ts.Type } {
+  const { program, at } = programOf({
+    "payload.ts": `${source}\nexport type Payload = ${"Root"};\n`,
+  });
+  const checker = program.getTypeChecker();
+  const file = program.getSourceFile(at("payload.ts"));
+  const alias = file?.statements.find(
+    (statement): statement is ts.TypeAliasDeclaration =>
+      ts.isTypeAliasDeclaration(statement) && statement.name.text === "Payload",
+  );
+  if (alias === undefined) throw new Error("No Payload type");
+  return { checker, type: checker.getTypeFromTypeNode(alias.type) };
+}
+
+function kindsOf(source: string): string[] {
+  const { checker, type } = payloadType(source);
+  return [...valueKinds(checker, type)].toSorted();
+}
+
+function samplesOf(source: string): unknown[] {
+  const { checker, type } = payloadType(source);
+  return samplePayloads(checker, type);
+}
+
+const taskWait = { fenceToken: 7n, createdAt: new Date(0), status: "waiting" };
+const jsonPayloads = [
+  { command: "admin task", samples: [taskWait] },
+  { command: "admin waits", samples: [[taskWait], taskWait] },
+];
 
 describe("the --json encoding", () => {
   it("states the JSON type that each value kind becomes", () => {
-    expect(renderJsonEncoding(writer, jsonCommands, payloadTypes)).toBe(
+    expect(renderJsonEncoding(writer, jsonPayloads)).toBe(
       [
         "bigint          string of decimal digits",
         "Date            string in ISO 8601 UTC form",
@@ -166,8 +221,8 @@ describe("the --json encoding", () => {
   });
 
   it("changes a line when the writer changes the type of a value kind", () => {
-    const before = renderJsonEncoding(writer, jsonCommands, payloadTypes).split("\n");
-    const after = renderJsonEncoding(numbers, jsonCommands, payloadTypes).split("\n");
+    const before = renderJsonEncoding(writer, jsonPayloads).split("\n");
+    const after = renderJsonEncoding(numbers, jsonPayloads).split("\n");
     expect(before.filter((line) => !after.includes(line))).toEqual([
       "bigint          string of decimal digits",
       "bigint item     string of decimal digits",
@@ -175,124 +230,312 @@ describe("the --json encoding", () => {
   });
 
   it("keeps each line when the writer keeps the JSON type", () => {
-    expect(renderJsonEncoding(padded, jsonCommands, payloadTypes)).toBe(
-      renderJsonEncoding(writer, jsonCommands, payloadTypes),
-    );
+    expect(renderJsonEncoding(padded, jsonPayloads)).toBe(renderJsonEncoding(writer, jsonPayloads));
   });
 
   it("keeps each line when a payload gains a field", () => {
-    const added = payloadTypes.replace("}", "  attempts: bigint;\n}");
-    expect(renderJsonEncoding(writer, jsonCommands, added)).toBe(
-      renderJsonEncoding(writer, jsonCommands, payloadTypes),
-    );
+    const added = [{ command: "admin task", samples: [{ ...taskWait, attempts: 7n }] }];
+    expect(renderJsonEncoding(writer, added)).toBe(renderJsonEncoding(writer, jsonPayloads));
   });
 
   it("stops when the writer treats one field or one command in another way", () => {
-    expect(() => renderJsonEncoding(oneField, jsonCommands, payloadTypes)).toThrow(
+    expect(() => renderJsonEncoding(oneField, jsonPayloads)).toThrow(
       "admin task --json writes the bigint sample in fenceToken as number",
     );
-    expect(() => renderJsonEncoding(oneCommand, jsonCommands, payloadTypes)).toThrow(
-      "admin waits --json writes the bigint sample in createdAt as number",
+    expect(() => renderJsonEncoding(oneCommand, jsonPayloads)).toThrow(
+      "admin waits --json writes the bigint item sample in [0] as number",
     );
   });
 
   it("keeps each line when the writer changes a value but not its JSON type", () => {
-    expect(renderJsonEncoding(upperCase, jsonCommands, payloadTypes)).toBe(
-      renderJsonEncoding(writer, jsonCommands, payloadTypes),
+    expect(renderJsonEncoding(upperCase, jsonPayloads)).toBe(
+      renderJsonEncoding(writer, jsonPayloads),
     );
   });
 
   it("changes a line when the writer changes a bigint inside an array", () => {
-    const before = renderJsonEncoding(writer, jsonCommands, payloadTypes).split("\n");
-    const after = renderJsonEncoding(numberItems, jsonCommands, payloadTypes).split("\n");
+    const before = renderJsonEncoding(writer, jsonPayloads).split("\n");
+    const after = renderJsonEncoding(numberItems, jsonPayloads).split("\n");
     expect(before.filter((line) => !after.includes(line))).toEqual([
       "bigint item     string of decimal digits",
     ]);
   });
 
   it("stops when the writer changes an array or an object of one field", () => {
-    expect(() => renderJsonEncoding(countsItems, jsonCommands, payloadTypes)).toThrow(
-      "in createdAt as number",
+    expect(() => renderJsonEncoding(countsItems, jsonPayloads)).toThrow("in createdAt as number");
+  });
+
+  it("stops when the writer changes a field only when the payload has another field", () => {
+    // SM-2053: the generator gave the writer one field at a time, so this writer passed.
+    expect(() => renderJsonEncoding(withStatus, jsonPayloads)).toThrow(
+      "admin task --json writes the bigint sample in fenceToken as number",
     );
   });
 
-  it("reads a property named for a kind as a property", () => {
-    const named = "interface A {\n  symbol?: string;\n  bigint: string;\n}";
-    expect(() => renderJsonEncoding(writer, jsonCommands, named)).not.toThrow();
-    expect(() => refusePlainBigints("health", named)).not.toThrow();
-    expect(() => refusePlainBigints("health", "interface A {\n  total: bigint;\n}")).toThrow(
-      "The health --json payload uses the word bigint outside a property name",
+  it("tries each item of a tuple and each key of a number index", () => {
+    const tuple = [{ command: "admin task", samples: [{ pair: ["text", { token: 7n }] }] }];
+    expect(() => renderJsonEncoding(tokenNumbers, tuple)).toThrow("in pair[1].token as number");
+    expect(samplesOf("interface Root { byId: Record<number, { token: bigint }> }")).toEqual([
+      { byId: { 7: { token: 7n } } },
+    ]);
+  });
+
+  it("tries a primitive at each position of a tuple", () => {
+    const tuple = [{ command: "admin task", samples: [{ pair: ["text", 7n] }] }];
+    expect(() => renderJsonEncoding(secondItemNumbers, tuple)).toThrow(
+      "in pair[1] as number, not as string of decimal digits",
+    );
+    expect(() => renderJsonEncoding(writer, tuple)).not.toThrow();
+    const single = [{ command: "admin task", samples: [[7n]] }];
+    expect(() => renderJsonEncoding(firstItemNumbers, single)).toThrow(
+      "in [0] as number, not as string of decimal digits",
     );
   });
 
-  it("says that a kind word in a literal is a limit of the reader, and where to read next", () => {
-    // Known limit H: the reader cannot tell a string literal or a quoted property name from a type.
-    expect(() =>
-      renderJsonEncoding(writer, jsonCommands, 'interface A {\n  kind?: "symbol";\n}'),
-    ).toThrow(
-      /uses the word symbol outside a property name.*string literal or a quoted property name.*not a judged break of the CLI API.*"Known limits" in api\/README\.md/s,
+  it("stops when the writer drops an object that holds the field", () => {
+    const nested = [{ command: "admin task", samples: [{ wait: taskWait }] }];
+    expect(() => renderJsonEncoding(dropsWait, nested)).toThrow(
+      "in wait.fenceToken as nothing in place of the object at wait",
     );
-  });
-
-  it("stops when a payload holds a value kind that has no sample", () => {
-    expect(() =>
-      renderJsonEncoding(writer, jsonCommands, "interface A { tags: Set<string> }"),
-    ).toThrow("A --json payload type uses the word Set outside a property name");
-  });
-
-  it("stops when a payload written without a replacer holds a bigint", () => {
-    expect(() => refusePlainBigints("health", "interface QueueHealth { total: bigint }")).toThrow(
-      "The health --json payload uses the word bigint outside a property name",
-    );
-    expect(() => refusePlainBigints("health", "interface QueueHealth { at: Date }")).not.toThrow();
   });
 });
 
-/** One source file whose `health` writer makes the given call. */
-function healthSource(call: string): { filename: string; text: string }[] {
-  return [
-    {
-      filename: "health.ts",
-      text: `const health: CliJsonPayloads["health"] = read();\nprocess.stdout.write(${call});`,
-    },
-  ];
+/** A writer that turns a bigint into a number when another field of its object is a status. */
+function withStatus(_command: string, payload: unknown): string {
+  return JSON.stringify(payload, function (this: Record<string, unknown>, key, value: unknown) {
+    if (typeof value !== "bigint") return value;
+    return key !== "status" && "status" in this ? Number(value) : value.toString();
+  });
+}
+
+/** A writer that turns a bigint item of a payload that is an array into a number. */
+function firstItemNumbers(_command: string, payload: unknown): string {
+  return JSON.stringify(payload, function (this: unknown, _key, value: unknown) {
+    if (typeof value !== "bigint") return value;
+    return this === payload ? Number(value) : value.toString();
+  });
+}
+
+/** A writer that turns a bigint at position 1 of an array into a number. */
+function secondItemNumbers(_command: string, payload: unknown): string {
+  return JSON.stringify(payload, (key, value: unknown) =>
+    typeof value === "bigint" ? (key === "1" ? Number(value) : value.toString()) : value,
+  );
+}
+
+/** A writer that turns a bigint under `fenceToken` into a number, for `admin timeline` only. */
+function fenceNumbers(command: string, payload: unknown): string {
+  return JSON.stringify(payload, (key, value: unknown) => {
+    if (typeof value !== "bigint") return value;
+    return command === "admin timeline" && key === "fenceToken" ? Number(value) : value.toString();
+  });
+}
+
+/** A writer that turns each bigint under the key `token` into a number. */
+function tokenNumbers(_command: string, payload: unknown): string {
+  return JSON.stringify(payload, (key, value: unknown) =>
+    typeof value === "bigint" ? (key === "token" ? Number(value) : value.toString()) : value,
+  );
+}
+
+/** A writer that leaves out an object under `wait` that holds a fence token. */
+function dropsWait(_command: string, payload: unknown): string {
+  return JSON.stringify(payload, (key, value: unknown) => {
+    if (key === "wait" && typeof value === "object" && value !== null && "fenceToken" in value) {
+      return undefined;
+    }
+    return typeof value === "bigint" ? value.toString() : value;
+  });
+}
+
+describe("the value kinds of a payload type (SM-2053)", () => {
+  it("reads a string literal type and a quoted property name as what they are", () => {
+    // These spelled a value kind, and the text scan stopped on each.
+    expect(
+      kindsOf(
+        'interface Root {\n  kind?: "symbol";\n  "bigint"?: string;\n  symbol: "Map" | "Set";\n  label: `RegExp ${string}`;\n}',
+      ),
+    ).toEqual([]);
+  });
+
+  it("finds each kind that JSON lacks, also inside an array, a union, and a nested type", () => {
+    expect(
+      kindsOf(
+        "interface Inner { at: Date | null; seen: ReadonlySet<string> }\n" +
+          "interface Root { total: bigint; inner: readonly Inner[]; byName?: Map<string, number>; id: symbol; data: Uint8Array | RegExp }",
+      ),
+    ).toEqual(["Date", "Map", "RegExp", "Set", "Uint8Array", "bigint", "symbol"]);
+  });
+
+  it("stops on a kind that has no sample, and on a bigint that a plain writer cannot write", () => {
+    expect(() => refuseUnsampledKinds("admin tasks", new Set(["Date", "bigint"]))).not.toThrow();
+    expect(() => refuseUnsampledKinds("admin tasks", new Set(["Set"]))).toThrow(
+      "The admin tasks --json payload type holds a Set, which JSON lacks",
+    );
+    expect(() => refusePlainBigints("health", new Set(["Date"]))).not.toThrow();
+    expect(() => refusePlainBigints("health", new Set(["bigint"]))).toThrow(
+      "The health --json payload type holds a bigint",
+    );
+  });
+});
+
+describe("the full sample payloads (SM-2053)", () => {
+  it("gives each field that the type declares a value of its type", () => {
+    expect(
+      samplesOf(
+        'interface Wait { fenceToken: bigint; createdAt: Date; note?: string | null; state: "waiting" }\n' +
+          "interface Root { waits: readonly Wait[]; total: number; byQueue: Record<string, Wait>; payload: unknown }",
+      ),
+    ).toEqual([
+      {
+        waits: [{ fenceToken: 7n, createdAt: new Date(0), note: "text", state: "waiting" }],
+        total: 7,
+        byQueue: {
+          key: { fenceToken: 7n, createdAt: new Date(0), note: "text", state: "waiting" },
+        },
+        payload: "text",
+      },
+    ]);
+  });
+
+  it("gives one sample for each member of a union at the top", () => {
+    expect(samplesOf("type Root = readonly { id: string }[] | { id: string };")).toEqual([
+      [{ id: "text" }],
+      { id: "text" },
+    ]);
+  });
+
+  it("gives each branch of a union of objects inside the payload its own sample", () => {
+    // SM-2053: the sample took the first branch only, so `fenceToken` of an attempt had no probe.
+    expect(
+      samplesOf(
+        'interface Event { kind: "event"; eventType: string }\n' +
+          'interface Attempt { kind: "attempt"; fenceToken: bigint; startedAt: Date }\n' +
+          "interface Root { items: readonly (Event | Attempt)[]; next: { at: Date } | { id: string } | null }",
+      ),
+    ).toEqual([
+      { items: [{ kind: "event", eventType: "text" }], next: { at: new Date(0) } },
+      {
+        items: [{ kind: "attempt", fenceToken: 7n, startedAt: new Date(0) }],
+        next: { at: new Date(0) },
+      },
+      { items: [{ kind: "event", eventType: "text" }], next: { id: "text" } },
+    ]);
+  });
+
+  it("stops on a writer that changes a field of one branch of a union", () => {
+    const { checker, type } = payloadType(
+      'interface Event { kind: "event"; eventType: string }\n' +
+        'interface Attempt { kind: "attempt"; fenceToken: bigint }\n' +
+        "interface Root { items: readonly (Event | Attempt)[] }",
+    );
+    const timeline = [{ command: "admin timeline", samples: samplePayloads(checker, type) }];
+    expect(() => renderJsonEncoding(tokenNumbers, timeline)).not.toThrow();
+    expect(() => renderJsonEncoding(fenceNumbers, timeline)).toThrow(
+      "admin timeline --json writes the bigint sample in items[0].fenceToken as number",
+    );
+  });
+
+  it("ends a type that reaches itself with null", () => {
+    expect(samplesOf("interface Root { parent: Root | null; name: string }")).toEqual([
+      { parent: null, name: "text" },
+    ]);
+  });
+});
+
+/** A program with a payload declaration and one `health` writer file. */
+function writerProgram(body: string) {
+  const { program, at } = programOf({
+    "surface.ts":
+      "export interface CliJsonPayloads {\n  health: { status: string; capturedAt: Date };\n}\n",
+    "health.ts":
+      'import type { CliJsonPayloads } from "./surface.js";\n' +
+      'declare function read(): CliJsonPayloads["health"];\n' +
+      "declare const out: { write(text: string): void };\n" +
+      `export function run(): void {\n  const health: CliJsonPayloads["health"] = read();\n${body}\n}\n`,
+  });
+  return () => checkPlainWriters(program, at("surface.ts"), [at("health.ts")], ["health"]);
 }
 
 describe("the writers of schema status and health", () => {
-  it("accepts JSON.stringify with no replacer", () => {
-    expect(() =>
-      checkPlainWriters(["health"], healthSource("JSON.stringify(health, null, 2)")),
-    ).not.toThrow();
+  it("accepts JSON.stringify with no replacer, in any spelling", () => {
+    for (const call of [
+      "out.write(JSON.stringify(health, null, 2));",
+      "out.write(JSON.stringify(health, undefined, 2));",
+      "out.write(JSON.stringify(health, void 0, 2));",
+      "out.write(JSON.stringify(health));",
+      "const none = null;\nout.write(JSON.stringify(health, none, 2));",
+    ]) {
+      expect(writerProgram(call)).not.toThrow();
+    }
   });
 
-  it("reads the payload type and an empty replacer in any spelling", () => {
-    const spelled = [
-      {
-        filename: "health.ts",
-        text: `const health: CliJsonPayloads[ 'health' ] = read();\nprocess.stdout.write(JSON.stringify(health, undefined, 2));`,
-      },
-    ];
-    expect(() => checkPlainWriters(["health"], spelled)).not.toThrow();
-  });
-
-  it("reads void 0 as no replacer", () => {
-    expect(() =>
-      checkPlainWriters(["health"], healthSource("JSON.stringify(health, void 0, 2)")),
+  it("accepts a field read for the text output", () => {
+    expect(
+      writerProgram("out.write(health.status);\nout.write(JSON.stringify(health, null, 2));"),
     ).not.toThrow();
   });
 
   it("stops when the writer gains a replacer", () => {
-    expect(() =>
-      checkPlainWriters(
-        ["health"],
-        healthSource("JSON.stringify(health, (key, value) => value, 2)"),
+    expect(writerProgram("out.write(JSON.stringify(health, (key, value) => value, 2));")).toThrow(
+      "The health --json writer at health.ts:6 passes a replacer",
+    );
+  });
+
+  it("stops on a replacer that is not a literal", () => {
+    // SM-2053: the reader read only a literal replacer.
+    expect(
+      writerProgram(
+        "const replacer = (_key: string, value: unknown) => value;\nout.write(JSON.stringify(health, replacer, 2));",
       ),
-    ).toThrow("The health --json writer in health.ts passes a replacer");
+    ).toThrow("passes a replacer to JSON.stringify");
+  });
+
+  it("stops on a write through another variable", () => {
+    // SM-2053: the reader followed only the variable that states the payload type.
+    expect(
+      writerProgram(
+        "const copy = health;\nout.write(JSON.stringify(copy, (key, value) => value, 2));",
+      ),
+    ).toThrow("passes a replacer to JSON.stringify");
+  });
+
+  it("stops when the payload reaches a place that the reader does not follow", () => {
+    expect(writerProgram("out.write(JSON.stringify({ data: health }));")).toThrow(
+      /The health --json payload reaches a PropertyAssignment at health\.ts:6.*not a judged break of the CLI API.*"Known limits" in api\/README\.md/s,
+    );
+    expect(writerProgram("console.log(health);")).toThrow("reaches a CallExpression");
+    expect(writerProgram("out.write(JSON.stringify(health as unknown));")).toThrow(
+      "reaches a AsExpression",
+    );
   });
 
   it("stops when no call writes the payload", () => {
-    expect(() => checkPlainWriters(["health"], healthSource("String(health)"))).toThrow(
-      "No JSON.stringify call",
+    expect(writerProgram("out.write(health.status);")).toThrow("No JSON.stringify call");
+  });
+
+  it("stops on a write to a field inside a destructuring pattern", () => {
+    expect(
+      writerProgram(
+        'let other = { s: "x" };\n({ s: health.status } = other);\nout.write(JSON.stringify(health));',
+      ),
+    ).toThrow("gets a write to a field");
+  });
+
+  it("stops on a variable of a wider type", () => {
+    expect(
+      writerProgram(
+        "out.write(JSON.stringify(health));\nconst copy: object = health;\nout.write(JSON.stringify(copy, (_k, v) => v));",
+      ),
+    ).toThrow("The health --json payload goes into a wider variable at health.ts:7");
+  });
+
+  it("stops on a write to a field", () => {
+    expect(
+      writerProgram('health.capturedAt.toJSON = () => "x";\nout.write(JSON.stringify(health));'),
+    ).toThrow("The health --json payload gets a write to a field at health.ts:6");
+    expect(writerProgram("delete (health as { status?: string }).status;")).toThrow(
+      "reaches a AsExpression",
     );
   });
 });

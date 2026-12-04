@@ -6,7 +6,8 @@ import { isProcedure } from "@orpc/server";
 import { z } from "zod";
 // Before the router: this module wraps `superRefine`, so it must run before the router builds its
 // schemas.
-import { customValidation } from "./custom-validation.js";
+import { customValidation, customValidationFunctions } from "./custom-validation.js";
+import { outsideValues, readOutsideValueIndex, type OutsideValueIndex } from "./outside-values.js";
 import { dashboardRouter } from "../src/server/router.js";
 import {
   DASHBOARD_BROWSER_MODULES_PLACEHOLDER,
@@ -217,7 +218,11 @@ function currentSurface(artifacts: Record<string, string>): DashboardSurface {
   const document = JSON.parse(artifacts["procedures.json"] ?? "{}") as Parameters<
     typeof describeDashboardSurface
   >[0];
-  return describeDashboardSurface(document, routerCustomValidation());
+  return describeDashboardSurface(
+    document,
+    routerCustomValidation(),
+    routerCustomValidationValues(),
+  );
 }
 
 /** The request checks of each procedure that JSON Schema cannot state, read from the router. */
@@ -227,6 +232,23 @@ export function routerCustomValidation(): Record<string, Record<string, string[]
     custom[name] = customValidation(procedure.input);
   }
   return custom;
+}
+
+let outsideValueIndex: OutsideValueIndex | undefined;
+
+/**
+ * The values that the request checks of each procedure read from outside their functions, read
+ * from the server source.
+ */
+export function routerCustomValidationValues(): Record<string, Record<string, string>> {
+  // The server source does not change while the generator runs, so one index serves each call.
+  outsideValueIndex ??= readOutsideValueIndex();
+  const index = outsideValueIndex;
+  const values: Record<string, Record<string, string>> = {};
+  for (const [name, procedure] of routerProcedures()) {
+    values[name] = outsideValues(customValidationFunctions(procedure.input), index);
+  }
+  return values;
 }
 
 function renderSurface(surface: DashboardSurface): string {
