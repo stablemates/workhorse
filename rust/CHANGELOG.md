@@ -10,9 +10,22 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.1.0 — 2026-12-05
 
-Requires **schema v109**.
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v109**, Rust **1.89** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 crate. Migrations 0108, 0109, and 0110 move the schema
+from version 106 to version **109**, and the SDK compatibility floor rises from **99** to **109**,
+so `Queue::assert_compatible` refuses an older schema. A 1.0.x process keeps working on schema 109,
+so the upgrade is a rolling deployment.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-10x-to-110) give each migration and step.
 
 ### A worker claims only the task types that it has handlers for
 
@@ -31,11 +44,26 @@ The worker still releases a task that a claim returns without a handler, and the
 does not change. Such a claim comes from an SDK before this release or from a direct call of a v1
 claim function.
 
-### Upgrade
+### Startup grace period before `workhorse.worker.polling_only`
 
-Apply migration 0110 before you deploy this version. The migration adds the two functions and
-moves the SDK compatibility floor from **99** to **109**, so `Queue::assert_compatible` refuses an
-older schema.
+A continuous worker with a notification subscription now waits 5,000 ms for `LISTEN` to connect
+before it logs `workhorse.worker.polling_only`. If a connected listener drops later, the worker
+logs the warning at once for that disconnect (SM-1835).
+
+### Lifecycle, TLS, contract, and dashboard host fixes
+
+- Add `ListenTls` and `WorkerOptions::listen_tls` so callers can pass a `tokio_postgres` TLS
+  connector for `LISTEN` connections (#1343).
+- Keep a cancelled batch member waiting for its running callback, unregister a task from the
+  heartbeat loop immediately on rejection, probe queue tier before returning early on
+  `fast_limit == 0`, enforce finite JSON on `Serialize` entry points, and bound exact decimal
+  `multipleOf` validation (#1343).
+- Upgrade OpenTelemetry dependencies to `opentelemetry` 0.33.1, `opentelemetry_sdk` 0.33.1, and
+  `tracing-opentelemetry` 0.34.0 (#1360).
+- The Rust dashboard host adds queue mutation capability flags (`canPause`, `canPurge`,
+  `canSetTier`, `canSetHistory`) (SM-1610), enforces cross-field and non-blank string validation,
+  sends `Allow: POST` on 405 responses, and passes the cached queue health snapshot to `queues`,
+  `settings`, and `system` reads (#1343).
 
 ## 1.0.0 — 2026-11-25
 

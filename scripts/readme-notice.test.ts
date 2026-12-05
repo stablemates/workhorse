@@ -15,8 +15,8 @@ import {
 } from "./readme-notice.js";
 
 /** The release this repository cuts next: one version on every registry from one commit. */
-const releaseVersion = "1.0.0";
-const releaseDate = "2026-11-25";
+const releaseVersion = "1.1.0";
+const releaseDate = "2026-12-05";
 /** From 1.0.0 a peer range covers the major line, as `scripts/check-release.ts` requires. */
 const corePeerRange = ">=1.0.0 <2.0.0";
 
@@ -52,7 +52,7 @@ function changelogEntry(changelog: string, version: string, date: string): strin
   return next === -1 ? body : body.slice(0, next);
 }
 
-describe("the 1.0.0 release", () => {
+describe("the 1.1.0 release", () => {
   it("carries the plain version and peer range in every published manifest", async () => {
     for (const entry of await publishedPackages()) {
       const manifest = JSON.parse(await read(entry.manifest)) as {
@@ -144,10 +144,11 @@ describe("the 1.0.0 release", () => {
       // states v69, the floor migration 0070 reaches. 0.9.0 states v73, the floor migration 0074
       // reaches. 0.10.0 states v76, the floor migration 0077 reaches, and 0.11.0 and 0.12.0 keep
       // it. 0.14.0 states v99, the floor migration 0100 reaches, and 0.15.0, 0.16.0, 0.17.0, and
-      // 1.0.0 keep it. The project published no 0.13.0.
+      // 1.0.0 keep it. 1.1.0 states v109, the floor migration 0110 reaches. The project published
+      // no 0.13.0.
       // The number is written here rather than read from the manifest, because a published entry
       // is immutable and a later release moving the floor must not rewrite it.
-      expect(entry).toContain("**schema v99**");
+      expect(entry).toContain("**schema v109**");
       expect(entry).toContain("from one source commit");
       for (const requirement of requirements) {
         expect(entry).toContain(requirement);
@@ -172,7 +173,7 @@ describe("the 1.0.0 release", () => {
       "jvm/CHANGELOG.md",
       "dotnet/CHANGELOG.md",
     ]) {
-      const entry = changelogEntry(await read(relativePath), releaseVersion, releaseDate);
+      const entry = changelogEntry(await read(relativePath), "1.0.0", "2026-11-25");
       surfaces.push({ relativePath, text: prose(entry) });
     }
     const site = await read("site/content/docs/compatibility.mdx");

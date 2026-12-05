@@ -9,9 +9,22 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.1.0 — 2026-12-05
 
-Requires **schema v109**.
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v109** and Go **1.26** or newer.
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 module. Migrations 0108, 0109, and 0110 move the
+schema from version 106 to version **109**, and the SDK compatibility floor rises from **99** to
+**109**, so `AssertSchemaCompatible` refuses an older schema. A 1.0.x process keeps working on
+schema 109, so the upgrade is a rolling deployment.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-10x-to-110) give each migration and step.
 
 ### A worker claims only the task types that it can run
 
@@ -27,10 +40,11 @@ The worker still releases a task that a claim returns without a handler, as [ADR
 0126](../docs/decisions/0126-claim-past-the-tasks-that-no-handler-serves-before-the-release-wait.md)
 states.
 
-### Upgrade
+### Startup grace period before `workhorse.worker.polling_only`
 
-Apply migration 0110 before you deploy this version. The schema floor of the module is now 109, so
-`AssertSchemaCompatible` refuses an older schema.
+A continuous worker with a notification subscription now waits 5,000 ms for `LISTEN` to connect
+before it logs `workhorse.worker.polling_only`. If a connected listener drops later, the worker
+logs the warning at once for that disconnect (SM-1835).
 
 ### The module requires pgx v5.13.0
 
@@ -38,6 +52,20 @@ The module now requires pgx v5.13.0 as its minimum and tested version. Before, i
 pgx v5.13.0 fixes a panic in `Rows.Values` when the server sends a malformed row
 ([GHSA-w9rp-vfrh-q8vv](https://github.com/jackc/pgx/security/advisories/GHSA-w9rp-vfrh-q8vv)).
 Minimal version selection updates pgx in a module that requires an older v5.
+
+### Worker, batch, durable call, and dashboard host fixes
+
+- Fix batch member cancellation and linger timing, release duplicate durable wait callers after a
+  panic, and detect conflicting concurrent `Sleep` or `SleepUntil` targets (#1341).
+- Run `UNLISTEN` and discard failed listener connections, record recovery retry counts by queue and
+  task type, probe queue tier before checking a zero fast limit, cache queue compatibility checks,
+  and saturate out-of-range integer columns in admin reads (#1341, #1375).
+- The Go dashboard host adds queue mutation capability flags (`canPause`, `canPurge`, `canSetTier`,
+  `canSetHistory`) (SM-1610), enforces request size, depth, and cross-field validation rules, adds
+  `Allow: POST` on 405 responses, and passes the cached queue health snapshot to `queues`,
+  `settings`, and `system` reads (#1341).
+- Add Go fuzz targets for checkpoint input fingerprinting and PostgreSQL text array parsing
+  (#1377).
 
 ## 1.0.0 — 2026-11-25
 

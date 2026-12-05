@@ -10,9 +10,22 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.1.0 — 2026-12-05
 
-Requires **schema v109**.
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v109**, Java **21** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 artifacts. Migrations 0108, 0109, and 0110 move the
+schema from version 106 to version **109**, and the SDK compatibility floor rises from **99** to
+**109**, so `Queue.assertCompatible()` refuses an older schema. A 1.0.x process keeps working on
+schema 109, so the upgrade is a rolling deployment.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-10x-to-110) give each migration and step.
 
 ### A worker claims only the task types that it has handlers for
 
@@ -30,11 +43,29 @@ as an older worker sends, can return one. The release run of [ADR
 0126](../docs/decisions/0126-claim-past-the-tasks-that-no-handler-serves-before-the-release-wait.md)
 does not change.
 
-### Upgrade
+### Startup grace period before `workhorse.worker.polling_only`
 
-Apply migration 0110 before you deploy this version. Migration 0110 adds the two functions and
-moves the SDK compatibility floor from **99** to **109**, so `Queue.assertCompatible()` refuses an
-older schema.
+A continuous worker with a notification subscription now waits 5,000 ms for `LISTEN` to connect
+before it logs `workhorse.worker.polling_only`. If a connected listener drops later, the worker
+logs the warning at once for that disconnect (SM-1835).
+
+### Producer and schedule telemetry parity
+
+`Queue` now records `workhorse.tasks.enqueue.outcomes` for every enqueue outcome and
+`workhorse.tasks.enqueued` for each accepted task. `Queue.syncSchedules` now wraps synchronization
+in the `workhorse.schedule.synchronize` span with `workhorse.schedule.definition_count` (SM-1609,
+#1362).
+
+### Connection cleanup, Spring Boot configuration, and dashboard host fixes
+
+- Close the underlying PgJDBC connection when `UNLISTEN` fails, preserve heartbeat round deadlines
+  across cleanup errors, and skip late heartbeat expiry settlements after an attempt ends (#1342).
+- Add `workhorse.dashboard.statement-timeout` and `workhorse.dashboard.redact-error-stacks` to the
+  Spring Boot starter (#1342).
+- The JVM dashboard host adds queue mutation capability flags (`canPause`, `canPurge`,
+  `canSetTier`, `canSetHistory`) (SM-1610), enforces request depth and cross-field validation
+  rules, adds `Allow: POST` on 405 responses, translates canceled reads as 408 before connection
+  release, and passes the cached queue health snapshot to `settings` and `system` reads (#1342).
 
 ## 1.0.0 — 2026-11-25
 
