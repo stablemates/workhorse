@@ -38,6 +38,16 @@ func count(name string) int {
 	return value
 }
 
+// poolSize reads a positive pool size. pgxpool keeps the pool size as an int32, so the parse limits
+// the value to 32 bits.
+func poolSize(name string) int32 {
+	value, err := strconv.ParseInt(setting(name), 10, 32)
+	if err != nil || value < 1 {
+		fail(fmt.Errorf("%s must be a positive integer of at most %d", name, math.MaxInt32))
+	}
+	return int32(value)
+}
+
 // optionalCount reads an optional variable. It returns 0 when the variable is empty.
 func optionalCount(name string) int {
 	if os.Getenv(name) == "" {
@@ -98,12 +108,7 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	poolSize := count("WH_BENCH_POOL_SIZE")
-	// pgxpool keeps the pool size as an int32.
-	if poolSize > math.MaxInt32 {
-		fail(fmt.Errorf("WH_BENCH_POOL_SIZE must be at most %d", math.MaxInt32))
-	}
-	config.MaxConns = int32(poolSize)
+	config.MaxConns = poolSize("WH_BENCH_POOL_SIZE")
 	config.ConnConfig.RuntimeParams["application_name"] = setting("WH_BENCH_APPLICATION_NAME")
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
