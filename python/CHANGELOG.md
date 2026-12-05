@@ -9,7 +9,21 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.1.0 — 2026-12-05
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v109** and Python **3.12** or newer.
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 packages. Migrations 0108, 0109, and 0110 move the
+schema from version 106 to version **109**, and the SDK compatibility floor rises from **99** to
+**109**. A 1.0.x process keeps working on schema 109, so the upgrade is a rolling deployment.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-10x-to-110) give each migration and step.
 
 ### A worker claims only the task types that it has a handler for
 
@@ -24,6 +38,12 @@ does not release that task. The release of [ADR
 stays for a task that a claim without the filter returns. Migration 0110 adds the two functions and
 moves the schema to version 109. The SDK compatibility floor rises from **99** to **109** (SM-2085).
 
+### Startup grace period before `workhorse.worker.polling_only`
+
+A continuous worker with a notification subscription now waits 5,000 ms for `LISTEN` to connect
+before it logs `workhorse.worker.polling_only`. If a connected listener drops later, the worker
+logs the warning at once for that disconnect (SM-1835).
+
 ### A failed reconciliation after the shutdown abort is logged
 
 A handler can return a value after the shutdown abort. If PostgreSQL refuses the completion, the
@@ -33,6 +53,20 @@ record. Now the worker writes `workhorse.worker.shutdown_settlement_failed` with
 the worker identity, and `error.type` first, as after a failed completion. The run still ends with
 the error, and lease recovery settles the task. A lost lease (`StaleLeaseError`) still writes no
 record (SM-2087).
+
+### Worker, driver, and WSGI dashboard host fixes
+
+- Settle heartbeat rejections off the shared heartbeat thread and unregister stale, canceled, or
+  expired leases immediately (#1346).
+- Fix `handle_batch` linger races, closed fast-tier claim gates, conflicting overlapping wait
+  detection, and `AsyncWorker` coroutine dispatch (#1346).
+- Fix `AsyncAdmin.from_asyncpg` cursor timestamp parsing and `AsyncpgExecutor` double JSON decoding,
+  cache schema compatibility checks across queue calls, and reject non-finite numbers in child,
+  schedule, and contract inputs (#1346).
+- The WSGI dashboard host adds queue mutation capability flags (`canPause`, `canPurge`,
+  `canSetTier`, `canSetHistory`) (SM-1610), enforces request depth and cross-field validation rules,
+  returns 401 when `authorize` returns `None`, adds `Allow: POST` on 405 responses, and passes the
+  cached queue health snapshot to `queues`, `settings`, and `system` reads (#1346).
 
 ## 1.0.0 — 2026-11-25
 

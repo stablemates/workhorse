@@ -3,7 +3,21 @@
 `stablemates-workhorse` gem versions and release notes live here. The gem carries the version the
 other SDKs carry, because every tag names one release of all of them.
 
-## Unreleased
+## 1.1.0 — 2026-12-05
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v109**, Ruby **3.3** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 gem. Migrations 0108, 0109, and 0110 move the schema
+from version 106 to version **109**, and the SDK compatibility floor rises from **99** to **109**.
+A 1.0.x process keeps working on schema 109, so the upgrade is a rolling deployment.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-10x-to-110) give each migration and step.
 
 ### A worker claims only the task types that it has handlers for
 
@@ -16,8 +30,11 @@ reads the types at each claim, so a handler that you register after the worker s
 claim. A claim without a filter, as an older worker sends, still releases a task that the worker
 cannot run, and the release run of ADR 0126 does not change.
 
-Requires **schema v109**. Migration 0110 adds the two functions and moves the SDK compatibility
-floor from **99** to **109**. Run the schema tool of this release before you deploy the gem.
+### Startup grace period before `workhorse.worker.polling_only`
+
+A continuous worker with a notification subscription now waits 5,000 ms for `LISTEN` to connect
+before it logs `workhorse.worker.polling_only`. If a connected listener drops later, the worker
+logs the warning at once for that disconnect (SM-1835).
 
 ### The gem carries a Sigstore attestation again
 
@@ -29,7 +46,7 @@ a warning. RubyGems.org never adds an attestation to a published version.
 
 The release job now installs its bundle outside the system gem home, and it loads the signer's
 trusted root before the push. After the push, the job fails unless RubyGems.org lists an attestation
-that signs the pushed gem. The next release is the first one with an attestation since 0.6.1.
+that signs the pushed gem. 1.1.0 is the first release with an attestation since 0.6.1.
 
 ### A failed reconciliation after the shutdown abort is logged
 
@@ -40,6 +57,17 @@ record. Now the worker writes `workhorse.worker.shutdown_settlement_failed` with
 the worker identity, and `error.type` first, as after a failed completion. The run still ends with
 the error, and lease recovery settles the task. A lost lease (`LeaseLostError`) still writes no
 record (SM-2087).
+
+### Worker, Active Record, and Rack dashboard host fixes
+
+- Settle heartbeat rejections off the shared heartbeat thread, fix the worker drain ownership race,
+  add `ActiveRecordExecutor#discard_current_connection`, check schema compatibility in
+  `Queue#list`, and reject non-finite floats in `ContractSchema` (#1344).
+- The Rack dashboard host adds queue mutation capability flags (`canPause`, `canPurge`,
+  `canSetTier`, `canSetHistory`) (SM-1610), handles `nil` from `authorize` without crashing, sends
+  `Allow: POST` on 405 responses, enforces cross-field and non-blank validation rules, clears
+  `PG::Result` handles in bounded reads, and passes the cached queue health snapshot to `queues`,
+  `settings`, and `system` reads (#1344).
 
 ## 1.0.0 — 2026-11-25
 

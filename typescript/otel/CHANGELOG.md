@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.0 — 2026-12-05
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit. The core requires **schema v109**. The peer range on
+`@stablemates/workhorse` stays `>=1.0.0 <2.0.0`.
+
+- Re-bind OpenTelemetry metric observations when the global `MeterProvider` changes (#1336).
+- Catch rejections from metric `collect()` callbacks so a failing collector does not leave an
+  unhandled rejection (#1336).
+- Guard error inspection against revoked proxies, null-prototype objects, and throwing getters
+  (#1336).
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 packages. Migrations 0108, 0109, and 0110 move the
+schema from version 106 to version **109**, and the SDK compatibility floor rises from **99** to
+**109**.
+
+[The 1.1.0 entry of `CHANGELOG.md`](../../CHANGELOG.md) and
+[the upgrade notes](../../docs/upgrading.md#upgrade-from-10x-to-110) give each change.
+
 ## 1.0.0 — 2026-11-25
 
 - No code changes. The peer range on `@stablemates/workhorse` is now `>=1.0.0 <2.0.0`, the major

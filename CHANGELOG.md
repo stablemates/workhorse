@@ -22,6 +22,77 @@ public beta, and any 0.x minor release could change behaviour. From `0.1.0` the 
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
+## 1.1.0 — 2026-12-05
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v109**, Node.js **22** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.0.x to 1.1.0
+
+**Migrate the schema before any 1.1.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.1.0 packages. Migrations 0108, 0109, and 0110 move the
+schema from version 106 to version **109**, and the SDK compatibility floor rises from **99** to
+**109**. A 1.1.0 process refuses every mutation on a schema below version 109. A 1.0.x process keeps
+working on schema 109, because `claim_many_v1` and `complete_many_and_claim_v1` stay and claim every
+type, so the upgrade is a rolling deployment. A clean installation of 1.1.0 installs schema version
+**109**, from `sql/releases/0109.sql`.
+
+[The upgrade notes](docs/upgrading.md#upgrade-from-10x-to-110) give each migration and step.
+
+### A worker claims only the task types that it has handlers for
+
+Before, a claim took the ready tasks of every type. A higher-priority task without a handler thus
+came first in each claim, and the worker released it each time. The lower-priority tasks that the
+worker could run waited behind it (SM-2085).
+
+- Migration 0110 adds `claim_many_v2`, `complete_many_and_claim_v2`, `claim_policy_batch_v2`, and
+  `fast_claim_v2` with a `p_task_types` filter. The v1 functions delegate with no filter.
+- Every worker in all seven SDKs passes the task types of its registered single and batch handlers
+  in each claim. A task of another type stays ready, keeps its attempt, and gets no `claimed` or
+  `released` event.
+- TypeScript adds `ClaimOptions.taskTypes` and `CompletionClaim.taskTypes` on `Queue` and
+  `WorkerQueueApi`.
+
+### Startup grace period before `workhorse.worker.polling_only`
+
+A continuous worker with a notification subscription now waits 5,000 ms for `LISTEN` to connect
+before it logs `workhorse.worker.polling_only`. If the listener connects within that window, the
+worker logs no warning. If a connected listener drops later, the worker logs the warning at once
+for that disconnect. A polling-only worker still logs the warning once after
+`workhorse.worker.started` (SM-1835).
+
+### Dashboard Queues page mutation capabilities and server fixes
+
+- The `queues` response of `dashboard/v1` adds `canPause`, `canPurge`, `canSetTier`, and
+  `canSetHistory` in all seven hosts. The Queues page disables each control that the host does not
+  provide (SM-1610).
+- The Node dashboard middleware rejects scheme-relative and backslash-prefixed request targets,
+  returns 404 for unmatched owned routes, returns `NOT_FOUND` from `setWorkerPaused` for an unknown
+  worker, and accepts uppercase hex in `eventDetail.id` (#1335).
+- The dashboard UI clamps legacy page seeks, guards `StoredValue` against stale reads, and fixes
+  confirmation modal, filter, and state races (#1335).
+
+### SQL protocol, retention, and TypeScript SDK fixes
+
+- Migration 0108 fixes lock ordering in `add_task_group_members_v1`, `cancel_task_group_v1`,
+  `send_signal_v1`/`v2`, and `complete_human_wait_v1`, fixes admission shard borrowing, rejects
+  coalescing and dependency options on batch children, sets `jit = off` on
+  `dashboard_task_facets_v1`, cleans stale exporting segments on cold export policy updates, samples
+  one post-lock timestamp for terminal transitions, and avoids locking `task` `FOR UPDATE` in
+  `complete_v1` (#1340).
+- Migration 0109 bounds `prune_enqueue_idempotency_v1` reads with `enqueue_key_prune_position`,
+  samples `oldest_task_identity_at` in `queue_health_v1`, and stores hold ends that only a shorter
+  retention window makes relevant (#1361).
+- TypeScript core, ORM, CLI, and OpenTelemetry fixes (#1336): detach `pg-pool` idle error listeners
+  on destroyed `LISTEN` clients, keep PostgreSQL's authoritative completion outcome when a local
+  lease watchdog races, normalize multi-statement DDL results in Knex and TypeORM, guard error
+  inspection against hostile objects, scope admin CLI mutation flags, close pools on CLI failure,
+  and short-circuit large `multipleOf` exponents in contract schema validation.
+- Dependency updates resolve published npm, Python, Go, Rust, Ruby, JVM, and .NET advisories
+  (#1331, #1332, #1357, #1372, #1379).
+
 ## 1.0.0 — 2026-11-25
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
