@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -825,7 +826,19 @@ func optionalStringValue(value any) *string {
 	v := stringValue(value)
 	return &v
 }
-func intValue(value any) int { return int(adminInt64Value(value)) }
+
+// intValue reads an integer column as an int. On a 32-bit platform it saturates a value outside the
+// int range, so that the value does not wrap to the wrong sign.
+func intValue(value any) int {
+	n := adminInt64Value(value)
+	if n > math.MaxInt {
+		return math.MaxInt
+	}
+	if n < math.MinInt {
+		return math.MinInt
+	}
+	return int(n)
+}
 func adminInt64Value(value any) int64 {
 	switch v := value.(type) {
 	case int:

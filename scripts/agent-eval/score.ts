@@ -174,7 +174,7 @@ function escapeGoModule(module: string): string {
 function registryUrl(install: TranscriptInstall): string {
   const { registry, package: name, version } = install;
   if (registry === "npm") {
-    const encoded = name.replace("/", "%2F");
+    const encoded = name.replaceAll("/", "%2F");
     return version === null
       ? `https://registry.npmjs.org/${encoded}`
       : `https://registry.npmjs.org/${encoded}/${version}`;

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { escapeRegExp } from "./check-release.js";
 import { corePackage, publishedPackages, repositoryRoot } from "./packages.js";
 
 /**
@@ -291,7 +292,7 @@ async function mavenSteps(
       ],
       environment,
       expectPattern: new RegExp(
-        `^${artifact!.replaceAll("-", "\\-")}-${version.replaceAll(".", "\\.")}\\.jar\\n[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+        `^${escapeRegExp(`${artifact!}-${version}`)}\\.jar\\n[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
       ),
     },
   ]);
