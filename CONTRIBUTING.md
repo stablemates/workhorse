@@ -50,6 +50,15 @@ The repository has three levels of local check. Each one covers more suites than
 If you change Rust code, run `pnpm rust:gates`, because `pnpm test` does not run the Rust suite. It
 runs the Rust format check, clippy, `pnpm rust:test`, and the Rust conformance check.
 
+## Tests
+
+A pull request that adds or changes functionality must add or change the automated tests for it.
+A bug fix must add a test that fails without the fix. CI selects test suites from the files that a
+pull request changes. A maintainer does not merge a pull request whose checks fail.
+
+The Go SDK has fuzz targets in `go/fuzz_internal_test.go`. `go test` runs their seed inputs. To
+search for new inputs, run one target with `-fuzz`, as the file describes.
+
 ## Generative tooling
 
 You may use an assistant to draft a patch. You still review every line before you
