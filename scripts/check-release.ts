@@ -82,7 +82,8 @@ function trainVersion(target: ReleaseTarget, version: string): TrainVersion {
   };
 }
 
-function escapeRegExp(value: string): string {
+/** The value with each regular expression character escaped, so that a pattern matches it literally. */
+export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 

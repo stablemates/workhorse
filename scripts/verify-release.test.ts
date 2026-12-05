@@ -101,6 +101,21 @@ describe("verificationSteps", () => {
     ).toBe(false);
   });
 
+  it("matches the jar name as literal text, also for a version with build metadata", async () => {
+    const steps = await verificationSteps(
+      "maven",
+      "1.2.3+build.1",
+      {},
+      { WORKHORSE_VERIFY_DATABASE_URL: "postgres://user:secret@db:5432/app" },
+    );
+    const java = steps.find((step) => step.command === "gradle");
+    const taskId = "0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f";
+    expect(java?.expectPattern?.test(`workhorse-1.2.3+build.1.jar\n${taskId}`)).toBe(true);
+    // Without the escape, `+` repeats the 3 before it, and these names match.
+    expect(java?.expectPattern?.test(`workhorse-1.2.3build.1.jar\n${taskId}`)).toBe(false);
+    expect(java?.expectPattern?.test(`workhorse-1.2.33build.1.jar\n${taskId}`)).toBe(false);
+  });
+
   it("refuses a cold install without a database to run the task in", async () => {
     await expect(verificationSteps("maven", "1.2.3", {}, {})).rejects.toThrow(
       "The maven target needs WORKHORSE_VERIFY_DATABASE_URL",

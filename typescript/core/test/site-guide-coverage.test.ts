@@ -33,7 +33,7 @@ function inlineIdentifiers(markdown: string): string[] {
         /^\*?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$/.test(name) ||
         /^[A-Z_][A-Z0-9_]*$/.test(name) ||
         /^[A-Z][A-Za-z0-9]*$/.test(name) ||
-        /^[a-z]+(?:[A-Z][A-Za-z0-9]*)+$/.test(name) ||
+        /^[a-z]+[A-Z][A-Za-z0-9]*$/.test(name) ||
         /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/.test(name) ||
         /^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$/.test(name) ||
         /^[A-Za-z_][\w]*(?:::[A-Za-z_][\w]*)+$/.test(name) ||

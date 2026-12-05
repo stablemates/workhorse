@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"strconv"
@@ -97,7 +98,12 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	config.MaxConns = int32(count("WH_BENCH_POOL_SIZE"))
+	poolSize := count("WH_BENCH_POOL_SIZE")
+	// pgxpool keeps the pool size as an int32.
+	if poolSize > math.MaxInt32 {
+		fail(fmt.Errorf("WH_BENCH_POOL_SIZE must be at most %d", math.MaxInt32))
+	}
+	config.MaxConns = int32(poolSize)
 	config.ConnConfig.RuntimeParams["application_name"] = setting("WH_BENCH_APPLICATION_NAME")
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
