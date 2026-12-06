@@ -68,14 +68,23 @@ function attestationProblems(source: string): string[] {
   return problems;
 }
 
-/** The asset filter of the release step. The stand-in applies it in JavaScript. */
-const uploadedAssetFilter = '.assets[] | select(.state == "uploaded" and .size > 0) | .name';
+/**
+ * Each `--jq` filter of the release step, with what the stand-in prints for it. The stand-in refuses
+ * any other filter, so a changed filter in the workflow fails these tests.
+ */
+const filters = {
+  uploaded: '.assets[] | select(.state == "uploaded" and .size > 0) | .name',
+  draft: ".isDraft",
+  author: ".author.login",
+  others: '.assets[].name | select(. != "schema.sql" and . != "schema.sql.sigstore.json")',
+} as const;
 
 /**
  * A gh stand-in, in Node.js, so the test needs no jq. `release view` succeeds only when
- * RELEASE_EXISTS is 1. With `--jq`, it accepts only `uploadedAssetFilter`, and prints the name of
- * each asset in ASSETS that the filter selects. `release upload` fails when UPLOAD_FAILS is 1, as
- * GitHub does for a new asset on an immutable release. Each other call records the files it names.
+ * RELEASE_EXISTS is 1. With `--jq`, it applies the matching filter of `filters` in JavaScript to
+ * ASSETS, DRAFT and AUTHOR. It fails a request whose filter is FAIL_FILTER, as GitHub can fail one
+ * request. `release upload` fails when UPLOAD_FAILS is 1, as GitHub does for a new asset on an
+ * immutable release. `release edit` records its arguments. Each other call records its files.
  */
 const fakeGh = `#!${process.execPath}
 const fs = require("node:fs");
@@ -85,15 +94,32 @@ if (command === "release" && action === "view") {
   if (process.env.RELEASE_EXISTS !== "1") process.exit(1);
   const jqAt = rest.indexOf("--jq");
   if (jqAt === -1) process.exit(0);
-  if (rest[jqAt + 1] !== ${JSON.stringify(uploadedAssetFilter)}) {
-    process.stderr.write("unexpected --jq filter: " + rest[jqAt + 1] + "\\n");
+  const filter = rest[jqAt + 1];
+  if (filter === process.env.FAIL_FILTER) process.exit(1);
+  const assets = JSON.parse(process.env.ASSETS || "[]");
+  const named = ["schema.sql", "schema.sql.sigstore.json"];
+  const lines = {
+    [${JSON.stringify(filters.uploaded)}]: assets
+      .filter((asset) => asset.state === "uploaded" && asset.size > 0)
+      .map((asset) => asset.name),
+    [${JSON.stringify(filters.draft)}]: [process.env.DRAFT === "1" ? "true" : "false"],
+    [${JSON.stringify(filters.author)}]: [process.env.AUTHOR],
+    [${JSON.stringify(filters.others)}]: assets
+      .map((asset) => asset.name)
+      .filter((name) => !named.includes(name)),
+  }[filter];
+  if (!lines) {
+    process.stderr.write("unexpected --jq filter: " + filter + "\\n");
     process.exit(2);
   }
-  for (const asset of JSON.parse(process.env.ASSETS || "[]"))
-    if (asset.state === "uploaded" && asset.size > 0) process.stdout.write(asset.name + "\\n");
+  for (const line of lines) process.stdout.write(line + "\\n");
   process.exit(0);
 }
 if (command === "release" && action === "upload" && process.env.UPLOAD_FAILS === "1") process.exit(1);
+if (command === "release" && action === "edit") {
+  fs.appendFileSync(process.env.GH_LOG, "release edit " + rest.join(" ") + "\\n");
+  process.exit(0);
+}
 for (const argument of rest)
   if (fs.existsSync(argument) && fs.statSync(argument).isFile())
     fs.appendFileSync(
@@ -110,6 +136,12 @@ interface Release {
   /** The names of the empty assets that a failed upload left in the `starter` state. */
   readonly broken?: readonly string[];
   readonly uploadFails?: boolean;
+  /** Whether the release is a draft that an earlier run did not publish. */
+  readonly draft?: boolean;
+  /** The login that made the release. The default is the workflow token. */
+  readonly author?: string;
+  /** The `--jq` filter whose request fails. */
+  readonly failFilter?: string;
 }
 
 let sandbox = "";
@@ -150,6 +182,9 @@ async function runRelease(
         ...(release.broken ?? []).map((name) => ({ name, state: "starter", size: 0 })),
       ]),
       UPLOAD_FAILS: release.uploadFails ? "1" : "0",
+      DRAFT: release.draft ? "1" : "0",
+      AUTHOR: release.author ?? "github-actions[bot]",
+      FAIL_FILTER: release.failFilter ?? "",
       GITHUB_REF_NAME: "v9.9.9",
       GITHUB_REPOSITORY: "stablemates/workhorse",
       RUNNER_TEMP: path.join(sandbox, "runner temp"),
@@ -266,6 +301,57 @@ describe("the release provenance", () => {
     expect(run.output).toContain(
       "::error::Release v9.9.9 does not have schema.sql and its attestation",
     );
+  });
+
+  // A run that stops inside `gh release create` leaves a draft that nobody can see.
+  // The files of the draft can come from another commit, for example after a maintainer moved the
+  // tag. So the rerun replaces them with the files of this run before it publishes the draft.
+  it("replaces the files of a complete draft, and then publishes it", async () => {
+    const run = await runRelease(releaseScript, {
+      exists: true,
+      draft: true,
+      attached: ["schema.sql", "schema.sql.sigstore.json"],
+    });
+    expect(run.status).toBe(0);
+    expect(run.files).toEqual([...both("release upload"), "release edit v9.9.9 --draft=false"]);
+  });
+
+  it("uploads both files to a draft that misses one, and then publishes it", async () => {
+    const run = await runRelease(releaseScript, {
+      exists: true,
+      draft: true,
+      attached: ["schema.sql"],
+    });
+    expect(run.status).toBe(0);
+    expect(run.files).toEqual([...both("release upload"), "release edit v9.9.9 --draft=false"]);
+  });
+
+  it("does not publish a draft when the upload fails", async () => {
+    const run = await runRelease(releaseScript, { exists: true, draft: true, uploadFails: true });
+    expect(run.status).toBe(1);
+    expect(run.files).toEqual([]);
+  });
+
+  it.each([
+    ["a maintainer made", { author: "a-maintainer", attached: ["schema.sql"] }],
+    ["has other files", { attached: ["schema.sql", "notes.txt"] }],
+  ])("stops, and changes nothing, for a draft that %s", async (_name, release) => {
+    const run = await runRelease(releaseScript, { exists: true, draft: true, ...release });
+    expect(run.status).toBe(1);
+    expect(run.files).toEqual([]);
+    expect(run.output).toContain("A maintainer must publish or delete it.");
+  });
+
+  // The step reads `uploaded` only for a published release, and the other values for a draft.
+  it.each(Object.entries(filters))("stops when the %s request fails", async (name, failFilter) => {
+    const run = await runRelease(releaseScript, {
+      exists: true,
+      draft: name !== "uploaded",
+      attached: ["schema.sql", "schema.sql.sigstore.json"],
+      failFilter,
+    });
+    expect(run.status).not.toBe(0);
+    expect(run.files).toEqual([]);
   });
 
   it("detects a script that drops one of the two files", async () => {
