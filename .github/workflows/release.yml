@@ -629,13 +629,19 @@ jobs:
   # If the version of a crate, gem, JVM, or .NET line does not match the tag, its job publishes
   # nothing and still succeeds. On a match, a missing Maven Central or `NUGET_USER` secret fails its
   # job. A failed crate, gem, Central, or nuget.org upload leaves no public release to retract.
+  #
+  # The job attests the provenance of schema.sql and attaches the Sigstore bundle to the release as
+  # schema.sql.sigstore.json. The OpenSSF Scorecard Signed-Releases check reads only the assets of a
+  # GitHub release, so the attestations on the registries do not count for it (SM-2099).
   github-release:
     if: startsWith(github.ref, 'refs/tags/v') && inputs.dry-run != true
     needs: [publish, crates-io, rubygems, maven-central, nuget]
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      attestations: write
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -650,12 +656,19 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts --filter workhorse-monorepo
       - name: Generate the clean-install schema artifact
         run: pnpm schema:generate
-      - name: Create or update the release with schema.sql
+      - name: Attest the provenance of schema.sql
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: sql/schema.sql
+      - name: Create or update the release with schema.sql and its attestation
         env:
           GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
+          cp "$BUNDLE_PATH" "$RUNNER_TEMP/schema.sql.sigstore.json"
           notes="Release notes for this version are in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/CHANGELOG.md).
 
           \`schema.sql\` below is the clean-install artifact for this version. It creates a development
@@ -666,9 +679,29 @@ jobs:
           \`\`\`
 
           It carries none of the CLI's guards. Deployments run \`workhorse schema install\` or
-          \`workhorse schema migrate\` instead."
+          \`workhorse schema migrate\` instead.
+
+          \`schema.sql.sigstore.json\` is the provenance attestation of \`schema.sql\`. To verify it:
+
+          \`\`\`bash
+          gh attestation verify schema.sql --repo $GITHUB_REPOSITORY
+          \`\`\`"
+          assets=(sql/schema.sql "$RUNNER_TEMP/schema.sql.sigstore.json")
+          # A rerun finds the release that an earlier run made. When that release already has both
+          # files, the rerun changes nothing, because GitHub refuses a new asset on an immutable
+          # release. A failed upload can leave an empty asset that is not in the `uploaded` state,
+          # so only a complete, non-empty asset counts. When a file is missing, the rerun uploads
+          # both files again. On an immutable release, that upload fails, and a maintainer must
+          # decide what to do with the release.
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" sql/schema.sql --clobber
+            attached="$(gh release view "$tag" --json assets \
+              --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
+            if grep -Fqx 'schema.sql' <<<"$attached" && grep -Fqx 'schema.sql.sigstore.json' <<<"$attached"; then
+              echo "Release $tag already has schema.sql and schema.sql.sigstore.json."
+            elif ! gh release upload "$tag" "${assets[@]}" --clobber; then
+              echo "::error::Release $tag does not have schema.sql and its attestation, and the upload failed. GitHub refuses a new asset on an immutable release." >&2
+              exit 1
+            fi
           else
-            gh release create "$tag" sql/schema.sql --title "$tag" --notes "$notes"
+            gh release create "$tag" "${assets[@]}" --title "$tag" --notes "$notes"
           fi

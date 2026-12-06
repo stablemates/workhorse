@@ -462,9 +462,12 @@ describe("install commands", () => {
     const asset = manifest.install.schemaDownload.split("/").at(-1);
     const workflow = await read(".github/workflows/release.yml");
 
+    // Both release commands attach the `assets` array. `release-provenance.test.ts` runs the step
+    // and checks that each command attaches the files of that array.
     expect(asset).toBe("schema.sql");
-    expect(workflow).toContain(`gh release create "$tag" sql/${asset}`);
-    expect(workflow).toContain(`gh release upload "$tag" sql/${asset} --clobber`);
+    expect(workflow).toContain(`assets=(sql/${asset} `);
+    expect(workflow).toContain('gh release create "$tag" "${assets[@]}"');
+    expect(workflow).toContain('gh release upload "$tag" "${assets[@]}" --clobber');
   });
 
   it("pins the Gradle and Maven coordinates to the JVM train version", async () => {
