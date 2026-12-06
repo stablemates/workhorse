@@ -44,6 +44,12 @@ const theme = createTheme({
     fontWeight: "700",
   },
   defaultRadius: "sm",
+  /*
+   * Mantine 9.8.3 and later give buttons, navigation links, and other controls the cursor of
+   * --mantine-cursor-type, and that variable is "default" unless the theme sets it. A control that
+   * opens or changes something shows the pointer, as it did before.
+   */
+  cursorType: "pointer",
   colors: {
     steel: [
       "#f4f6f8",

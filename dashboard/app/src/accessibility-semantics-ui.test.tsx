@@ -204,6 +204,16 @@ describe("task and event drawers", () => {
   });
 });
 
+describe("pointer cursor on controls", () => {
+  it("sets the Mantine cursor type to pointer for navigation links and buttons", async () => {
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    const { WorkhorseThemeProvider } = await import("./theme.js");
+    const html = renderToStaticMarkup(createElement(WorkhorseThemeProvider, null, null));
+    // Mantine 9.8.3 and later give a NavLink, an UnstyledButton, and other controls this cursor.
+    expect(html).toContain("--mantine-cursor-type: pointer");
+  });
+});
+
 describe("status text contrast", () => {
   const { colors } = DEFAULT_THEME;
   // The body, a striped row, and a hovered row of a Mantine table, in each color scheme.
