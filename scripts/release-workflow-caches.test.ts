@@ -30,6 +30,7 @@ const cacheSwitches: Record<string, { readonly input: string; readonly off: bool
  */
 const reviewedActions = new Set([
   "NuGet/login",
+  "actions/attest-build-provenance",
   "actions/checkout",
   "actions/download-artifact",
   "actions/setup-dotnet",
