@@ -687,20 +687,44 @@ jobs:
           gh attestation verify schema.sql --repo $GITHUB_REPOSITORY
           \`\`\`"
           assets=(sql/schema.sql "$RUNNER_TEMP/schema.sql.sigstore.json")
-          # A rerun finds the release that an earlier run made. When that release already has both
-          # files, the rerun changes nothing, because GitHub refuses a new asset on an immutable
-          # release. A failed upload can leave an empty asset that is not in the `uploaded` state,
-          # so only a complete, non-empty asset counts. When a file is missing, the rerun uploads
-          # both files again. On an immutable release, that upload fails, and a maintainer must
-          # decide what to do with the release.
+          # A rerun finds the release that an earlier run made.
+          #
+          # `gh release create` makes a draft, uploads the files, and then publishes the draft. A run
+          # that stops before the last step leaves a draft, which only maintainers can see. A draft
+          # can still change, so the rerun uploads the files of this run to it, and then publishes
+          # it. GitHub then makes it immutable. The draft can hold files of another commit, for
+          # example after a maintainer moved the tag, so the rerun always replaces them. A draft
+          # from another source, for example a draft that a maintainer made, can hold other files.
+          # Publication would lock them, so the rerun stops and a maintainer must act.
+          #
+          # A published release is immutable. When it already has both files, the rerun changes
+          # nothing, because GitHub refuses a new asset on an immutable release. A failed upload can
+          # leave an empty asset that is not in the `uploaded` state, so only a complete, non-empty
+          # asset counts. When a file is missing, the rerun uploads both files again. On an
+          # immutable release, that upload fails, and a maintainer must decide what to do.
+          #
+          # The rerun reads each value in its own assignment, so a failed request stops the step.
           if gh release view "$tag" >/dev/null 2>&1; then
-            attached="$(gh release view "$tag" --json assets \
-              --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
-            if grep -Fqx 'schema.sql' <<<"$attached" && grep -Fqx 'schema.sql.sigstore.json' <<<"$attached"; then
-              echo "Release $tag already has schema.sql and schema.sql.sigstore.json."
-            elif ! gh release upload "$tag" "${assets[@]}" --clobber; then
-              echo "::error::Release $tag does not have schema.sql and its attestation, and the upload failed. GitHub refuses a new asset on an immutable release." >&2
-              exit 1
+            draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
+            if [[ "$draft" == true ]]; then
+              author="$(gh release view "$tag" --json author --jq '.author.login')"
+              others="$(gh release view "$tag" --json assets \
+                --jq '.assets[].name | select(. != "schema.sql" and . != "schema.sql.sigstore.json")')"
+              if [[ "$author" != 'github-actions[bot]' || -n "$others" ]]; then
+                echo "::error::Release $tag is a draft that this workflow did not make, or it has other files. A maintainer must publish or delete it." >&2
+                exit 1
+              fi
+              gh release upload "$tag" "${assets[@]}" --clobber
+              gh release edit "$tag" --draft=false
+            else
+              attached="$(gh release view "$tag" --json assets \
+                --jq '.assets[] | select(.state == "uploaded" and .size > 0) | .name')"
+              if grep -Fqx 'schema.sql' <<<"$attached" && grep -Fqx 'schema.sql.sigstore.json' <<<"$attached"; then
+                echo "Release $tag already has schema.sql and schema.sql.sigstore.json."
+              elif ! gh release upload "$tag" "${assets[@]}" --clobber; then
+                echo "::error::Release $tag does not have schema.sql and its attestation, and the upload failed. GitHub refuses a new asset on an immutable release." >&2
+                exit 1
+              fi
             fi
           else
             gh release create "$tag" "${assets[@]}" --title "$tag" --notes "$notes"
