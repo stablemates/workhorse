@@ -203,6 +203,25 @@ describe("lefthook pre-commit selection", () => {
     expect(await missing(inputs, catalogueCheck)).toEqual([]);
   });
 
+  it("checks the schema plan after a change to a plan input or to a file it writes", async () => {
+    const { SCHEMA_PLAN_OUTPUTS } = await import("./schema-plan.js");
+    const inputs = [
+      "sql/migrations/0110-filter-a-claim-by-the-handled-task-types.sql",
+      "sql/releases/0109.sql",
+      "scripts/schema-plan.ts",
+      "scripts/clean-schema.ts",
+      "scripts/schema-source-order.ts",
+      "typescript/core/src/schema.ts",
+      "typescript/core/src/schema-migrations.ts",
+      "typescript/core/src/schema-messages.ts",
+      "typescript/core/src/support.ts",
+      ...SCHEMA_PLAN_OUTPUTS,
+    ];
+    for (const input of inputs)
+      await expect(readFile(path.join(repository, input))).resolves.toBeDefined();
+    expect(await missing(inputs, catalogueCheck)).toEqual([]);
+  });
+
   it("formats and lints the JVM sources, without the JVM tests", async () => {
     const { scripts } = JSON.parse(
       await readFile(path.join(repository, "package.json"), "utf8"),

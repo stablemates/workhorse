@@ -52,6 +52,10 @@ export const SHARED_INPUTS = [
   "python/src/workhorse/_statements.py",
   "ruby/lib/stablemates/workhorse/sql_catalogue_generated.rb",
   "rust/src/sql_catalogue_generated.rs",
+  // The copies of sql/schema-plan.json that scripts/generate-sql-catalogues.ts writes (ADR 0128).
+  "python/src/workhorse/schema-plan.json",
+  "go/schema/schema-plan.json",
+  "rust/schema/schema-plan.json",
   // The dashboard catalogues that typescript/dashboard-server/spec/generate-bindings.ts writes.
   "go/dashboard/v1_generated.go",
   "jvm/workhorse/src/main/java/run/workhorse/dashboard/V1.java",

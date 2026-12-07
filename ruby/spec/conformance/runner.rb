@@ -11,8 +11,8 @@ require_relative "runtime"
 module Conformance
   PROTOCOL = File.expand_path("../../../protocol/v1", __dir__)
   # Files in `protocol/v1` that describe fixtures rather than declare them, and the fingerprint vectors that
-  # the unit tests read.
-  METADATA = %w[manifest.json cron.md governed-surface.json checkpoint-fingerprints.json].freeze
+  # the unit tests read, and the schema runner fixture, which the schema runner of an SDK executes.
+  METADATA = %w[manifest.json cron.md governed-surface.json checkpoint-fingerprints.json schema-runner.json].freeze
   # Fixture files, keyed by the category name the list uses.
   CATEGORIES = %w[
     compatibility contracts cron-occurrences failures interpreter requests runtime scenarios schedules

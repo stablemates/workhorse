@@ -1342,8 +1342,8 @@ pub const QUEUE_METRIC_SNAPSHOT: &str = r#"WITH queue_names AS (
         ORDER BY usage.queue_name"#;
 
 /// `postgres_support` (internal)
-pub const POSTGRES_SUPPORT: &str = r#"SELECT current_setting('server_version_num') AS number,
-            current_setting('server_version') AS version"#;
+pub const POSTGRES_SUPPORT: &str = r#"SELECT pg_catalog.current_setting('server_version_num') AS number,
+            pg_catalog.current_setting('server_version') AS version"#;
 
 /// `database_time` (internal)
 pub const DATABASE_TIME: &str = r#"SELECT clock_timestamp() AS now"#;

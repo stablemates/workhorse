@@ -177,6 +177,160 @@ and structured database errors. A language runtime owns local validation, handle
 concurrency, heartbeats, polling or notifications, cancellation delivery, telemetry, and graceful
 shutdown.
 
+## Schema plan and schema runner fixture
+
+The schema plan, `sql/schema-plan.json`, holds what a schema runner needs to install and migrate
+the schema without the Node.js CLI ([ADR 0128](../docs/decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)).
+`pnpm sql-catalogues:generate` renders it from the functions of the TypeScript runner, and writes
+the same bytes to `python/src/workhorse/schema-plan.json`, `go/schema/schema-plan.json`, and
+`rust/schema/schema-plan.json`. Do not edit these files.
+
+| Field                                                                        | Content                                                                                                                                                                        |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `formatVersion`                                                              | `1`. A runner refuses a plan with another value before it sends a query.                                                                                                       |
+| `baselineVersion`, `currentVersion`                                          | The oldest version that the chain migrates, and the version that a clean installation gives.                                                                                   |
+| `lastReleaseBelowBaseline`                                                   | The release that the below-baseline refusal names, or `null`.                                                                                                                  |
+| `postgres.minimumMajor`, `postgres.supportQuery`                             | The PostgreSQL floor, and the query that gives `number` (`server_version_num`) and `version`, both as text. The major is `number` / 10000, rounded down.                       |
+| `reads.schemaVersion`, `reads.compatibilityState`, `reads.installationProbe` | Each read as `{ statement, sql }`: the name of the statement in `v1/manifest.json`, and its SQL.                                                                               |
+| `install.script`                                                             | The clean-install script. It holds its own `BEGIN` and `COMMIT`.                                                                                                               |
+| `migrate.lockTimeout`                                                        | `placeholder`, the token in each transactional script, and `defaultMs`, the lock timeout when the caller sets none.                                                            |
+| `migrate.abortQuery`                                                         | The query that ends the transaction of a failed step (`ROLLBACK`).                                                                                                             |
+| `migrate.lockNotAvailableSqlstate`                                           | `55P03`. A failed step with this SQLSTATE adds the `stepLockTimeout` sentence.                                                                                                 |
+| `migrate.missingSchemaSqlstates`                                             | The SQLSTATEs that make a failed version read `migrateNotInstalled`.                                                                                                           |
+| `migrate.advisoryLock`                                                       | The name of the advisory lock that each script takes. A runner does not take it itself.                                                                                        |
+| `messages`                                                                   | The sentence templates. `{name}` is a value that the runner puts in.                                                                                                           |
+| `steps`                                                                      | Each step in chain order: `fromVersion`, `toVersion`, `file`, `description`, `kind`, `execution`, `retiresProtocolVersions`, `queries`, and on a contract step `contractStop`. |
+
+A runner uses one dedicated connection for one run, from the first read to the report. The
+connection must be in autocommit mode, and it must not be inside a transaction of the caller. The
+scripts control their own transactions. Migration 0102 sends `CREATE INDEX CONCURRENTLY`, and
+PostgreSQL refuses it inside a transaction block with SQLSTATE `25001`. A driver that starts a
+transaction implicitly, for example psycopg without autocommit, makes the run fail.
+
+A runner sends each query as one simple query, with no parameters, because a script holds more
+than one statement. A prepared statement or the extended query protocol cannot send more than one
+statement. These calls are correct: pgx `Exec` with no arguments, tokio-postgres `batch_execute` or
+`simple_query`, and psycopg `execute` with autocommit and no parameters.
+
+A runner fills a template of `messages` with the values that the template names. It replaces each
+`{name}` with the text of the value:
+
+- An integer is its decimal digits, with no separator or leading zero, for example `109`. A
+  negative integer has a `-` before its digits, for example `-1`. A positive integer has no sign.
+- A string is its characters, with no quotes.
+- A null value is the four letters `null`. Do not use the text of the language for a null value,
+  for example `None` in Python or `<nil>` in Go.
+
+No other type of value occurs. The values are:
+
+| Value                                                           | Content                                                                                                                                    |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `minimumPostgresMajor`, `serverVersion`                         | `postgres.minimumMajor`, and the `version` column of `postgres.supportQuery`.                                                              |
+| `currentVersion`, `baselineVersion`, `lastReleaseBelowBaseline` | The values of the plan of the run.                                                                                                         |
+| `installedVersion`                                              | The version that the run read before the first step.                                                                                       |
+| `version`                                                       | The version for which the loop finds no step.                                                                                              |
+| `beforeVersion`, `finishedVersion`                              | The version before the first step, and the version after the last read. `finishedVersion` is null when the read gives not exactly one row. |
+| `file`, `toVersion`, `contractStop`                             | The fields of the step.                                                                                                                    |
+| `lockTimeoutMs`                                                 | The lock timeout of the run, in milliseconds.                                                                                              |
+| `formatVersion`, `supportedFormatVersion`                       | The `formatVersion` of the plan as JSON text, and the format that the runner reads.                                                        |
+
+A run uses the schema plan. A test run can also name a plan of the conformance fixture. A fixture
+plan can hold `baselineVersion`, `currentVersion`, `lastReleaseBelowBaseline`, `steps`, and
+`postgres`, and it holds no other field. The run takes each of these fields that the fixture plan
+holds from the fixture plan, and each other field from the schema plan. In a fixture plan,
+`postgres.supportQuery` has only `sql`.
+
+Before the runner sends a query, it compares `formatVersion` with the format that it reads, `1`.
+If they are not equal, it refuses with `planFormatUnsupported`. The runner holds its own copy of
+this template, because it cannot trust the messages of an unknown format. A test of the runner
+checks that its copy equals `messages.planFormatUnsupported` of the plan that it embeds.
+
+To install the schema:
+
+1. Check `formatVersion`.
+2. Send `postgres.supportQuery`. Parse `number` as an integer. If `number` / 10000, rounded down, is
+   below `minimumMajor`, refuse with `unsupportedPostgres`.
+3. Send `reads.installationProbe`. If `schema_exists` is true and `version_table_exists` is false,
+   refuse with `installUnversioned`.
+4. If `schema_exists` is true, send `reads.schemaVersion`. Refuse with `installNotClean` if the read
+   gives zero rows or more than one row, if the one row is not `currentVersion`, or if
+   `legacy_relation_exists` is true.
+5. Send `install.script` as one query, and report `installed`.
+
+To migrate the schema:
+
+1. Do steps 1 and 2 of the installation.
+2. Send `reads.schemaVersion`. If it fails with a SQLSTATE in `missingSchemaSqlstates`, refuse with
+   `migrateNotInstalled`. If it fails with another error, refuse with `migrateVersionUnreadable`.
+   Both refusals keep the error of the driver as the cause.
+3. If the read gives zero rows or more than one row, refuse with `migrateVersionAmbiguous`.
+4. If the version is below `baselineVersion`, refuse with `belowBaseline`. When
+   `lastReleaseBelowBaseline` is not `null`, add `belowBaselineRoute` directly after it.
+5. If the version is above `currentVersion`, refuse with `newerThanRuntime`.
+6. Keep the version as `beforeVersion`. Then do this loop while the version is below
+   `currentVersion`:
+   1. Find the step whose `fromVersion` is the version. If there is none, refuse with
+      `noStepStarts`.
+   2. If the step is a contract step, keep it as the stop, and end the loop.
+   3. Send each query of the step in order. In each query, replace `migrate.lockTimeout.placeholder`
+      with the lock timeout first.
+   4. If a query fails, send no more queries of the step. Send `migrate.abortQuery`, and ignore its
+      result. Then send `reads.schemaVersion`. If the read gives one row at or above `toVersion`,
+      a peer migrator applied the step, so continue at substep 5. Otherwise, or if the read fails,
+      fail with `stepFailedPartWay` for a `nontransactional` step or `stepRolledBack` for a
+      `transactional` step. If the SQLSTATE of the failed query is
+      `migrate.lockNotAvailableSqlstate`, add `stepLockTimeout` directly after it. Keep the error of
+      the failed query as the cause.
+   5. Send `reads.schemaVersion`. If the query fails, fail with the error of the driver, unchanged.
+      Do not wrap it in a sentence of `messages`. If the read gives zero rows or more than one row,
+      fail with `stepFinishedShort`, and `finishedVersion` is null. If the one row is below
+      `toVersion`, fail with `stepFinishedShort`. Otherwise the version is this row, and the loop
+      starts again.
+7. Report the run. If the loop ended at a stop, report `stoppedWithoutStep` when the version is
+   still `beforeVersion`, else `migratedThenStopped`. Both use the `contractStop` of the step. If
+   there is no stop, report `alreadyCurrent` when `beforeVersion` is `currentVersion`, else
+   `migrated`.
+
+A schema that is already current makes no loop pass. Thus the run looks for no step, and it
+reports `alreadyCurrent`.
+
+A failed non-transactional step has no other recovery. Its statements are idempotent, so the rerun
+sends them again from the start. A step that can leave an invalid index checks for it in its own
+SQL, and its error names the `DROP INDEX CONCURRENTLY` statement that the operator runs.
+
+`v1/schema-runner.json` is the conformance fixture of each runner. `plans` holds the fixture plans.
+`scenarios` lists each scenario as ordered `actions`. Before each scenario, the harness sends each
+statement of `scenarioReset` in order. Then the database has no `workhorse` schema. The harness
+uses a database that no other test uses, because each scenario drops the `workhorse` schema.
+
+| Action           | What the harness does                                                                                                                                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run`            | Calls the runner under test on a new connection: `install` or `migrate`, with the plan of `plans` that `plan` names, and `lockTimeoutMs`. Compares `report` or `error` exactly. `causeContains` is a part of the driver error. With `driverError`, expects the error of the driver itself, and compares its SQLSTATE and primary message exactly. |
+| `sql`            | Sends the SQL on its own connection. Compares `rows` exactly, or expects an error that contains `errorContains`.                                                                                                                                                                                                                                  |
+| `installRelease` | Sends the released clean-install file as one query.                                                                                                                                                                                                                                                                                               |
+| `applyStep`      | Sends the queries of the schema plan step that starts at this version, as `workhorse schema contract --yes` does.                                                                                                                                                                                                                                 |
+| `hold`           | Opens a session with this name, and sends each statement. The session stays open.                                                                                                                                                                                                                                                                 |
+| `release`        | Sends `ROLLBACK` in the session, and closes it.                                                                                                                                                                                                                                                                                                   |
+| `concurrently`   | Starts each run on its own connection. When `advisoryWaitersQuery` gives at least `waiters`, or when a run ends first, releases the session. Then waits for each run, also after a failure.                                                                                                                                                       |
+| `expectVersion`  | Sends `reads.schemaVersion`, and expects exactly one row with this version.                                                                                                                                                                                                                                                                       |
+
+Three scenarios refuse a server below the PostgreSQL floor. Their runs name the fixture plan
+`old-server`, whose `postgres.supportQuery` gives a constant version below `minimumMajor`. Its
+columns are text, as the columns of the schema plan query are. Thus the harness needs no hook in
+the driver and no change to the database. The `postgres.supportQuery` of the schema plan calls
+`pg_catalog.current_setting`, so a `search_path` cannot hide the floor check.
+
+The scenarios also check the order of the procedure. For example, the install refusal of an old
+server runs on a database with an unversioned `workhorse` schema. A runner that sends
+`reads.installationProbe` before it checks the server gives `installUnversioned`, and fails the
+scenario.
+
+`typescript/core/test/schema-runner-conformance.test.ts` runs each scenario through two runners:
+`installSchema` and `migrateSchema`, and a reference runner that reads only the schema plan.
+`installSchema` and `migrateSchema` read no plan. Thus, for a fixture plan that holds `postgres`,
+the test sends its support query in place of the support query of the TypeScript runner. The
+Python, Go, and Rust runners do not exist yet.
+
 ## Durable-script fixtures
 
 A `durable-script` fixture runs a handler through its handler context to a terminal state, and it

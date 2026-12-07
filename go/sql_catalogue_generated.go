@@ -815,8 +815,8 @@ var internalStatementRegistry = map[string]string{
       ) sampled_canceled) AS canceled_parents
          ) children
         ORDER BY usage.queue_name`,
-	"postgres_support": `SELECT current_setting('server_version_num') AS number,
-            current_setting('server_version') AS version`,
+	"postgres_support": `SELECT pg_catalog.current_setting('server_version_num') AS number,
+            pg_catalog.current_setting('server_version') AS version`,
 	"database_time":              `SELECT clock_timestamp() AS now`,
 	"create_task_group_v1":       `SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)`,
 	"add_task_group_members_v1":  `SELECT ordinal, task_id, outcome, reason FROM workhorse.add_task_group_members_v1($1::uuid, $2::jsonb, $3::uuid, $4::text, $5::bigint) ORDER BY ordinal`,

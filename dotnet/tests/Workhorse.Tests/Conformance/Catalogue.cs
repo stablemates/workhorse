@@ -8,10 +8,11 @@ internal sealed class Catalogue
 {
     /// <summary>
     /// Files in <c>protocol/v1</c> that describe fixtures rather than declare them, and the
-    /// fingerprint vectors that <c>CheckpointsTests</c> reads.
+    /// fingerprint vectors that <c>CheckpointsTests</c> reads, and the schema runner fixture,
+    /// which the schema runner of an SDK executes.
     /// </summary>
     internal static readonly IReadOnlySet<string> Metadata =
-        new HashSet<string>(["manifest.json", "cron.md", "governed-surface.json", "checkpoint-fingerprints.json"], StringComparer.Ordinal);
+        new HashSet<string>(["manifest.json", "cron.md", "governed-surface.json", "checkpoint-fingerprints.json", "schema-runner.json"], StringComparer.Ordinal);
 
     /// <summary>The fixture files, by the category name the list uses.</summary>
     internal static readonly IReadOnlyList<string> Categories =

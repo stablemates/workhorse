@@ -981,7 +981,7 @@ internal static class SqlCatalogue
     /// <summary><c>postgres_support</c> (internal).</summary>
     internal static readonly Statement PostgresSupport = new(
         "postgres_support",
-        "SELECT current_setting('server_version_num') AS number,\n            current_setting('server_version') AS version",
+        "SELECT pg_catalog.current_setting('server_version_num') AS number,\n            pg_catalog.current_setting('server_version') AS version",
         0);
 
     /// <summary><c>database_time</c> (internal).</summary>

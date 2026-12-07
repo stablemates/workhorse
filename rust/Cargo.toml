@@ -22,6 +22,8 @@ include = [
   "src/**/*.rs",
   "dashboard/bundle.json",
   "dashboard/*.tar.gz",
+  # The schema plan of ADR 0128, which a schema runner of this crate embeds.
+  "schema/schema-plan.json",
 ]
 
 [lib]

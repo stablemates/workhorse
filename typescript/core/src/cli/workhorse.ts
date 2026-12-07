@@ -8,7 +8,7 @@ import {
   contractSchema,
   installSchema,
   isMissingDatabaseRelationError,
-  migrateSchema,
+  migrateSchemaWithReport,
   readProtocolVersions,
   readSchemaMigrationStep,
   readSchemaVersion,
@@ -17,6 +17,7 @@ import {
   WORKHORSE_SCHEMA_VERSION,
 } from "../schema.js";
 import { SchemaMigrationStepError } from "../schema-migrations.js";
+import { formatSchemaMessage, SCHEMA_MESSAGES } from "../schema-messages.js";
 import { MINIMUM_POSTGRES_MAJOR, readPostgresSupport } from "../support.js";
 import { runWorkerProcess } from "../worker-process.js";
 import type { WorkerProcessDefinition } from "../worker-process.js";
@@ -545,32 +546,17 @@ async function runSchemaCommand(args: readonly string[]): Promise<void> {
       return;
     }
     if (action === "migrate") {
-      const before = await readSchemaVersion(pool).catch(() => null);
-      const result = await migrateSchema(pool);
-      if (result.contractStop !== null) {
-        const retiring = (result.contractStop.retiresProtocolVersions ?? [])
-          .map((version) => `v${version}`)
-          .join(", ");
-        process.stdout.write(
-          (before === result.finishedVersion
-            ? `Workhorse schema v${result.finishedVersion} applied no step. `
-            : `Migrated Workhorse schema v${String(before)} to v${result.finishedVersion}. `) +
-            `Stopped before ${result.contractStop.file}: a contract step retires SQL protocol ${retiring}; ` +
-            `run "workhorse schema contract" when the fleet has moved.\n`,
-        );
-        return;
-      }
-      process.stdout.write(
-        before === WORKHORSE_SCHEMA_VERSION
-          ? `Workhorse schema v${WORKHORSE_SCHEMA_VERSION} is already current.\n`
-          : `Migrated Workhorse schema v${String(before)} to v${result.finishedVersion}.\n`,
-      );
+      // The report starts from the version that the run itself read, so a peer migrator that
+      // finished first gives "already current" and not a migration that this run did not apply.
+      process.stdout.write(`${await migrateSchemaWithReport(pool)}\n`);
       return;
     }
     // Installation is clean-database only by design. It refuses to touch an existing schema rather
     // than pretending to be a migration; migrateSchema owns upgrades.
     await installSchema(pool);
-    process.stdout.write(`Installed Workhorse schema v${WORKHORSE_SCHEMA_VERSION}.\n`);
+    process.stdout.write(
+      `${formatSchemaMessage(SCHEMA_MESSAGES.installed, { currentVersion: WORKHORSE_SCHEMA_VERSION })}\n`,
+    );
   } finally {
     await pool.end();
   }
