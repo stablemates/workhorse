@@ -14,15 +14,41 @@ go get github.com/stablemates/workhorse/go
 ```
 
 Install the schema once, as a deployment step. The application never installs or migrates it.
+Run the `workhorse-schema` command of the module from the directory of your application module:
+
+```bash
+go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install
+```
+
+Before processes of a new release start, migrate the schema in the same way:
+
+```bash
+go run github.com/stablemates/workhorse/go/cmd/workhorse-schema migrate
+```
+
+The command reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_URL`, then
+`DATABASE_URL`. Prefer the environment variables, because other users of the machine can read a
+`--database-url` value in the process list. `workhorse-schema install` and `workhorse-schema migrate`
+need no Node.js. `go run`
+uses the module version that your `go.mod` requires, so the schema matches the application. The
+command applies the additive migrations and stops before a contract step.
+
+A Go deployment program can call `schema.Install` and `schema.Migrate` of the package
+`github.com/stablemates/workhorse/go/schema` in place of the command. If a function cannot open a
+connection from a database URL, it returns a `*schema.ConnectionError`. Its message is a fixed
+sentence without the URL. Its `DriverError` method gives the error of pgx, whose text can quote the
+password.
+
+Only `workhorse schema status` and `workhorse schema contract` need the Node.js CLI, which needs
+Node.js 22 or newer. The status command reports the schema and PostgreSQL compatibility, and the
+contract command applies a contract step. `workhorse-schema` refuses those two commands with exit
+code 64. That CLI also gives `schema install` and `schema migrate`, with the same result. Pin it to
+the `github.com/stablemates/workhorse/go` version that the application depends on:
 
 ```bash
 npx --package @stablemates/workhorse@1.1.0 workhorse schema install
 ```
 
-The machine that runs that deployment step needs Node.js 22 or newer. The application itself needs
-no Node.js.
-
-Pin that version to the `github.com/stablemates/workhorse/go` version the application depends on.
 The two are released together from one commit, so the numbers match. The application refuses a
 schema below its schema floor, the oldest schema version it runs against. A schema at or above the
 floor is compatible while it still serves the application's protocol. A schema tool from an older
@@ -118,8 +144,9 @@ It passes Bun's embedded `tx.Tx` to `NewSQLExecutor`, preserving native PostgreS
 without Bun formatting or query hooks. This is not the JavaScript Bun runtime.
 
 This module provides transactional enqueue and worker APIs over caller-owned pgx or `database/sql`
-resources. Workers borrow a caller-owned pgx pool for claims and lifecycle calls. The module never
-installs or migrates the shared PostgreSQL schema.
+resources. Workers borrow a caller-owned pgx pool for claims and lifecycle calls. The client and worker
+packages never install or migrate the shared PostgreSQL schema. Only the `schema` package and the
+`workhorse-schema` command do that, from a deployment step.
 
 ## Next
 
