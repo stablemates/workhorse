@@ -29,6 +29,12 @@ include = [
 [lib]
 name = "workhorse"
 
+[[bin]]
+name = "workhorse-schema"
+path = "src/bin/workhorse-schema.rs"
+required-features = ["cli"]
+doc = false
+
 [features]
 sqlx = ["dep:sqlx"]
 opentelemetry = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
@@ -41,6 +47,15 @@ dashboard = [
   "dep:tar",
   "dep:tower-service",
 ]
+# TLS for the dedicated connection of `workhorse::schema::install_url` and `migrate_url`, with
+# rustls. `sslmode=verify-ca` and `verify-full` without `sslrootcert` verify against the root
+# certificates of the platform. A build without it connects without TLS, and it refuses a URL that
+# asks for TLS.
+tls = ["dep:rustls", "dep:rustls-native-certs", "dep:tokio-rustls", "dep:x509-cert"]
+# The `workhorse-schema` binary: `workhorse-schema install` and `workhorse-schema migrate`
+# without Node.js (ADR 0128). It needs TLS, so it turns on `tls`. A library build without these
+# features keeps its dependencies.
+cli = ["tls"]
 
 [dependencies]
 sqlx = { version = "=0.8.6", optional = true, default-features = false, features = [
@@ -80,6 +95,20 @@ http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 tar = { version = "0.4", optional = true, default-features = false }
 tower-service = { version = "0.3", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = [
+  "ring",
+  "std",
+  "tls12",
+] }
+# The TLS stream of the schema runner. The runner checks the ALPN protocol that the server selected,
+# and the stream of tokio-postgres-rustls does not show it. x509-cert gives the signature algorithm
+# of the server certificate for channel binding.
+tokio-rustls = { version = "0.26", optional = true, default-features = false }
+x509-cert = { version = "0.2", optional = true, default-features = false, features = ["std"] }
+rustls-native-certs = { version = "0.8", optional = true }
+# tokio-postgres decodes the query of a database URL with this crate. The schema runner reads
+# `sslmode` and `sslrootcert` of the URL with the same decoding.
+percent-encoding = "2"
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
@@ -95,6 +124,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
 ] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+# The certificates of the TLS stub server that the schema runner tests connect to.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [[test]]
 name = "dashboard_conformance"
@@ -111,6 +142,10 @@ required-features = ["dashboard"]
 [[test]]
 name = "redrive_metrics_postgres"
 required-features = ["dashboard"]
+
+[[test]]
+name = "schema_cli"
+required-features = ["cli"]
 
 [[test]]
 name = "sqlx_postgres"

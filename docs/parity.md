@@ -822,11 +822,11 @@ whose `MapWorkhorseDashboard` maps it on an ASP.NET Core route.
 ## Schema tooling is TypeScript-only, deliberately
 
 [ADR 0128](decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md) makes one
-exception to the text of this section. The Python and Go SDKs have a native runner for `install`
-and `migrate`. Python gives `workhorse.schema` and the `workhorse-schema install|migrate` command. Go
-gives the package `github.com/stablemates/workhorse/go/schema` and the command
-`go/cmd/workhorse-schema`. Each runner sends the queries of the schema plan, and it needs no
-Node.js. A native runner for Rust follows.
+exception to the text of this section. The Python, Go, and Rust SDKs have a native runner for
+`install` and `migrate`. Python gives `workhorse.schema` and the `workhorse-schema install|migrate`
+command. Go gives the package `github.com/stablemates/workhorse/go/schema` and the command
+`go/cmd/workhorse-schema`. Rust gives `workhorse::schema` and the `workhorse-schema` binary, behind
+the `cli` feature. Each runner sends the queries of the schema plan, and it needs no Node.js.
 `workhorse schema status` and `workhorse schema contract` stay in the TypeScript CLI.
 
 Apart from that exception, schema installation and migration ship only in `@stablemates/workhorse`.

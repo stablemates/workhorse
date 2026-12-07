@@ -27,6 +27,7 @@ mod error;
 mod fenced_write;
 pub mod policies;
 mod queue;
+pub mod schema;
 mod sql_catalogue_generated;
 #[cfg(feature = "sqlx")]
 mod sqlx_transport;

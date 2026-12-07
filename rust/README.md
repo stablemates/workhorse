@@ -22,20 +22,125 @@ cargo add tokio --features macros,rt-multi-thread
 cargo add serde_json
 ```
 
-Install the schema once, as a deployment step. The application never installs or migrates it.
+Install the schema once, as a deployment step. The application never installs or migrates it. The
+crate has a `workhorse-schema` command for this step, behind the `cli` feature.
+`workhorse-schema install` and `workhorse-schema migrate` need no Node.js.
+
+1. Install the command at the version of the `workhorse` crate that the application uses. For
+   example, for version X.Y.Z:
+
+   ```bash
+   cargo install workhorse --locked --features cli --version X.Y.Z
+   ```
+
+2. Set `WORKHORSE_DATABASE_URL` or `DATABASE_URL` in the environment of the step. Then install the
+   schema into a clean database:
+
+   ```bash
+   workhorse-schema install
+   ```
+
+3. When you upgrade the crate, migrate the schema before the processes of the new release start:
+
+   ```bash
+   workhorse-schema migrate
+   ```
+
+The command reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_URL`, then
+`DATABASE_URL`. Prefer the environment variables, because other users of the machine can read a
+`--database-url` value in the process list. `migrate` applies each additive step, and it stops
+before a contract step. A contract step retires an old SQL protocol, so the operator applies it when
+no worker uses that protocol.
+
+The command gives the report lines and the exit codes of `workhorse schema install` and
+`workhorse schema migrate` of the Node.js CLI. It prints no stack trace. It never prints the
+database URL, a positional argument, or the value of an option. A failed connection gives a fixed
+sentence and never the text of the server, because a proxy can quote the password there. After the
+connection opens, an error keeps the message of PostgreSQL, as in the Node.js CLI. A socket failure
+after the connection opens gives a sentence without the text of the socket error, because that text
+can name the address.
+
+The command reads `sslmode` and `sslrootcert` of the URL as libpq does:
+
+| `sslmode`             | Connection                     | Certificate check                                 |
+| --------------------- | ------------------------------ | ------------------------------------------------- |
+| `disable`             | No TLS.                        | None.                                             |
+| `prefer`, the default | TLS when the server accepts it | None. With `sslrootcert`, the chain.              |
+| `require`             | TLS, or no connection          | None. With `sslrootcert`, the chain.              |
+| `verify-ca`           | TLS, or no connection          | The chain to a root certificate.                  |
+| `verify-full`         | TLS, or no connection          | The chain, and the host name in the database URL. |
+
+`sslrootcert` names a PEM file of root certificates. Without it, `verify-ca` and `verify-full` use
+the root certificates of the platform. `sslrootcert=system` also uses them, and it needs
+`verify-full`. Unlike libpq, the command does not read `~/.postgresql/root.crt`.
+
+The command also reads `sslnegotiation=direct`, which starts TLS without the PostgreSQL TLS request.
+Each TLS connection offers the `postgresql` ALPN protocol, which PostgreSQL 17 and later need for
+direct TLS. With direct TLS, the server must select that protocol, as libpq requires. If it does
+not, the command stops before it sends the startup message or a cancel request. A URL can give
+`hostaddr` without `host`. Then the command uses the IP address as the server name. With
+`verify-full`, the URL must also give `host`, because the command verifies that name. Unlike libpq,
+the command refuses a `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, as a URL that does not
+parse.
+
+`connect_timeout` of the URL, in seconds, bounds the connection to each address of each host. The
+bound includes the TCP connection, the TLS handshake, and the startup and authentication messages,
+as in libpq. If the last address does not answer in time, the error is "Could not reach PostgreSQL
+(ETIMEDOUT).", as in the Python and Go runners. Without `connect_timeout`, the command waits for the
+server, as libpq does.
+
+The command tries each host of the URL, and each address of a host name, until one connects. If none
+connects, the error is the first refusal of PostgreSQL, such as 28P01, as in libpq and pgx. Unlike
+libpq and pgx, the command tries the next address after a refusal, as tokio-postgres does. Thus a
+later server can accept the connection after a refusal, and a later server that does not answer
+delays the refusal until `connect_timeout`.
+
+The command reads the TCP options of libpq with their libpq names and units: `keepalives`,
+`keepalives_idle` and `keepalives_interval` in seconds, `keepalives_count`, and `tcp_user_timeout`
+in milliseconds.
+
+With SCRAM authentication, the command uses channel binding when the server certificate permits
+it, as libpq does. The binding hashes the certificate with the hash of its signature algorithm:
+RSA, RSASSA-PSS, or ECDSA with SHA-256, SHA-384, or SHA-512. MD5 and SHA-1 change to SHA-256. Other
+algorithms, such as Ed25519, give no channel binding, so `channel_binding=require` refuses them. An
+RSASSA-PSS signature whose MGF1 hash OpenSSL does not know also gives no channel binding.
+
+The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. If you used the Node.js
+CLI with one of these modes, set `sslmode=verify-full`. Then the command verifies the certificate
+as the Node.js CLI did. With `require`, the command encrypts the connection, but it does not verify
+the server.
+
+To run the step from your own deployment binary, call the library. `workhorse::schema::install_url`
+and `workhorse::schema::migrate_url` open their own connection. They read `sslmode` and
+`sslrootcert` when the `tls` feature is on, and the `cli` feature turns it on. Without `tls`, they
+refuse a URL that asks for TLS. You can cancel such a run. The runner then sends a cancel request
+for the running query and closes the connection. Thus PostgreSQL rolls back the step and ends the
+session.
+
+`workhorse::schema::install` and `workhorse::schema::migrate` take a `tokio_postgres::Client` that
+you connect, for example with your own TLS connector. The client must not be inside a transaction.
+The runner refuses such a client with `SchemaErrorKind::ConnectionInTransaction`. To find the
+transaction, it sends `SAVEPOINT workhorse_schema_probe`, which the schema plan does not hold. The
+runner sends this probe after the format check of the schema plan. The probe changes no data. If
+you cancel a run on your own client, discard the client.
+
+Each report prints the line that the command writes. `MigrateReport` also gives the start version,
+the finished version, and the contract step that the run stopped before.
+`MigrateOptions::with_lock_timeout` sets how long a step waits for a table lock.
+
+Only `workhorse schema status` and `workhorse schema contract` need the Node.js CLI, which needs
+Node.js 22 or newer. The status command reports the schema and PostgreSQL compatibility, and the
+contract command applies a contract step. That CLI also gives `schema install` and
+`schema migrate`, with the same result. Pin it to the version of the `workhorse` crate:
 
 ```bash
 npx --package @stablemates/workhorse@1.1.0 workhorse schema install
 ```
 
-The machine that runs that deployment step needs Node.js 22 or newer. The application itself needs
-no Node.js.
-
-Pin that version to the `workhorse` crate version the application depends on. The two are released
-together from one commit, so the numbers match. The application refuses a schema below its schema
-floor, the oldest schema version it runs against. A schema at or above the floor is compatible while
-it still serves the application's protocol. A schema tool from an older release can leave a schema
-below that floor.
+The crate and the Node.js CLI are released together from one commit, so the numbers match. The application refuses a schema
+below its schema floor, the oldest schema version it runs against. A schema at or above the floor is
+compatible while it still serves the application's protocol. A schema tool from an older release can
+leave a schema below that floor.
 
 Runtime processes verify compatibility instead of changing the schema. Call
 `Queue::assert_compatible` or `Admin::assert_compatible` at startup. A refusal is
@@ -115,7 +220,8 @@ The crate's library name is `workhorse`, and it follows the Python SDK's surface
   hyper, or any tower host mounts under its own path.
 - `tracing` spans are always on. The `opentelemetry` feature adds metrics and trace propagation.
 
-The crate never installs or migrates the shared PostgreSQL schema.
+The queue, worker, and admin clients never install or migrate the shared PostgreSQL schema. Only
+`workhorse::schema` and the `workhorse-schema` command of the `cli` feature change it.
 
 ## Enqueue transport foundation
 

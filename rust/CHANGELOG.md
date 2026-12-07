@@ -10,6 +10,81 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### Install and migrate the schema without Node.js
+
+Before, a Rust deployment ran `workhorse schema install` and `workhorse schema migrate` of the
+Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps itself
+([ADR 0128](../docs/decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)).
+
+- The new `workhorse::schema` module has `install`, `install_url`, `migrate`, and `migrate_url`.
+  They send the SQL of the schema plan that the crate embeds at compile time. They read no file at
+  run time. `install` and `migrate` use a `tokio_postgres::Client` that you connect. If you cancel
+  such a run, discard the client.
+- A run refuses a client that is inside a transaction, with
+  `SchemaErrorKind::ConnectionInTransaction`. Thus the install script cannot commit the work of
+  your transaction. The probe is `SAVEPOINT workhorse_schema_probe`, which the schema plan does not
+  hold. It changes no data. The runner sends it after the format check, so a plan in another format
+  is refused before any query.
+- If the install script fails, the runner sends `ROLLBACK`, and then it gives the error of the
+  driver unchanged. Thus the connection of the caller is usable again.
+- `install_url` and `migrate_url` open their own connection. If you cancel such a run, the runner
+  sends a cancel request for the running query and closes the connection. PostgreSQL then rolls
+  back the step and ends the session, so no lock stays.
+- The new `tls` feature gives `install_url` and `migrate_url` TLS with rustls. They read `sslmode`
+  and `sslrootcert` of the URL as libpq does. `verify-ca` verifies the certificate chain, and
+  `verify-full` also verifies the host name. `prefer` and `require` verify nothing, unless
+  `sslrootcert` names a root certificate file. Without `sslrootcert`, the verify modes use the root
+  certificates of the platform. Without `tls`, they refuse a URL that asks for TLS.
+- The runner supports `sslnegotiation=direct`: each TLS connection offers the `postgresql` ALPN
+  protocol. With direct TLS, a server that does not select that protocol gets no startup message
+  and no cancel request, as in libpq. A URL with `hostaddr` and no `host` connects with each mode
+  except `verify-full`, which needs `host` for the name check. Unlike libpq, the runner refuses a
+  `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, with `SchemaErrorKind::InvalidDatabaseUrl`.
+- The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. To keep that check
+  with the Rust runner, set `sslmode=verify-full`.
+- `connect_timeout` bounds the connection to each address of each host: the TCP connection, the
+  TLS handshake, and the startup, as in libpq. tokio-postgres bounds only the TCP connection. If
+  the last address does not answer in time, the error is "Could not reach PostgreSQL
+  (ETIMEDOUT).", as in the Python and Go runners. Without `connect_timeout`, the runner waits for
+  the server, as libpq does.
+- The runner tries each host, and each address of a host name, until one connects. If none
+  connects, the error is the first refusal of PostgreSQL, such as 28P01, as in libpq and pgx.
+  Unlike libpq and pgx, the runner tries the next address after a refusal, as tokio-postgres does.
+  Thus a later server can accept the connection, and a later server that does not answer delays
+  the refusal until `connect_timeout`.
+- The runner reads `tcp_user_timeout` in milliseconds and accepts `keepalives_count`, as libpq
+  does. tokio-postgres alone reads `tcp_user_timeout` in seconds and knows the count only as
+  `keepalives_retries`, which the runner still accepts.
+- SCRAM channel binding hashes the server certificate with the hash of its signature algorithm, as
+  RFC 5929 requires. The runner reads RSA, RSASSA-PSS, and ECDSA certificates with SHA-256,
+  SHA-384, or SHA-512, and MD5 and SHA-1 change to SHA-256. For RSASSA-PSS, the hash comes from the
+  parameters of the signature. Other algorithms, such as Ed25519, give no channel binding. An
+  RSASSA-PSS signature with an MGF1 hash that OpenSSL does not know gives no channel binding, as
+  in OpenSSL and Go.
+- When the connection does not open, the error has `SchemaErrorKind::Connection` and a fixed
+  sentence. It keeps no text of the server, because a proxy can quote the password there. A
+  certificate that does not verify gives a fixed sentence that names the cause: the root or the
+  host name.
+- `MigrateOptions::with_lock_timeout` sets how long a step waits for a table lock. The default is
+  5000 ms, and `Duration::ZERO` gives no limit. The run refuses a value that is not a whole number
+  of milliseconds or that is above 2147483647 ms, before it connects.
+- `MigrateReport` gives the start version, the finished version, and the contract step that the run
+  stopped before. A run never applies a contract step.
+- A `SchemaError` has the sentence of the schema plan as its message, and a `SchemaErrorKind`. When
+  PostgreSQL gave the cause, `source()` gives the `tokio_postgres::Error`. A database URL that does
+  not parse gives `SchemaErrorKind::InvalidDatabaseUrl`, whose message does not quote the URL.
+- The new `cli` feature builds a `workhorse-schema` binary: `cargo install workhorse --features cli`.
+  It turns on `tls`. It reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_URL`,
+  then `DATABASE_URL`. Prefer the environment variables, because other users of the machine can read
+  a `--database-url` value in the process list. `workhorse-schema install` and `workhorse-schema migrate` take the options of
+  the Node.js CLI, and give its report lines, `Cause:` lines, and exit codes. They print no stack
+  trace. They never print the URL, a positional argument, or the value of an option, so some usage
+  errors and connection errors have fixed text. A failed connection names the address only when the
+  URL holds an IP address. The address holds only the numeric IP and the port, never an IPv6 zone.
+  `schema status` and `schema contract` stay in the Node.js CLI.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

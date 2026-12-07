@@ -20,4 +20,5 @@ mod conformance;
 
 mod contracts;
 mod runtime;
+mod schema_runner;
 mod worker_pause;
