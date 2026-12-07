@@ -1289,8 +1289,8 @@ module Stablemates
         ORDER BY usage.queue_name'
 
       # `postgres_support` (internal)
-      POSTGRES_SUPPORT = 'SELECT current_setting(\'server_version_num\') AS number,
-            current_setting(\'server_version\') AS version'
+      POSTGRES_SUPPORT = 'SELECT pg_catalog.current_setting(\'server_version_num\') AS number,
+            pg_catalog.current_setting(\'server_version\') AS version'
 
       # `database_time` (internal)
       DATABASE_TIME = 'SELECT clock_timestamp() AS now'

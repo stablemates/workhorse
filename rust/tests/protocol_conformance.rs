@@ -32,9 +32,15 @@ use conformance::matcher::{
 };
 
 /// Files in `protocol/v1` that describe fixtures rather than declare them, and the fingerprint
-/// vectors that the unit tests read.
-const METADATA: &[&str] =
-    &["manifest.json", "cron.md", "governed-surface.json", "checkpoint-fingerprints.json"];
+/// vectors that the unit tests read, and the schema runner fixture, which the schema runner of an
+/// SDK executes.
+const METADATA: &[&str] = &[
+    "manifest.json",
+    "cron.md",
+    "governed-surface.json",
+    "checkpoint-fingerprints.json",
+    "schema-runner.json",
+];
 /// Fixture files, keyed by the category name the list uses.
 const CATEGORIES: &[&str] = &[
     "compatibility",

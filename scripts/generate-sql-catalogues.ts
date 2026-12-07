@@ -398,6 +398,19 @@ async function governSqlSurface(): Promise<void> {
   await writeFile(governedSurfacePath, contents);
 }
 
+/**
+ * Write a JSON value the way `pnpm format:check` expects. The schema plan and its fixture are
+ * inside the formatted set, as `protocol/v1/governed-surface.json` is.
+ */
+function formatJson(relative: string, value: unknown): string {
+  return execFileSync("pnpm", ["exec", "oxfmt", `--stdin-filepath=${path.basename(relative)}`], {
+    cwd: repository,
+    input: `${JSON.stringify(value, null, 2)}\n`,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
 async function emit(relative: string, contents: string): Promise<void> {
   const filename = path.join(repository, relative);
   if (check) {
@@ -565,3 +578,19 @@ if (!typescriptOnly) {
   );
 }
 await Promise.all(outputs);
+
+// The schema plan reads `typescript/core/src/schema.ts`, which imports the TypeScript catalogue
+// above. The import waits until that catalogue is written, so one run brings both up to date.
+// ADR 0128 records the plan, and `scripts/schema-plan.ts` states what it holds.
+const { renderSchemaPlanFiles } = await import("./schema-plan.js");
+const formatted = new Map<unknown, string>();
+await Promise.all(
+  (await renderSchemaPlanFiles(repository, manifest, { copies: !typescriptOnly })).map((file) => {
+    let contents = formatted.get(file.value);
+    if (contents === undefined) {
+      contents = formatJson(file.path, file.value);
+      formatted.set(file.value, contents);
+    }
+    return emit(file.path, contents);
+  }),
+);

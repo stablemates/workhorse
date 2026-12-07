@@ -1,4 +1,5 @@
 import { SQL_STATEMENTS } from "./queue/sql-catalogue.generated.js";
+import { formatSchemaMessage, SCHEMA_MESSAGES } from "./schema-messages.js";
 import type { Queryable } from "./types.js";
 
 /**
@@ -88,6 +89,9 @@ export async function assertSupportedPostgres(database: Queryable): Promise<void
   const support = await readPostgresSupport(database);
   if (support.supported) return;
   throw new Error(
-    `Workhorse requires PostgreSQL ${MINIMUM_POSTGRES_MAJOR} or newer. This server reports ${support.version}.`,
+    formatSchemaMessage(SCHEMA_MESSAGES.unsupportedPostgres, {
+      minimumPostgresMajor: MINIMUM_POSTGRES_MAJOR,
+      serverVersion: support.version,
+    }),
   );
 }

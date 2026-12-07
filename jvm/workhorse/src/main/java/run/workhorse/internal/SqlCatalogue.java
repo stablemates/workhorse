@@ -1345,7 +1345,7 @@ public final class SqlCatalogue {
   public static final Statement POSTGRES_SUPPORT =
       new Statement(
           "postgres_support",
-          "SELECT current_setting('server_version_num') AS number,\n            current_setting('server_version') AS version",
+          "SELECT pg_catalog.current_setting('server_version_num') AS number,\n            pg_catalog.current_setting('server_version') AS version",
           0,
           new int[] {});
 

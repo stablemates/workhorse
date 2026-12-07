@@ -1,5 +1,6 @@
 import { SQL_STATEMENTS } from "./queue/sql-catalogue.generated.js";
 import { databaseErrorCode } from "./errors.js";
+import { formatSchemaMessage, SCHEMA_MESSAGES } from "./schema-messages.js";
 import type { Queryable } from "./types.js";
 
 /**
@@ -80,7 +81,7 @@ export interface SchemaMigrationPlan {
 }
 
 /** Advisory lock name serializing concurrent schema migrations, hashed with hashtext. */
-const SCHEMA_MIGRATION_LOCK = "workhorse:schema-migration";
+export const SCHEMA_MIGRATION_LOCK = "workhorse:schema-migration";
 
 /**
  * How long a migration body waits for a table lock before it gives up.
@@ -93,15 +94,18 @@ const SCHEMA_MIGRATION_LOCK = "workhorse:schema-migration";
 export const SCHEMA_MIGRATION_LOCK_TIMEOUT_MS = 5_000;
 
 /** PostgreSQL raises this when lock_timeout expires. */
-const LOCK_NOT_AVAILABLE = "55P03";
+export const LOCK_NOT_AVAILABLE = "55P03";
 
 /** Ends the aborted transaction a failed step leaves behind on a caller-supplied single Client. */
-const ABORT_FAILED_STEP = "ROLLBACK";
+export const ABORT_FAILED_STEP = "ROLLBACK";
+
+/** The SQLSTATEs of a missing schema and of a missing relation within that schema. */
+export const MISSING_RELATION_SQLSTATES: readonly string[] = ["3F000", "42P01"];
 
 /** Whether PostgreSQL reports a missing schema or a missing relation within that schema. */
 export function isMissingDatabaseRelationError(error: unknown): boolean {
   const code = databaseErrorCode(error);
-  return code === "3F000" || code === "42P01";
+  return code !== undefined && MISSING_RELATION_SQLSTATES.includes(code);
 }
 
 /**
@@ -319,15 +323,18 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES (${step.toVe
  * One transactional script per step: take the advisory lock, revalidate the starting version
  * behind it, run the migration body, and record the version step, atomically. The body itself
  * must not manage transactions.
+ *
+ * `lockTimeout` is the text of the `lock_timeout` value in milliseconds. `sql/schema-plan.json`
+ * renders the script with a placeholder there, which a runner replaces with its value.
  */
-function migrationScript(step: SchemaMigrationStep, body: string, lockTimeoutMs: number): string {
+function migrationScript(step: SchemaMigrationStep, body: string, lockTimeout: string): string {
   assertNoTransactionControl(step.file, body);
   return `BEGIN;
 -- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.
 SET LOCAL lock_timeout = 0;
 SELECT pg_advisory_xact_lock(hashtext(${quoteLiteral(SCHEMA_MIGRATION_LOCK)}));
 ${versionGuard(step)}
-SET LOCAL lock_timeout = ${String(lockTimeoutMs)};
+SET LOCAL lock_timeout = ${lockTimeout};
 ${body}
 SET LOCAL lock_timeout = 0;
 ${bookkeeping(step)}
@@ -428,40 +435,88 @@ export function splitSqlStatements(sql: string): readonly string[] {
   return statements;
 }
 
-/** What a validated step does to a database, once its body has been accepted. */
-type PreparedStep = (database: Queryable) => Promise<unknown>;
-
-/** Prepare the single script a transactional step is. */
-function prepareTransactionalStep(
+/**
+ * The queries that apply one step, in order. Each query is sent on its own, as one simple query.
+ *
+ * A transactional step is one query: the script of {@link migrationScript}. A non-transactional
+ * step is the starting-version guard, then each statement of the body, then the transactional
+ * bookkeeping script. Rendering validates the step first: a contract step must name the protocols
+ * it retires, the file's declaration must agree with the step, and the body must not manage the
+ * transaction. So a body that the runner will not accept fails before a database sees any of it.
+ *
+ * `lockTimeout` is the text that takes the place of the `lock_timeout` value.
+ * `scripts/schema-plan.ts` renders `sql/schema-plan.json` with this function.
+ */
+export function renderSchemaMigrationQueries(
   step: SchemaMigrationStep,
   body: string,
-  lockTimeoutMs: number,
-): PreparedStep {
-  const script = migrationScript(step, body, lockTimeoutMs);
-  return (database) => database.query(script);
+  lockTimeout: string,
+): readonly string[] {
+  assertWellFormedStep(step);
+  assertStepMatchesFile(step, body);
+  if (stepExecution(step) === "transactional") return [migrationScript(step, body, lockTimeout)];
+  assertNoTransactionControl(step.file, body);
+  return [versionGuard(step), ...splitSqlStatements(body), nonTransactionalBookkeepingScript(step)];
 }
 
 /**
- * Prepare a non-transactional step: guard the version, run each statement on its own outside any
- * transaction, then record the step transactionally.
+ * Send the queries of one step and decide its outcome, the same way for each source of queries.
  *
- * Nothing here is atomic, and that is the trade the step class makes. The guard runs first so a
- * database at the wrong version is never touched, but it cannot be held across the body, because
- * the body runs outside the transaction that would hold it. A failure part-way therefore leaves
- * the earlier statements applied at the starting version, and the rerun reapplies the body — which
- * is why a non-transactional body must be idempotent. `lock_timeout` is left alone: the statements
+ * A transactional step is one script, so it applies atomically. A non-transactional step is not
+ * atomic, and that is the trade the step class makes. Its guard runs first, so a database at the
+ * wrong version is never touched, but the guard cannot be held across the body, because the body
+ * runs outside the transaction that would hold it. A failure part-way therefore leaves the earlier
+ * statements applied at the starting version, and the rerun reapplies the body — which is why a
+ * non-transactional body must be idempotent. `lock_timeout` is left alone there: the statements
  * this class exists for take a lock that does not block writes, so there is nothing to bound.
+ *
+ * Returns the schema version the database finished at.
  */
-function prepareNonTransactionalStep(step: SchemaMigrationStep, body: string): PreparedStep {
-  assertNoTransactionControl(step.file, body);
-  const statements = splitSqlStatements(body);
-  return async (database) => {
-    await database.query(versionGuard(step));
-    for (const statement of statements) {
-      await database.query(statement);
+async function runMigrationStepQueries(
+  database: Queryable,
+  migration: Pick<SchemaMigrationStep, "file" | "toVersion" | "execution">,
+  queries: readonly string[],
+  lockTimeoutMs: number,
+): Promise<number> {
+  const nonTransactional = stepExecution(migration) === "nontransactional";
+  try {
+    for (const query of queries) {
+      await database.query(query);
     }
-    await database.query(nonTransactionalBookkeepingScript(step));
-  };
+  } catch (error) {
+    // A caller may hand the runner a single Client rather than a Pool, and a failed step leaves
+    // that one session in an aborted transaction where every later statement fails too. Ending it
+    // is what lets the version read below mean anything. On a Pool this ends nothing and warns.
+    await database.query(ABORT_FAILED_STEP).catch(() => undefined);
+    // A concurrent migrator that held the advisory lock first may have committed this exact
+    // step; its result is indistinguishable from ours, so only that outcome is accepted.
+    const concurrent = await readSchemaVersion(database).catch(() => null);
+    if (concurrent === null || concurrent < migration.toVersion) {
+      // A lock timeout is the one failure an operator can act on directly, so it says so.
+      const reason =
+        databaseErrorCode(error) === LOCK_NOT_AVAILABLE
+          ? formatSchemaMessage(SCHEMA_MESSAGES.stepLockTimeout, { lockTimeoutMs })
+          : "";
+      // A non-transactional step rolls nothing back, so saying it did would send an operator
+      // looking for a database state that is not there.
+      const outcome = formatSchemaMessage(
+        nonTransactional ? SCHEMA_MESSAGES.stepFailedPartWay : SCHEMA_MESSAGES.stepRolledBack,
+        { file: migration.file },
+      );
+      throw new SchemaMigrationStepError(`${outcome}${reason}`, { cause: error });
+    }
+  }
+  const migratedVersion = await readSchemaVersion(database);
+  if (migratedVersion === null || migratedVersion < migration.toVersion) {
+    throw new Error(
+      formatSchemaMessage(SCHEMA_MESSAGES.stepFinishedShort, {
+        file: migration.file,
+        finishedVersion: migratedVersion,
+        toVersion: migration.toVersion,
+      }),
+    );
+  }
+  return migratedVersion;
 }
 
 /**
@@ -477,52 +532,12 @@ async function applyMigrationStep(
 ): Promise<number> {
   assertWellFormedStep(migration);
   const body = await plan.readStep(migration.file);
-  assertStepMatchesFile(migration, body);
-  const nonTransactional = stepExecution(migration) === "nontransactional";
-  // Preparing outside the try refuses a body the runner will not accept before the database sees
-  // any of it, so that error reaches the caller as itself rather than as a step that failed
+  const lockTimeoutMs = plan.lockTimeoutMs ?? SCHEMA_MIGRATION_LOCK_TIMEOUT_MS;
+  // Rendering outside the executor refuses a body the runner will not accept before the database
+  // sees any of it, so that error reaches the caller as itself rather than as a step that failed
   // against a database.
-  const apply = nonTransactional
-    ? prepareNonTransactionalStep(migration, body)
-    : prepareTransactionalStep(
-        migration,
-        body,
-        plan.lockTimeoutMs ?? SCHEMA_MIGRATION_LOCK_TIMEOUT_MS,
-      );
-  try {
-    await apply(database);
-  } catch (error) {
-    // A caller may hand the runner a single Client rather than a Pool, and a failed step leaves
-    // that one session in an aborted transaction where every later statement fails too. Ending it
-    // is what lets the version read below mean anything. On a Pool this ends nothing and warns.
-    await database.query(ABORT_FAILED_STEP).catch(() => undefined);
-    // A concurrent migrator that held the advisory lock first may have committed this exact
-    // step; its result is indistinguishable from ours, so only that outcome is accepted.
-    const concurrent = await readSchemaVersion(database).catch(() => null);
-    if (concurrent === null || concurrent < migration.toVersion) {
-      // A lock timeout is the one failure an operator can act on directly, so it says so.
-      const reason =
-        databaseErrorCode(error) === LOCK_NOT_AVAILABLE
-          ? ` because it waited longer than ${String(plan.lockTimeoutMs ?? SCHEMA_MIGRATION_LOCK_TIMEOUT_MS)}ms for a lock. Another transaction holds the table; end it and rerun the migration`
-          : "";
-      // A non-transactional step rolls nothing back, so saying it did would send an operator
-      // looking for a database state that is not there.
-      const outcome = nonTransactional
-        ? "failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning"
-        : "failed and was rolled back";
-      throw new SchemaMigrationStepError(
-        `Workhorse migration ${migration.file} ${outcome}${reason}`,
-        { cause: error },
-      );
-    }
-  }
-  const migratedVersion = await readSchemaVersion(database);
-  if (migratedVersion === null || migratedVersion < migration.toVersion) {
-    throw new Error(
-      `Workhorse migration ${migration.file} finished at version ${String(migratedVersion)} instead of ${migration.toVersion}`,
-    );
-  }
-  return migratedVersion;
+  const queries = renderSchemaMigrationQueries(migration, body, String(lockTimeoutMs));
+  return runMigrationStepQueries(database, migration, queries, lockTimeoutMs);
 }
 
 /** Where a contiguous forward-only run finished. */
@@ -554,22 +569,28 @@ export async function applySchemaMigrationPlan(
     installedVersion === undefined ? await readSchemaVersion(database) : installedVersion;
 
   if (version === null) {
-    throw new Error("Workhorse schema_version must contain exactly one version before migration");
+    throw new Error(SCHEMA_MESSAGES.migrateVersionAmbiguous);
   }
   if (version < plan.baselineVersion) {
     // The steps that would carry this database up to the baseline are not in this release, so
     // there is nothing to suggest rerunning. Name the release that still has them instead.
+    const values = {
+      installedVersion: version,
+      baselineVersion: plan.baselineVersion,
+      lastReleaseBelowBaseline: plan.lastReleaseBelowBaseline ?? null,
+    };
     const route =
       plan.lastReleaseBelowBaseline === undefined
         ? ""
-        : `. Workhorse ${plan.lastReleaseBelowBaseline} is the last release that migrates a schema this old: migrate to the baseline with it, then upgrade to this release`;
-    throw new Error(
-      `Workhorse schema version ${version} predates the supported migration baseline ${plan.baselineVersion}${route}`,
-    );
+        : formatSchemaMessage(SCHEMA_MESSAGES.belowBaselineRoute, values);
+    throw new Error(`${formatSchemaMessage(SCHEMA_MESSAGES.belowBaseline, values)}${route}`);
   }
   if (version > plan.currentVersion) {
     throw new Error(
-      `Workhorse schema version ${version} is newer than runtime version ${plan.currentVersion}`,
+      formatSchemaMessage(SCHEMA_MESSAGES.newerThanRuntime, {
+        installedVersion: version,
+        currentVersion: plan.currentVersion,
+      }),
     );
   }
 
@@ -577,7 +598,7 @@ export async function applySchemaMigrationPlan(
   while (version < plan.currentVersion) {
     const migration = plan.steps.find((candidate) => candidate.fromVersion === version);
     if (!migration) {
-      throw new Error(`No Workhorse schema migration starts at version ${version}`);
+      throw new Error(formatSchemaMessage(SCHEMA_MESSAGES.noStepStarts, { version }));
     }
     if (migration.kind === "contract") {
       contractStop = migration;
@@ -622,7 +643,9 @@ function pendingSchemaStep(
   const step = steps.find((candidate) => candidate.fromVersion === installedVersion);
   if (step === undefined) {
     if (installedVersion < currentVersion) {
-      throw new Error(`No Workhorse schema migration starts at version ${installedVersion}`);
+      throw new Error(
+        formatSchemaMessage(SCHEMA_MESSAGES.noStepStarts, { version: installedVersion }),
+      );
     }
     return { kind: "none" };
   }
@@ -716,7 +739,7 @@ export async function planSchemaContract(
       ? await readSchemaVersion(database)
       : options.installedVersion;
   if (version === null) {
-    throw new Error("Workhorse schema_version must contain exactly one version before migration");
+    throw new Error(SCHEMA_MESSAGES.migrateVersionAmbiguous);
   }
   const pending = pendingSchemaStep(plan.steps, version, plan.currentVersion);
   if (pending.kind === "none") return { kind: "none" };

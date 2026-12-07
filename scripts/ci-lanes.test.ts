@@ -211,6 +211,10 @@ describe("the lane-input map and the repository", () => {
     // A message of a snapshot reader points the reader of the message to a section of this file.
     "jvm/api-snapshot/src/main/kotlin/run/workhorse/apisnapshot/KotlinApi.kt reads api/README.md",
     "jvm/api-snapshot/src/test/kotlin/run/workhorse/apisnapshot/KotlinApiTest.kt reads api/README.md",
+    // The schema plan carries the SQL comments of the migrations, and one names this page.
+    "go/schema/schema-plan.json reads docs/schema-lifecycle.md",
+    "python/src/workhorse/schema-plan.json reads docs/schema-lifecycle.md",
+    "rust/schema/schema-plan.json reads docs/schema-lifecycle.md",
     "python/tests/test_json_integers.py reads docs/parity.md",
     "python/tests/test_landing_snippets.py reads site/lib/landing-snippets.ts",
     "python/tests/test_landing_snippets.py reads site/scripts/check-language-examples.ts",

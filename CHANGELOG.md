@@ -22,6 +22,19 @@ public beta, and any 0.x minor release could change behaviour. From `0.1.0` the 
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
+## Unreleased
+
+### `workhorse schema migrate` reports the run that it did
+
+Two deployments run `workhorse schema migrate` on a schema at version 106 at the same time. The
+first run migrates the schema to version 109. The second run read the version before its
+migration started, so it reported "Migrated Workhorse schema v106 to v109.", although it applied
+no step. The command now reports from the version that the migration itself reads before its first
+step. Thus the second run reports "Workhorse schema v109 is already current."
+
+The check of the PostgreSQL version now calls `pg_catalog.current_setting`. Thus a function of
+the same name in another schema of the `search_path` cannot change the result of the check.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

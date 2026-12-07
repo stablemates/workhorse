@@ -1300,7 +1300,7 @@
     {
       "name": "postgres_support",
       "arity": 0,
-      "contract": "SELECT current_setting('server_version_num') AS number,\n            current_setting('server_version') AS version",
+      "contract": "SELECT pg_catalog.current_setting('server_version_num') AS number,\n            pg_catalog.current_setting('server_version') AS version",
       "catalogues": ["internal"]
     },
     {

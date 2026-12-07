@@ -20,10 +20,16 @@ import run.workhorse.internal.Json;
 final class Catalogue {
   /**
    * Files in {@code protocol/v1} that describe fixtures rather than declare them, and the
-   * fingerprint vectors that the unit tests read.
+   * fingerprint vectors that the unit tests read, and the schema runner fixture, which the schema
+   * runner of an SDK executes.
    */
   static final Set<String> METADATA =
-      Set.of("manifest.json", "cron.md", "governed-surface.json", "checkpoint-fingerprints.json");
+      Set.of(
+          "manifest.json",
+          "cron.md",
+          "governed-surface.json",
+          "checkpoint-fingerprints.json",
+          "schema-runner.json");
 
   /** Fixture files, by the category name the list uses. */
   static final List<String> CATEGORIES =

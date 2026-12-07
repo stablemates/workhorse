@@ -13,3 +13,11 @@ contract. `released-digests.json` records the SHA-256 digest of each released fi
 Package builds run `pnpm schema:generate` to write the ignored `schema.sql` artifact.
 The TypeScript package copies that artifact and the migrations into `dist/sql`.
 Do not edit or commit the generated file.
+
+`schema-plan.json` is the schema plan: the install script, and the rendered queries of each
+migration step from the baseline, with the rules and sentences of the TypeScript runner.
+`pnpm sql-catalogues:generate` writes it and the copies that the Python, Go, and Rust packages
+embed, and `pnpm sql-catalogues:check` fails when one is stale. Do not edit it.
+[ADR 0128](../docs/decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)
+records the decision, and [`protocol/README.md`](../protocol/README.md#schema-plan-and-schema-runner-fixture)
+states its fields and how a runner uses them.

@@ -27,6 +27,11 @@ import {
   type SchemaMigrationPlan,
   type SchemaMigrationStep,
 } from "./schema-migrations.js";
+import {
+  describeSchemaMigrateReport,
+  formatSchemaMessage,
+  SCHEMA_MESSAGES,
+} from "./schema-messages.js";
 import { assertSupportedPostgres } from "./support.js";
 import type { Queryable } from "./types.js";
 
@@ -794,7 +799,7 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
  * 0.2.1 shipped the steps `0002`–`0005` that this release dropped, so it is the one route from a
  * 0.1.x database to the current baseline. A refusal below the baseline names it.
  */
-const LAST_RELEASE_BELOW_BASELINE = "0.2.1";
+export const LAST_RELEASE_BELOW_BASELINE = "0.2.1";
 
 /** Read the body of one shipped migration step. `workhorse schema status` reads it too. */
 export async function readSchemaMigrationStep(file: string): Promise<string> {
@@ -1115,21 +1120,62 @@ export async function migrateSchema(
   database: Queryable,
   options: MigrateSchemaOptions = {},
 ): Promise<MigrateSchemaResult> {
-  await assertSupportedPostgres(database);
+  const { finishedVersion, contractStop } = await runSchemaMigration(
+    database,
+    schemaMigrationPlan(options.lockTimeoutMs),
+  );
+  return { finishedVersion, contractStop };
+}
 
-  let version: number | null;
+/**
+ * Migrate the schema, and give the line that `workhorse schema migrate` writes.
+ *
+ * The line starts from the version that this run read before its first step. If a peer migrator
+ * finishes before that read, the line says that the schema is already current, because this run
+ * applied no step.
+ */
+export async function migrateSchemaWithReport(
+  database: Queryable,
+  options: MigrateSchemaOptions = {},
+): Promise<string> {
+  const run = await runSchemaMigration(database, schemaMigrationPlan(options.lockTimeoutMs));
+  return describeSchemaMigrateReport({
+    beforeVersion: run.startVersion,
+    finishedVersion: run.finishedVersion,
+    currentVersion: WORKHORSE_SCHEMA_VERSION,
+    contractStop: run.contractStop,
+  });
+}
+
+/** Where a migration run finished, and the version that its own read gave before the first step. */
+interface SchemaMigrationRun extends MigrateSchemaResult {
+  readonly startVersion: number;
+}
+
+/**
+ * Do what `migrateSchema` does along `plan`. First refuse an unsupported server, then read the
+ * installed version, then apply the steps. A database with no schema gets the sentence that names
+ * `installSchema`.
+ */
+export async function runSchemaMigration(
+  database: Queryable,
+  plan: SchemaMigrationPlan,
+): Promise<SchemaMigrationRun> {
+  await assertSupportedPostgres(database);
+  let startVersion: number | null;
   try {
-    version = await readSchemaVersion(database);
+    startVersion = await readSchemaVersion(database);
   } catch (error) {
     throw new Error(
       isMissingDatabaseRelationError(error)
-        ? "Workhorse schema is not installed. Run installSchema for a fresh database."
-        : "Unable to read the Workhorse schema version before migration.",
+        ? SCHEMA_MESSAGES.migrateNotInstalled
+        : SCHEMA_MESSAGES.migrateVersionUnreadable,
       { cause: error },
     );
   }
-
-  return applySchemaMigrationPlan(database, schemaMigrationPlan(options.lockTimeoutMs), version);
+  if (startVersion === null) throw new Error(SCHEMA_MESSAGES.migrateVersionAmbiguous);
+  const result = await applySchemaMigrationPlan(database, plan, startVersion);
+  return { startVersion, ...result };
 }
 
 export interface ContractSchemaOptions {
@@ -1190,8 +1236,7 @@ export async function installSchema(database: Queryable): Promise<void> {
   }>(SQL_STATEMENTS["schema_installation_probe"]);
   const state = expectOneRow(existing, "the schema installation probe");
   if (state.schema_exists) {
-    if (!state.version_table_exists)
-      throw new Error("refusing to install into an unversioned existing workhorse schema");
+    if (!state.version_table_exists) throw new Error(SCHEMA_MESSAGES.installUnversioned);
     const versions = await database.query<{ version: number }>(SQL_STATEMENTS["schema_version"]);
     if (
       versions.rows.length !== 1 ||
@@ -1199,7 +1244,9 @@ export async function installSchema(database: Queryable): Promise<void> {
       state.legacy_relation_exists
     )
       throw new Error(
-        `refusing to treat an existing non-v${WORKHORSE_SCHEMA_VERSION} or mixed workhorse schema as a clean installation`,
+        formatSchemaMessage(SCHEMA_MESSAGES.installNotClean, {
+          currentVersion: WORKHORSE_SCHEMA_VERSION,
+        }),
       );
   }
   const schemaUrl = sqlAsset("schema.sql");

@@ -121,6 +121,12 @@ protocols the installed schema serves. A release ships it; the operator applies 
 `workhorse schema contract` once their fleet has moved, so no release ever performs it for them.
 _Avoid_: Cleanup migration, breaking migration, down migration
 
+**Schema plan**:
+The generated file `sql/schema-plan.json`. It holds the install script and the rendered queries of
+each migration step, so a schema runner in any SDK sends them and decides nothing of its own. Each
+Python, Go, and Rust package embeds a copy.
+_Avoid_: Migration manifest, migration bundle
+
 **Release train**:
 The staged publication of Python, npm, Go, Rust, Ruby, JVM, and .NET artifacts from one source
 commit within one controlled release window.
