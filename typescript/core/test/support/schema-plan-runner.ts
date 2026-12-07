@@ -55,12 +55,14 @@ function assertKnownFormat(plan: SchemaPlan): void {
 
 /**
  * The plan of one run: the schema plan, with each field that the fixture plan holds in its place.
- * A fixture plan can hold only the chain and `postgres`.
+ * A fixture plan can hold only `formatVersion`, the chain, and `postgres`. The runner checks the
+ * format of this plan, so a fixture plan can give a format that the runner does not read.
  */
 function planOfRun(plan: SchemaPlan, fixturePlan: SchemaRunnerFixturePlan | undefined): SchemaPlan {
   if (fixturePlan === undefined) return plan;
   return {
     ...plan,
+    formatVersion: fixturePlan.formatVersion ?? plan.formatVersion,
     baselineVersion: fixturePlan.baselineVersion ?? plan.baselineVersion,
     currentVersion: fixturePlan.currentVersion ?? plan.currentVersion,
     lastReleaseBelowBaseline:
@@ -108,8 +110,8 @@ export async function installFromPlan(
   schemaPlan: SchemaPlan,
   fixturePlan?: SchemaRunnerFixturePlan,
 ): Promise<string> {
-  assertKnownFormat(schemaPlan);
   const plan = planOfRun(schemaPlan, fixturePlan);
+  assertKnownFormat(plan);
   await assertSupportedPostgres(client, plan);
   const { rows } = await client.query<{
     schema_exists: boolean;
@@ -128,7 +130,14 @@ export async function installFromPlan(
       throw new Error(fill(plan.messages.installNotClean, { currentVersion: plan.currentVersion }));
     }
   }
-  await client.query(plan.install.script);
+  try {
+    await client.query(plan.install.script);
+  } catch (error) {
+    // The script holds its own BEGIN. End its failed transaction, so that the connection of the
+    // caller is usable again, and give the error of the driver unchanged.
+    await client.query(plan.migrate.abortQuery).catch(() => undefined);
+    throw error;
+  }
   return fill(plan.messages.installed, { currentVersion: plan.currentVersion });
 }
 
@@ -187,8 +196,8 @@ export async function migrateFromPlan(
   fixturePlan?: SchemaRunnerFixturePlan,
   options: { readonly lockTimeoutMs?: number } = {},
 ): Promise<string> {
-  assertKnownFormat(schemaPlan);
   const plan = planOfRun(schemaPlan, fixturePlan);
+  assertKnownFormat(plan);
   const lockTimeoutMs = options.lockTimeoutMs ?? plan.migrate.lockTimeout.defaultMs;
   await assertSupportedPostgres(client, plan);
   let version: number | null;

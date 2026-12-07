@@ -7,6 +7,9 @@
 //   runners of the Python, Go, and Rust SDKs do.
 //
 // Before each scenario, the harness sends the statements of `scenarioReset`.
+//
+// The `typescript` runner reads no plan, so a fixture plan cannot change its format. A scenario
+// whose runs name a fixture plan with `formatVersion` runs only through the `plan` runner.
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +63,20 @@ const protocolManifest = await readJson<Parameters<typeof schemaRunnerFixturePla
 const sourcePlans = schemaRunnerFixturePlans(protocolManifest, await readReleasedSteps(repository));
 
 type Runner = "typescript" | "plan";
+
+/** Whether a run of the scenario names a fixture plan that holds `formatVersion`. */
+function changesTheFormat(scenario: SchemaRunnerFixture["scenarios"][number]): boolean {
+  return scenario.actions
+    .flatMap((action): readonly SchemaRunnerAction[] =>
+      "concurrently" in action ? action.concurrently : [action],
+    )
+    .some(
+      (action) =>
+        "run" in action &&
+        action.plan !== undefined &&
+        fixture.plans[action.plan]?.formatVersion !== undefined,
+    );
+}
 
 /** The fixture plan that a run names, if it names one. */
 function fixturePlanOf(run: SchemaRunnerRun): SchemaRunnerFixturePlan | undefined {
@@ -305,7 +322,10 @@ describe.each<Runner>(["typescript", "plan"])("schema runner conformance: %s", (
     await database.teardown();
   });
 
-  it.each(fixture.scenarios.map((scenario) => [scenario.id, scenario] as const))(
+  const scenarios = fixture.scenarios.filter(
+    (scenario) => runner === "plan" || !changesTheFormat(scenario),
+  );
+  it.each(scenarios.map((scenario) => [scenario.id, scenario] as const))(
     "%s",
     async (_id, scenario) => {
       for (const statement of fixture.scenarioReset) await database.pool.query(statement);
@@ -355,6 +375,14 @@ describe("schema plan runner", () => {
 });
 
 describe("schema runner fixture", () => {
+  it("gives a plan of an unknown format to the reference runner only, on install and on migrate", () => {
+    const formatScenarios = fixture.scenarios.filter(changesTheFormat);
+    expect(formatScenarios.map((scenario) => scenario.id)).toEqual([
+      "install-refuses-a-plan-in-an-unknown-format",
+      "migrate-refuses-a-plan-in-an-unknown-format",
+    ]);
+  });
+
   it("installs each released clean installation from the baseline", async () => {
     const installed = fixture.scenarios
       .flatMap((scenario) => scenario.actions)
@@ -374,6 +402,43 @@ describe("schema runner fixture plans", () => {
       expect({
         [id]: Object.keys(fixturePlan).filter((field) => !allowed.includes(field)),
       }).toEqual({ [id]: [] });
+    }
+  });
+});
+
+describe("installSchema on a dedicated client", () => {
+  const database = createDatabaseTestHarness(
+    new URL("?schema-install-rollback", import.meta.url).href,
+    { schemaProvisioning: "install" },
+  );
+
+  beforeAll(async () => {
+    await database.setup();
+  });
+
+  afterAll(async () => {
+    await database.teardown();
+  });
+
+  it("ends the transaction of a failed install script, so that the client is usable again", async () => {
+    await database.pool.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    const client = new Client({ connectionString: database.databaseUrl });
+    await client.connect();
+    try {
+      // The install script starts its transaction, and its first statement that writes fails.
+      await client.query("SET default_transaction_read_only = on");
+      const failure: unknown = await installSchema(client).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toMatchObject({ code: "25006" });
+      // Without the rollback, this query fails with 25P02.
+      await expect(client.query("SELECT 1 AS one")).resolves.toMatchObject({ rows: [{ one: 1 }] });
+      await client.query("SET default_transaction_read_only = off");
+      await installSchema(client);
+      await expect(readSchemaVersion(client)).resolves.toBe(WORKHORSE_SCHEMA_VERSION);
+    } finally {
+      await client.end();
     }
   });
 });

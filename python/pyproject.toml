@@ -23,6 +23,9 @@ classifiers = [
 ]
 dependencies = ["jsonschema>=4.25,<5", "psycopg[pool]>=3.3,<4"]
 
+[project.scripts]
+workhorse-schema = "workhorse.schema._cli:main"
+
 [project.urls]
 Homepage = "https://workhorse.run"
 Documentation = "https://workhorse.run/docs/quickstart"

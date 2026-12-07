@@ -6541,6 +6541,28 @@ class WaitLimitExceededError(WorkhorseError)
 class WorkhorseError(Exception)
   def __init__(self, *args, **kwargs)
 
+## workhorse.schema
+
+class SchemaConnectionError(SchemaError)
+  def __init__(self, message: str, driver_error: Exception) -> None
+  driver_error: Exception
+
+class SchemaError(WorkhorseError)
+  def __init__(self, *args, **kwargs)
+
+class SchemaMigration
+  def __init__(self, start_version: int, finished_version: int, contract_stop: str | None) -> None
+  contract_stop: str | None
+  finished_version: int
+  start_version: int
+
+class SchemaMigrationStepError(SchemaError)
+  def __init__(self, *args, **kwargs)
+
+def install_schema(database: str | psycopg.Connection[Any]) -> None
+
+def migrate_schema(database: str | psycopg.Connection[Any], *, lock_timeout_ms: int | None = None) -> SchemaMigration
+
 ## workhorse.types
 
 class AsyncBatchHandlerContext

@@ -821,8 +821,14 @@ whose `MapWorkhorseDashboard` maps it on an ASP.NET Core route.
 
 ## Schema tooling is TypeScript-only, deliberately
 
-Schema installation and migration ship in `@stablemates/workhorse` and nowhere else. That is a
-decision, not a gap in the matrix. Thus no row above records it as Absent for Python, Go, Rust,
+[ADR 0128](decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md) makes one
+exception to the text of this section. The Python SDK has a native runner for `install` and
+`migrate`: `workhorse.schema` and the `workhorse-schema install|migrate` command. It sends the
+queries of the schema plan, and it needs no Node.js. Native runners for Go and Rust follow.
+`workhorse schema status` and `workhorse schema contract` stay in the TypeScript CLI.
+
+Apart from that exception, schema installation and migration ship only in `@stablemates/workhorse`.
+That is a decision, not a gap in the matrix. Thus no row above records it as Absent for Python, Go, Rust,
 Ruby, the JVM, or .NET.
 
 Two reasons hold it there. No component can own an automatic migration, because no component is a

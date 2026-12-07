@@ -14,6 +14,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { expectOneRow, SchemaCompatibilityError, type SchemaCompatibilityCode } from "./errors.js";
 import {
+  ABORT_FAILED_STEP,
   applySchemaMigrationPlan,
   planSchemaContract,
   SCHEMA_MIGRATION_LOCK_TIMEOUT_MS,
@@ -1251,5 +1252,13 @@ export async function installSchema(database: Queryable): Promise<void> {
   }
   const schemaUrl = sqlAsset("schema.sql");
   const sql = await readFile(schemaUrl, "utf8");
-  await database.query(sql);
+  try {
+    await database.query(sql);
+  } catch (error) {
+    // schema.sql holds its own BEGIN. On a dedicated Client, a failed statement leaves that session
+    // in an aborted transaction, where each later statement fails with 25P02. End it, so that the
+    // connection of the caller is usable again. The original error goes to the caller unchanged.
+    await database.query(ABORT_FAILED_STEP).catch(() => undefined);
+    throw error;
+  }
 }

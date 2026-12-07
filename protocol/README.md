@@ -235,13 +235,14 @@ No other type of value occurs. The values are:
 | `formatVersion`, `supportedFormatVersion`                       | The `formatVersion` of the plan as JSON text, and the format that the runner reads.                                                        |
 
 A run uses the schema plan. A test run can also name a plan of the conformance fixture. A fixture
-plan can hold `baselineVersion`, `currentVersion`, `lastReleaseBelowBaseline`, `steps`, and
-`postgres`, and it holds no other field. The run takes each of these fields that the fixture plan
-holds from the fixture plan, and each other field from the schema plan. In a fixture plan,
+plan can hold `formatVersion`, `baselineVersion`, `currentVersion`, `lastReleaseBelowBaseline`,
+`steps`, and `postgres`, and it holds no other field. The run takes each of these fields that the
+fixture plan holds from the fixture plan, and each other field from the schema plan. The runner
+makes this plan of the run first, and then it checks the format of that plan. In a fixture plan,
 `postgres.supportQuery` has only `sql`.
 
-Before the runner sends a query, it compares `formatVersion` with the format that it reads, `1`.
-If they are not equal, it refuses with `planFormatUnsupported`. The runner holds its own copy of
+Before the runner sends a query, it compares `formatVersion` of the plan of the run with the format
+that it reads, `1`. If they are not equal, it refuses with `planFormatUnsupported`. The runner holds its own copy of
 this template, because it cannot trust the messages of an unknown format. A test of the runner
 checks that its copy equals `messages.planFormatUnsupported` of the plan that it embeds.
 
@@ -255,7 +256,9 @@ To install the schema:
 4. If `schema_exists` is true, send `reads.schemaVersion`. Refuse with `installNotClean` if the read
    gives zero rows or more than one row, if the one row is not `currentVersion`, or if
    `legacy_relation_exists` is true.
-5. Send `install.script` as one query, and report `installed`.
+5. Send `install.script` as one query, and report `installed`. If the script fails, send
+   `migrate.abortQuery` and ignore its result, because the script started a transaction. Then fail
+   with the error of the driver, unchanged.
 
 To migrate the schema:
 
@@ -314,6 +317,14 @@ uses a database that no other test uses, because each scenario drops the `workho
 | `concurrently`   | Starts each run on its own connection. When `advisoryWaitersQuery` gives at least `waiters`, or when a run ends first, releases the session. Then waits for each run, also after a failure.                                                                                                                                                       |
 | `expectVersion`  | Sends `reads.schemaVersion`, and expects exactly one row with this version.                                                                                                                                                                                                                                                                       |
 
+Two scenarios name the fixture plan `future-format`, whose `formatVersion` is `2`. The runner must
+refuse it with `planFormatUnsupported` before it sends a query. The support query of this plan
+advances the sequence `public.schema_runner_premature_query` and then fails with a division by
+zero. Thus a runner that sends the support query before it checks the format gives another error,
+and the sequence shows the query. The scenarios detect only the support query. If a runner sends
+`reads.installationProbe` or `reads.schemaVersion` before the check, the database does not change,
+and the runner then gives the same refusal.
+
 Three scenarios refuse a server below the PostgreSQL floor. Their runs name the fixture plan
 `old-server`, whose `postgres.supportQuery` gives a constant version below `minimumMajor`. Its
 columns are text, as the columns of the schema plan query are. Thus the harness needs no hook in
@@ -328,8 +339,17 @@ scenario.
 `typescript/core/test/schema-runner-conformance.test.ts` runs each scenario through two runners:
 `installSchema` and `migrateSchema`, and a reference runner that reads only the schema plan.
 `installSchema` and `migrateSchema` read no plan. Thus, for a fixture plan that holds `postgres`,
-the test sends its support query in place of the support query of the TypeScript runner. The
-Python, Go, and Rust runners do not exist yet.
+the test sends its support query in place of the support query of the TypeScript runner. A fixture
+plan cannot change the format of a runner that reads no plan. Thus the test runs a scenario whose
+fixture plan holds `formatVersion` only through the reference runner.
+`python/tests/test_schema_runner_conformance.py` runs each scenario through the Python runner. The
+Go and Rust runners do not exist yet.
+
+The scenarios cannot show that a runner sends no query before the format check. Thus each native
+runner must also have a test with a recording connection. The connection records each query that
+the runner sends, and fails the test on a query. The test gives the runner a plan in another format,
+and it expects the refusal and no query, on install and on migrate. In Python, this test is
+`test_a_plan_in_another_format_is_refused_before_any_query` in `python/tests/test_schema_runner.py`.
 
 ## Durable-script fixtures
 
