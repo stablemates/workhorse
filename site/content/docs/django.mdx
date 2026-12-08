@@ -1,26 +1,29 @@
 ---
 title: Django
 searchTitle: "Django transactions: enqueue tasks with your writes"
-description: Commit a business write and its task together through the Psycopg connection that Django already uses.
+description: Enqueue a task through the Psycopg connection that Django already uses, alone or together with a business write.
 ---
 
-When a request changes business data, its task must commit and roll back with that data. Workhorse
-can enqueue through the connection that Django already uses inside
-`transaction.atomic(using=alias)`. Then Django commits both writes together, or rolls back both.
+A Django view or command often writes business data and then needs a task. If the task and the
+data commit separately, a failure between them can lose the task or run it for data that does not
+exist. The `workhorse.django` module enqueues through the connection that Django already uses. Inside
+`transaction.atomic(using=alias)`, Django commits the business write and the task together, or rolls
+back both.
 
-This page is a maintained recipe. It uses the optional `workhorse.django` module, not the Django
-Tasks interface. Requests enqueue tasks, and [separate worker processes](/docs/worker-processes) run
-the handlers. For decorated tasks, use the bounded [Django Tasks backend](/docs/django-tasks).
+This page is a maintained recipe. It does not use the Django Tasks interface. Requests enqueue tasks,
+and [separate worker processes](/docs/worker-processes) run the handlers. For decorated tasks, use
+the bounded [Django Tasks backend](/docs/django-tasks).
 
 ## Install Django with Psycopg 3
 
 The recipe requires the `django.db.backends.postgresql` backend of Django with Psycopg 3. If your
 project uses psycopg2, it cannot give its connection to `Queue`.
 
-In your Django environment, install the tested framework and driver:
+In your Django environment, install Workhorse with its `django` extra. Django 5.2 LTS and Django 6.x
+are supported:
 
 ```sh
-pip install 'Django==6.1.2' 'psycopg[binary]==3.3.6' 'stablemates-workhorse[django]'
+pip install 'stablemates-workhorse[django]' 'psycopg[binary]'
 ```
 
 Then set up the database:
@@ -32,33 +35,47 @@ Then set up the database:
 Django continues to own the migrations of your application.
 
 <details>
-<summary>Reference: tested versions</summary>
+<summary>Reference: supported and tested versions</summary>
 
-| Item       | Value                                                                                                         |
-| ---------- | ------------------------------------------------------------------------------------------------------------- |
-| Django     | 6.1.2, pinned by the repository fixture in `python/pyproject.toml`. The `django` extra allows `>=6.1.1,<6.2`. |
-| Psycopg    | 3.3.6, pinned by the repository fixture                                                                       |
-| Python     | The supported versions of Workhorse, from 3.12                                                                |
-| PostgreSQL | The supported versions of Workhorse, from 15                                                                  |
+| Item       | Value                                                                     |
+| ---------- | ------------------------------------------------------------------------- |
+| Django     | The `django` extra allows `>=5.2.8,<6.2`. CI tests 5.2.19, 6.0.10, 6.1.3. |
+| Psycopg    | 3.3.9, pinned by the repository fixture in `python/pyproject.toml`        |
+| Python     | The supported versions of Workhorse, from 3.12                            |
+| PostgreSQL | The supported versions of Workhorse, from 15                              |
 
 - Django is optional. An ordinary Workhorse installation does not install Django.
+- `enqueue()` and `enqueue_in_atomic()` work on Django 5.2 and 6.x. The
+  [Django Tasks backend](/docs/django-tasks) needs Django 6.1.
+- Django 5.2.8 is the first 5.2 release that supports Python 3.14.
 - The typing dependencies for Django are development-only.
 - The backend must be `django.db.backends.postgresql` with Psycopg 3. psycopg2 is not supported.
 
-More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md) and [Compatibility: Supported versions](https://github.com/stablemates/workhorse/blob/main/docs/compatibility.md#supported-versions).
+More detail: [ADR 0129: Recommend adaptive Django enqueue and support Django 5.2 for the enqueue helpers](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md) and [Compatibility: Supported versions](https://github.com/stablemates/workhorse/blob/main/docs/compatibility.md#supported-versions).
 
 </details>
 
-## Enqueue a task inside the atomic block
+## Enqueue a task
 
-Call `enqueue_in_atomic` from the `workhorse.django` module inside the atomic block. The helper
-requires an explicit `using` alias. It returns an `EnqueueResult`. The maintained recipe is in
+Call `enqueue` from the `workhorse.django` module. It returns an `EnqueueResult`. The `using`
+argument names the Django database alias, and its default is `"default"`.
+
+```python
+from workhorse.django import enqueue
+
+result = enqueue("order.fulfill", {"order_id": order_id}, using="business")
+```
+
+Outside an atomic block, the task commits at once. Then a worker can claim it.
+
+To commit a task with a business write, call `enqueue` inside `transaction.atomic(using=alias)`.
+The task then commits or rolls back with the business write. The maintained recipe is in
 `python/examples/django_enqueue.py`.
 
 ```python
 from django.db import connections, transaction
 
-from workhorse.django import enqueue_in_atomic
+from workhorse.django import enqueue
 
 alias = "business"
 with transaction.atomic(using=alias):
@@ -67,11 +84,49 @@ with transaction.atomic(using=alias):
             "INSERT INTO django_orders (id, note) VALUES (%s, %s)",
             [order_id, "accepted"],
         )
-    result = enqueue_in_atomic("order.fulfill", {"order_id": order_id}, using=alias)
+    result = enqueue("order.fulfill", {"order_id": order_id}, using=alias)
 ```
 
-The helper makes `Queue(connections[alias].connection)` for this one enqueue. It does not open a
-different connection, and it does not keep the queue. Django owns the commit, the rollback, the
+**Example.** A request accepts order 7 and enqueues its task. Then a later statement fails.
+
+1. The request opens `transaction.atomic(using="business")`.
+2. The request inserts order 7 and calls `enqueue`. It gets an `EnqueueResult` with a task ID.
+3. A later statement in the block raises an error.
+4. Django rolls back the transaction. PostgreSQL removes the order row and the task.
+5. The task ID from step 2 now identifies no task.
+
+Inside an atomic block, an `EnqueueResult` shows that Workhorse accepted the task in the current
+transaction. It does not show that the transaction committed. If Django rolls back, the task ID
+becomes unusable.
+
+The enqueue can be the first statement of the transaction. Until the outer transaction commits, a
+different connection cannot see the business row or its task. If an inner savepoint rolls back,
+PostgreSQL removes the writes of that savepoint. The earlier writes of the outer transaction stay.
+A savepoint release does not commit.
+
+If you replay an idempotent enqueue, you get the original task ID and the original outcome. If the
+replay has a different payload, Workhorse raises `EnqueueIdempotencyConflictError`.
+
+## Require the atomic block when the task must not commit alone
+
+`enqueue` cannot know if you forgot the atomic block. Outside the block, the task commits alone,
+also when a business write that follows it fails. An atomic block on a different alias does not
+change this.
+
+If a task must never commit without its business write, call `enqueue_in_atomic` instead. It takes
+the same arguments, but `using` has no default. Outside `transaction.atomic(using=alias)`, it raises
+`TransactionManagementError`, and it enqueues nothing.
+
+```python
+from workhorse.django import enqueue_in_atomic
+
+with transaction.atomic(using="business"):
+    Order.objects.using("business").create(id=order_id, note="accepted")
+    enqueue_in_atomic("order.fulfill", {"order_id": order_id}, using="business")
+```
+
+Both helpers make `Queue(connections[alias].connection)` for this one enqueue. They do not open a
+different connection, and they do not keep the queue. Django owns the commit, the rollback, the
 savepoints, autocommit, thread affinity, and the close of the connection. Django also returns the
 connection to a pool, if one exists.
 
@@ -81,28 +136,8 @@ Do not change the lifecycle of the borrowed connection:
 - Do not call its lifecycle methods.
 - Do not keep a queue for more than one request or more than one atomic block.
 
-The enqueue can be the first statement of the transaction. Until the outer transaction commits, a
-different connection cannot see the business row or its task. If an inner savepoint rolls back,
-PostgreSQL removes the writes of that savepoint. The earlier writes of the outer transaction stay.
-A savepoint release does not commit.
-
-**Example.** A request accepts order 7 and enqueues its task. Then a later statement fails.
-
-1. The request opens `transaction.atomic(using="business")`.
-2. The request inserts order 7 and calls `enqueue_in_atomic`. It gets an `EnqueueResult` with a
-   task ID.
-3. A later statement in the block raises an error.
-4. Django rolls back the transaction. PostgreSQL removes the order row and the task.
-5. The task ID from step 2 now identifies no task.
-
-An `EnqueueResult` shows that Workhorse accepted the task in the current transaction. It does not
-show that the transaction committed. If Django rolls back, the task ID becomes unusable.
-
-If you replay an idempotent enqueue, you get the original task ID and the original outcome. If the
-replay has a different payload, Workhorse raises `EnqueueIdempotencyConflictError`.
-
 <details>
-<summary>Reference: what `enqueue_in_atomic` checks</summary>
+<summary>Reference: what the helpers check</summary>
 
 `enqueue_in_atomic(task_type, payload, *, using, options=None)` checks these conditions in this
 order, then calls `Queue(connection).enqueue_with_result`:
@@ -115,7 +150,19 @@ order, then calls `Queue(connection).enqueue_with_result`:
    `TransactionManagementError`.
 5. `validate_no_broken_transaction()` passes.
 
-More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md).
+`enqueue(task_type, payload, *, using="default", options=None)` does these steps:
+
+1. `validate_thread_sharing()` passes for the Django connection.
+2. If the connection is in an atomic block, it does conditions 2 to 5 of `enqueue_in_atomic`.
+3. If the connection is outside an atomic block and autocommit is off, it raises
+   `TransactionManagementError`.
+4. If the connection is outside an atomic block and autocommit is on, it calls
+   `ensure_connection()`. Then it does conditions 3 to 5. The task commits at once.
+
+The two helpers share one cache. Each Django connection answers the schema compatibility query one
+time.
+
+More detail: [ADR 0129: Recommend adaptive Django enqueue and support Django 5.2 for the enqueue helpers](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md) and [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md).
 
 </details>
 
@@ -129,13 +176,9 @@ write must select the same alias as the enqueue:
 
 A second connection to the same database does not join the transaction.
 
-`enqueue_in_atomic()` rejects a call outside `transaction.atomic(using=alias)`. It also rejects a
-call where you turned off autocommit manually without an atomic block. An atomic block on a
-different alias does not permit the enqueue. The helper also rejects a broken or closed atomic
-connection. It does not repair or open the connection again.
-
-An ordinary `Queue` can enqueue in autocommit mode, but this recipe does not do that. A business
-write that already committed cannot roll back with a later standalone enqueue.
+Neither helper accepts a transaction that you started with `set_autocommit(False)` and no atomic
+block. Both raise `TransactionManagementError`. Neither helper repairs a broken atomic connection or
+opens a closed one again.
 
 ## Catch errors outside the atomic block
 
@@ -169,7 +212,7 @@ The runnable recipe also has `create_order_async()` with this boundary. Do not p
 wrapper, the raw connection, or the queue to a different thread.
 
 This is not an async transaction API, and it is not an `AsyncQueue` adapter. For ASGI requests,
-follow the connection policy of Django. The helper does not close connections, and it does not
+follow the connection policy of Django. The helpers do not close connections, and they do not
 install request lifecycle hooks.
 
 ## Enqueue before the commit, not in `on_commit`
@@ -181,15 +224,41 @@ of the transaction, before the commit.
 
 ## Use the recipe with `ATOMIC_REQUESTS` or several databases
 
-With `ATOMIC_REQUESTS`, the request transaction of the selected alias can be the atomic block of
-the enqueue. The explicit alias must still match. Middleware and the iteration of a streaming
-response run outside that request transaction. Do not expect them to use it. In other cases, open
-an explicit atomic block.
+If the selected alias sets `ATOMIC_REQUESTS`, the request transaction of that alias is the atomic
+block of the enqueue. The explicit alias must still match. Middleware and the iteration of a streaming response
+run outside that request transaction, so there `enqueue` commits the task at once. In other cases,
+open an explicit atomic block.
 
 If you use several databases, the guarantee covers only the connection and the PostgreSQL
 transaction of the selected alias. It does not cover writes on a different alias or on a separate
 Workhorse database. Connect the worker for these tasks to the database of the selected alias.
 Workhorse does not add a distributed transaction.
+
+## Close Django connections in handlers that use the ORM
+
+The Python worker runs each task on its own thread, and the thread ends with the task. A Django
+connection belongs to the thread that opened it. Thus a handler that uses the Django ORM opens a
+connection that no later task uses. With `CONN_MAX_AGE` above 0, that connection stays open until
+garbage collection.
+
+The [Django Tasks backend](/docs/django-tasks) closes these connections after each task. In a
+handler that you register with `worker.handle`, close them yourself in a `finally` block:
+
+```python
+from django.db import connections
+
+def fulfill(payload, context):
+    try:
+        order = Order.objects.using("business").get(id=payload["order_id"])
+        ship(order)
+    finally:
+        connections.close_all()
+
+worker.handle("order.fulfill", fulfill)
+```
+
+`connections.close_all()` closes only the connections of the current thread. With a Django
+connection pool, the connections go back to the pool.
 
 ## Make the handlers safe to run again
 
@@ -219,31 +288,38 @@ To run the standalone example, do these steps:
 To run the tests, run `pnpm python:test:django` from a configured repository checkout. The fixture
 creates scratch databases from the test database of that checkout, and drops them after the tests.
 It uses a real Django model, the runnable example, and an independent observer.
+`pnpm python:test:django-5.2` and `pnpm python:test:django-6.0` run the same tests with Django 5.2
+and with Django 6.0 in place of the locked Django.
 
-The Python CI job runs `pnpm python:test`. That command collects this full fixture with no
-exclusions. CI runs the language suite one time for each change. `pnpm python:test:django` is the
-focused local command, not a second CI run.
+The Python CI job runs `pnpm python:test`, which collects this full fixture with no exclusions. Then
+it runs `pnpm python:test:django-5.2` and `pnpm python:test:django-6.0`. CI runs each of them one
+time for each change.
 
 <details>
 <summary>Reference: what the fixture verifies</summary>
 
 - The physical connection and the transaction identity
 - Both enqueue sequences, commit, rollback, and savepoints
+- The commit at once of `enqueue` outside an atomic block, with and without an open connection
+- The same rejections for both helpers
 - Raw errors and structured errors
-- Connection reuse
+- Connection reuse and one compatibility query for each connection
 - Async commit and async rollback
 - No calls to the lifecycle of the borrowed connection
+- The import of the helpers without `django.tasks`, and the error of the backend on Django 6.0 and
+  earlier
 
-More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md).
+More detail: [ADR 0129: Recommend adaptive Django enqueue and support Django 5.2 for the enqueue helpers](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md).
 
 </details>
 
 ### Upstream contracts
 
 - [Django transaction ownership and `on_commit`](https://docs.djangoproject.com/en/6.1/topics/db/transactions/)
+- [Django 5.2 transaction ownership](https://docs.djangoproject.com/en/5.2/topics/db/transactions/)
 - [Django async transactions and thread-sensitive execution](https://docs.djangoproject.com/en/6.1/topics/async/)
 - [Django PostgreSQL drivers](https://docs.djangoproject.com/en/6.1/ref/databases/#postgresql-notes)
-- [Django 6.1.2 connection wrapper](https://github.com/django/django/blob/6.1.2/django/db/backends/base/base.py)
+- [Django 6.1.3 connection wrapper](https://github.com/django/django/blob/6.1.3/django/db/backends/base/base.py)
 - [Psycopg connection contexts and transactions](https://www.psycopg.org/psycopg3/docs/basic/transactions.html)
 
 ## Next

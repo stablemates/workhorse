@@ -448,6 +448,11 @@ jobs:
       - run: pnpm build:runtime:dev
       - run: pnpm db:reset:test
       - run: pnpm python:test
+      # The enqueue helpers of workhorse.django also support Django 5.2 LTS and Django 6.0, and
+      # uv.lock pins Django 6.1. These steps run their tests again with Django 5.2 and with Django
+      # 6.0 in place of the locked Django.
+      - run: pnpm python:test:django-5.2
+      - run: pnpm python:test:django-6.0
 
   go:
     name: Go ${{ matrix.go }} (postgres ${{ matrix.postgres }})

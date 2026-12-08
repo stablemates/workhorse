@@ -1,5 +1,5 @@
 """Commits a Django model write and a task through Django's own Psycopg connection with
-enqueue_in_atomic, from synchronous and asynchronous code.
+enqueue, from synchronous and asynchronous code.
 
 Documentation: https://workhorse.run/docs/django
 """
@@ -13,7 +13,7 @@ from asgiref.sync import sync_to_async
 from django.db import connections, transaction
 
 from workhorse import EnqueueResult
-from workhorse.django import enqueue_in_atomic
+from workhorse.django import enqueue
 
 
 def create_order(order_id: int, *, using: str) -> EnqueueResult:
@@ -24,7 +24,7 @@ def create_order(order_id: int, *, using: str) -> EnqueueResult:
                 "INSERT INTO django_orders (id, note) VALUES (%s, %s)",
                 [order_id, "accepted"],
             )
-        return enqueue_in_atomic("order.fulfill", {"order_id": order_id}, using=using)
+        return enqueue("order.fulfill", {"order_id": order_id}, using=using)
 
 
 async def create_order_async(order_id: int, *, using: str) -> EnqueueResult:

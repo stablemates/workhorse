@@ -6323,6 +6323,7 @@ class WorkhorseTaskBackend(BaseTaskBackend)
   def enqueue(self, task: Task[Any, Any], args: Sequence[Any], kwargs: Mapping[str, Any]) -> TaskResult[Any, Any]
   def get_result(self, result_id)
   max_attempts: <unannotated>  # set by __init__
+  require_atomic: bool = True
   supports_async_task = False
   supports_defer = False
   supports_get_result = False
@@ -6331,6 +6332,8 @@ class WorkhorseTaskBackend(BaseTaskBackend)
   task_paths: tuple  # set by __init__
   task_type: <unannotated>  # set by __init__
   def validate_task(self, task: Task[Any, Any]) -> None
+
+def enqueue(task_type: str, payload: Json, *, using: str = 'default', options: EnqueueOptions | None = None) -> EnqueueResult
 
 def enqueue_in_atomic(task_type: str, payload: Json, *, using: str, options: EnqueueOptions | None = None) -> EnqueueResult
 

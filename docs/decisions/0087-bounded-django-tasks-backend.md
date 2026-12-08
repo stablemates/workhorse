@@ -4,6 +4,9 @@
 - **Date:** 2026-10-02
 - **Note:** The Django 6.1.1 fixture pin in the decision is historical. `python/pyproject.toml`
   holds the current fixture pin.
+- **Amended by:** [ADR 0129](0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md)
+  adds the adaptive `enqueue()` helper and the `REQUIRE_ATOMIC` backend option, and lets the extra
+  install Django 5.2 for the enqueue helpers. The backend stays on Django 6.1.
 - **Related:** SM-1119, [ADR 0070](0070-publish-the-verified-sqlalchemy-transaction-accessor.md),
   [ADR 0075](0075-shape-the-ruby-sdk-as-one-gem-with-an-active-job-adapter.md)
 

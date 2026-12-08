@@ -194,9 +194,9 @@
       "name": "Django",
       "category": "frameworks",
       "tier": "documented",
-      "summary": "Enqueues through Django's enlisted Psycopg connection inside an atomic business transaction.",
-      "boundary": "Psycopg 3 only; Django owns the connection and workers run in separate processes. This is a tested recipe, not a Django Tasks backend.",
-      "verifiedOn": "2026-10-02"
+      "summary": "Enqueues through Django's own Psycopg connection, with the business write inside an atomic block or at once outside one.",
+      "boundary": "Django 5.2 or 6.x with Psycopg 3; Django owns the connection and workers run in separate processes. This is a tested recipe, not a Django Tasks backend.",
+      "verifiedOn": "2026-12-07"
     },
     {
       "slug": "django-tasks",
@@ -204,8 +204,8 @@
       "category": "frameworks",
       "tier": "documented",
       "summary": "Preserves decorated task submission through an optional installed Python backend and dedicated workers.",
-      "boundary": "Atomic Psycopg acceptance with allowlisted synchronous tasks; no Django result lookup, context, priority, defer or coroutine handlers.",
-      "verifiedOn": "2026-10-02"
+      "boundary": "Django 6.1 with Psycopg 3; atomic acceptance by default and allowlisted synchronous tasks; no Django result lookup, context, priority, defer or coroutine handlers.",
+      "verifiedOn": "2026-12-07"
     },
     {
       "slug": "serverless",
