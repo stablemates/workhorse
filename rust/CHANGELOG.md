@@ -39,9 +39,18 @@ Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps
   certificates of the platform. Without `tls`, they refuse a URL that asks for TLS.
 - The runner supports `sslnegotiation=direct`: each TLS connection offers the `postgresql` ALPN
   protocol. With direct TLS, a server that does not select that protocol gets no startup message
-  and no cancel request, as in libpq. A URL with `hostaddr` and no `host` connects with each mode
-  except `verify-full`, which needs `host` for the name check. Unlike libpq, the runner refuses a
-  `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, with `SchemaErrorKind::InvalidDatabaseUrl`.
+  and no cancel request, as in libpq. A URL with `hostaddr` and no `host` cannot use
+  `verify-full`, because that mode needs `host` for the name check. Unlike libpq, the runner
+  refuses a `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, with
+  `SchemaErrorKind::InvalidDatabaseUrl`.
+- With direct TLS over TCP, `sslmode=disable` and `sslmode=prefer`, the default, could send the
+  startup message in plain text. The startup message holds the user name and the database. Now,
+  with direct TLS, the runner refuses these two modes before it connects, if the URL gives a TCP
+  host or a `hostaddr`. libpq also refuses them. The `SchemaErrorKind::Connection` sentence is
+  "With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full."
+- The runner does not apply this check to a URL that gives only Unix sockets and no `hostaddr`.
+  Over a Unix socket, direct TLS behaves differently in the Python, Go, and Rust runners. This
+  difference is open for a later change.
 - The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. To keep that check
   with the Rust runner, set `sslmode=verify-full`.
 - `connect_timeout` bounds the connection to each address of each host: the TCP connection, the

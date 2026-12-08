@@ -83,6 +83,15 @@ not, the command stops before it sends the startup message or a cancel request. 
 the command refuses a `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, as a URL that does not
 parse.
 
+With direct TLS over TCP, `sslmode` must be `require`, `verify-ca`, or `verify-full`. Otherwise
+the startup message could go to the server in plain text. The startup message holds the user name
+and the database. Thus, with direct TLS, the command refuses `disable` and `prefer`, the default,
+before it connects, if the URL gives a TCP host or a `hostaddr`. libpq also refuses these modes.
+
+The command does not apply this check to a URL that gives only Unix sockets and no `hostaddr`.
+Over a Unix socket, direct TLS behaves differently in the Python, Go, and Rust runners. This
+difference is open for a later change.
+
 `connect_timeout` of the URL, in seconds, bounds the connection to each address of each host. The
 bound includes the TCP connection, the TLS handshake, and the startup and authentication messages,
 as in libpq. If the last address does not answer in time, the error is "Could not reach PostgreSQL
