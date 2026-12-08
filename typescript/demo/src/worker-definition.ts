@@ -6,6 +6,8 @@ import {
   DEMO_QUEUE,
   DEMO_REGISTRY_INTERVAL_MS,
   DEMO_SCHEDULE_NAMESPACE,
+  DEMO_WORKER_HEARTBEAT_MS,
+  DEMO_WORKER_LEASE_MS,
   DEMO_WORKER_POLL_MS,
 } from "./constants.js";
 import type { DemoDatabase } from "./database.js";
@@ -38,6 +40,8 @@ export function createDemoWorkerDefinition(
       ...(options.queues ? { queues: options.queues } : { queue: options.queue ?? DEMO_QUEUE }),
       scheduleNamespaces: options.scheduleNamespaces ?? [DEMO_SCHEDULE_NAMESPACE],
       pollMs: options.pollMs ?? DEMO_WORKER_POLL_MS,
+      leaseMs: DEMO_WORKER_LEASE_MS,
+      heartbeatMs: DEMO_WORKER_HEARTBEAT_MS,
       concurrency: options.concurrency,
       workerId: options.workerId,
       maintenanceIntervalMs: options.maintenanceIntervalMs ?? DEMO_MAINTENANCE_INTERVAL_MS,

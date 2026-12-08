@@ -42,6 +42,10 @@ SCHEDULE_NAMESPACE = "workhorse-demo"
 FAST_TIER_SCHEDULE_NAMESPACE = "workhorse-demo-fast-tier"
 WORKER_CONCURRENCY = 6
 DEFAULT_POLL_MS = 15_000
+# The demo container has one CPU and starts new workers while the previous one drains, so a
+# heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See DEPLOYMENT.md.
+LEASE_MS = 90_000
+HEARTBEAT_MS = 10_000
 SCHEMA_RETRY_SECONDS = 0.5
 DEFAULT_LOG_MAX_BYTES = 10 * 1_024 * 1_024
 DEFAULT_LOG_ARCHIVES = 5
@@ -348,6 +352,8 @@ def build_worker(pool: ConnectionPool, poll_ms: int) -> Worker:
             schedule_namespaces=(SCHEDULE_NAMESPACE, FAST_TIER_SCHEDULE_NAMESPACE),
             maintenance_interval_ms=1_000,
             registry_interval_ms=250,
+            lease_ms=LEASE_MS,
+            heartbeat_ms=HEARTBEAT_MS,
         )
         .handle(LANGUAGE_TASK_TYPE, language_task)
         .handle(SHARED_TASK_TYPE, shared_task)

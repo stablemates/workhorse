@@ -36,6 +36,12 @@ internal static partial class DemoWorkerProgram
     internal const long DefaultPollMs = 15_000;
     internal static readonly TimeSpan SchemaRetry = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>The demo container has one CPU and starts new workers while the previous one drains, so a heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See DEPLOYMENT.md.</summary>
+    internal static readonly TimeSpan Lease = TimeSpan.FromSeconds(90);
+
+    /// <summary>The heartbeat interval that goes with <see cref="Lease"/>.</summary>
+    internal static readonly TimeSpan Heartbeat = TimeSpan.FromSeconds(10);
+
     /// <summary>The grace of the other demo workers. It and the 250 ms unwind window fit the host's 30 s shutdown timeout.</summary>
     internal static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(25);
 
@@ -108,6 +114,8 @@ internal static partial class DemoWorkerProgram
             ["Workhorse:Worker:Concurrency"] = WorkerConcurrency.ToString(CultureInfo.InvariantCulture),
             ["Workhorse:Worker:MaintenanceInterval"] = Duration(TimeSpan.FromSeconds(1)),
             ["Workhorse:Worker:RegistryInterval"] = Duration(TimeSpan.FromMilliseconds(250)),
+            ["Workhorse:Worker:Lease"] = Duration(Lease),
+            ["Workhorse:Worker:Heartbeat"] = Duration(Heartbeat),
             ["Workhorse:Worker:ShutdownGrace"] = Duration(ShutdownGrace),
         };
         if (pollInterval is { } poll)

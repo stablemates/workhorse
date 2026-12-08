@@ -171,7 +171,10 @@ a task until a stored expiry. A heartbeat is a call that tells PostgreSQL that t
 runs the task, and it moves the expiry later. Recovery is a regular background pass that returns
 tasks with expired leases to their queue.
 
-A shorter lease gives faster recovery after a crash. A longer lease accepts longer network pauses.
+A shorter lease gives faster recovery after a crash. A longer lease accepts longer network pauses
+and longer CPU starvation. If you raise `leaseMs` for a host that can starve the worker of CPU, set
+`heartbeatMs` too. Otherwise the interval stays a third of the lease, and the worker gets no more
+rounds before the lease ends.
 
 <details>
 <summary>Reference: claim, lease, and recovery</summary>
