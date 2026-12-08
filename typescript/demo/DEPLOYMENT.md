@@ -395,6 +395,16 @@ server's startup, not for every process's startup at once. A server that exits f
 that arrives first, starts no worker. The workers begin a few seconds after the server, while the
 previous container is still draining.
 
+That overlap, and an image build on the same host, can starve a worker of CPU, so its heartbeats run
+late. Every demo worker therefore sets a 90 s lease and a 10 s heartbeat instead of the library
+defaults of 30 s and 10 s. Eight regular heartbeat rounds then fall before a lease ends, not two.
+The cost is crash recovery: the lease of a worker that stops without releasing its task can stay
+live for up to 90 s. Expired-lease recovery, its scan spacing, and any retry delay come after that. The values live beside each worker's other options:
+`typescript/demo/src/constants.ts` for the TypeScript primary and staging workers, and the demo
+worker program of each other SDK. Keep the seven in step. A worker that drains on shutdown still
+completes or releases each task whose handler stops in the shutdown window, so such a task does not
+wait for the lease. If that write fails, the task waits for lease expiry and recovery.
+
 That memory limit and the image's Node heap ceiling are one pair. `Dockerfile` sets
 `NODE_OPTIONS=--max-old-space-size=80` in its runtime stage. V8 sizes a heap from a fixed default
 rather than from the container, so an uncapped Node process here believes it may grow to 4,288 MB.

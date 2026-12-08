@@ -2198,6 +2198,21 @@ regular rounds in sequence. Between them, busy retries start about every 100 ms 
 time of each round. If no round locks the row by 30 s, the watchdog ends the attempt, as
 [Lease watchdog](#lease-watchdog) describes. Settlement then records `lease_lost`.
 
+**Lease length on a starved host.** `leaseMs` sets two durations. It bounds how long renewal can
+stall before the watchdog ends an attempt that still runs. It also sets how long the lease of a
+crashed worker stays live. Recovery can claim the task only after that expiry, at its next expired-lease
+scan ([Expired-lease recovery](#expired-lease-recovery)). With the defaults, two regular rounds fall strictly before
+the watchdog end, so two late or failed rounds in sequence lose the lease. A raised `leaseMs`
+without `heartbeatMs` keeps the derived interval at a third of the lease. That still leaves two
+regular rounds before the watchdog end, and each round comes later. Set both values: a 90,000 ms
+lease with a 10,000 ms interval leaves eight regular rounds and keeps the renewal rate and round
+deadline of the defaults. A shorter interval adds rounds, but it cannot help when nothing renews
+for longer than the remaining lease. CPU starvation of the worker process, a paused virtual machine,
+and a long network partition are such cases. A dedicated heartbeat connection stops waits for a pool
+connection, not CPU starvation. Workhorse keeps the 30,000 ms default because a longer default
+delays crash recovery in every installation. The hosted demo sets 90,000 ms and 10,000 ms in all
+seven of its workers (`typescript/demo/DEPLOYMENT.md`).
+
 **Paths outside the busy retry.** `heartbeat_v1`, which TypeScript `Queue.heartbeat()` and
 `Queue.heartbeatStatus()` call, renews one lease and still waits for a row lock.
 `Queue.tryHeartbeat()` calls `heartbeat_v2` and does not wait, but it has no busy retry: on `busy`,

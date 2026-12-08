@@ -205,6 +205,8 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
         Assert.Equal("workhorse-demo-fast-tier", settings["Workhorse:Worker:ScheduleNamespaces:1"]);
         Assert.Equal("6", settings["Workhorse:Worker:Concurrency"]);
         Assert.Equal("00:00:25", settings["Workhorse:Worker:ShutdownGrace"]);
+        Assert.Equal("00:01:30", settings["Workhorse:Worker:Lease"]);
+        Assert.Equal("00:00:10", settings["Workhorse:Worker:Heartbeat"]);
         Assert.False(settings.ContainsKey("Workhorse:Worker:PollInterval"));
         Assert.Equal("00:00:00.0150000", WorkerSettings(TimeSpan.FromMilliseconds(15), "id")["Workhorse:Worker:PollInterval"]);
     }

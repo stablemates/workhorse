@@ -74,6 +74,15 @@ public final class DemoWorkerProgram {
   static final int WORKER_CONCURRENCY = 6;
 
   /**
+   * The demo container has one CPU and starts new workers while the previous one drains, so a
+   * heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See
+   * DEPLOYMENT.md.
+   */
+  static final Duration LEASE = Duration.ofSeconds(90);
+
+  static final Duration HEARTBEAT = Duration.ofSeconds(10);
+
+  /**
    * The connections of the pool: one for each execution slot, plus the notification listener, the
    * heartbeat, the dispatch loop, and the registry refresh. The other demo workers use the same
    * sum.
@@ -363,6 +372,8 @@ public final class DemoWorkerProgram {
             .scheduleNamespaces(SCHEDULE_NAMESPACE, FAST_TIER_SCHEDULE_NAMESPACE)
             .maintenanceInterval(Duration.ofSeconds(1))
             .registryInterval(Duration.ofMillis(250))
+            .lease(LEASE)
+            .heartbeat(HEARTBEAT)
             .shutdownGrace(Duration.ofSeconds(25));
     pollInterval.ifPresent(builder::pollInterval);
     telemetry.ifPresent(builder::telemetry);

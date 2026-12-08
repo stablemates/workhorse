@@ -284,6 +284,20 @@ see:
 - "The handler still runs" and "the worker still owns the task" are two different facts. Heartbeats
   keep the second fact true.
 
+## Choose a lease for a busy host
+
+The length of the lease sets two things. A longer lease survives a longer pause in heartbeats. A
+shorter lease returns the task of a crashed worker to the queue sooner.
+
+A host can starve the worker of CPU, for example while it builds an image during a deploy. Then
+the heartbeat timer runs late, and a round can fail. If no round succeeds before the lease ends,
+another worker can run the task while the first one still runs it.
+
+On such a host, raise `leaseMs` and set `heartbeatMs` too. If you set only `leaseMs`, the worker
+derives the interval from it. Each round then comes later, and the same small number of rounds
+falls before the lease ends. A short interval alone does not help either. When the process cannot
+run at all for longer than the lease, no interval renews it.
+
 ## Next
 
 - [030-delivery-guarantees.md](030-delivery-guarantees.md) — what it means for you when a task runs

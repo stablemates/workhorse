@@ -24,6 +24,10 @@ module WorkhorseDemoWorker
   FAST_TIER_SCHEDULE_NAMESPACE = "workhorse-demo-fast-tier"
   WORKER_CONCURRENCY = 6
   DEFAULT_POLL_MS = 15_000
+  # The demo container has one CPU and starts new workers while the previous one drains, so a
+  # heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See DEPLOYMENT.md.
+  LEASE_SECONDS = 90
+  HEARTBEAT_SECONDS = 10
   SCHEMA_RETRY_SECONDS = 0.5
   DEFAULT_LOG_MAX_BYTES = 10 * 1_024 * 1_024
   DEFAULT_LOG_ARCHIVES = 5
@@ -263,6 +267,8 @@ module WorkhorseDemoWorker
       schedule_namespaces: [SCHEDULE_NAMESPACE, FAST_TIER_SCHEDULE_NAMESPACE],
       maintenance_interval: 1,
       registry_interval: 0.25,
+      lease: LEASE_SECONDS,
+      heartbeat: HEARTBEAT_SECONDS,
       shutdown_grace: 25)
       .handle(LANGUAGE_TASK_TYPE) { |payload, context| language_task(payload, context) }
       .handle(SHARED_TASK_TYPE) { |payload, context| shared_task(payload, context) }

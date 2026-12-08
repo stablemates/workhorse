@@ -142,6 +142,12 @@ export const HISTORICAL_SEED_NAME = "historical-dashboard-v1";
 export const HISTORICAL_TASK_COUNT = 362;
 export const DEMO_WORKER_POLL_MS = 15_000;
 /**
+ * The demo container has one CPU and starts new workers while the previous one drains, so a
+ * heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See DEPLOYMENT.md.
+ */
+export const DEMO_WORKER_LEASE_MS = 90_000;
+export const DEMO_WORKER_HEARTBEAT_MS = 10_000;
+/**
  * Declared execution slots for the demo workers.
  *
  * The worker overlaps handlers so the dashboard shows active slot use. Concurrency is

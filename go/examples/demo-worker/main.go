@@ -31,7 +31,11 @@ const (
 	fastTierScheduleNamespace = "workhorse-demo-fast-tier"
 	workerConcurrency         = 6
 	defaultPollMilliseconds   = 15_000
-	schemaRetryInterval       = 500 * time.Millisecond
+	// The demo container has one CPU and starts new workers while the previous one drains, so a
+	// heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See DEPLOYMENT.md.
+	leaseDuration       = 90 * time.Second
+	heartbeatInterval   = 10 * time.Second
+	schemaRetryInterval = 500 * time.Millisecond
 )
 
 func workerID() (string, error) {
@@ -151,6 +155,8 @@ func newWorker(
 		ScheduleNamespaces:  []string{scheduleNamespace, fastTierScheduleNamespace},
 		MaintenanceInterval: time.Second,
 		RegistryInterval:    250 * time.Millisecond,
+		LeaseDuration:       leaseDuration,
+		HeartbeatInterval:   heartbeatInterval,
 		ShutdownGracePeriod: 25 * time.Second,
 		Logger:              logger,
 	})

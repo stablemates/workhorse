@@ -19,6 +19,11 @@ pub const SCHEDULE_NAMESPACE: &str = "workhorse-demo";
 pub const FAST_TIER_SCHEDULE_NAMESPACE: &str = "workhorse-demo-fast-tier";
 pub const WORKER_CONCURRENCY: usize = 6;
 pub const DEFAULT_POLL_MILLISECONDS: u64 = 15_000;
+/// The demo container has one CPU and starts new workers while the previous one drains, so a
+/// heartbeat can miss rounds. Eight regular rounds fall before a 90 s lease ends. See DEPLOYMENT.md.
+pub const LEASE_DURATION: Duration = Duration::from_secs(90);
+/// The heartbeat interval that goes with [`LEASE_DURATION`].
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SCHEMA_RETRY: Duration = Duration::from_millis(500);
 
 /// Names the process the way the Go and Python demo workers do.
@@ -92,6 +97,8 @@ pub fn build_worker(
         vec![SCHEDULE_NAMESPACE.into(), FAST_TIER_SCHEDULE_NAMESPACE.into()];
     options.maintenance_interval = Duration::from_secs(1);
     options.registry_interval = Duration::from_millis(250);
+    options.lease_duration = LEASE_DURATION;
+    options.heartbeat_interval = Some(HEARTBEAT_INTERVAL);
     options.shutdown_grace_period = Duration::from_secs(25);
     options.polling_only = listen_config.is_none();
     options.listen_config = listen_config;
