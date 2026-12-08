@@ -1351,6 +1351,9 @@ pub const DATABASE_TIME: &str = r#"SELECT clock_timestamp() AS now"#;
 /// `current_database` (admin)
 pub const CURRENT_DATABASE: &str = r#"SELECT current_database() AS database"#;
 
+/// `cast_cursor_time` (admin)
+pub const CAST_CURSOR_TIME: &str = r#"SELECT $1::timestamptz AS time"#;
+
 /// `create_task_group_v1` (internal)
 pub const CREATE_TASK_GROUP_V1: &str = r#"SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)"#;
 

@@ -372,14 +372,16 @@ describe("an invalid Workhorse index", () => {
   });
 
   // Before any step runs, a wrong database name is a fault in the URL, so it keeps its sentence.
+  // The sentence has a fixed reason and not the server text, which names the database.
   it("keeps the connection sentence when the database does not exist before any step", async () => {
     const missing = new URL(databaseUrl);
     missing.pathname = "/workhorse_probe_database_that_does_not_exist";
     const failed = await runCli(["schema", "migrate", `--database-url=${missing.href}`]);
     expect(failed.code).toBe(1);
     expect(failed.stderr.split("\n")[0]).toBe(
-      'Error: PostgreSQL refused the connection: database "workhorse_probe_database_that_does_not_exist" does not exist (3D000). The database URL came from the --database-url option.',
+      "Error: PostgreSQL refused the connection: the database does not exist (3D000). The database URL came from the --database-url option.",
     );
+    expect(failed.stderr).not.toContain("workhorse_probe_database_that_does_not_exist");
   });
 
   // A data exception quotes the input in its message, for example a stored value that a step casts.

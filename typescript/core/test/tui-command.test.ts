@@ -9,10 +9,8 @@ const queues = vi.fn<() => Promise<unknown>>();
 const pauseQueue = vi.fn<(...args: unknown[]) => Promise<unknown>>();
 const resumeQueue = vi.fn<(...args: unknown[]) => Promise<unknown>>();
 
-vi.mock("pg", () => ({
-  Pool: class FakePool {
-    end = poolEnd;
-  },
+vi.mock("../src/cli/database-pool.js", () => ({
+  openDatabasePool: () => ({ end: poolEnd }),
 }));
 
 vi.mock("../src/cli/admin-client.js", () => ({

@@ -1,5 +1,5 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
-import { databaseErrorCode, databaseErrorDetails, WorkhorseError } from "../errors.js";
+import { databaseErrorDetails, translatableErrorCode, WorkhorseError } from "../errors.js";
 import {
   logInfo,
   recordRedrive,
@@ -643,7 +643,7 @@ function validRedriveConflictDetails(value: unknown): value is RedriveIdempotenc
 }
 
 function redriveConflict(error: unknown): RedriveIdempotencyConflictError | null {
-  if (databaseErrorCode(error) !== "P1002") return null;
+  if (translatableErrorCode(error) !== "P1002") return null;
   return new RedriveIdempotencyConflictError(
     conflictDetails(error, validRedriveConflictDetails, sanitizedRedriveConflictDetails),
   );

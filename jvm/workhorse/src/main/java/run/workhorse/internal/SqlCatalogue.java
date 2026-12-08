@@ -1365,6 +1365,14 @@ public final class SqlCatalogue {
           0,
           new int[] {});
 
+  /** {@code cast_cursor_time} (admin). */
+  public static final Statement CAST_CURSOR_TIME =
+      new Statement(
+          "cast_cursor_time",
+          "SELECT ?::timestamptz AS time",
+          1,
+          new int[] {1});
+
   /** {@code create_task_group_v1} (internal). */
   public static final Statement CREATE_TASK_GROUP_V1 =
       new Statement(
@@ -1625,6 +1633,7 @@ public final class SqlCatalogue {
           POSTGRES_SUPPORT,
           DATABASE_TIME,
           CURRENT_DATABASE,
+          CAST_CURSOR_TIME,
           CREATE_TASK_GROUP_V1,
           ADD_TASK_GROUP_MEMBERS_V1,
           SEAL_TASK_GROUP_V1,

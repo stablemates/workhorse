@@ -31,11 +31,11 @@ import type {
   WorkerRegistryEntry,
 } from "./types.js";
 import {
-  databaseErrorCode,
   databaseErrorDetails,
   expectOneRow,
   fastTierRejection,
   WorkhorseError,
+  translatableErrorCode,
 } from "./errors.js";
 import { MAX_TASK_QUERY_PAGE_SIZE, MAX_REDRIVE_BATCH_SIZE } from "./types.js";
 import type { BudgetMetricSnapshot, QueueMetricSnapshot } from "./telemetry.js";
@@ -167,7 +167,7 @@ function validateAdminAudit(audit: AdminAudit): void {
 }
 
 function purgeConflict(error: unknown): PurgeIdempotencyConflictError | null {
-  if (databaseErrorCode(error) !== "P1006") return null;
+  if (translatableErrorCode(error) !== "P1006") return null;
   for (const detail of databaseErrorDetails(error)) {
     try {
       const parsed = JSON.parse(detail) as PurgeIdempotencyConflictDetails;

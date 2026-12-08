@@ -11,7 +11,11 @@ import {
 } from "../src/schema.js";
 import { createSchemaStatusReport, FLEET_EVIDENCE_NOTE } from "../src/cli/schema-status.js";
 import { SchemaMigrationStepError } from "../src/schema-migrations.js";
-import { describeDatabaseFailure, describeStepCause } from "../src/cli/database-failure.js";
+import {
+  describeDatabaseFailure,
+  describeStepCause,
+  markCliFailure,
+} from "../src/cli/database-failure.js";
 import { cliNodeArgs } from "./support/cli-process.js";
 
 const repository = path.resolve(import.meta.dirname, "../../..");
@@ -42,7 +46,8 @@ describe("workhorse CLI parser", () => {
   it.each([
     [["--unknown"], "--unknown"],
     [["init", "--unknown"], "--unknown"],
-    [["schema", "--unknown"], "--unknown"],
+    // The first word of "schema" is its command, and an unknown command is not repeated.
+    [["schema", "--unknown"], "Unknown schema command."],
     [["schema", "install", "--unknown"], "--unknown"],
     [["schema", "migrate", "--unknown"], "--unknown"],
     [["schema", "contract", "--unknown"], "--unknown"],
@@ -115,7 +120,8 @@ describe("workhorse CLI parser", () => {
   it("rejects options after an argument terminator as positionals", () => {
     const result = runCli(["schema", "status", "--", "--help"]);
     expect(result.code).toBe(64);
-    expect(result.stderr).toContain("Unexpected schema status argument: --help");
+    // The message names no argument, because an argument can be a database URL.
+    expect(result.stderr).toContain("Unexpected schema status argument: argument\n");
   });
 
   it("uses the usage exit code when no database source is available", () => {
@@ -201,12 +207,16 @@ describe("database failure messages", () => {
     expect(describeDatabaseFailure(wrapped, undefined)).toContain("ECONNREFUSED");
   });
 
+  // A server or a proxy can quote the password in a startup error, so for an error of a pool of
+  // the CLI the sentence has a fixed reason for the SQLSTATE and not the text of the server.
   it("reports a server that answered and refused, with its SQLSTATE", () => {
-    const refused = Object.assign(new Error('password authentication failed for user "app"'), {
-      code: "28P01",
-    });
+    const refused = markCliFailure(
+      Object.assign(new Error('password authentication failed for user "app"'), {
+        code: "28P01",
+      }),
+    );
     expect(describeDatabaseFailure(refused, "--database-url")).toBe(
-      'PostgreSQL refused the connection: password authentication failed for user "app" (28P01). ' +
+      "PostgreSQL refused the connection: password authentication failed (28P01). " +
         "The database URL came from the --database-url option.",
     );
   });

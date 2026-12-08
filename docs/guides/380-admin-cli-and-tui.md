@@ -1,6 +1,6 @@
 # How do I operate a queue from the terminal?
 
-<!-- scenario-names: workhorse_staging, emails, order-88, reserve-stock, billing-worker-1, billing, decision.json -->
+<!-- scenario-names: workhorse_staging, emails, reserve-stock, billing-worker-1, billing, decision.json -->
 
 An operator does not always have the dashboard. For example, the operator can be in a shell on a
 bastion host, or can write a runbook script. The operator must still see what a queue does, and
@@ -103,6 +103,9 @@ time filter must have a timezone. The lower bound is included, and the upper bou
 | `admin timeline` | `taskId`, `occurredAt`, `kind`, `recordId` |
 
 - A timeline cursor's `kind` is `event` or `attempt`, and its task must match.
+- Each `taskId` and `recordId` must be a UUID. The CLI checks this before the query.
+- The CLI does not check the form of a time. If PostgreSQL cannot cast a time of the cursor, the
+  CLI prints a fixed sentence and not the server text.
 - PostgreSQL verifies task-list signatures against the normalized filters.
 - Pages are weakly consistent. Continuation adds no snapshot guarantee.
 - Repeated `--tag` values must all match.
@@ -120,14 +123,14 @@ A durable handler can stop for a correct reason. It can be between two checkpoin
 a durable timer. It can wait for a person or for an external system. From the outside, these cases
 look the same: the task does not finish.
 
-**Example.** The task `order-88` did not finish in one hour. Three commands show why.
+**Example.** The task `5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30` did not finish in one hour. Three commands show why.
 
-1. `admin checkpoints order-88` shows the checkpoints that the handler completed. It completed
+1. `admin checkpoints 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30` shows the checkpoints that the handler completed. It completed
    `reserve-stock`, so the handler ran.
-2. `admin waits order-88` shows the durable timer waits of the task and when each wait ends. The
+2. `admin waits 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30` shows the durable timer waits of the task and when each wait ends. The
    task has none.
 3. `admin external-waits` lists each task that waits for a person or an external system.
-4. `order-88` is in the list, with a pending human decision named `approval`.
+4. `5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30` is in the list, with a pending human decision named `approval`.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/admin-cli-waits-narrow-dark.png">
@@ -266,7 +269,7 @@ More detail: [Operations and CLI: Safety checks](../architecture/operations.md#s
 `admin signal` sends a signal to a task. `admin complete-human` completes a
 [human decision](145-human-decisions.md). Each command selects a task and its wait with `--name`.
 
-**Example.** The task `order-88` waits for the decision `approval`. The answer of the approver is
+**Example.** The task `5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30` waits for the decision `approval`. The answer of the approver is
 in `decision.json`.
 
 1. The engineer runs `admin complete-human` with the task, `--name approval`, and

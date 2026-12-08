@@ -40,14 +40,29 @@ function eventList(
 
 const waitsTitle = "Three read-only commands tell why a task does not finish";
 const waitsDescription =
-  "The task order-88 did not finish in one hour. admin checkpoints order-88 shows that the handler " +
-  "completed reserve-stock, so it ran. admin waits order-88 shows no durable timer. admin " +
-  "external-waits lists order-88 with a pending human decision named approval.";
+  "The task 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30 did not finish in one hour. admin checkpoints 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30 shows that the handler " +
+  "completed reserve-stock, so it ran. admin waits 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30 shows no durable timer. admin " +
+  "external-waits lists 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30 with a pending human decision named approval.";
 
 const commands: readonly (readonly [command: string, kind: Kind, name: string, sub: string])[] = [
-  ["admin checkpoints order-88", "store", "reserve-stock completed", "the handler ran"],
-  ["admin waits order-88", "external", "no durable timer", "the task does not sleep"],
-  ["admin external-waits", "focal", "order-88: approval", "a pending human decision"],
+  [
+    "admin checkpoints 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30",
+    "store",
+    "reserve-stock completed",
+    "the handler ran",
+  ],
+  [
+    "admin waits 5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30",
+    "external",
+    "no durable timer",
+    "the task does not sleep",
+  ],
+  [
+    "admin external-waits",
+    "focal",
+    "5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30: approval",
+    "a pending human decision",
+  ],
 ];
 
 /** The wait diagram: one row for each command, with what it found. */
@@ -60,7 +75,7 @@ export const adminWaits = {
       24,
       40,
       [
-        ["order-88", 12, "ink", SANS, 600],
+        ["5f0c2a9e-3b71-4d8a-9e46-1c7b8d2f6a30", 12, "ink", SANS, 600],
         ["did not finish in one hour", 9, "muted", MONO, 400],
       ],
       "start",
@@ -100,7 +115,8 @@ export const adminWaitsNarrow = {
       [
         ["checkpoints", "store", "reserve-stock completed", "the handler ran"],
         ["waits", "external", "no durable timer", "the task does not sleep"],
-        ["external", "focal", "order-88: approval", "a pending human decision"],
+        // A full task id is too wide for this box, so the row names the task of the title.
+        ["external", "focal", "the task: approval", "a pending human decision"],
       ],
       ["These commands only read. They need no", "confirmation on production."],
     );

@@ -211,11 +211,11 @@ describe("admin CLI durable-handler reads", () => {
     const taskId = await queue.enqueue("nothing.saved", {});
     const checkpoint = await runAdmin(["checkpoints", taskId, "--name", "missing"]);
     expect(checkpoint.code).toBe(1);
-    expect(checkpoint.stderr).toContain("no checkpoint named missing");
+    expect(checkpoint.stderr).toBe("The task has no checkpoint with this name.\n");
 
     const wait = await runAdmin(["waits", taskId, "--name", "missing"]);
     expect(wait.code).toBe(1);
-    expect(wait.stderr).toContain("no wait named missing");
+    expect(wait.stderr).toBe("The task has no wait with this name.\n");
   });
 
   it("lists pending human decisions and signal waits across the fleet", async () => {
@@ -391,7 +391,7 @@ describe("admin CLI guarded operations", () => {
       "--yes",
     ]);
     expect(paused).toMatchObject({ code: 0 });
-    expect(paused.stdout).toContain("Paused queue default");
+    expect(paused.stdout).toContain("Paused the queue.");
     expect(JSON.parse((await runAdmin(["queues", "--json"])).stdout)).toEqual(
       expect.arrayContaining([expect.objectContaining({ queue: "default", paused: true })]),
     );
@@ -452,7 +452,12 @@ describe("admin CLI guarded operations", () => {
 
     const conflict = await purge("a different destructive request");
     expect(conflict.code).toBe(1);
-    expect(conflict.stderr).toContain(`Refused: Queue purge conflict for ${queueName}`);
+    expect(conflict.stderr).toContain(
+      "Refused: An earlier purge of the queue used this request id with different fields: ",
+    );
+    // The CLI does not repeat a value that the operator gave.
+    expect(conflict.stderr).not.toContain(queueName);
+    expect(conflict.stderr).not.toContain("cli-purge-conflict-request");
   });
 
   it("requires --reason and confirmation before purging", async () => {
@@ -636,8 +641,9 @@ describe("admin CLI guarded operations", () => {
     ]);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(
-      `Refused: Queue ${queueName} has live tasks, so its tier cannot change.`,
+      "Refused: The queue has live tasks, so its tier cannot change.",
     );
+    expect(refused.stderr).not.toContain(queueName);
     expect(refused.stderr).not.toContain("Fast-tier queue");
     expect(JSON.parse((await runAdmin(["queues", "--json"])).stdout)).toEqual(
       expect.arrayContaining([expect.objectContaining({ queue: queueName, tier: "full" })]),
@@ -728,7 +734,7 @@ describe("admin CLI guarded operations", () => {
       "--yes",
     ]);
     expect(off.code).toBe(0);
-    expect(off.stdout).toContain(`Queue ${queueName} records attempts off, claims off.`);
+    expect(off.stdout).toContain("The queue records attempts off, claims off.");
   });
 
   it("notes that a full-tier queue records all history", async () => {
@@ -744,9 +750,9 @@ describe("admin CLI guarded operations", () => {
       "--yes",
     ]);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain(`Queue ${queueName} records attempts off, claims on.`);
+    expect(result.stdout).toContain("The queue records attempts off, claims on.");
     expect(result.stderr).toContain(
-      `Note: queue ${queueName} is on the full tier, which records all history.`,
+      "Note: the queue is on the full tier, which records all history.",
     );
     // The live task makes the queue known, so no misspelling warning follows.
     expect(result.stderr).not.toContain("Warning:");
@@ -767,7 +773,7 @@ describe("admin CLI guarded operations", () => {
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ queue: queueName, tier: "full" });
     expect(result.stderr).toContain(
-      `Warning: queue ${queueName} had no control row and no live tasks; check the name.`,
+      "Warning: the queue had no control row and no live tasks; check the name.",
     );
   });
 
@@ -851,7 +857,8 @@ describe("admin CLI guarded operations", () => {
       "--yes",
     ]);
     expect(resumed.code).toBe(0);
-    expect(resumed.stdout).toContain(`Resumed worker ${workerId}`);
+    expect(resumed.stdout).toContain("Resumed the worker.");
+    expect(resumed.stdout).not.toContain(workerId);
     expect(await register()).toEqual({ paused: false });
   });
 
@@ -1057,6 +1064,211 @@ describe("admin CLI paged investigations", () => {
     ["tasks", "unexpected"],
   ])("rejects malformed or inapplicable options: %j", async (...args) => {
     expect((await runAdmin(args)).code).toBe(64);
+  });
+
+  // The SQL functions cast the cursor task id to uuid, and the cast error quotes the value.
+  it.each([
+    ["tasks", { createdAt: "2026-09-07 12:00:00+00", signature: "0123456789abcdef" }],
+    ["failures", { finishedAt: "2026-09-07T12:00:00.000000Z" }],
+  ])("refuses a %s cursor whose task id is not a UUID before the query", async (command, rest) => {
+    const marker = "postgres://u:PW-MARKER-5120@marker-host/x";
+    const result = await runAdmin([
+      command,
+      "--cursor",
+      JSON.stringify({ ...rest, taskId: marker }),
+    ]);
+    expect(result.code).toBe(64);
+    expect(result.stderr).toBe(
+      'Error: --cursor must be the "nextCursor" object that an earlier page printed\n',
+    );
+  });
+});
+
+/** Run `workhorse admin` with the session setting `DateStyle=<dateStyle>`. */
+function runAdminInDateStyle(dateStyle: string, args: readonly string[]) {
+  const url = new URL(databaseUrl);
+  url.searchParams.set("options", `-c DateStyle=${dateStyle} -c TimeZone=UTC`);
+  return runCli(["admin", ...args, "--database-url", url.href]);
+}
+
+/**
+ * Two failed tasks, two human waits, two signal waits, and a canceled task, so that each first
+ * page has a cursor. Give back the id of the canceled task, for the timeline.
+ *
+ * The timeline of the canceled task holds two events and no attempt. The library cannot read an
+ * attempt row under a DateStyle that is not ISO, because node-postgres reads only the ISO form.
+ * This is also true on main, and it is not a fault of the cursor.
+ */
+async function createPages(): Promise<string> {
+  await createFailedTask({ type: "datestyle.page" });
+  await createFailedTask({ type: "datestyle.page" });
+  for (const [mode, worker] of [
+    ["human", "datestyle-human-1"],
+    ["human", "datestyle-human-2"],
+    ["signal", "datestyle-signal-1"],
+    ["signal", "datestyle-signal-2"],
+  ] as const) {
+    await queue.enqueue(`datestyle.${mode}`, {});
+    const task = await queue.claim(worker, { leaseMs: 10_000 });
+    if (mode === "human") await queue.waitForHuman(task!, worker, "approval", {});
+    else await queue.waitForSignal(task!, worker, "answer");
+  }
+  const canceled = await queue.enqueue("datestyle.timeline", {});
+  await queue.cancel(canceled);
+  return canceled;
+}
+
+/** Each command with a cursor: its arguments, its cursor option, and where the page has it. */
+function cursorCommands(
+  timelineTask: string,
+): [string, string[], string, (page: never) => unknown][] {
+  type Page = { nextCursor: unknown };
+  type Waits = { human: Page; signal: Page };
+  return [
+    ["tasks", ["tasks", "--type", "datestyle.page"], "--cursor", (page: Page) => page.nextCursor],
+    ["timeline", ["timeline", timelineTask], "--cursor", (page: Page) => page.nextCursor],
+    [
+      "failures",
+      ["failures", "--type", "datestyle.page"],
+      "--cursor",
+      (page: Page) => page.nextCursor,
+    ],
+    [
+      "redrive-many",
+      ["redrive-many", "--dry-run", "--reason", "review", "--type", "datestyle.page"],
+      "--cursor",
+      (page: Page) => page.nextCursor,
+    ],
+    ["human", ["external-waits"], "--human-cursor", (page: Waits) => page.human.nextCursor],
+    ["signal", ["external-waits"], "--signal-cursor", (page: Waits) => page.signal.nextCursor],
+  ];
+}
+
+/**
+ * PostgreSQL prints a time in the form of the `DateStyle` of the session, and a cursor holds that
+ * form. The CLI does not check the form of a time field. Before the query of the command, the CLI
+ * casts the time field in a separate query. If that cast fails, the CLI prints a fixed sentence
+ * and not the server text, because the server text quotes the value.
+ */
+describe("admin CLI cursors under each DateStyle", () => {
+  // The tasks and external wait cursors hold the time in the form of the DateStyle, for example
+  // `07/12/2026 20:23:51.123456 UTC` for SQL. The dead-letter cursors use `to_char`.
+  it.each([
+    ["SQL,DMY", /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}(?:\.\d+)? UTC$/],
+    ["German,DMY", /^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}(?:\.\d+)? UTC$/],
+    ["Postgres,MDY", /^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \d{4} UTC$/],
+    ["ISO,MDY", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\+00$/],
+  ])("continues each cursor that the CLI printed under DateStyle %s", async (dateStyle, form) => {
+    const timelineTask = await createPages();
+    for (const [name, args, flag, cursorOf] of cursorCommands(timelineTask)) {
+      const first = await runAdminInDateStyle(dateStyle, [...args, "--limit", "1", "--json"]);
+      expect({ name, code: first.code, stderr: first.stderr }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+      });
+      const cursor = cursorOf(JSON.parse(first.stdout) as never) as Record<string, string>;
+      expect({ name, cursor }).toEqual({ name, cursor: expect.any(Object) });
+      const next = await runAdminInDateStyle(dateStyle, [
+        ...args,
+        "--limit",
+        "1",
+        "--json",
+        flag,
+        JSON.stringify(cursor),
+      ]);
+      expect({ name, code: next.code, stderr: next.stderr }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+      });
+    }
+    const tasks = await runAdminInDateStyle(dateStyle, [
+      "tasks",
+      "--type",
+      "datestyle.page",
+      "--limit",
+      "1",
+      "--json",
+    ]);
+    expect(JSON.parse(tasks.stdout).nextCursor.createdAt).toMatch(form);
+  });
+
+  // A canceled task records the time of the cancel request in its error. If that text is not a
+  // time, the query of the page fails. The error comes from a row, not from the cursor, so the CLI
+  // gives the error of the row with exit code 1, as it does with no cursor check.
+  it("gives the error of a data row, not the cursor sentence, for a valid cursor", async () => {
+    const canceled = await queue.enqueue("cursor.row", {});
+    await queue.cancel(canceled);
+    await queue.enqueue("cursor.row", {});
+    await queue.enqueue("cursor.row", {});
+    const args = ["tasks", "--type", "cursor.row", "--limit", "1", "--json"];
+    const first = await runAdmin(args);
+    expect({ code: first.code, stderr: first.stderr }).toEqual({ code: 0, stderr: "" });
+    const cursor = JSON.stringify(JSON.parse(first.stdout).nextCursor);
+    await pool.query(
+      `UPDATE workhorse.task_outcome
+          SET error = jsonb_set(error, '{requested_at}', to_jsonb('ROW_DATA_MARKER'::text))
+        WHERE task_id = $1`,
+      [canceled],
+    );
+    const result = await runAdmin([...args, "--cursor", cursor]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      'invalid input syntax for type timestamp with time zone: "ROW_DATA_MARKER"',
+    );
+    expect(result.stderr).not.toContain("nextCursor");
+  });
+
+  // PostgreSQL refuses a connection with SQLSTATE 22023 when the URL sets a DateStyle that it does
+  // not know. That error comes from the connection attempt, not from the cursor.
+  it("gives the connection sentence for a class 22 refusal at startup with a valid cursor", async () => {
+    await queue.enqueue("cursor.startup", {});
+    await queue.enqueue("cursor.startup", {});
+    const args = ["tasks", "--type", "cursor.startup", "--limit", "1", "--json"];
+    const first = await runAdmin(args);
+    expect({ code: first.code, stderr: first.stderr }).toEqual({ code: 0, stderr: "" });
+    const cursor = JSON.stringify(JSON.parse(first.stdout).nextCursor);
+    const url = new URL(databaseUrl);
+    url.searchParams.set("options", "-c DateStyle=NOT_A_DATE_STYLE");
+    for (const extra of [[], ["--cursor", cursor]]) {
+      const result = await runCli(["admin", ...args, ...extra, "--database-url", url.href]);
+      expect({ extra, result }).toEqual({
+        extra,
+        result: {
+          code: 1,
+          stdout: "",
+          stderr:
+            "Error: PostgreSQL refused the connection. The database URL came from the --database-url option.\n",
+        },
+      });
+    }
+  });
+
+  it("gives the fixed sentence and no server text for a time field that is not a time", async () => {
+    const marker = "postgres://u:PW-MARKER-5121@marker-host/x";
+    const timelineTask = await createPages();
+    for (const [name, args, flag, cursorOf] of cursorCommands(timelineTask)) {
+      const first = await runAdmin([...args, "--limit", "1", "--json"]);
+      expect({ name, code: first.code }).toEqual({ name, code: 0 });
+      const cursor = cursorOf(JSON.parse(first.stdout) as never) as Record<string, string>;
+      const field = Object.keys(cursor).find((key) => key.endsWith("At"))!;
+      const result = await runAdmin([
+        ...args,
+        "--limit",
+        "1",
+        flag,
+        JSON.stringify({ ...cursor, [field]: marker }),
+      ]);
+      expect({ name, result }).toEqual({
+        name,
+        result: {
+          code: 64,
+          stdout: "",
+          stderr: `Error: ${flag} must be the "nextCursor" object that an earlier page printed\n`,
+        },
+      });
+    }
   });
 });
 
