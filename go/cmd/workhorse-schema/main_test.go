@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,6 +286,35 @@ func TestStartupErrorOfTheServerIsNotWritten(t *testing.T) {
 				}
 				got.expect(t, outcome{code: failureExitCode,
 					stderr: "Error: " + testCase.sentence + " The database URL came from the --database-url option.\n"})
+			}
+		})
+	}
+}
+
+// With sslnegotiation=direct, the command refuses a server that selects no ALPN protocol before it
+// sends the startup message, as libpq does.
+func TestDirectTLSWithoutALPNIsRefused(t *testing.T) {
+	const marker = "pw-alpn-5e2a-marker"
+	const sentence = "With sslnegotiation=direct, the server must select the postgresql ALPN protocol in the TLS handshake. The server did not select it."
+	for _, sslmode := range []string{"require", "verify-full"} {
+		t.Run(sslmode, func(t *testing.T) {
+			stub := refusingserver.StartDirectTLS(t, false, "28P01", marker)
+			query := url.Values{"sslnegotiation": {"direct"}, "sslmode": {sslmode}}
+			// pgx gives sslmode=require with an sslrootcert the checks of verify-ca.
+			if sslmode != "require" {
+				query.Set("sslrootcert", stub.RootCertificate)
+			}
+			databaseURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("workhorse", marker), Host: stub.Address,
+				Path: "/db", RawQuery: query.Encode()}).String()
+			for _, action := range []string{"install", "migrate"} {
+				runCommand(t, map[string]string{"DATABASE_URL": databaseURL}, action).expect(t, outcome{code: failureExitCode,
+					stderr: "Error: " + sentence + " The database URL came from $DATABASE_URL.\n"})
+			}
+			if len(stub.Hellos()) == 0 {
+				t.Fatal("the stub got no ClientHello, so the command did not start TLS directly")
+			}
+			if count := stub.StartupBytes(); count != 0 {
+				t.Fatalf("the stub read %d bytes of a startup message, want 0", count)
 			}
 		})
 	}

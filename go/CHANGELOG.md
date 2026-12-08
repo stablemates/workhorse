@@ -42,6 +42,17 @@ the first of them and Python names the last. For example, `host=127.0.0.2,127.0.
 of a startup error of the server by its SQLSTATE. psycopg gives no SQLSTATE for a startup error, so
 the Python SDK selects its sentence by the text of libpq.
 
+With `sslnegotiation=direct` in the URL, the client starts TLS with no SSLRequest, and pgx offers
+the `postgresql` ALPN protocol. If the server does not select that protocol, `Install` and `Migrate`
+refuse the server before they send the startup message. libpq and the Rust runner do the same. The
+startup message holds the user name and the database. A server that selects no protocol can be a
+TLS server of another protocol. The `ConnectionError` sentence is "With sslnegotiation=direct, the
+server must select the postgresql ALPN protocol in the TLS handshake. The server did not select
+it.". A TLS connection after an SSLRequest does not change, because PostgreSQL 16 and earlier
+select no protocol.
+With `sslnegotiation=direct`, `sslmode=allow` and `sslmode=disable` can start without TLS. Thus
+`Install` and `Migrate` refuse them before they connect, as libpq does.
+
 `MigrateOptions.LockTimeout` bounds the wait of each step for a table lock. Its zero value gives
 the default of the plan, 5 seconds, and `schema.NoLockTimeout` removes the bound, as
 `lockTimeoutMs: 0` of the TypeScript SDK does. If a step fails or its context is cancelled, the

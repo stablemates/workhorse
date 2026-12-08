@@ -2,12 +2,14 @@ package schema
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5"
@@ -115,15 +117,119 @@ func startupRefusal(driverError *pgconn.PgError) string {
 	return connectFailedSentence
 }
 
+// postgresqlALPN is the ALPN protocol of PostgreSQL. With sslnegotiation=direct, pgx offers it.
+const postgresqlALPN = "postgresql"
+
+// noPostgresqlALPNSentence is the sentence for a direct TLS connection whose server did not select
+// the postgresql ALPN protocol. The Rust runner gives the same sentence.
+const noPostgresqlALPNSentence = "With sslnegotiation=direct, the server must select the postgresql ALPN protocol in the TLS handshake. The server did not select it."
+
+// noPostgresqlALPNError is the error of the TLS handshake for a server that did not select the
+// postgresql ALPN protocol after a direct TLS start. Its text is the sentence.
+type noPostgresqlALPNError struct{}
+
+func (noPostgresqlALPNError) Error() string { return noPostgresqlALPNSentence }
+
+// errNoPostgresqlALPN is the value that errors.Is matches.
+var errNoPostgresqlALPN error = noPostgresqlALPNError{}
+
+// weakDirectSSLModeSentence refuses sslnegotiation=direct with an sslmode that can start without
+// TLS. libpq refuses the same URL, because the startup message would go to the server in plain text
+// and the ALPN check would not apply.
+const weakDirectSSLModeSentence = "With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full."
+
+// weakDirectSSLModeError is the driver error of that refusal. Its text is the sentence.
+type weakDirectSSLModeError struct{}
+
+func (weakDirectSSLModeError) Error() string { return weakDirectSSLModeSentence }
+
+// errWeakDirectSSLMode is the value that errors.Is matches.
+var errWeakDirectSSLMode error = weakDirectSSLModeError{}
+
+// plaintextDirectStart reports a direct TLS URL with a host attempt that has no TLS. pgx gives
+// sslmode=allow and sslmode=disable such an attempt. With sslmode=prefer and a direct start, pgx
+// keeps no attempt without TLS.
+//
+// pgx gives a Unix socket no TLS configuration in each sslmode, and a Unix socket uses no TLS, so a
+// Unix socket host is not a start without TLS.
+func plaintextDirectStart(config *pgconn.Config) bool {
+	if config.SSLNegotiation != "direct" {
+		return false
+	}
+	if config.TLSConfig == nil && !unixSocketHost(config.Host) {
+		return true
+	}
+	for _, fallback := range config.Fallbacks {
+		if fallback.TLSConfig == nil && !unixSocketHost(fallback.Host) {
+			return true
+		}
+	}
+	return false
+}
+
+// unixSocketHost reports a host that pgx reaches through a Unix socket: a directory path.
+func unixSocketHost(host string) bool {
+	return strings.HasPrefix(host, "/")
+}
+
+// requirePostgresqlALPN makes each TLS configuration of a direct TLS start refuse a server that
+// does not select the postgresql ALPN protocol. A direct TLS start is sslnegotiation=direct: the
+// client starts TLS with no SSLRequest. A server that selects no protocol can be a TLS server of
+// another protocol, so libpq refuses it, and the Rust runner refuses it too. pgx offers the
+// protocol but does not check the answer.
+//
+// The check is in VerifyConnection, so the handshake fails before pgx writes the startup message,
+// which holds the user name and the database. The cancel request of a connection uses the same
+// TLS configuration, so the check applies to it too. The function changes each configuration in
+// place, because pgx finds the client certificate of a configuration by its pointer. It keeps a
+// VerifyConnection of the configuration and calls it first. pgx does verify-ca in
+// VerifyPeerCertificate, which crypto/tls calls before VerifyConnection.
+//
+// After an SSLRequest, the server is PostgreSQL. PostgreSQL 16 and earlier select no protocol, so
+// as libpq, the runner does not check the protocol then.
+func requirePostgresqlALPN(config *pgconn.Config) {
+	if config.SSLNegotiation != "direct" {
+		return
+	}
+	changed := make(map[*tls.Config]bool)
+	require := func(tlsConfig *tls.Config) {
+		if tlsConfig == nil || changed[tlsConfig] {
+			return
+		}
+		changed[tlsConfig] = true
+		previous := tlsConfig.VerifyConnection
+		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+			if previous != nil {
+				if err := previous(state); err != nil {
+					return err
+				}
+			}
+			if state.NegotiatedProtocol != postgresqlALPN {
+				return errNoPostgresqlALPN
+			}
+			return nil
+		}
+	}
+	require(config.TLSConfig)
+	for _, fallback := range config.Fallbacks {
+		require(fallback.TLSConfig)
+	}
+}
+
 // describeConnectionFailure gives the fixed sentence for a connection that pgx could not open.
 func describeConnectionFailure(err error) string {
 	var parseError *pgconn.ParseConfigError
 	if errors.As(err, &parseError) {
 		return invalidURLSentence
 	}
+	// pgx joins the errors of all hosts. A refusal of a later host that read the startup message
+	// tells more than an earlier host without ALPN, so the refusal comes first.
 	var driverError *pgconn.PgError
 	if errors.As(err, &driverError) {
 		return startupRefusal(driverError)
+	}
+	if errors.Is(err, errNoPostgresqlALPN) {
+		return noPostgresqlALPNSentence
 	}
 	for _, candidate := range unreachableErrors {
 		if errors.Is(err, candidate.errno) {
@@ -203,6 +309,10 @@ func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
 		// of pgx itself. Each one is a URL that pgx cannot read.
 		return nil, newConnectionError(invalidURLSentence, err)
 	}
+	if plaintextDirectStart(&config.Config) {
+		return nil, newConnectionError(weakDirectSSLModeSentence, errWeakDirectSSLMode)
+	}
+	requirePostgresqlALPN(&config.Config)
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, newConnectionError(describeConnectionFailure(err), err)
