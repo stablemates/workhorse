@@ -253,6 +253,25 @@ the pool, so 18 connections remain for claims and handlers. In Rust, the workers
 heartbeat connection in the pool, so 19 connections remain. The server or the pooler must accept
 one more client for the Rust listener connection.
 
+Then give the handlers connections. Concurrency is the number of tasks that one worker runs at the
+same time. Workhorse borrows a connection for each statement. It does not keep a connection for each
+running handler. If your handlers run their statements on the same pool, start with one connection
+for each slot. Add the reserved connections and one connection for the next claim. Then every
+handler and the next claim can run a statement at the same time.
+
+Other statements can use the pool at the same time: routines, registration writes, expiry requests,
+and your application queries. A routine is scheduled maintenance, such as the tick. Thus this size
+gives headroom, but statements can still wait for a free connection. A smaller pool also works, with
+more waits. No SDK checks this size.
+
+If your handlers use their own connections, budget those connections separately. Django ORM
+connections and a TypeScript adapter whose statements use another transport are examples. The worker
+pool can then be smaller, but it must keep the minimum size that
+[the next section](#keep-a-dedicated-heartbeat-connection) describes.
+
+Set the size explicitly, because the default size of several pool libraries is too small for a busy
+worker.
+
 <Diagram
   name="pgbouncer-budget"
   alt="Four workers on one pool share one listener and one heartbeat connection"

@@ -467,7 +467,7 @@ public final class Landing {
       // The application supplies the pool. JDBC_DATABASE_URL holds a jdbc:postgresql: URL.
       HikariDataSource dataSource = new HikariDataSource();
       dataSource.setJdbcUrl(System.getenv("JDBC_DATABASE_URL"));
-      dataSource.setMaximumPoolSize(10);
+      dataSource.setMaximumPoolSize(11);
 
       Worker worker =
           Worker.builder(dataSource)

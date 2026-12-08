@@ -419,7 +419,7 @@ object LandingKotlin {
       val dataSource =
         HikariDataSource().apply {
           jdbcUrl = System.getenv("JDBC_DATABASE_URL")
-          maximumPoolSize = 10
+          maximumPoolSize = 11
         }
 
       val worker =

@@ -100,6 +100,11 @@ JVM, and .NET, a task leaves the batch after the result checks, before its final
 abort signal and its own final write. Thus, the cancellation and the result of one task do not
 depend on another task.
 
+A handler that runs a statement on the pool of the worker borrows a connection for that statement.
+Thus a worker with more slots needs a larger pool.
+[The connection budget](390-connection-pooling.md#budget-the-connections-that-each-worker-holds)
+gives a starting size and the exceptions.
+
 `concurrency` applies to one worker. Each added worker adds slots. If the fleet must share one budget
 of running tasks, use a [concurrency policy](240-concurrency-policies.md). If the fleet must share
 one start rate, use a [rate limit](250-rate-limits.md).
@@ -109,11 +114,16 @@ one start rate, use a [rate limit](250-rate-limits.md).
 
 **`concurrency`**
 
-| SDK        | Option                      | Range    | Default |
-| ---------- | --------------------------- | -------- | ------- |
-| TypeScript | `WorkerOptions.concurrency` | 1 to 100 | 1       |
-| Python     | `concurrency`               | 1 to 100 | 1       |
-| Go         | `WorkerOptions.Concurrency` | 1 to 100 | 1       |
+| SDK        | Option                       | Range    | Default |
+| ---------- | ---------------------------- | -------- | ------- |
+| TypeScript | `WorkerOptions.concurrency`  | 1 to 100 | 1       |
+| Python     | `concurrency`                | 1 to 100 | 1       |
+| Go         | `WorkerOptions.Concurrency`  | 1 to 100 | 1       |
+| Rust       | `WorkerOptions::concurrency` | 1 to 100 | 1       |
+| Ruby       | `concurrency:`               | 1 to 100 | 1       |
+| Java       | `Worker.Builder.concurrency` | 1 to 100 | 1       |
+| Kotlin     | `WorkerScope.concurrency`    | 1 to 100 | 1       |
+| .NET       | `WorkerOptions.Concurrency`  | 1 to 100 | 1       |
 
 **Claim rules.** Each claim calls `claim_many_v2` for a number of slots. A claim in flight reserves
 its limit, so the free slots are `concurrency` minus the running handlers minus the reserved slots.

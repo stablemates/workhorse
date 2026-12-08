@@ -24,7 +24,7 @@ const TASK_WAIT_MS = 30_000;
 export function createDedicatedWorker(databaseUrl) {
   return defineWorkerProcess({
     adapter() {
-      const pool = new Pool({ connectionString: databaseUrl, max: 10 });
+      const pool = new Pool({ connectionString: databaseUrl, max: 11 });
       return createWorkhorseAdapter({
         database: pool,
         adaptTransaction: (transaction) => transaction,

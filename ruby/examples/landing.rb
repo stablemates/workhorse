@@ -301,7 +301,7 @@ module LandingExamples
   module Deploy
     # docs:start landing-deploy
     def self.run
-      pool = ConnectionPool.new(size: 10) { PG.connect(ENV.fetch("DATABASE_URL")) }
+      pool = ConnectionPool.new(size: 11) { PG.connect(ENV.fetch("DATABASE_URL")) }
 
       worker = Stablemates::Workhorse::Worker.new(pool,
         queues: ["email"],
