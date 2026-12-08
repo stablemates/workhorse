@@ -2,15 +2,19 @@ package schema
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/stablemates/workhorse/go/internal/refusingserver"
@@ -320,5 +324,254 @@ func TestStartupRefusalSentences(t *testing.T) {
 		if got := startupRefusal(&pgconn.PgError{Code: testCase.code, Message: testCase.message}); got != testCase.want {
 			t.Errorf("%s %q: got %q, want %q", testCase.code, testCase.message, got, testCase.want)
 		}
+	}
+}
+
+// directTLSURL gives a URL for the direct TLS stub with sslnegotiation=direct and sslmode. A mode
+// that verifies the certificate gets root as sslrootcert.
+func directTLSURL(address, password, sslmode, root string) string {
+	query := url.Values{"sslnegotiation": {"direct"}, "sslmode": {sslmode}}
+	if sslmode != "require" {
+		query.Set("sslrootcert", root)
+	}
+	return (&url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword("workhorse", password),
+		Host:     address,
+		Path:     "/db",
+		RawQuery: query.Encode(),
+	}).String()
+}
+
+// assertDirectHellos checks that the stub got a direct TLS start and that each ClientHello offered
+// the postgresql ALPN protocol. Else the test proves nothing.
+func assertDirectHellos(t *testing.T, stub *refusingserver.DirectTLS) {
+	t.Helper()
+	hellos := stub.Hellos()
+	if len(hellos) == 0 {
+		t.Fatal("the stub got no ClientHello, so the client did not start TLS directly")
+	}
+	for _, offered := range hellos {
+		if !slices.Equal(offered, []string{"postgresql"}) {
+			t.Fatalf("the ClientHello offered the ALPN protocols %q, want [postgresql]", offered)
+		}
+	}
+}
+
+// With sslnegotiation=direct, a server that selects no ALPN protocol can be a TLS server of another
+// protocol. Install and Migrate refuse it before they send the startup message, as libpq and the
+// Rust runner do. The startup message holds the user name and the database.
+func TestDirectTLSRefusesAServerThatSelectsNoALPN(t *testing.T) {
+	const marker = "Mk7zQ9alpnmarker"
+	for _, sslmode := range []string{"require", "verify-ca", "verify-full"} {
+		t.Run(sslmode, func(t *testing.T) {
+			stub := refusingserver.StartDirectTLS(t, false, "28P01", marker)
+			databaseURL := directTLSURL(stub.Address, marker, sslmode, stub.RootCertificate)
+			for _, failure := range connectionFailures(t, databaseURL) {
+				if failure.Error() != noPostgresqlALPNSentence {
+					t.Fatalf("got %q, want %q", failure.Error(), noPostgresqlALPNSentence)
+				}
+				assertNoMarker(t, failure, marker)
+				if !errors.Is(failure.DriverError(), errNoPostgresqlALPN) {
+					t.Fatalf("the driver error is %v, want the ALPN refusal", failure.DriverError())
+				}
+			}
+			assertDirectHellos(t, stub)
+			if count := stub.StartupBytes(); count != 0 {
+				t.Fatalf("the stub read %d bytes of a startup message, want 0", count)
+			}
+		})
+	}
+}
+
+// A server that selects the postgresql ALPN protocol gets the startup message. Its startup error
+// then gives the sentence of its SQLSTATE.
+func TestDirectTLSAcceptsAServerThatSelectsPostgresql(t *testing.T) {
+	const marker = "Mk7zQ9alpnmarker"
+	for _, sslmode := range []string{"require", "verify-ca", "verify-full"} {
+		t.Run(sslmode, func(t *testing.T) {
+			stub := refusingserver.StartDirectTLS(t, true, "28P01", marker)
+			databaseURL := directTLSURL(stub.Address, marker, sslmode, stub.RootCertificate)
+			for _, failure := range connectionFailures(t, databaseURL) {
+				if want := "PostgreSQL refused the connection: password authentication failed (28P01)."; failure.Error() != want {
+					t.Fatalf("got %q, want %q", failure.Error(), want)
+				}
+				assertNoMarker(t, failure, marker)
+			}
+			assertDirectHellos(t, stub)
+			if stub.StartupBytes() == 0 {
+				t.Fatal("the stub read no startup message")
+			}
+		})
+	}
+}
+
+// A certificate that does not verify fails before the ALPN check, so the sentence is not the ALPN
+// sentence. The client sends no startup message.
+func TestDirectTLSChecksTheCertificateFirst(t *testing.T) {
+	const marker = "Mk7zQ9alpnmarker"
+	stub := refusingserver.StartDirectTLS(t, false, "28P01", marker)
+	other := refusingserver.StartDirectTLS(t, false, "28P01", marker)
+	for _, sslmode := range []string{"verify-ca", "verify-full"} {
+		databaseURL := directTLSURL(stub.Address, marker, sslmode, other.RootCertificate)
+		for _, failure := range connectionFailures(t, databaseURL) {
+			if failure.Error() == noPostgresqlALPNSentence {
+				t.Fatalf("%s: got the ALPN sentence for a certificate that does not verify", sslmode)
+			}
+			assertNoMarker(t, failure, marker)
+		}
+	}
+	if count := stub.StartupBytes(); count != 0 {
+		t.Fatalf("the stub read %d bytes of a startup message, want 0", count)
+	}
+}
+
+// A direct TLS URL with an sslmode that can start without TLS is refused before any connection, as
+// libpq refuses it. sslmode=prefer with a direct start keeps no attempt without TLS.
+func TestDirectTLSRefusesAModeThatCanStartInPlainText(t *testing.T) {
+	const marker = "Mk7zQ9alpnmarker"
+	stub := refusingserver.Start(t, "28P01", marker)
+	host, port, _ := net.SplitHostPort(stub)
+	for _, sslmode := range []string{"allow", "disable"} {
+		databaseURL := "host=" + host + " port=" + port + " user=workhorse password=" + marker +
+			" dbname=db sslnegotiation=direct sslmode=" + sslmode
+		for _, failure := range connectionFailures(t, databaseURL) {
+			if got := failure.Error(); got != weakDirectSSLModeSentence {
+				t.Fatalf("sslmode=%s: got %q, want %q", sslmode, got, weakDirectSSLModeSentence)
+			}
+			assertNoMarker(t, failure, marker)
+		}
+	}
+	for _, sslmode := range []string{"", "prefer", "require"} {
+		keyValues := "host=" + host + " port=" + port + " user=workhorse dbname=db sslnegotiation=direct"
+		if sslmode != "" {
+			keyValues += " sslmode=" + sslmode
+		}
+		config, err := pgx.ParseConfig(keyValues)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plaintextDirectStart(&config.Config) {
+			t.Fatalf("sslmode=%q: refused a direct start that keeps TLS on each attempt", sslmode)
+		}
+	}
+	// A Unix socket uses no TLS in each sslmode. It is not a start without TLS, as the host and as
+	// a fallback.
+	for _, keyValues := range []string{
+		"host=/var/run/postgresql user=workhorse dbname=db sslnegotiation=direct sslmode=require",
+		"host=/var/run/postgresql user=workhorse dbname=db sslnegotiation=direct sslmode=verify-full",
+		"host=" + host + ",/var/run/postgresql port=" + port + ",5432 user=workhorse dbname=db sslnegotiation=direct sslmode=require",
+	} {
+		config, err := pgx.ParseConfig(keyValues)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plaintextDirectStart(&config.Config) {
+			t.Fatalf("%q: refused a Unix socket", keyValues)
+		}
+	}
+}
+
+// The first host selects no ALPN protocol and the second host refuses the password. The sentence
+// is the refusal of the second host, because that host read the startup message.
+func TestDirectTLSRefusalOfALaterHostComesFirst(t *testing.T) {
+	const marker = "Mk7zQ9alpnmarker"
+	first := refusingserver.StartDirectTLS(t, false, "28P01", marker)
+	second := refusingserver.StartDirectTLS(t, true, "28P01", marker)
+	firstHost, firstPort, _ := net.SplitHostPort(first.Address)
+	secondHost, secondPort, _ := net.SplitHostPort(second.Address)
+	databaseURL := "host=" + firstHost + "," + secondHost + " port=" + firstPort + "," + secondPort +
+		" user=workhorse password=" + marker + " dbname=db sslmode=require sslnegotiation=direct"
+	for _, failure := range connectionFailures(t, databaseURL) {
+		if got, want := failure.Error(), "PostgreSQL refused the connection: password authentication failed (28P01)."; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		assertNoMarker(t, failure, marker)
+	}
+	if count := first.StartupBytes(); count != 0 {
+		t.Fatalf("the first host read %d bytes of a startup message, want 0", count)
+	}
+}
+
+// requirePostgresqlALPN changes the TLS configuration of each host of a direct TLS URL. It does not
+// change a TLS configuration after an SSLRequest, because PostgreSQL 16 and earlier select no ALPN
+// protocol.
+func TestRequirePostgresqlALPNChangesOnlyDirectTLS(t *testing.T) {
+	const hosts = "host=127.0.0.2,127.0.0.3,localhost port=1,2,3 user=workhorse dbname=db"
+	for _, testCase := range []struct {
+		settings string
+		direct   bool
+	}{
+		{"sslmode=require", false},
+		{"sslmode=prefer", false},
+		{"sslmode=require sslnegotiation=postgres", false},
+		{"sslmode=require sslnegotiation=direct", true},
+		{"sslmode=prefer sslnegotiation=direct", true},
+		{"sslmode=verify-full sslnegotiation=direct", true},
+	} {
+		config, err := pgx.ParseConfig(hosts + " " + testCase.settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requirePostgresqlALPN(&config.Config)
+		configs := []*tls.Config{config.TLSConfig}
+		for _, fallback := range config.Fallbacks {
+			configs = append(configs, fallback.TLSConfig)
+		}
+		if len(configs) < 3 {
+			t.Fatalf("%s: got %d configurations, want one for each host", testCase.settings, len(configs))
+		}
+		for index, tlsConfig := range configs {
+			if tlsConfig == nil {
+				continue
+			}
+			if got := tlsConfig.VerifyConnection != nil; got != testCase.direct {
+				t.Fatalf("%s: configuration %d has a VerifyConnection %v, want %v", testCase.settings, index, got, testCase.direct)
+			}
+			if !testCase.direct {
+				continue
+			}
+			if err := tlsConfig.VerifyConnection(tls.ConnectionState{}); !errors.Is(err, errNoPostgresqlALPN) {
+				t.Fatalf("%s: no protocol gave %v, want the ALPN refusal", testCase.settings, err)
+			}
+			if err := tlsConfig.VerifyConnection(tls.ConnectionState{NegotiatedProtocol: "http/1.1"}); !errors.Is(err, errNoPostgresqlALPN) {
+				t.Fatalf("%s: http/1.1 gave %v, want the ALPN refusal", testCase.settings, err)
+			}
+			if err := tlsConfig.VerifyConnection(tls.ConnectionState{NegotiatedProtocol: "postgresql"}); err != nil {
+				t.Fatalf("%s: postgresql gave %v, want no error", testCase.settings, err)
+			}
+		}
+	}
+}
+
+// requirePostgresqlALPN keeps a VerifyConnection of the configuration and calls it first. It
+// changes a configuration that two hosts share one time only.
+func TestRequirePostgresqlALPNKeepsVerifyConnection(t *testing.T) {
+	errPrevious := errors.New("previous check")
+	calls := 0
+	shared := &tls.Config{VerifyConnection: func(state tls.ConnectionState) error {
+		calls++
+		if state.ServerName == "refuse" {
+			return errPrevious
+		}
+		return nil
+	}}
+	config := &pgconn.Config{
+		SSLNegotiation: "direct",
+		TLSConfig:      shared,
+		Fallbacks:      []*pgconn.FallbackConfig{{TLSConfig: shared}, {TLSConfig: nil}},
+	}
+	requirePostgresqlALPN(config)
+	if err := shared.VerifyConnection(tls.ConnectionState{ServerName: "refuse", NegotiatedProtocol: "postgresql"}); !errors.Is(err, errPrevious) {
+		t.Fatalf("got %v, want the error of the previous check", err)
+	}
+	if err := shared.VerifyConnection(tls.ConnectionState{}); !errors.Is(err, errNoPostgresqlALPN) {
+		t.Fatalf("got %v, want the ALPN refusal", err)
+	}
+	if err := shared.VerifyConnection(tls.ConnectionState{NegotiatedProtocol: "postgresql"}); err != nil {
+		t.Fatalf("got %v, want no error", err)
+	}
+	if calls != 3 {
+		t.Fatalf("the previous check ran %d times, want 3", calls)
 	}
 }
