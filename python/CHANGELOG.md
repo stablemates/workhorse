@@ -9,6 +9,40 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### Install and migrate the schema without Node.js
+
+Before, a Python deployment ran `npx --package @stablemates/workhorse workhorse schema install` or
+`workhorse schema migrate`, so the machine of the deployment step needed Node.js. Now the package
+installs the `workhorse-schema` command. `python -m workhorse.schema` runs the same command. The
+command reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_URL`, then
+`DATABASE_URL`.
+
+`workhorse-schema install` and `workhorse-schema migrate` give the report lines, the refusal
+sentences, the usage errors, and the exit codes of the two Node.js commands. The command prints no
+stack trace. Two outputs are not the same as those of Node.js, because each can disclose the
+password. If the command cannot open a connection, it prints a fixed sentence. It never prints the
+text of the driver, because that text can quote the database URL. A usage error never repeats the
+value of an argument, because the argument can be a database URL.
+
+The new module `workhorse.schema` gives `install_schema(database)` and
+`migrate_schema(database, *, lock_timeout_ms=None)`. Each function takes a connection string, or a
+Psycopg connection in autocommit mode outside a transaction. `migrate_schema` returns a
+`SchemaMigration` with the start version, the finished version, and the contract step that the run
+stopped before. A refusal raises `SchemaError`, and a failed step raises `SchemaMigrationStepError`
+with the PostgreSQL error as its cause.
+
+If a function cannot open a connection from a connection string, it raises
+`SchemaConnectionError`, a subclass of `SchemaError`. Its message is the fixed sentence of the
+command, without the URL. Its `driver_error` attribute holds the error of Psycopg. That error is
+not the cause or the context of `SchemaConnectionError`, so a traceback does not show its text.
+
+The runner sends the queries of the schema plan that the package holds, `workhorse/schema-plan.json`
+([ADR 0128](../docs/decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)).
+It applies no contract step. `workhorse schema status` and `workhorse schema contract` stay in the
+Node.js CLI.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

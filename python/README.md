@@ -28,17 +28,35 @@ pip install stablemates-workhorse "psycopg[binary]"
 Install the schema once, as a deployment step. The application never installs or migrates it.
 
 ```bash
+workhorse-schema install --database-url "$DATABASE_URL"
+```
+
+The package installs the `workhorse-schema` command. `python -m workhorse.schema install` runs the
+same command. The command reads the schema plan that the package holds.
+`workhorse-schema install` and `workhorse-schema migrate` need no Node.js. When you upgrade the
+package, run `workhorse-schema migrate` from the deployment step before the new processes start.
+The command applies the additive migrations and stops before a contract step. Without `--database-url`, the command reads `WORKHORSE_DATABASE_URL`, then
+`DATABASE_URL`.
+
+A Python deployment script can call `install_schema` and `migrate_schema` from `workhorse.schema`.
+Each function takes a connection string, or a Psycopg connection in autocommit mode. If a function
+cannot open a connection from a connection string, it raises `SchemaConnectionError`. Its message
+is a fixed sentence without the URL. Its `driver_error` attribute holds the error of Psycopg, whose
+text can quote the password.
+
+Only `workhorse schema status` and `workhorse schema contract` need the Node.js CLI, which needs
+Node.js 22 or newer. The status command reports the schema and PostgreSQL compatibility, and the
+contract command applies a contract step. That CLI also gives `schema install` and
+`schema migrate`, with the same result. Pin it to the version of `stablemates-workhorse`:
+
+```bash
 npx --package @stablemates/workhorse@1.1.0 workhorse schema install
 ```
 
-The machine that runs that deployment step needs Node.js 22 or newer. The application itself needs
-no Node.js.
-
-Pin that version to the `stablemates-workhorse` version the application depends on. The two are
-released together from one commit, so the numbers match. The application refuses a schema below its
-schema floor, the oldest schema version it runs against. A schema at or above the floor is
-compatible while it still serves the application's protocol. A schema tool from an older release can
-leave a schema below that floor.
+The two packages are released together from one commit, so the numbers match. The application
+refuses a schema below its schema floor, the oldest schema version it runs against. A schema at or
+above the floor is compatible while it still serves the application's protocol. A schema tool from
+an older release can leave a schema below that floor.
 
 Runtime processes verify compatibility instead of changing the schema. Call
 `assert_schema_compatible(connection)` at startup. Call `assert_schema_compatible_psycopg` or
@@ -119,8 +137,8 @@ Psycopg `AsyncConnectionPool`, and `AsyncWorker.from_asyncpg` takes an asyncpg `
 borrows a pool connection for each claim and lifecycle statement and returns it afterwards. Every
 worker on one pool also shares one heartbeat connection and one listener connection from that pool,
 so [size the pool for them](https://workhorse.run/docs/pgbouncer#budget-the-connections-that-each-worker-holds). Close the pool
-after `run` returns; the worker never closes it. The package never installs or migrates the shared
-PostgreSQL schema.
+after `run` returns; the worker never closes it. The clients and workers never install or migrate
+the shared PostgreSQL schema. Only `workhorse.schema` and the `workhorse-schema` command do.
 
 ## Next
 

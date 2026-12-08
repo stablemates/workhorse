@@ -113,6 +113,23 @@ async function readSupportManifest(): Promise<SupportManifest> {
 }
 
 /** Display names for the manifest's runtime keys, as both documentation tables spell them. */
+/**
+ * The SDKs whose package holds a native schema runner (ADR 0128), keyed as `SDK_READMES`. Their
+ * deployment step runs `workhorse-schema install|migrate` and needs no Node.js. The Go and Rust
+ * runners each add one entry here.
+ */
+const SDKS_WITH_A_NATIVE_SCHEMA_RUNNER: ReadonlySet<keyof typeof SDK_READMES> = new Set(["python"]);
+
+/** The README of each SDK that does not ship the Node.js CLI. */
+const SDK_READMES = {
+  python: "python/README.md",
+  go: "go/README.md",
+  rust: "rust/README.md",
+  ruby: "ruby/README.md",
+  jvm: "jvm/README.md",
+  dotnet: "dotnet/README.md",
+} as const;
+
 const RUNTIME_NAMES = {
   activejob: "Active Job",
   aspnetcore: "ASP.NET Core",
@@ -1933,12 +1950,28 @@ describe("documentation", () => {
     );
     expect(pythonReadme).not.toContain("Psycopg 3.3 through the next major");
     expect(pythonReadme).not.toContain("asyncpg 0.31 through the next major");
-    // A Python or Go application installs the schema with the Node.js CLI, so its README is the one
-    // place outside Compatibility that states the deployment machine's Node floor. Deriving the
-    // sentence here keeps that number from drifting when support.json raises the floor.
+    // An SDK without a native schema runner installs the schema with the Node.js CLI, so its README
+    // is the one place outside Compatibility that states the deployment machine's Node floor. An
+    // SDK with a native runner states that its runner needs no Node.js, and that only the status
+    // and contract commands need the Node.js CLI. Deriving the sentences here keeps that number
+    // from drifting when support.json raises the floor.
     const deploymentNodeFloor = `The machine that runs that deployment step needs Node.js ${MINIMUM_NODE_MAJOR} or newer.`;
-    expect(pythonReadme).toContain(deploymentNodeFloor);
-    expect(goReadme).toContain(deploymentNodeFloor);
+    const nativeRunnerNeedsNoNode =
+      "`workhorse-schema install` and `workhorse-schema migrate` need no Node.js.";
+    const nodeOnlySchemaCommands = `Only \`workhorse schema status\` and \`workhorse schema contract\` need the Node.js CLI, which needs Node.js ${MINIMUM_NODE_MAJOR} or newer.`;
+    for (const [sdk, file] of Object.entries(SDK_READMES) as [keyof typeof SDK_READMES, string][]) {
+      const sdkReadme = collapseWhitespace(await read(file));
+      const sentences = SDKS_WITH_A_NATIVE_SCHEMA_RUNNER.has(sdk)
+        ? {
+            present: [nativeRunnerNeedsNoNode, nodeOnlySchemaCommands],
+            absent: deploymentNodeFloor,
+          }
+        : { present: [deploymentNodeFloor], absent: nativeRunnerNeedsNoNode };
+      expect({
+        [file]: sentences.present.filter((sentence) => !sdkReadme.includes(sentence)),
+      }).toEqual({ [file]: [] });
+      expect({ [file]: sdkReadme.includes(sentences.absent) }).toEqual({ [file]: false });
+    }
     expect(sitePage).toContain(
       "https://github.com/stablemates/workhorse/blob/main/docs/compatibility.md",
     );

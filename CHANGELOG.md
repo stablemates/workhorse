@@ -24,6 +24,14 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### `installSchema` ends the transaction of a failed install script
+
+An application calls `installSchema` with a dedicated `pg.Client` whose session is read-only. The
+install script starts a transaction, and its first statement that writes fails with SQLSTATE 25006.
+Before, the client stayed in the aborted transaction, and each later query failed with 25P02. Now
+`installSchema` sends `ROLLBACK` after a failed install script, and then it throws the original
+error unchanged. Thus the client is usable again.
+
 ### `workhorse schema migrate` reports the run that it did
 
 Two deployments run `workhorse schema migrate` on a schema at version 106 at the same time. The

@@ -256,6 +256,11 @@ interface SchemaRunnerScenario {
  * field of the schema plan, and each other field from the schema plan.
  */
 export interface SchemaRunnerFixturePlan extends Partial<SchemaPlanChain> {
+  /**
+   * A plan format in place of `formatVersion` of the schema plan. The run takes it before the
+   * runner checks the format, so a scenario can give a plan of a format that no runner reads.
+   */
+  readonly formatVersion?: number;
   /** A floor that the run checks with this query in place of `postgres` of the schema plan. */
   readonly postgres?: {
     readonly minimumMajor: number;
@@ -265,6 +270,7 @@ export interface SchemaRunnerFixturePlan extends Partial<SchemaPlanChain> {
 
 /** The fields of the schema plan that a fixture plan can hold. */
 export const SCHEMA_RUNNER_FIXTURE_PLAN_FIELDS = [
+  "formatVersion",
   "baselineVersion",
   "currentVersion",
   "lastReleaseBelowBaseline",
@@ -306,6 +312,36 @@ function oldServerPlan(plan: SchemaPlan): {
         supportQuery: {
           sql: `SELECT '${major * 10_000 + 10}' AS number, '${version}' AS version`,
         },
+      },
+    },
+  };
+}
+
+/** The fixture plan in a format that no runner reads. */
+const FUTURE_FORMAT_PLAN = "future-format";
+
+/**
+ * The sequence that the support query of the plan `future-format` advances. The scenarios create
+ * it, and `scenarioReset` drops it.
+ */
+const PREMATURE_QUERY_MARK = "public.schema_runner_premature_query";
+
+/**
+ * A fixture plan in the format after the format of the schema plan. The runner must refuse it
+ * before it sends a query. If a runner sends the support query of this plan, the query advances
+ * the sequence `PREMATURE_QUERY_MARK` and then fails with a division by zero. Thus the run gives
+ * another error, and the sequence shows the query. The plan detects only the support query. A
+ * query that changes nothing, such as the installation probe, can come before the check and not
+ * change the outcome. A test of each runner with a recording connection must show that the runner
+ * sends no query before the check.
+ */
+function futureFormatPlan(plan: SchemaPlan): SchemaRunnerFixturePlan {
+  return {
+    formatVersion: plan.formatVersion + 1,
+    postgres: {
+      minimumMajor: plan.postgres.minimumMajor,
+      supportQuery: {
+        sql: `SELECT (pg_catalog.nextval('${PREMATURE_QUERY_MARK}') / 0)::text AS number, 'unreachable' AS version`,
       },
     },
   };
@@ -485,6 +521,18 @@ function renderFixture(
     serverVersion: oldServer.version,
   });
   const olderRelease = releases.at(-2)!;
+  const olderVersion = Number(path.basename(olderRelease, ".sql"));
+  const futureFormat = futureFormatPlan(plan);
+  const planFormatUnsupported = formatSchemaMessage(SCHEMA_MESSAGES.planFormatUnsupported, {
+    formatVersion: futureFormat.formatVersion!,
+    supportedFormatVersion: plan.formatVersion,
+  });
+  const noPrematureQuery = {
+    sql: `SELECT is_called FROM ${PREMATURE_QUERY_MARK}`,
+    rows: [{ is_called: false }],
+  };
+  const typescriptRunnerReadsNoPlan =
+    "The TypeScript runner reads no plan, so the TypeScript conformance test runs this scenario only through its reference runner.";
   const extraVersionRow = fixturePlans["extra-version-row"]!.steps[0]!;
 
   const scenarios: SchemaRunnerScenario[] = [
@@ -527,7 +575,7 @@ function renderFixture(
       actions: [
         { installRelease: olderRelease },
         { run: "install", error: installNotClean },
-        { expectVersion: Number(path.basename(olderRelease, ".sql")) },
+        { expectVersion: olderVersion },
       ],
     },
     {
@@ -594,6 +642,30 @@ function renderFixture(
           sql: "SELECT to_regclass('workhorse.schema_version') AS relation",
           rows: [{ relation: null }],
         },
+      ],
+    },
+    {
+      id: "install-refuses-a-plan-in-an-unknown-format",
+      description: `Refuse to install with a plan of format ${futureFormat.formatVersion}, and send no query. The support query of the plan advances a sequence and then fails, so a runner that sends it before the format check gives another error. The scenario detects only that query. A test of each runner with a recording connection shows that the runner sends no other query before the check. ${typescriptRunnerReadsNoPlan}`,
+      actions: [
+        { sql: `CREATE SEQUENCE ${PREMATURE_QUERY_MARK}` },
+        { run: "install", plan: FUTURE_FORMAT_PLAN, error: planFormatUnsupported },
+        noPrematureQuery,
+        {
+          sql: "SELECT to_regnamespace('workhorse') AS schema",
+          rows: [{ schema: null }],
+        },
+      ],
+    },
+    {
+      id: "migrate-refuses-a-plan-in-an-unknown-format",
+      description: `Refuse to migrate an older schema with a plan of format ${futureFormat.formatVersion}, and send no query. The run applies no step. The support query of the plan advances a sequence and then fails, so a runner that sends it before the format check gives another error. The scenario detects only that query. A test of each runner with a recording connection shows that the runner sends no other query before the check. ${typescriptRunnerReadsNoPlan}`,
+      actions: [
+        { installRelease: olderRelease },
+        { sql: `CREATE SEQUENCE ${PREMATURE_QUERY_MARK}` },
+        { run: "migrate", plan: FUTURE_FORMAT_PLAN, error: planFormatUnsupported },
+        noPrematureQuery,
+        { expectVersion: olderVersion },
       ],
     },
     {
@@ -717,7 +789,7 @@ function renderFixture(
       actions: [
         { installRelease: olderRelease },
         { run: "migrate", plan: OLD_SERVER_PLAN, error: unsupportedPostgres },
-        { expectVersion: Number(path.basename(olderRelease, ".sql")) },
+        { expectVersion: olderVersion },
       ],
     },
     {
@@ -906,10 +978,17 @@ SELECT md5('schema-runner' || i)::uuid, 'schema-runner', 'active', clock_timesta
     generatedBy:
       "scripts/generate-sql-catalogues.ts from scripts/schema-plan.ts. Do not edit this file.",
     plan: SCHEMA_PLAN_PATH,
-    scenarioReset: ["DROP SCHEMA IF EXISTS workhorse CASCADE"],
+    scenarioReset: [
+      "DROP SCHEMA IF EXISTS workhorse CASCADE",
+      `DROP SEQUENCE IF EXISTS ${PREMATURE_QUERY_MARK}`,
+    ],
     advisoryWaitersQuery:
       "SELECT count(*)::integer AS waiters FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-    plans: { ...fixturePlans, [OLD_SERVER_PLAN]: oldServer.plan },
+    plans: {
+      ...fixturePlans,
+      [OLD_SERVER_PLAN]: oldServer.plan,
+      [FUTURE_FORMAT_PLAN]: futureFormat,
+    },
     scenarios,
   };
 }
