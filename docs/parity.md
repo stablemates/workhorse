@@ -862,43 +862,61 @@ backend behind the `dashboard` feature. Ruby serves it as a Rack application tha
 Servlet filter that the host application registers. .NET serves it from `Workhorse.AspNetCore`,
 whose `MapWorkhorseDashboard` maps it on an ASP.NET Core route.
 
-## Schema tooling is TypeScript-only, deliberately
+## Schema tooling
 
-[ADR 0128](decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md) makes one
-exception to the text of this section. The Python, Go, and Rust SDKs have a native runner for
-`install` and `migrate`. Python gives `workhorse.schema` and the `workhorse-schema install|migrate`
-command. Go gives the package `github.com/stablemates/workhorse/go/schema` and the command
-`go/cmd/workhorse-schema`. Rust gives `workhorse::schema` and the `workhorse-schema` binary, behind
-the `cli` feature. Each runner sends the queries of the schema plan, and it needs no Node.js.
-`workhorse schema status` and `workhorse schema contract` stay in the TypeScript CLI.
+This section records which SDK can install and migrate the schema without Node.js. A deployment
+must run the schema step at the version of its SDK, so each team must know which tool its pipeline
+needs.
 
-Apart from that exception, schema installation and migration ship only in `@stablemates/workhorse`.
-That is a decision, not a gap in the matrix. Thus no row above records it as Absent for Python, Go, Rust,
-Ruby, the JVM, or .NET.
+[ADR 0128](decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md) gives the
+Python, Go, and Rust SDKs a native schema runner. Each runner sends the queries of the schema plan
+that its package holds, and it needs no Node.js. The TypeScript runner keeps the only
+implementation of the guards and of the SQL rendering. The native runners and their commands need
+Workhorse 1.2.0 or later. With 1.1.0 and earlier, Python, Go, and Rust use the Node.js CLI.
 
-Two reasons hold it there. No component can own an automatic migration, because no component is a
-singleton: the dashboard and every worker deploy on many nodes as part of an ordinary application
-deploy, so a component that migrated itself would be many concurrent migrators rather than one
-deliberate step. And `applySchemaMigrationPlan` is the most safety-critical code in this
-repository — an advisory lock, a post-lock version guard, gap rejection, transaction-control
-rejection, per-step atomic rollback, and a concurrent-migrator race that must be read as success.
-One implementation of that is worth more than five filled cells
-([ADR 0053](decisions/0053-start-migrations-at-0-1-0-and-keep-them-additive.md)).
+| SDK        | Runner in the package                                              | Commands of the SDK                                             | Uses the Node.js CLI for                                  |
+| ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------- | --------------------------------------------------------- |
+| TypeScript | `installSchema`, `migrateSchema`                                   | `workhorse schema install`, `migrate`, `contract`, `status`     | Nothing. The CLI is in `@stablemates/workhorse`.          |
+| Python     | `workhorse.schema`: `install_schema`, `migrate_schema`             | `workhorse-schema install`, `workhorse-schema migrate`          | `workhorse schema status` and `workhorse schema contract` |
+| Go         | `github.com/stablemates/workhorse/go/schema`: `Install`, `Migrate` | `go/cmd/workhorse-schema`: `install`, `migrate`                 | `workhorse schema status` and `workhorse schema contract` |
+| Rust       | `workhorse::schema`. TLS needs the `tls` feature.                  | `workhorse-schema install`, `migrate`, behind the `cli` feature | `workhorse schema status` and `workhorse schema contract` |
+| Ruby       | None                                                               | None                                                            | Each schema command                                       |
+| JVM        | None                                                               | None                                                            | Each schema command                                       |
+| .NET       | None                                                               | None                                                            | Each schema command                                       |
 
-A Python, Go, Rust, Ruby, Java, Kotlin, or .NET deployment therefore runs the TypeScript CLI as a
-pipeline step, at the version its own SDK declares. It verifies with `workhorse schema status
---json` before it starts. What every
-language does ship is the startup check that reads the result: the "Public startup schema
-compatibility check" row above is Supported everywhere, and it is what turns a missed migration
-into a refused start rather than a corrupted write.
+Each native command gives the report lines, the refusal sentences, and the exit codes 0, 1, and 64
+of the Node.js CLI. `protocol/v1/schema-runner.json` checks the reports and the refusals of each
+runner. [The connection failure output of the schema
+commands](../protocol/README.md#connection-failure-output-of-the-schema-commands) states the rules
+for a failed connection and the accepted differences between the commands.
+[Compatibility](compatibility.md#tls-of-the-schema-commands) compares how each command reads the
+TLS options of the database URL.
 
-This boundary holds at 1.0.0, and the CLI and TUI hold it with the schema tooling
-([ADR 0059](decisions/0059-assemble-the-1-0-0-specification.md)). The 1.0.0 parity bar is the
-product table: the dashboard and the CLI give each operator capability against any database,
-whatever language enqueued the work. 1.0.0 also promises that each language refuses to start
-against a schema it cannot speak. Each SDK `Admin` client covers the rows of the public SDK
-operator table. 1.0.0 does not promise the TypeScript-only operator methods in other languages, and
-it does not promise a second migration runner in each language.
+`workhorse schema contract` stays in the Node.js CLI. A contract step is a rare and deliberate act of
+the operator, and its gate lists the live workers on each retiring protocol. A native runner stops
+before a contract step and reports it. `workhorse schema status` also stays in the Node.js CLI.
+Thus a Python, Go, or Rust deployment that gates on `workhorse schema status --json` still runs
+Node.js for that check.
+
+A Ruby, Java, Kotlin, or .NET deployment runs the Node.js CLI as a pipeline step, at the version
+that its own SDK declares. No row above records this as Absent, because the step does not need a
+runner in each language.
+
+No component migrates the schema when it starts. No component is a singleton: the dashboard and
+each worker deploy on many nodes as part of an ordinary application deploy. A component that
+migrated itself would be many concurrent migrators, not one deliberate step
+([ADR 0053](decisions/0053-start-migrations-at-0-1-0-and-keep-them-additive.md)). Each SDK ships
+the startup check that reads the result of the step. The "Public startup schema compatibility
+check" row above is Supported in each SDK. It turns a missed migration into a refused start, not a
+corrupted write.
+
+The 1.0.0 parity bar is the product table
+([ADR 0059](decisions/0059-assemble-the-1-0-0-specification.md)). The dashboard and the CLI give
+each operator capability against any database, whatever language enqueued the work. 1.0.0 also promises that each
+language refuses to start against a schema it cannot speak. Each SDK `Admin` client covers the rows
+of the public SDK operator table. 1.0.0 does not promise the TypeScript-only operator methods in
+other languages. The native runners are not part of that bar, and the `workhorse` CLI and the TUI
+stay in `@stablemates/workhorse`.
 
 ## Keeping this document honest
 

@@ -215,12 +215,16 @@ package, each subcommand uses the same command form. This example uses `schema i
 npm exec --no -- workhorse schema install
 ```
 
-A deployment step outside such a project, for example a Python, Go, Rust, Ruby, Java, Kotlin, or
-.NET pipeline, names the package and the version:
+A deployment step outside such a project names the package and the version. Examples are a Ruby,
+Java, Kotlin, or .NET pipeline, and a Python, Go, or Rust pipeline with Workhorse 1.1.0 or earlier:
 
 ```bash title="Terminal"
 npx --package @stablemates/workhorse@1.1.0 workhorse schema install
 ```
+
+From Workhorse 1.2.0, a Python, Go, or Rust pipeline can install and migrate the schema with the
+`workhorse-schema` command of its SDK. That command needs no Node.js, and it has only `install` and
+`migrate`.
 
 You can use each of these subcommands:
 

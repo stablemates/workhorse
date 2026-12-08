@@ -113,3 +113,7 @@ TypeScript error text too.
 
 Until the Python, Go, and Rust runners ship, a user of those SDKs still uses the Node.js CLI.
 `docs/schema-lifecycle.md` and `docs/compatibility.md` change when the runners ship.
+
+The output of a connection that a native command cannot open follows the rules in [Connection
+failure output of the schema
+commands](../../protocol/README.md#connection-failure-output-of-the-schema-commands).

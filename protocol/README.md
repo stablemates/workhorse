@@ -355,6 +355,134 @@ In Go, this test is `TestAPlanInAnotherFormatIsRefusedBeforeAnyQuery` in
 `go/schema/plan_internal_test.go`. In Rust, it is `a_plan_in_another_format_is_refused_before_any_query`
 in `rust/src/schema.rs`.
 
+## Connection failure output of the schema commands
+
+Four commands install and migrate the schema. They are `workhorse schema install` and
+`workhorse schema migrate` of the Node.js CLI, and `workhorse-schema install` and
+`workhorse-schema migrate` of the Python, Go, and Rust SDKs. An operator reads their output in a
+terminal or a CI log, and a database URL can hold a password. Thus the output of a failed connection
+must not show text that can hold a secret. This section gives the rules for the three native
+commands. It also lists the known differences, so that a review does not report them again. The
+native commands need Workhorse 1.2.0 or later.
+
+### Rules for each native command
+
+1. The command never prints the database URL or a part of it. The parts are the user name, the
+   password, the database name, a host name, a socket path, and an IPv6 zone. A malformed URL can
+   put the password into any part of the URL.
+2. If the connection does not open, the command prints one fixed sentence. The sentence holds no
+   text of the driver and no text that the server sent. A server or a proxy can quote the password
+   in a startup error.
+3. The sentence ends with the source of the URL, for example
+   `The database URL came from $DATABASE_URL.` The source is the `--database-url` option,
+   `$WORKHORSE_DATABASE_URL`, or `$DATABASE_URL`.
+4. An address in a sentence is the numeric IP address and the port, for example `127.0.0.1:5432` or
+   `fe80::1:5432`. It has no brackets and no zone.
+5. After the connection opens, the command keeps the text of PostgreSQL, as the Node.js CLI does.
+   For a failed step, the `Error:` line names the step. The `Cause:`, `Detail:`, and `Hint:` lines
+   give the message, the SQLSTATE, DETAIL, and HINT. If the SQLSTATE starts with `22` or `23`, the
+   command withholds some fields. [Backup, rollback, and failed-migration
+   recovery](../docs/schema-lifecycle.md#backup-rollback-and-failed-migration-recovery) names them.
+6. After the connection opens, a server can end the session with a SQLSTATE of class `08` or `28`,
+   or with `3D000`. Then the command gives
+   `PostgreSQL refused the connection: <message> (<SQLSTATE>).` The message is the text of the
+   server.
+7. After the connection opens, a socket error never prints the text of the operating system,
+   because that text can name the address with its zone. The accepted differences give the output
+   of each command.
+8. Each failure exits with code 1.
+
+The fixed sentences of a connection that does not open are these:
+
+| Failure                                      | Sentence                                                                             |
+| -------------------------------------------- | ------------------------------------------------------------------------------------ |
+| The server refuses the TCP connection        | `Could not reach PostgreSQL at <address> (ECONNREFUSED).` The address can be absent. |
+| The host name does not exist                 | `Could not reach PostgreSQL (ENOTFOUND).`                                            |
+| `connect_timeout` ends the last attempt      | `Could not reach PostgreSQL (ETIMEDOUT).`                                            |
+| Another socket error with a Node.js name     | `Could not reach PostgreSQL (<code>).`, for example `EHOSTUNREACH`                   |
+| Startup refusal `28P01`                      | `PostgreSQL refused the connection: password authentication failed (28P01).`         |
+| Startup refusal `3D000`                      | `PostgreSQL refused the connection: the database does not exist (3D000).`            |
+| Startup refusal `28000`                      | See the accepted differences.                                                        |
+| Startup refusal `57P03`, or another SQLSTATE | See the accepted differences.                                                        |
+| The URL does not parse                       | See the accepted differences.                                                        |
+| A TLS failure, or a root file that is absent | See the accepted differences.                                                        |
+
+With `sslnegotiation=direct`, the Go and Rust commands refuse a server that does not select the
+`postgresql` ALPN protocol. The sentence is `With sslnegotiation=direct, the server must select the
+postgresql ALPN protocol in the TLS handshake. The server did not select it.` In Python, libpq makes
+the check, and the command gives a fixed sentence without the text of libpq.
+
+With `sslnegotiation=direct`, the Go and Rust commands also refuse a `sslmode` that can connect
+without TLS over TCP. The sentence is
+`With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full.` Go refuses a URL
+that still has a TCP attempt without TLS after pgx reads it. pgx changes `prefer` to `require`, and
+`sslrootcert=system` makes each mode `verify-full`. For a TCP host or a
+`hostaddr`, Rust refuses `disable` and `prefer` before it connects. Rust refuses `allow` in each
+URL. For a URL with only Unix sockets, the behaviour differs between the commands. libpq refuses
+such a `sslmode` with direct TLS for each host, and the Python command gives its fallback sentence.
+[TLS of the schema commands](../docs/compatibility.md#tls-of-the-schema-commands) compares the TLS
+options of each command.
+
+The tests of these rules are `python/tests/test_schema_runner.py`,
+`go/schema/connection_internal_test.go`, `go/cmd/workhorse-schema/main_test.go`,
+`rust/tests/schema_cli.rs`, and the unit tests in `rust/src/schema.rs`.
+
+### Accepted differences
+
+Each SDK gets its connection from a different driver. The drivers report a failure in different
+shapes, so the sentences are not all the same. These differences are accepted. A review must not
+report them as defects. A new difference needs a row here.
+
+| Case                                    | Python                                                                                                                                  | Go                                                                                                                                  | Rust                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup refusal `28000`                 | `the role does not exist (28000).` or `no pg_hba.conf entry allows the connection (28000).`, from the text of libpq. Else the fallback. | The same two sentences, from the server message.                                                                                    | `the role is not authorized to connect (28000).` for each `28000`.                                                                                                                                                                                                                                                              |
+| Startup refusal `57P03`                 | The fallback, `Could not connect to PostgreSQL.`                                                                                        | The fallback.                                                                                                                       | `the server does not accept connections now (57P03).`                                                                                                                                                                                                                                                                           |
+| Another startup SQLSTATE                | The fallback.                                                                                                                           | The fallback.                                                                                                                       | `PostgreSQL refused the connection.`                                                                                                                                                                                                                                                                                            |
+| Another startup failure                 | The fallback.                                                                                                                           | The fallback.                                                                                                                       | `Could not open a connection to PostgreSQL.`                                                                                                                                                                                                                                                                                    |
+| The URL does not parse                  | `Could not connect to PostgreSQL: the database URL is not valid.`                                                                       | The same sentence.                                                                                                                  | `The database URL is not a valid PostgreSQL connection string.`                                                                                                                                                                                                                                                                 |
+| The Unix socket does not exist          | `Could not reach PostgreSQL (ENOENT).`                                                                                                  | The same sentence.                                                                                                                  | `Could not reach PostgreSQL.`, with no code.                                                                                                                                                                                                                                                                                    |
+| The address in a socket sentence        | Only for `ECONNREFUSED`.                                                                                                                | At startup, only for `ECONNREFUSED`. After the connection opens, for each socket code with a TCP address, for example `ECONNRESET`. | At startup, for each socket code apart from `ENOTFOUND`, when the URL has one `hostaddr` or one host that is an IP. A `hostaddr` address shows also when `host` is a DNS name. The deadline of `connect_timeout` gives `(ETIMEDOUT)` with no address. After the connection opens, only when the URL has one host that is an IP. |
+| A temporary DNS failure                 | `(ENOTFOUND)`, because psycopg looks up the host itself and gives the same lookup error for each failed lookup.                         | `Could not reach PostgreSQL (EAI_AGAIN).`                                                                                           | `(ENOTFOUND)`, because the runner reads each failed lookup as `ENOTFOUND`.                                                                                                                                                                                                                                                      |
+| The certificate check fails             | The fallback.                                                                                                                           | The fallback.                                                                                                                       | A sentence for each cause: the host name, the chain to a root certificate, or another certificate fault.                                                                                                                                                                                                                        |
+| Another TLS handshake failure           | The fallback.                                                                                                                           | The fallback.                                                                                                                       | `The TLS handshake with PostgreSQL failed.` With `require` or a stronger mode, the sentence adds `With sslmode=<mode>, the server must accept TLS.`                                                                                                                                                                             |
+| The `sslrootcert` file is absent or bad | The fallback.                                                                                                                           | The sentence of a URL that does not parse, because pgx reads the file.                                                              | `The runner cannot read a PEM root certificate from the sslrootcert file of the database URL.`                                                                                                                                                                                                                                  |
+| A TLS option that the runner refuses    | The fallback, or the sentence of a URL that does not parse.                                                                             | The sentence of a URL that does not parse.                                                                                          | A sentence for the option, for example for `sslmode=allow` or for `sslrootcert=system` without `verify-full`.                                                                                                                                                                                                                   |
+| Each host of the URL refuses the TCP    | The last host, because psycopg puts the error of the last attempt first.                                                                | The first host.                                                                                                                     | No address.                                                                                                                                                                                                                                                                                                                     |
+| A refusal such as `28P01` on one host   | psycopg tries the next host.                                                                                                            | pgx stops at `28P01`, `3D000`, and `42501`.                                                                                         | The runner tries the next host and the next address.                                                                                                                                                                                                                                                                            |
+| A reset after the connection opens      | The first line of the libpq message.                                                                                                    | `Could not reach PostgreSQL at <address> (ECONNRESET).`                                                                             | `connection closed`, because tokio-postgres keeps the socket error in its task.                                                                                                                                                                                                                                                 |
+| A PostgreSQL error outside a step       | `Error: <message>`                                                                                                                      | `Error: <message>`                                                                                                                  | `error: <message>`, as the error of the Node.js driver.                                                                                                                                                                                                                                                                         |
+
+Python selects the sentence of a startup refusal from the message of libpq, because psycopg gives no
+SQLSTATE for a failed connection attempt. Thus a proxy that sends `28P01` with other text gets the
+fallback in Python and the `28P01` sentence in Go and Rust.
+
+### The Node.js CLI
+
+Since PR #1391, the Node.js CLI uses the rules of the native commands for a connection attempt that
+fails. This includes a new connection that a migration step needs. For such an attempt, the CLI
+prints no text of the URL and no startup text of the server. It prints only a numeric address that
+it checked. These differences remain:
+
+- For `28000`, `57P03`, and another startup SQLSTATE, the Node.js CLI gives the sentences of Rust.
+  For a URL that does not parse, it gives the sentence of Python and Go.
+- It names the address of the socket for each socket code apart from `ENOTFOUND` and `EAI_AGAIN`.
+  It gives `EAI_AGAIN` for a temporary DNS failure.
+- For an `sslrootcert` file that it cannot read, it gives
+  `Could not connect to PostgreSQL: could not read a file that the database URL names (<code>).`
+- For a certificate that does not name the host, it gives
+  `The TLS certificate of PostgreSQL does not name the host of the database URL (ERR_TLS_CERT_ALTNAME_INVALID).`
+  Another failure of a connection attempt gives
+  `Could not connect to PostgreSQL: the connection attempt failed.`
+- After the connection opens, a top-level error with `28P01`, `28000`, `3D000`, or `57P03` gets
+  the fixed reason. For another SQLSTATE of class `08`, the CLI keeps the first line of the server
+  text. The `Cause:` line of a failed migration step can keep the server message, as rule 5 states.
+- Since PR #1403, the CLI replaces each whole database URL that the command uses with
+  `[database URL]`. This applies to the text that it prints after a failure: the `Error:` line, the
+  stack, the `Cause:` lines, and the status line of the TUI. A password alone in the text stays. For
+  a failed migration step, the CLI does not change the stack, and it replaces URLs in the `Cause:`
+  output.
+- It reads one host only, and it does not read `connect_timeout`.
+
 ## Durable-script fixtures
 
 A `durable-script` fixture runs a handler through its handler context to a terminal state, and it

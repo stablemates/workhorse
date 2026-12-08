@@ -23,7 +23,8 @@ cargo add serde_json
 ```
 
 Install the schema once, as a deployment step. The application never installs or migrates it. The
-crate has a `workhorse-schema` command for this step, behind the `cli` feature.
+crate has a `workhorse-schema` command for this step, behind the `cli` feature, from version 1.2.0.
+Version 1.1.0 and earlier use the Node.js CLI.
 `workhorse-schema install` and `workhorse-schema migrate` need no Node.js.
 
 1. Install the command at the version of the `workhorse` crate that the application uses. For

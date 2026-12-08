@@ -135,7 +135,19 @@ TypeScript project runs the binary of its own dependency:
 npm exec --no -- workhorse schema install
 ```
 
-A Python, Go, Rust, Ruby, Java, Kotlin, or .NET project has no Node.js dependencies. It names the
+From Workhorse 1.2.0, a Python, Go, or Rust project uses the `workhorse-schema` command of its SDK.
+It needs no Node.js. Pin the command to the SDK version of the application:
+
+```bash
+workhorse-schema install
+```
+
+The Python package installs this command. A Go project runs it with
+`go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install`. A Rust project installs it
+with `cargo install workhorse --locked --features cli --version <version>`.
+
+A Ruby, Java, Kotlin, or .NET project has no Node.js dependencies. A Python, Go, or Rust project
+with 1.1.0 or earlier has none either, and it has no `workhorse-schema` command. It names the
 version in the command. This version must be equal to the SDK version of the application:
 
 ```bash

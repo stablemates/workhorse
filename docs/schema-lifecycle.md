@@ -107,6 +107,29 @@ below the baseline, versions newer than the runtime, mixed version rows, and gap
 plan. `workhorse schema migrate` exposes the same step from the CLI. An already-current schema is
 left unchanged. The current baseline needs no incremental migration.
 
+### Native schema runners
+
+From Workhorse 1.2.0, the Python, Go, and Rust SDKs install and migrate the schema without Node.js.
+With 1.1.0 and earlier, Python, Go, and Rust use the Node.js CLI. Each SDK has the
+`workhorse-schema install` and `workhorse-schema migrate` commands and a library call. Each runner
+sends the queries of the schema plan that its package holds. Thus it applies the same guards and
+gives the same sentences as `installSchema` and `migrateSchema`
+([ADR 0128](decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)). Step 3 of
+the procedure above writes the plan and its copies. `protocol/README.md` states the procedure of a
+runner, and `protocol/v1/schema-runner.json` checks each runner against it.
+
+| SDK    | Command                                                                                | Library call                                                       |
+| ------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Python | `workhorse-schema install`, `workhorse-schema migrate`                                 | `install_schema`, `migrate_schema` in `workhorse.schema`           |
+| Go     | `go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install` or `migrate` | `schema.Install`, `schema.Migrate`                                 |
+| Rust   | `workhorse-schema install`, `workhorse-schema migrate`, with the `cli` feature         | `workhorse::schema::install_url`, `workhorse::schema::migrate_url` |
+
+A native runner stops before a contract step and reports it, as `workhorse schema migrate` does.
+`workhorse schema contract` and `workhorse schema status` exist only in the Node.js CLI. Thus a
+deployment that gates on `workhorse schema status --json`, or that applies a contract step, still
+runs the Node.js CLI for that command. In this page, `workhorse schema migrate` also means the
+`workhorse-schema migrate` command of each native runner.
+
 ### When a function body change keeps its suffix
 
 Most migrations replace the body of an existing `_vN` function with `CREATE OR REPLACE FUNCTION`.
@@ -478,8 +501,9 @@ rerun:
    field, as the list after these steps states. The schema is still at the step's starting
    version; nothing partial persists.
 2. Fix the environmental cause — privileges, disk, locks held by long transactions.
-3. Rerun `migrateSchema` or `workhorse schema migrate`. The plan revalidates and reapplies the
-   failed step from its recorded starting version.
+3. Rerun `migrateSchema`, `workhorse schema migrate`, or the `workhorse-schema migrate` command
+   of your SDK. The plan revalidates and reapplies the failed step from its recorded starting
+   version.
 
 The command always shows the SQLSTATE. It shows the error text, DETAIL, and HINT that PostgreSQL
 returns, apart from a field where PostgreSQL itself copies stored data:
@@ -490,6 +514,7 @@ returns, apart from a field where PostgreSQL itself copies stored data:
   HINT, because DETAIL quotes the failing row or the key value.
 
 The withheld field shows as `withheld, because it can quote the values of a row or an input`. The
+`workhorse-schema migrate` command of Python, Go, and Rust withholds the same fields. The
 PostgreSQL server log keeps the full error. The command adds no connection URL, no connection
 parameter, and no environment value to the output. A trigger or a function that an operator added
 to a Workhorse table can put stored data into the error text of another SQLSTATE, and the command

@@ -92,7 +92,8 @@ Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps
 - A `SchemaError` has the sentence of the schema plan as its message, and a `SchemaErrorKind`. When
   PostgreSQL gave the cause, `source()` gives the `tokio_postgres::Error`. A database URL that does
   not parse gives `SchemaErrorKind::InvalidDatabaseUrl`, whose message does not quote the URL.
-- The new `cli` feature builds a `workhorse-schema` binary: `cargo install workhorse --features cli`.
+- The new `cli` feature (1.2.0 or later) builds a `workhorse-schema` binary:
+  `cargo install workhorse --features cli`.
   It turns on `tls`. It reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_URL`,
   then `DATABASE_URL`. Prefer the environment variables, because other users of the machine can read
   a `--database-url` value in the process list. `workhorse-schema install` and `workhorse-schema migrate` take the options of

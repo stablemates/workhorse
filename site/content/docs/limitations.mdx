@@ -91,35 +91,39 @@ domain ID. The key covers the short time between the effect and the save of the 
 ## Run the schema tools from the TypeScript package
 
 Python, Go, Rust, Ruby, Java, Kotlin, and .NET have transactional queue clients, complete worker
-runtimes, and `Admin` operator clients. All of them use the shared SQL protocol. Schema installation and
-migration, the `workhorse` admin CLI, and the TUI are only in the TypeScript package. Thus, a
-deployment with many languages keeps that package available for these operations.
+runtimes, and `Admin` operator clients. All of them use the shared SQL protocol. The full schema
+CLI, the `workhorse` admin CLI, and the TUI are only in the TypeScript package. From Workhorse
+1.2.0, Python, Go, and Rust also install and migrate the schema with their own `workhorse-schema`
+command, which needs no Node.js. Thus, a deployment with Ruby, Java, Kotlin, or .NET, or with 1.1.0
+and earlier, keeps the TypeScript package available for the schema step. Each deployment keeps it
+available for `schema status`, `schema contract`, the admin CLI, and the TUI.
 
 <Diagram
   name="limitations-language-parts"
-  alt="Each language runs the queue; only TypeScript changes the schema"
+  alt="Each language runs the queue; Python, Go, and Rust also install and migrate the schema"
 />
 
-This is a decision, not a missing feature. No component can migrate the schema when it starts,
-because no component runs as a single instance. The dashboard and each worker deploy on many nodes.
-If each component migrated itself, many migrations would run at the same time. Also, the migration
-runner is the code that has the most effect on safety, so it exists only one time.
+No component can migrate the schema when it starts, because no component runs as a single instance.
+The dashboard and each worker deploy on many nodes. If each component migrated itself, many
+migrations would run at the same time. Thus, migration is always one deployment step. The
+`workhorse-schema` command of Python, Go, and Rust sends the same steps as the TypeScript CLI. It
+reads them from a copy of the schema plan in its package. Thus, the safety checks of the migration exist one time.
 
-This limit stays at 1.0.0. In the stable line, schema installation, migration, the `workhorse` CLI,
-and the TUI stay in the TypeScript package only. The 1.0.0 release makes two promises:
+This limit stays at 1.0.0. In the stable line, `schema status`, `schema contract`, the `workhorse`
+CLI, and the TUI stay in the TypeScript package only. The 1.0.0 release makes two promises:
 
 - The dashboard and the CLI give the same operator capability against each database, whatever
   language enqueued the work.
 - Each language refuses to start with a schema that it cannot use.
 
 [ADR 0059](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0059-assemble-the-1-0-0-specification.md)
-records the first promise as the 1.0.0 parity bar. The 1.0.0 release does not promise a second
-migration runner in each language.
+records the first promise as the 1.0.0 parity bar.
 
-Workaround: run the CLI as a deployment step. Pin it to the SDK version of your application. Before
-the first new process starts, check the schema with `workhorse schema status --json`.
-[Installation](/docs/installation) gives the two forms of the command. For a development database
-without Node.js, each release attaches `schema.sql`, which you can apply with `psql -f`.
+Workaround: run the schema command as a deployment step. Pin it to the SDK version of your
+application. Before the first new process starts, check the schema with
+`workhorse schema status --json`. [Installation](/docs/installation) gives each form of the command.
+For a development database without Node.js, each release attaches `schema.sql`, which you can
+apply with `psql -f`. Use it with Ruby, Java, Kotlin, or .NET, or with 1.1.0 and earlier.
 
 ## Use the TypeScript SDK for some operator methods
 

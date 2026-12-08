@@ -111,8 +111,8 @@ runner ends the transaction of the step before it returns. If the installation s
 runner sends the abort query of the plan and returns the pgx error unchanged. Thus `InstallConn`
 and `MigrateConn` give the caller its connection back outside a transaction.
 
-The new command `github.com/stablemates/workhorse/go/cmd/workhorse-schema` gives `install` and
-`migrate`, the same commands as `workhorse schema install` and `workhorse schema migrate` of the
+The new command `github.com/stablemates/workhorse/go/cmd/workhorse-schema` (1.2.0 or later) gives
+`install` and `migrate`, the same commands as `workhorse schema install` and `workhorse schema migrate` of the
 Node.js CLI:
 
 ```bash

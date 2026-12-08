@@ -33,10 +33,13 @@ Check your runtime and your PostgreSQL version in the table below.
 | ASP.NET Core | 10, 11            | 10      | 10: 2028-11-14, 11: not announced                              | `Workhorse.AspNetCore`. The installed runtime supplies the patches.                             |
 | PostgreSQL   | 15, 16, 17, 18    | 15      | 15: 2027-11-11, 16: 2028-11-09, 17: 2029-11-08, 18: 2030-11-14 | No extension beyond the default `plpgsql` is installed.                                         |
 
-Your application needs one language runtime from this table, and a PostgreSQL server at or above
-its minimum. It does not need the other runtimes. For example, a Python service needs only Python.
-Node.js is necessary in one other place: the machine that runs the schema step of your deployment.
-The schema tools are in the TypeScript package.
+Your application needs one language runtime from this table, and a PostgreSQL server at or above its
+minimum. It does not need the other runtimes. For example, a Python service needs only Python.
+Node.js can be necessary in one other place: the machine that runs the schema step of your
+deployment. From Workhorse 1.2.0, a Python, Go, or Rust deployment installs and migrates the schema
+with the `workhorse-schema` command of its SDK, without Node.js. The other SDKs use the Node.js CLI
+of the TypeScript package for that step. With 1.1.0 and earlier, Python, Go, and Rust use the
+Node.js CLI.
 
 The End of life column shows the retirement date of each version. The upstream project of each
 runtime publishes this date, and Workhorse copies it. A version stays in the table until its date
@@ -118,21 +121,33 @@ same runtime. Workhorse does not support CommonJS loading.
 
 ## Schema tooling ships in the TypeScript package
 
-All SDKs read and write the schema. Only `@stablemates/workhorse` installs and migrates it. These
-commands are in that package:
+All SDKs read and write the schema. The TypeScript package `@stablemates/workhorse` has the full
+schema CLI:
 
 - `workhorse schema install`
 - `workhorse schema migrate`
 - `workhorse schema contract`
 - `workhorse schema status`
 
-A Python, Go, Rust, Ruby, Java, Kotlin, or .NET deployment runs these commands with `npx`, at the
-SDK version of its application. Thus, the machine that runs your deployment needs Node.js, also if
-your application does not.
+The Python, Go, and Rust SDKs also install and migrate the schema. Each one has a
+`workhorse-schema install` and a `workhorse-schema migrate` command, which need no Node.js. Each
+command sends the same steps as the TypeScript CLI, from a copy of the schema plan in its package.
+The `workhorse-schema` command needs Workhorse 1.2.0 or later. With 1.1.0 and earlier, Python, Go,
+and Rust use the Node.js CLI.
 
-This is a decision, not a missing feature. Migration is the code that has the most effect on
-safety, so it exists one time, not one time for each SDK. It runs as one deployment step, not from
-processes that deploy on many nodes. [Installation](/docs/installation) gives the two forms of the
+| SDK                      | Install and migrate | Status and contract |
+| ------------------------ | ------------------- | ------------------- |
+| TypeScript               | `workhorse schema`  | `workhorse schema`  |
+| Python, Go, Rust         | `workhorse-schema`  | The Node.js CLI     |
+| Ruby, Java, Kotlin, .NET | The Node.js CLI     | The Node.js CLI     |
+
+A deployment runs the Node.js CLI with `npx`, at the SDK version of its application. Thus, a Ruby,
+Java, Kotlin, or .NET deployment needs Node.js on the machine that runs the schema step, also if
+your application does not. A Python, Go, or Rust deployment needs Node.js only to run
+`workhorse schema status` or `workhorse schema contract`.
+
+No process migrates the schema when it starts. Migration runs as one deployment step, not from
+processes that deploy on many nodes. [Installation](/docs/installation) gives the forms of each
 command. [Limitations](/docs/limitations) states this limit with the other limits.
 
 ## Let a client accept a newer schema

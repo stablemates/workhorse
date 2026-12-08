@@ -14,7 +14,8 @@ go get github.com/stablemates/workhorse/go
 ```
 
 Install the schema once, as a deployment step. The application never installs or migrates it.
-Run the `workhorse-schema` command of the module from the directory of your application module:
+The module has the `workhorse-schema` command from version 1.2.0. Version 1.1.0 and earlier use the
+Node.js CLI. Run the `workhorse-schema` command of the module from the directory of your application module:
 
 ```bash
 go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install
