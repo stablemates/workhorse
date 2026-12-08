@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import json
 import os
 import socket
@@ -612,6 +613,141 @@ def test_the_command_never_prints_a_startup_error_of_the_server(
         "",
         "Error: Could not connect to PostgreSQL. The database URL came from the --database-url"
         " option.\n",
+    )
+
+
+ZONE_MARKER = "pw-zone-4e2a7b-marker"
+"""An IPv6 scope ID (zone) that the runner must never print."""
+
+REFUSED_TAIL = (
+    " failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP"
+    " connections?"
+)
+
+
+@pytest.mark.parametrize(
+    ("server", "address"),
+    [
+        (f'"fe80::1%{ZONE_MARKER}", port 5432', "fe80::1:5432"),
+        (f'"db.example" (fe80::1%{ZONE_MARKER}), port 5432', "fe80::1:5432"),
+        ('"fe80::1%000000000002", port 1', "fe80::1:1"),
+        ('"127.0.0.1", port 1', "127.0.0.1:1"),
+    ],
+)
+def test_the_address_of_a_refused_connection_has_no_zone(server: str, address: str) -> None:
+    # The text of libpq 14 and later for a refused TCP connection. libpq writes the zone of the
+    # host or the hostaddr as the connection string gives it.
+    error = psycopg.OperationalError(
+        f"connection failed: connection to server at {server}{REFUSED_TAIL}"
+    )
+    sentence = _runner.describe_connection_failure(error)
+    assert sentence == f"Could not reach PostgreSQL at {address} (ECONNREFUSED)."
+    assert "%" not in sentence
+
+
+def test_the_public_functions_never_put_a_zone_into_a_connection_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = (
+        f'connection failed: connection to server at "fe80::1%{ZONE_MARKER}", port 1{REFUSED_TAIL}'
+    )
+
+    def refuse(*_args: object, **_kwargs: object) -> psycopg.Connection[Any]:
+        raise psycopg.OperationalError(message)
+
+    monkeypatch.setattr(_runner.psycopg, "connect", refuse)
+    url = f"postgresql://workhorse:{ZONE_MARKER}@[fe80::1%25{ZONE_MARKER}]:1/db"
+    with pytest.raises(SchemaConnectionError) as installed:
+        install_schema(url)
+    with pytest.raises(SchemaConnectionError) as migrated:
+        migrate_schema(url)
+    for error in (installed.value, migrated.value):
+        assert str(error) == "Could not reach PostgreSQL at fe80::1:1 (ECONNREFUSED)."
+        assert_no_marker_in(error, ZONE_MARKER)
+        assert ZONE_MARKER in str(error.driver_error)
+
+
+def _link_local_with_refusal() -> tuple[str, int] | None:
+    """A link-local IPv6 address of this host and the index of its interface, or ``None``.
+
+    The address must refuse a TCP connection to port 1, so that libpq reports a refusal.
+    """
+    try:
+        lines = Path("/proc/net/if_inet6").read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        fields = line.split()
+        # The fields are the address, the interface index, the prefix length, the scope, the
+        # flags, and the interface name. Scope 0x20 is link-local.
+        if len(fields) != 6 or fields[3] != "20":
+            continue
+        address = str(ipaddress.IPv6Address(bytes.fromhex(fields[0])))
+        index = int(fields[1], 16)
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.settimeout(2)
+            try:
+                probe.connect((address, 1, 0, index))
+            except ConnectionRefusedError:
+                return address, index
+            except OSError:
+                continue
+    return None
+
+
+@pytest.fixture
+def zoned_refusal() -> tuple[str, str]:
+    """A connection string to a closed port at a zoned link-local address, and the address.
+
+    The zone is the interface index with leading zeros. libpq accepts it and writes it as given,
+    so the zone is a marker.
+    """
+    found = _link_local_with_refusal()
+    if found is None:
+        pytest.skip("this host has no link-local IPv6 address that refuses a connection")
+    address, index = found
+    zone = f"{index:016d}"
+    return f"postgresql://workhorse:{MARKER}@[{address}%25{zone}]:1/db?connect_timeout=5", address
+
+
+def test_a_real_refusal_at_a_zoned_address_never_shows_the_zone(
+    zoned_refusal: tuple[str, str],
+) -> None:
+    url, address = zoned_refusal
+    zone = url.split("%25", 1)[1].split("]", 1)[0]
+    with pytest.raises(SchemaConnectionError) as installed:
+        install_schema(url)
+    with pytest.raises(SchemaConnectionError) as migrated:
+        migrate_schema(url)
+    for error in (installed.value, migrated.value):
+        # libpq wrote the zone, so the test reached the code that prints the address.
+        assert f"%{zone}" in str(error.driver_error)
+        assert str(error) == f"Could not reach PostgreSQL at {address}:1 (ECONNREFUSED)."
+        assert_no_marker_in(error, zone)
+        assert_no_marker_in(error, MARKER)
+
+
+def test_the_command_never_prints_the_zone_of_a_refused_connection(
+    zoned_refusal: tuple[str, str], tmp_path: Path
+) -> None:
+    url, address = zoned_refusal
+    zone = url.split("%25", 1)[1].split("]", 1)[0]
+    result = subprocess.run(
+        [sys.executable, "-m", "workhorse.schema", "migrate", "--database-url", url],
+        check=False,
+        cwd=tmp_path,
+        env={name: value for name, value in os.environ.items() if name != "DATABASE_URL"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert zone not in result.stdout + result.stderr
+    assert MARKER not in result.stdout + result.stderr
+    assert (result.returncode, result.stdout, result.stderr) == (
+        1,
+        "",
+        f"Error: Could not reach PostgreSQL at {address}:1 (ECONNREFUSED). The database URL came"
+        " from the --database-url option.\n",
     )
 
 
