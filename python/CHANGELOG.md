@@ -45,6 +45,33 @@ The runner sends the queries of the schema plan that the package holds, `workhor
 It applies no contract step. `workhorse schema status` and `workhorse schema contract` stay in the
 Node.js CLI.
 
+### Enqueue from Django with or without an atomic block
+
+Before, `workhorse.django.enqueue_in_atomic()` was the only Django helper. Outside
+`transaction.atomic(using=alias)` it raised `TransactionManagementError`, so code with no business
+write had to open an atomic block only to enqueue. The new `workhorse.django.enqueue(task_type,
+payload, *, using="default", options=None)` returns an `EnqueueResult`. Inside
+`transaction.atomic(using=alias)`, it does the same checks as `enqueue_in_atomic()`, and the task
+commits or rolls back with the block. Outside an atomic block, it enqueues in autocommit on the
+connection of the alias, and the task commits at once. If autocommit is off without an atomic
+block, it raises `TransactionManagementError`. `enqueue_in_atomic()` does not change. Use it when a
+task must not commit without its business write
+([ADR 0129](../docs/decisions/0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md)).
+
+`WorkhorseTaskBackend` has the new `REQUIRE_ATOMIC` option. The default `True` keeps the behaviour of
+earlier releases. With `False`, `.enqueue()` uses `workhorse.django.enqueue()`, so a submission
+outside an atomic block commits at once. A value that is not `True` or `False` raises
+`ImproperlyConfigured`.
+
+### Use the Django enqueue helpers on Django 5.2
+
+The `django` extra now allows `django>=5.2.8,<6.2`. Before, it allowed only Django 6.1, because
+`workhorse.django` imported `django.tasks` when it loaded. Now the module imports `django.tasks` only
+when a caller gets `WorkhorseTaskBackend`. Thus `enqueue()` and `enqueue_in_atomic()` work on Django
+5.2 LTS. Django 5.2.8 is the first 5.2 release that supports Python 3.14. The Django Tasks backend
+still needs Django 6.1. With an earlier Django, getting `WorkhorseTaskBackend` raises
+`ImproperlyConfigured`. CI runs the enqueue tests with Django 5.2, with Django 6.0, and with the locked Django 6.1.
+
 ### Close the Django connections of each Django Tasks task
 
 The worker of `WorkhorseTaskBackend` runs each task on a thread that ends with the task. Before, the

@@ -1218,8 +1218,10 @@ wrappers, savepoints, and transaction ownership. Workers run in a separate proce
 
 ### Enqueue in a Django transaction
 
-In `transaction.atomic(using=alias)`, Django lends its Psycopg connection to a short-lived `Queue`.
-Follow the [tested Django recipe](/docs/django) for the alias, lifetime, error, and async limits.
+`workhorse.django.enqueue()` lends the Psycopg connection of a Django alias to a short-lived
+`Queue`. In `transaction.atomic(using=alias)`, the task commits or rolls back with the business
+write. Outside an atomic block, it commits at once. Follow the [tested Django recipe](/docs/django)
+for the alias, lifetime, error, and async limits.
 `on_commit()` gives an order, but it does not make task acceptance atomic. For `@task` and
 `.enqueue()`, use the [Django Tasks backend](/docs/django-tasks), which has limits.
 

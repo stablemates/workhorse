@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import copy
 import importlib
 import os
+import pickle
 import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,7 +24,7 @@ from django.tasks.exceptions import InvalidTask
 from django.test import override_settings
 from psycopg_pool import ConnectionPool
 
-from workhorse import EnqueueOptions, Worker, django as seam
+from workhorse import EnqueueOptions, Worker, _django_tasks as backend_module
 from workhorse.django import WorkhorseTaskBackend, enqueue_in_atomic
 
 pytestmark = pytest.mark.integration
@@ -31,8 +34,8 @@ django_database = transaction_fixture.django_database
 visible_counts = transaction_fixture.visible_counts
 
 
-@pytest.fixture
-def backend(django_database: str) -> Iterator[WorkhorseTaskBackend]:
+@contextmanager
+def configured_backend(django_database: str, **options: Any) -> Iterator[WorkhorseTaskBackend]:
     configured = {
         "default": {
             "BACKEND": "workhorse.django.WorkhorseTaskBackend",
@@ -41,16 +44,31 @@ def backend(django_database: str) -> Iterator[WorkhorseTaskBackend]:
                 "DATABASE_ALIAS": django_database,
                 "TASK_PATHS": [PATH],
                 "MAX_ATTEMPTS": 2,
+                **options,
             },
         }
     }
     sys.path.insert(0, str(Path(__file__).parents[1] / "examples"))
-    with override_settings(TASKS=configured):
+    try:
+        with override_settings(TASKS=configured):
+            sys.modules.pop("django_tasks", None)
+            importlib.import_module("django_tasks")
+            yield task_backends["default"]
+    finally:
         sys.modules.pop("django_tasks", None)
-        importlib.import_module("django_tasks")
-        yield task_backends["default"]
-    sys.modules.pop("django_tasks", None)
-    sys.path.pop(0)
+        sys.path.pop(0)
+
+
+@pytest.fixture
+def backend(django_database: str) -> Iterator[WorkhorseTaskBackend]:
+    with configured_backend(django_database) as selected:
+        yield selected
+
+
+@pytest.fixture
+def adaptive_backend(django_database: str) -> Iterator[WorkhorseTaskBackend]:
+    with configured_backend(django_database, REQUIRE_ATOMIC=False) as selected:
+        yield selected
 
 
 def decorated() -> Any:
@@ -90,6 +108,63 @@ def test_savepoint_and_outside_atomic(backend: WorkhorseTaskBackend, database_ur
             transaction.set_rollback(True, using=backend.database_alias)
         assert visible_counts(database_url) == (0, 0)
     assert visible_counts(database_url) == (0, 1)
+
+
+def test_require_atomic_true_keeps_the_strict_acceptance(
+    django_database: str, database_url: str
+) -> None:
+    with configured_backend(django_database, REQUIRE_ATOMIC=True) as strict:
+        assert strict.require_atomic
+        with pytest.raises(TransactionManagementError, match=r"requires transaction\.atomic"):
+            decorated().enqueue("outside")
+    assert visible_counts(database_url) == (0, 0)
+
+
+def test_a_backend_pickled_without_require_atomic_keeps_the_strict_acceptance(
+    backend: WorkhorseTaskBackend, database_url: str
+) -> None:
+    # A backend that an earlier release pickled has no require_atomic attribute.
+    earlier = copy.copy(backend)
+    del earlier.require_atomic
+    restored = pickle.loads(pickle.dumps(earlier))
+    assert "require_atomic" not in vars(restored)
+    task = decorated()
+    with pytest.raises(TransactionManagementError, match=r"requires transaction\.atomic"):
+        restored.enqueue(task, ["outside"], {})
+    assert visible_counts(database_url) == (0, 0)
+    with transaction.atomic(using=restored.database_alias):
+        result = restored.enqueue(task, ["inside"], {})
+        assert visible_counts(database_url) == (0, 0)
+    assert result.status == TaskResultStatus.READY
+    assert visible_counts(database_url) == (0, 1)
+
+
+def test_require_atomic_false_commits_a_task_outside_atomic_at_once(
+    adaptive_backend: WorkhorseTaskBackend, database_url: str
+) -> None:
+    assert not adaptive_backend.require_atomic
+    result = decorated().using(queue_name="urgent").enqueue("outside")
+    assert result.status == TaskResultStatus.READY
+    assert visible_counts(database_url) == (0, 1)
+    with psycopg.connect(database_url, autocommit=True) as observer:
+        assert observer.execute(
+            "SELECT id::text, queue_name, max_attempts FROM workhorse.task"
+        ).fetchone() == (result.id, "urgent", 2)
+    async_to_sync(decorated().aenqueue)("outside, async")
+    assert visible_counts(database_url) == (0, 2)
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_require_atomic_false_joins_an_atomic_block(
+    adaptive_backend: WorkhorseTaskBackend, database_url: str, rollback: bool
+) -> None:
+    with transaction.atomic(using=adaptive_backend.database_alias):
+        with connections[adaptive_backend.database_alias].cursor() as cursor:
+            cursor.execute("INSERT INTO django_orders VALUES (1, 'accepted')")
+        decorated().enqueue("inside")
+        assert visible_counts(database_url) == (0, 0)
+        transaction.set_rollback(rollback, using=adaptive_backend.database_alias)
+    assert visible_counts(database_url) == ((0, 0) if rollback else (1, 1))
 
 
 @pytest.mark.parametrize("rollback", [False, True])
@@ -168,6 +243,9 @@ def test_invalid_definitions_and_arguments(backend: WorkhorseTaskBackend) -> Non
         {},
         {"DATABASE_ALIAS": "business", "TASK_PATHS": []},
         {"DATABASE_ALIAS": "business", "TASK_PATHS": [PATH], "MAX_ATTEMPTS": False},
+        {"DATABASE_ALIAS": "business", "TASK_PATHS": [PATH], "REQUIRE_ATOMIC": 0},
+        {"DATABASE_ALIAS": "business", "TASK_PATHS": [PATH], "REQUIRE_ATOMIC": "false"},
+        {"DATABASE_ALIAS": "business", "TASK_PATHS": [PATH], "REQUIRE_ATOMIC": None},
     ],
 )
 def test_invalid_configuration(backend: WorkhorseTaskBackend, options: dict[str, Any]) -> None:
@@ -316,7 +394,9 @@ def test_a_failed_connection_close_keeps_the_task_outcome(
         return None
 
     records: list[tuple[str, str, str, dict[str, Any]]] = []
-    monkeypatch.setattr(seam, "_emit_log", lambda *record: records.append(cast(Any, record)))
+    monkeypatch.setattr(
+        backend_module, "_emit_log", lambda *record: records.append(cast(Any, record))
+    )
     monkeypatch.setattr(wrapper, "close", failing_close)
     queries.__module__ = "django_tasks"
     queries.__qualname__ = "greet"
@@ -439,7 +519,7 @@ def test_optional_installed_module(
         [
             str(installed_distribution_interpreters[f"{distribution}-django"]),
             "-c",
-            "from workhorse.django import WorkhorseTaskBackend, enqueue_in_atomic; "
+            "from workhorse.django import WorkhorseTaskBackend, enqueue, enqueue_in_atomic; "
             "from django.tasks.backends.base import BaseTaskBackend; "
             "assert issubclass(WorkhorseTaskBackend, BaseTaskBackend)",
         ],
@@ -527,7 +607,7 @@ def test_worker_rejects_envelope_without_importing_payload(
     def forbidden_import(_path: str) -> None:
         pytest.fail("Execution imported a path instead of using its startup registry")
 
-    monkeypatch.setattr(seam, "import_string", forbidden_import)
+    monkeypatch.setattr(backend_module, "import_string", forbidden_import)
     assert worker.run_once()
     with psycopg.connect(database_url, autocommit=True) as observer:
         assert observer.execute(

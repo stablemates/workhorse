@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from contextlib import nullcontext
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ import psycopg
 import pytest
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connections, models, transaction
 from django.db.transaction import TransactionManagementError
 from django.db.utils import DatabaseError
@@ -114,14 +116,10 @@ def test_same_connection_and_joint_outcome(
     with transaction.atomic(using=django_database):
         raw = database.connection
         if enqueue_first:
-            result = recipe.enqueue_in_atomic(
-                "order.fulfill", {"order_id": 1}, using=django_database
-            )
+            result = seam.enqueue_in_atomic("order.fulfill", {"order_id": 1}, using=django_database)
         business_model.objects.using(django_database).create(id=1, note="accepted")
         if not enqueue_first:
-            result = recipe.enqueue_in_atomic(
-                "order.fulfill", {"order_id": 1}, using=django_database
-            )
+            result = seam.enqueue_in_atomic("order.fulfill", {"order_id": 1}, using=django_database)
         assert borrowed == [raw]
         with database.cursor() as cursor:
             cursor.execute("SELECT pg_backend_pid(), txid_current()")
@@ -142,7 +140,7 @@ def test_savepoint_rollback_and_release_wait_for_outer_commit(
 ) -> None:
     with transaction.atomic(using=django_database):
         business_model.objects.using(django_database).create(id=1, note="outer")
-        recipe.enqueue_in_atomic("order.fulfill", {"order_id": 1}, using=django_database)
+        seam.enqueue_in_atomic("order.fulfill", {"order_id": 1}, using=django_database)
         with (
             pytest.raises(RuntimeError, match="inner rollback"),
             transaction.atomic(using=django_database),
@@ -210,7 +208,7 @@ def test_outside_atomic_is_rejected_even_with_autocommit_disabled(
         database.set_autocommit(False)
     try:
         with pytest.raises(TransactionManagementError, match=r"requires transaction\.atomic"):
-            recipe.enqueue_in_atomic("order.fulfill", {}, using=django_database)
+            seam.enqueue_in_atomic("order.fulfill", {}, using=django_database)
         assert visible_counts(database_url) == (0, 0)
     finally:
         if manual_transaction:
@@ -223,7 +221,7 @@ def test_atomic_on_another_alias_does_not_authorize_enqueue(django_database: str
         transaction.atomic(using=django_database),
         pytest.raises(TransactionManagementError, match=r"requires transaction\.atomic"),
     ):
-        recipe.enqueue_in_atomic("order.fulfill", {}, using="default")
+        seam.enqueue_in_atomic("order.fulfill", {}, using="default")
 
 
 def test_unsupported_driver_is_rejected(
@@ -233,7 +231,7 @@ def test_unsupported_driver_is_rejected(
     with transaction.atomic(using=django_database), monkeypatch.context() as guarded:
         guarded.setattr(database, "connection", object())
         with pytest.raises(TypeError, match="Psycopg 3"):
-            recipe.enqueue_in_atomic("order.fulfill", {}, using=django_database)
+            seam.enqueue_in_atomic("order.fulfill", {}, using=django_database)
 
 
 def test_closed_atomic_connection_is_not_reopened(django_database: str) -> None:
@@ -241,7 +239,7 @@ def test_closed_atomic_connection_is_not_reopened(django_database: str) -> None:
     with transaction.atomic(using=django_database):
         database.close()
         with pytest.raises(TransactionManagementError, match="closed"):
-            recipe.enqueue_in_atomic("order.fulfill", {}, using=django_database)
+            seam.enqueue_in_atomic("order.fulfill", {}, using=django_database)
     assert database.connection is None
     recipe.create_order(1, using=django_database)
 
@@ -250,7 +248,7 @@ def test_broken_django_transaction_is_rejected(django_database: str) -> None:
     with transaction.atomic(using=django_database):
         transaction.set_rollback(True, using=django_database)
         with pytest.raises(TransactionManagementError, match="error occurred"):
-            recipe.enqueue_in_atomic("order.fulfill", {}, using=django_database)
+            seam.enqueue_in_atomic("order.fulfill", {}, using=django_database)
 
 
 def test_raw_database_error_escapes_atomic_and_connection_is_reusable(
@@ -282,10 +280,10 @@ def test_structured_conflict_rolls_back_business_write(
 ) -> None:
     options = EnqueueOptions(idempotency=Idempotency(key="same-order"))
     with transaction.atomic(using=django_database):
-        created = recipe.enqueue_in_atomic(
+        created = seam.enqueue_in_atomic(
             "order.fulfill", {"order_id": 1}, using=django_database, options=options
         )
-        replayed = recipe.enqueue_in_atomic(
+        replayed = seam.enqueue_in_atomic(
             "order.fulfill", {"order_id": 1}, using=django_database, options=options
         )
         assert replayed.task_id == created.task_id
@@ -295,7 +293,7 @@ def test_structured_conflict_rolls_back_business_write(
         transaction.atomic(using=django_database),
     ):
         business_model.objects.using(django_database).create(id=2, note="rolled back")
-        recipe.enqueue_in_atomic(
+        seam.enqueue_in_atomic(
             "order.fulfill", {"order_id": 2}, using=django_database, options=options
         )
     assert failure.value.__cause__ is not None
@@ -316,7 +314,7 @@ def test_django_thread_ownership_is_checked_before_raw_access(
 
     def foreign_thread_enqueue() -> None:
         try:
-            recipe.enqueue_in_atomic("order.fulfill", {}, using=django_database)
+            seam.enqueue_in_atomic("order.fulfill", {}, using=django_database)
         except Exception as error:
             failures.append(error)
 
@@ -419,6 +417,254 @@ def test_a_connection_answers_the_compatibility_query_one_time(
     monkeypatch.setattr(compatibility, "assert_sync_compatible", counted)
     with transaction.atomic(using=django_database):
         for order in range(3):
-            recipe.enqueue_in_atomic("order.fulfill", {"order_id": order}, using=django_database)
+            seam.enqueue_in_atomic("order.fulfill", {"order_id": order}, using=django_database)
         transaction.set_rollback(True, using=django_database)
     assert len(asked) == 1
+
+
+# The adaptive helper: inside transaction.atomic(using=alias) it is the strict helper, and outside
+# an atomic block it commits the task at once on the connection of the alias.
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_enqueue_inside_atomic_commits_and_rolls_back_with_the_business_write(
+    database_url: str,
+    django_database: str,
+    business_model: type[models.Model],
+    monkeypatch: pytest.MonkeyPatch,
+    rollback: bool,
+) -> None:
+    database = connections[django_database]
+    borrowed: list[psycopg.Connection[Any]] = []
+
+    def capture_queue(connection: psycopg.Connection[Any]) -> Queue:
+        borrowed.append(connection)
+        return Queue(connection)
+
+    monkeypatch.setattr(seam, "Queue", capture_queue)
+    with transaction.atomic(using=django_database):
+        business_model.objects.using(django_database).create(id=1, note="accepted")
+        result = seam.enqueue("order.fulfill", {"order_id": 1}, using=django_database)
+        assert borrowed == [database.connection]
+        assert result.outcome == "accepted"
+        assert visible_counts(database_url) == (0, 0)
+        if rollback:
+            transaction.set_rollback(True, using=django_database)
+    assert visible_counts(database_url) == ((0, 0) if rollback else (1, 1))
+
+
+def test_enqueue_inside_a_savepoint_waits_for_the_outer_commit(
+    database_url: str, django_database: str
+) -> None:
+    with transaction.atomic(using=django_database):
+        seam.enqueue("order.fulfill", {"order_id": 1}, using=django_database)
+        with transaction.atomic(using=django_database):
+            seam.enqueue("order.fulfill", {"order_id": 2}, using=django_database)
+            transaction.set_rollback(True, using=django_database)
+        with transaction.atomic(using=django_database):
+            seam.enqueue("order.fulfill", {"order_id": 3}, using=django_database)
+        assert visible_counts(database_url) == (0, 0)
+    assert visible_counts(database_url) == (0, 2)
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_enqueue_outside_atomic_commits_at_once_on_the_alias_connection(
+    database_url: str,
+    django_database: str,
+    monkeypatch: pytest.MonkeyPatch,
+    connected: bool,
+) -> None:
+    database = connections[django_database]
+    if connected:
+        database.ensure_connection()
+    else:
+        database.close()
+        assert database.connection is None
+    borrowed: list[psycopg.Connection[Any]] = []
+
+    def capture_queue(connection: psycopg.Connection[Any]) -> Queue:
+        borrowed.append(connection)
+        return Queue(connection)
+
+    monkeypatch.setattr(seam, "Queue", capture_queue)
+    result = seam.enqueue("order.fulfill", {"order_id": 1}, using=django_database)
+    assert result.outcome == "accepted"
+    assert visible_counts(database_url) == (0, 1)
+    assert borrowed == [database.connection]
+    assert database.get_autocommit() and not database.in_atomic_block
+    assert not database.connection.closed
+    with psycopg.connect(database_url, autocommit=True) as observer:
+        assert observer.execute(
+            "SELECT id::text FROM workhorse.task WHERE id = %s", (result.task_id,)
+        ).fetchone() == (result.task_id,)
+
+
+def test_enqueue_outside_atomic_makes_no_lifecycle_calls(
+    database_url: str, django_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = connections[django_database]
+    database.ensure_connection()
+    raw = database.connection
+    with monkeypatch.context() as guarded:
+
+        def forbidden(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("enqueue touched the caller-owned connection lifecycle")
+
+        for method in (
+            "commit",
+            "rollback",
+            "close",
+            "__enter__",
+            "__exit__",
+            "transaction",
+            "set_autocommit",
+            "set_isolation_level",
+        ):
+            guarded.setattr(type(raw), method, forbidden)
+        guarded.setattr(psycopg, "connect", forbidden)
+        guarded.setattr(transaction, "on_commit", forbidden)
+        seam.enqueue("order.fulfill", {"order_id": 1}, using=django_database)
+    assert visible_counts(database_url) == (0, 1)
+    assert database.connection is raw
+
+
+def test_enqueue_with_autocommit_disabled_outside_atomic_is_rejected(
+    database_url: str, django_database: str
+) -> None:
+    database = connections[django_database]
+    database.set_autocommit(False)
+    try:
+        with pytest.raises(TransactionManagementError, match="autocommit"):
+            seam.enqueue("order.fulfill", {}, using=django_database)
+        assert visible_counts(database_url) == (0, 0)
+    finally:
+        database.rollback()
+        database.set_autocommit(True)
+
+
+@pytest.mark.parametrize("inside_atomic", [False, True])
+def test_enqueue_rejects_an_unsupported_driver(
+    django_database: str, monkeypatch: pytest.MonkeyPatch, inside_atomic: bool
+) -> None:
+    database = connections[django_database]
+    database.ensure_connection()
+    with (
+        transaction.atomic(using=django_database) if inside_atomic else nullcontext(),
+        monkeypatch.context() as guarded,
+    ):
+        guarded.setattr(database, "connection", object())
+        with pytest.raises(TypeError, match=r"^enqueue requires .*Psycopg 3"):
+            seam.enqueue("order.fulfill", {}, using=django_database)
+
+
+def test_enqueue_does_not_reopen_a_closed_atomic_connection(django_database: str) -> None:
+    database = connections[django_database]
+    with transaction.atomic(using=django_database):
+        database.close()
+        with pytest.raises(TransactionManagementError, match="closed"):
+            seam.enqueue("order.fulfill", {}, using=django_database)
+    assert database.connection is None
+
+
+def test_enqueue_rejects_a_broken_django_transaction(django_database: str) -> None:
+    with transaction.atomic(using=django_database):
+        transaction.set_rollback(True, using=django_database)
+        with pytest.raises(TransactionManagementError, match="error occurred"):
+            seam.enqueue("order.fulfill", {}, using=django_database)
+
+
+@pytest.mark.parametrize("inside_atomic", [False, True])
+def test_enqueue_checks_django_thread_ownership_before_raw_access(
+    django_database: str, monkeypatch: pytest.MonkeyPatch, inside_atomic: bool
+) -> None:
+    database = connections[django_database]
+    database.ensure_connection()
+    failures: list[Exception] = []
+
+    def foreign_thread_enqueue() -> None:
+        try:
+            seam.enqueue("order.fulfill", {}, using=django_database)
+        except Exception as error:
+            failures.append(error)
+
+    with (
+        transaction.atomic(using=django_database) if inside_atomic else nullcontext(),
+        monkeypatch.context() as guarded,
+    ):
+        guarded.setattr(seam, "connections", {django_database: database})
+        thread = threading.Thread(target=foreign_thread_enqueue)
+        thread.start()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+    assert len(failures) == 1
+    assert isinstance(failures[0], DatabaseError)
+    assert "same thread" in str(failures[0])
+
+
+def test_enqueue_and_enqueue_in_atomic_share_the_compatibility_answer(
+    django_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[object] = []
+    check = compatibility.assert_sync_compatible
+
+    def counted(executor: Any) -> None:
+        asked.append(executor)
+        check(executor)
+
+    monkeypatch.setattr(compatibility, "assert_sync_compatible", counted)
+    for order in range(2):
+        seam.enqueue("order.fulfill", {"order_id": order}, using=django_database)
+    with transaction.atomic(using=django_database):
+        seam.enqueue("order.fulfill", {"order_id": 2}, using=django_database)
+        seam.enqueue_in_atomic("order.fulfill", {"order_id": 3}, using=django_database)
+    assert len(asked) == 1
+
+
+def test_enqueue_outside_atomic_keeps_the_structured_conflict(
+    database_url: str, django_database: str
+) -> None:
+    options = EnqueueOptions(idempotency=Idempotency(key="same-order"))
+    created = seam.enqueue("order.fulfill", {"order_id": 1}, using=django_database, options=options)
+    replayed = seam.enqueue(
+        "order.fulfill", {"order_id": 1}, using=django_database, options=options
+    )
+    assert replayed.task_id == created.task_id and replayed.outcome == "replayed"
+    with pytest.raises(EnqueueIdempotencyConflictError):
+        seam.enqueue("order.fulfill", {"order_id": 2}, using=django_database, options=options)
+    assert visible_counts(database_url) == (0, 1)
+    seam.enqueue("order.fulfill", {"order_id": 3}, using=django_database)
+    assert visible_counts(database_url) == (0, 2)
+
+
+# The enqueue helpers support Django 5.2. Only the Django Tasks backend needs Django 6.1, so the
+# module imports django.tasks only when a caller asks for the backend.
+
+
+def test_the_enqueue_helpers_import_without_django_tasks() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import workhorse.django; "
+            "from workhorse.django import enqueue, enqueue_in_atomic; "
+            "assert 'django.tasks' not in sys.modules, sorted(sys.modules)",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_the_backend_requires_django_6_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    if django.VERSION >= (6, 1):
+        from django.tasks.backends.base import BaseTaskBackend  # noqa: PLC0415
+
+        assert issubclass(seam.WorkhorseTaskBackend, BaseTaskBackend)
+        monkeypatch.setattr(django, "VERSION", (6, 0, 11, "final", 0))
+    with pytest.raises(ImproperlyConfigured, match=r"requires Django 6\.1") as failure:
+        _ = seam.WorkhorseTaskBackend
+    assert django.get_version() in str(failure.value)
+    with pytest.raises(AttributeError):
+        _ = seam.NoSuchName

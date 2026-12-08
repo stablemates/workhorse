@@ -8,6 +8,7 @@ Django Tasks is the task interface of Django: you decorate a function with `@tas
 `.enqueue()`. The Workhorse backend lets a Django application keep that interface. The task commits
 in the same PostgreSQL transaction as your business writes. A separate worker process runs it. The
 backend gives a bounded contract for submission and execution. It does not store Django results.
+The backend needs Django 6.1.
 
 ## Install the backend
 
@@ -16,8 +17,12 @@ installation does not install or import Django. Install the extra in the environ
 application:
 
 ```sh
-pip install 'stablemates-workhorse[django]' 'psycopg[binary]==3.3.6'
+pip install 'stablemates-workhorse[django]' 'Django>=6.1,<6.2' 'psycopg[binary]'
 ```
+
+The `django` extra also allows Django 5.2, because the [enqueue helpers](/docs/django) work there.
+The backend does not. With Django 6.0 or earlier, `workhorse.django.WorkhorseTaskBackend` raises
+`ImproperlyConfigured`, and the message names the installed version.
 
 The backend requires Psycopg 3, not psycopg2. Install the [Workhorse schema](/docs/installation)
 separately, in the same database. Django continues to own the migrations of your application.
@@ -25,15 +30,15 @@ separately, in the same database. Django continues to own the migrations of your
 <details>
 <summary>Reference: tested versions</summary>
 
-| Item       | Value                                                                                     |
-| ---------- | ----------------------------------------------------------------------------------------- |
-| Django     | 6.1.2, pinned by the fixture in `python/pyproject.toml`. The extra allows `>=6.1.1,<6.2`. |
-| Psycopg    | 3.3.6, pinned by the fixture                                                              |
-| asgiref    | 3.12.1, pinned by the fixture                                                             |
-| Python     | The supported versions of Workhorse                                                       |
-| PostgreSQL | The supported versions of Workhorse                                                       |
+| Item       | Value                                                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Django     | 6.1.3, pinned by the fixture in `python/pyproject.toml`. The backend needs 6.1. The extra allows `>=5.2.8,<6.2` for the enqueue helpers. |
+| Psycopg    | 3.3.9, pinned by the fixture                                                                                                             |
+| asgiref    | 3.12.1, pinned by the fixture                                                                                                            |
+| Python     | The supported versions of Workhorse                                                                                                      |
+| PostgreSQL | The supported versions of Workhorse                                                                                                      |
 
-More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md) and [Compatibility: Supported versions](https://github.com/stablemates/workhorse/blob/main/docs/compatibility.md#supported-versions).
+More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md), [ADR 0129: Recommend adaptive Django enqueue and support Django 5.2 for the enqueue helpers](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md), and [Compatibility: Supported versions](https://github.com/stablemates/workhorse/blob/main/docs/compatibility.md#supported-versions).
 
 </details>
 
@@ -74,17 +79,18 @@ point. To run the repository example, configure its allowlist as `django_tasks.g
 <details>
 <summary>Reference: backend options</summary>
 
-| Setting          | Rule                                                                 |
-| ---------------- | -------------------------------------------------------------------- |
-| `QUEUES`         | A nonempty list of nonempty queue names. Defaults to `["default"]`.  |
-| `DATABASE_ALIAS` | Required. A nonempty string.                                         |
-| `TASK_PATHS`     | Required. A nonempty list of unique dotted paths to decorated tasks. |
-| `MAX_ATTEMPTS`   | An integer from 1 through 100. Defaults to 25.                       |
+| Setting          | Rule                                                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `QUEUES`         | A nonempty list of nonempty queue names. Defaults to `["default"]`.                                                    |
+| `DATABASE_ALIAS` | Required. A nonempty string.                                                                                           |
+| `TASK_PATHS`     | Required. A nonempty list of unique dotted paths to decorated tasks.                                                   |
+| `MAX_ATTEMPTS`   | An integer from 1 through 100. Defaults to 25.                                                                         |
+| `REQUIRE_ATOMIC` | `True` or `False`. Defaults to `True`: `.enqueue()` outside the atomic block raises. With `False`, it commits at once. |
 
 An invalid setting raises `ImproperlyConfigured`. The backend enqueues each task with the task type
 `django.tasks.<backend alias>`.
 
-More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md).
+More detail: [ADR 0087: Keep the Django Tasks backend bounded by atomic acceptance](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0087-bounded-django-tasks-backend.md) and [ADR 0129: Recommend adaptive Django enqueue and support Django 5.2 for the enqueue helpers](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0129-recommend-adaptive-django-enqueue-and-support-django-5-2.md).
 
 </details>
 
@@ -102,13 +108,38 @@ with transaction.atomic(using="business"):
 ```
 
 The backend uses the same guarded connection as the [Django enqueue recipe](/docs/django). It never
-commits, never closes the connection, never keeps a queue, and never starts a second transaction. A
-standalone submission must also be inside `transaction.atomic(using=DATABASE_ALIAS)`. An atomic
-block on a different alias is not sufficient. `on_commit()` does not replace atomic acceptance.
+commits, never closes the connection, never keeps a queue, and never starts a second transaction. By
+default, a standalone submission must also be inside `transaction.atomic(using=DATABASE_ALIAS)`.
+Outside it, `.enqueue()` raises `TransactionManagementError`. An atomic block on a different alias
+is not sufficient. `on_commit()` does not replace atomic acceptance.
 
 `.using(queue_name=...)` selects an allowed Workhorse queue. `.using(backend=...)` selects a
 different configured backend. That backend must allow the same task path and map its own database
 alias explicitly. No task can change the retry limits through `.using()`.
+
+## Submit a task outside an atomic block
+
+Some code has no business write, for example a management command that only starts a task. To let
+`.enqueue()` work there, set `REQUIRE_ATOMIC` to `False` in `OPTIONS`:
+
+```python
+TASKS = {
+    "default": {
+        "BACKEND": "workhorse.django.WorkhorseTaskBackend",
+        "OPTIONS": {
+            "DATABASE_ALIAS": "business",
+            "TASK_PATHS": ["application.tasks.greet"],
+            "REQUIRE_ATOMIC": False,
+        },
+    },
+}
+```
+
+Then the backend submits through `workhorse.django.enqueue`. Inside
+`transaction.atomic(using=DATABASE_ALIAS)`, nothing changes: the task commits or rolls back with the
+block. Outside an atomic block, the task commits at once. The backend cannot know if you forgot the
+atomic block, so a task can then commit without its business write. Keep the default when each
+submission must join a business transaction.
 
 ## Pass arguments that convert to JSON
 

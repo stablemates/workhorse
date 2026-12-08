@@ -131,6 +131,8 @@
     "python:typecheck": "uv run --project python mypy --config-file=python/pyproject.toml python/src/workhorse python/tests/typecheck_usage.py python/examples python/tools",
     "python:test": "tsx scripts/with-env.ts uv run --project python pytest python/tests --numprocesses 2 --dist loadgroup",
     "python:test:django": "tsx scripts/with-env.ts uv run --project python pytest python/tests/test_django_enqueue.py",
+    "python:test:django-5.2": "tsx scripts/with-env.ts uv run --project python --with django==5.2.19 pytest python/tests/test_django_enqueue.py",
+    "python:test:django-6.0": "tsx scripts/with-env.ts uv run --project python --with django==6.0.10 pytest python/tests/test_django_enqueue.py",
     "python:test:django-tasks": "tsx scripts/with-env.ts uv run --project python pytest python/tests/test_django_tasks.py",
     "example:pydanticai-approval": "tsx scripts/with-env.ts uv run --project python python python/examples/pydanticai_approval.py",
     "python:test:unit": "tsx scripts/with-env.ts uv run --project python pytest -m 'not integration and not slow' python/tests",
