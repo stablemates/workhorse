@@ -24,6 +24,23 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### The CLI repeats less of its input in errors
+
+- The dashboard warning for `--allow-mutations` names the `--actor` value only when it looks like a
+  name, such as `ops@example.com`. Other text, for example a database URL passed by mistake, is
+  named as "the --actor value".
+- An invalid trusted proxy entry, from `--trusted-proxy` or `WORKHORSE_DASHBOARD_TRUSTED_PROXIES`,
+  is named by its position in the list, not by its text.
+- An error that PostgreSQL sends after the connection opens keeps its text, but the CLI and the TUI
+  replace each whole database URL the command uses, also a dashboard workspace URL, with
+  `[database URL]`. A password alone in that text stays, because a password is often an ordinary
+  word, and replacing every copy of it would garble the message. The first line of a failed
+  migration step is the CLI's own sentence and stays as it is.
+- `workhorse admin` commands that take a task or group id accept every UUID spelling that
+  PostgreSQL accepts again, such as upper case, braces, or no hyphens. 1.1.0 accepted them, and an
+  earlier change in this release refused them before the query. The CLI sends the canonical form,
+  so a timeline cursor built from the id works for the next page.
+
 ### The worker warns about a late heartbeat renewal
 
 A worker container can get too little CPU, for example during a deploy. Then its heartbeat rounds

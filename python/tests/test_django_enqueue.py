@@ -21,6 +21,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import connections, models, transaction
 from django.db.transaction import TransactionManagementError
 from django.db.utils import DatabaseError
+from psycopg.pq import TransactionStatus
 
 import workhorse._compatibility as compatibility
 from workhorse import (
@@ -668,3 +669,97 @@ def test_the_backend_requires_django_6_1(monkeypatch: pytest.MonkeyPatch) -> Non
     assert django.get_version() in str(failure.value)
     with pytest.raises(AttributeError):
         _ = seam.NoSuchName
+
+
+def test_adaptive_enqueue_refuses_a_transaction_that_sql_began(
+    database_url: str, django_database: str
+) -> None:
+    connection = connections[django_database]
+    with connection.cursor() as cursor:
+        cursor.execute("BEGIN")
+        try:
+            assert connection.get_autocommit() is True
+            assert not connection.in_atomic_block
+            with pytest.raises(TransactionManagementError, match="no open transaction"):
+                seam.enqueue("django.manual-begin", {}, using=django_database)
+            # The refusal leaves the caller's transaction open.
+            assert connection.connection.info.transaction_status == TransactionStatus.INTRANS
+        finally:
+            cursor.execute("ROLLBACK")
+    assert visible_counts(database_url)[1] == 0
+
+
+def test_adaptive_enqueue_replaces_a_connection_that_postgresql_closed(
+    database_url: str, django_database: str
+) -> None:
+    connection = connections[django_database]
+    connection.close()
+    settings_dict = connection.settings_dict
+    saved = (settings_dict.get("CONN_HEALTH_CHECKS"), settings_dict.get("CONN_MAX_AGE"))
+    settings_dict["CONN_HEALTH_CHECKS"] = True
+    settings_dict["CONN_MAX_AGE"] = None
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            backend_pid = cursor.fetchone()[0]
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute("SELECT pg_terminate_backend(%s, 5000)", (backend_pid,))
+        # Django runs this at the start of each request.
+        connection.close_if_unusable_or_obsolete()
+        result = seam.enqueue("django.health-check", {}, using=django_database)
+        assert result.outcome == "accepted"
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            assert cursor.fetchone()[0] != backend_pid
+    finally:
+        connection.close()
+        settings_dict["CONN_HEALTH_CHECKS"], settings_dict["CONN_MAX_AGE"] = saved
+
+
+def test_adaptive_enqueue_checks_autocommit_on_a_replacement_connection(
+    database_url: str, django_database: str
+) -> None:
+    database = connections[django_database]
+    database.close()
+    saved = database.settings_dict.get("AUTOCOMMIT", True)
+    database.settings_dict["AUTOCOMMIT"] = False
+    try:
+        transaction.set_autocommit(True, using=django_database)
+        raw = database.connection
+        with psycopg.connect(database_url, autocommit=True) as admin:
+            admin.execute("SELECT pg_terminate_backend(%s, 5000)", (raw.info.backend_pid,))
+        with pytest.raises(psycopg.Error):
+            raw.execute("SELECT 1")
+        with pytest.raises(TransactionManagementError, match="requires autocommit"):
+            seam.enqueue("django.reconnect-autocommit", {}, using=django_database)
+        assert visible_counts(database_url)[1] == 0
+    finally:
+        database.close()
+        database.settings_dict["AUTOCOMMIT"] = saved
+
+
+def test_adaptive_enqueue_refuses_an_aborted_transaction_before_the_health_check(
+    django_database: str,
+) -> None:
+    database = connections[django_database]
+    database.close()
+    settings_dict = database.settings_dict
+    saved = (settings_dict.get("CONN_HEALTH_CHECKS"), settings_dict.get("CONN_MAX_AGE"))
+    settings_dict["CONN_HEALTH_CHECKS"] = True
+    settings_dict["CONN_MAX_AGE"] = None
+    try:
+        database.ensure_connection()
+        raw = database.connection
+        raw.execute("BEGIN")
+        with pytest.raises(psycopg.errors.DivisionByZero):
+            raw.execute("SELECT 1/0")
+        database.close_if_unusable_or_obsolete()
+        with pytest.raises(TransactionManagementError, match="no open transaction"):
+            seam.enqueue("django.aborted-transaction", {}, using=django_database)
+        # The refusal leaves the caller's failed transaction for the caller to end.
+        assert database.connection is raw
+        assert raw.info.transaction_status == TransactionStatus.INERROR
+        raw.execute("ROLLBACK")
+    finally:
+        database.close()
+        settings_dict["CONN_HEALTH_CHECKS"], settings_dict["CONN_MAX_AGE"] = saved

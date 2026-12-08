@@ -34,9 +34,11 @@ function bitAt(bytes: readonly number[], index: number): number {
  * an IPv4-mapped IPv6 entry must be written as its IPv4 address.
  */
 export function trustedProxyCheck(entries: readonly string[]): TrustedProxyCheck | undefined {
-  const ranges = entries.map((entry) => {
+  const ranges = entries.map((entry, position) => {
+    // The message names the entry by its position. The value can be any text an operator pasted,
+    // also a database URL, and the error reaches the CLI's standard error.
     const invalid = (reason: string): TypeError =>
-      new TypeError(`Invalid dashboard trusted proxy "${entry}": ${reason}`);
+      new TypeError(`Invalid dashboard trusted proxy (entry ${String(position + 1)}): ${reason}`);
     const [address = "", prefix, ...rest] = entry.split("/");
     if (rest.length > 0) throw invalid("expected one address or CIDR range");
     const bytes = addressBytes(address);

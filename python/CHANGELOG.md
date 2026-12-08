@@ -11,6 +11,30 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Fixes from the release review
+
+- `workhorse.django.enqueue()` outside `transaction.atomic()` refuses a connection with an open
+  transaction that Django does not manage, for example one that a cursor began with `BEGIN`. Before,
+  it reported `accepted` for a task that the caller's rollback then removed. The refusal raises
+  `TransactionManagementError` and leaves the caller's transaction open.
+- `workhorse.django.enqueue()` outside an atomic block runs Django's `CONN_HEALTH_CHECKS` check and
+  replaces a connection that PostgreSQL closed, as a Django cursor does. It checks autocommit again
+  on the replacement, which takes the `AUTOCOMMIT` setting of the alias. A failed enqueue marks the
+  connection, so Django checks it at the end of the request. The enqueue that failed is not sent
+  again. An open transaction is refused before the health check, so the check cannot close it.
+- With a `psycopg_pool.ConnectionPool`, `DashboardHost` calls `enqueue_test` and
+  `set_schedule_paused` after it returns its connection to the pool. A callback can now borrow from
+  the same pool. Before, a pool with one connection made the callback wait for the connection that
+  its own request held, and the request failed. With one connection or a factory, the callbacks
+  still run one at a time while the host holds the connection.
+- `install_schema`, `migrate_schema`, and `workhorse-schema` open their session with
+  `client_encoding=UTF8`, whatever the URL sets. A caller connection whose client encoding cannot
+  hold the text of the scripts, such as `LATIN1`, is refused before any step. Another Unicode
+  encoding, such as `GB18030`, still works. Before, a `LATIN1` session failed on the first script
+  with text outside ASCII, and an upgrade could stop between two steps.
+- The README now says that Psycopg's own `DEBUG` log records a connection attempt before Workhorse
+  sees its error, and that record can quote the password.
+
 ### Let the dashboard host recover from a lost connection
 
 Before, `workhorse.dashboard.DashboardHost` took one Psycopg connection. If PostgreSQL closed that

@@ -212,7 +212,7 @@ describe("dashboard Node transport security", () => {
       handle: () => Promise.resolve(null),
     };
     expect(() => dashboardNodeMiddleware(host, { trustedProxies: ["10.0.0.1/8"] })).toThrow(
-      /Invalid dashboard trusted proxy "10\.0\.0\.1\/8"/,
+      /Invalid dashboard trusted proxy \(entry 1\)/,
     );
   });
 });

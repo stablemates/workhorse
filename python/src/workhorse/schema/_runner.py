@@ -218,6 +218,25 @@ def check_connection(connection: psycopg.Connection[Any]) -> None:
         raise ValueError("the schema runner needs a connection that is not inside a transaction")
     if connection.pgconn.pipeline_status != pq.PipelineStatus.OFF:
         raise ValueError("the schema runner needs a connection that is not in pipeline mode")
+    # The scripts hold text outside ASCII, and psycopg encodes a query in the client encoding.
+    if not _plan_fits_encoding(connection.info.encoding):
+        raise ValueError(
+            "the schema runner needs a connection whose client encoding can hold the text of the "
+            "schema scripts, such as UTF8"
+        )
+
+
+@functools.cache
+def _plan_fits_encoding(encoding: str) -> bool:
+    """Whether every text of the embedded plan has a form in the Python codec ``encoding``."""
+    if encoding == "utf-8":
+        return True
+    text = json.dumps(embedded_schema_plan(), ensure_ascii=False)
+    try:
+        text.encode(encoding)
+    except (UnicodeError, LookupError):
+        return False
+    return True
 
 
 _LIBPQ_SERVER_ADDRESS = re.compile(
@@ -306,7 +325,8 @@ def connect(url: str) -> psycopg.Connection[Any]:
     neither its ``__cause__`` nor its ``__context__``.
     """
     try:
-        return psycopg.connect(url, autocommit=True)
+        # The scripts hold text outside ASCII, so the session uses UTF8 whatever the URL sets.
+        return psycopg.connect(url, autocommit=True, client_encoding="UTF8")
     except Exception as error:
         # Each error of the connection attempt, also a connection string that psycopg cannot
         # parse, gets a fixed sentence. Its text can quote the URL.

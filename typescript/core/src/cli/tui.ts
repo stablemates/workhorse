@@ -8,6 +8,7 @@ import {
   type AdminQueueStatus,
   type ConfirmedEnvironment,
 } from "./admin-client.js";
+import { redactDatabaseUrl } from "./arguments.js";
 import { describeFailureLine } from "./database-failure.js";
 import { openDatabasePool } from "./database-pool.js";
 import {
@@ -220,7 +221,7 @@ async function applyTuiPendingAction(client: WorkhorseAdminClient, state: TuiSta
     }
     state.message = `${action.kind === "pause" ? "Paused" : "Resumed"} queue ${action.queue}.`;
   } catch (error) {
-    state.message = `Failed to ${action.kind} ${action.queue}: ${describeFailureLine(error)}`;
+    state.message = `Failed to ${action.kind} ${action.queue}: ${redactDatabaseUrl(describeFailureLine(error))}`;
   }
 }
 
@@ -261,7 +262,7 @@ export async function runTuiCommand(options: TuiCommandOptions): Promise<void> {
       try {
         await refreshTuiState(client, state);
       } catch (error) {
-        state.message = `Refresh failed: ${describeFailureLine(error)}`;
+        state.message = `Refresh failed: ${redactDatabaseUrl(describeFailureLine(error))}`;
       } finally {
         refreshing = false;
       }

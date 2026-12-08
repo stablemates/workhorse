@@ -20,9 +20,15 @@ import { markConnectionOpenFailure } from "../src/connection-open-failure.js";
 import { translatableErrorCode } from "../src/errors.js";
 import { describeDatabaseCause } from "../src/cli/database-cause.js";
 import { applySchemaMigrationPlan, SchemaMigrationStepError } from "../src/schema-migrations.js";
-import { usageLine } from "../src/cli/arguments.js";
+import {
+  redactDatabaseUrl,
+  rememberDatabaseUrl,
+  resolveDatabaseUrl,
+  usageLine,
+} from "../src/cli/arguments.js";
 import { WorkhorseAdminClient } from "../src/cli/admin-client.js";
 import { openDatabasePool } from "../src/cli/database-pool.js";
+import { canonicalUuid } from "../src/cli/admin.js";
 import { cliNodeArgs, runCliScript } from "./support/cli-process.js";
 
 /**
@@ -1323,5 +1329,105 @@ describe("errors that the CLI does not own", () => {
       expect(result.code).toBe(1);
       expect(result.stderr.split("\n")[0]).toBe(`Error: ${sentence ?? message}`);
     });
+  });
+});
+
+describe("values of dashboard options", () => {
+  // The port is out of range, so the dashboard stops when it builds its pool. The --actor warning
+  // comes before that.
+  const unusable = `postgresql://marker-user:${MARKER}@127.0.0.1:99999/marker_db`;
+  // A valid URL reaches the trusted proxy check, which stops the dashboard before it connects.
+  const valid = `postgresql://marker-user:${MARKER}@127.0.0.1:1/marker_db`;
+
+  it("does not repeat a URL passed in --actor", () => {
+    const result = runCli([
+      "dashboard",
+      "--database-url",
+      unusable,
+      "--allow-mutations",
+      "--actor",
+      unusable,
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("attributed to the --actor value");
+    expectNoMarker(result.stdout + result.stderr);
+  });
+
+  it.each([
+    ["--trusted-proxy", ["--trusted-proxy", valid], {}],
+    ["WORKHORSE_DASHBOARD_TRUSTED_PROXIES", [], { WORKHORSE_DASHBOARD_TRUSTED_PROXIES: valid }],
+  ] as const)("does not repeat a URL passed in %s", (_name, flags, env) => {
+    const result = runCli(["dashboard", "--database-url", valid, ...flags], env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Invalid dashboard trusted proxy (entry 1)");
+    expectNoMarker(result.stdout + result.stderr);
+  });
+
+  it("still names an actor that looks like a name", () => {
+    const result = runCli([
+      "dashboard",
+      "--database-url",
+      unusable,
+      "--allow-mutations",
+      "--actor",
+      "ops@example.com",
+    ]);
+    expect(result.stderr).toContain('attributed to "ops@example.com"');
+  });
+});
+
+describe("redactDatabaseUrl", () => {
+  it("replaces the resolved URL and a remembered workspace URL whole", () => {
+    const resolved = resolveDatabaseUrl({
+      "database-url": "postgresql://user:hunter22@host.invalid/db?sslmode=require",
+    });
+    rememberDatabaseUrl("host=w.invalid password=keypass8");
+    expect(redactDatabaseUrl(`server said ${resolved} and host=w.invalid password=keypass8`)).toBe(
+      "server said [database URL] and [database URL]",
+    );
+  });
+
+  it("leaves a password that is an ordinary word in the rest of the text", () => {
+    resolveDatabaseUrl({ "database-url": "postgresql://workhorse:workhorse@host.invalid/db" });
+    expect(redactDatabaseUrl("workhorse.task_runtime_active_queue_shard_idx is invalid")).toBe(
+      "workhorse.task_runtime_active_queue_shard_idx is invalid",
+    );
+  });
+});
+
+describe("task ids in the other spellings of PostgreSQL's uuid input", () => {
+  it.each([
+    "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+    "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+    "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}",
+    "a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11",
+  ])("passes %s to the database, as 1.1.0 did", (id) => {
+    // The database URL names a closed port, so a passed id ends at the connection with exit 1.
+    const result = runCli(["admin", "task", id]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).not.toContain("requires a UUID");
+  });
+
+  it.each(["{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a1"])(
+    "refuses %s before the query",
+    (id) => {
+      const result = runCli(["admin", "task", id]);
+      expect(result.code).toBe(64);
+    },
+  );
+});
+
+describe("canonicalUuid", () => {
+  it.each([
+    "A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11",
+    "a0eebc999c0b4ef8bb6d6bb9bd380a11",
+    "{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}",
+    "a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11",
+  ])("gives the canonical form of %s, which a cursor accepts", (id) => {
+    expect(canonicalUuid(id)).toBe("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
+  });
+
+  it("refuses an id that PostgreSQL refuses", () => {
+    expect(canonicalUuid("{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")).toBeUndefined();
   });
 });

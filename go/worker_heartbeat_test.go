@@ -1904,3 +1904,92 @@ func TestAHeartbeatRoundAnswersEachLeaseItSent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type blockingLateWarningWriter struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (writer *blockingLateWarningWriter) Write(body []byte) (int, error) {
+	if strings.Contains(string(body), "workhorse.worker.heartbeat_late") {
+		writer.once.Do(func() { close(writer.started) })
+		<-writer.release
+	}
+	return len(body), nil
+}
+
+func TestTheLeaseWatchdogCancelsTheHandlerBeforeItsLogRecord(t *testing.T) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "watchdog-before-log")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	observer := observeDatabase(t, ctx, databaseURL)
+	const queueName = "watchdog-before-log"
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
+	taskID, err := queue.Enqueue(ctx, "watchdog-before-log", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := &blockingLateWarningWriter{started: make(chan struct{}), release: make(chan struct{})}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue: queueName, WorkerID: "watchdog-before-log",
+		LeaseDuration: 900 * time.Millisecond, HeartbeatInterval: 600 * time.Millisecond,
+		MaintenanceInterval: time.Minute,
+		Logger:              slog.New(slog.NewTextHandler(writer, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	causes := make(chan error, 1)
+	worker.Handle("watchdog-before-log", func(handlerContext context.Context, _ any, _ *workhorse.HandlerContext) (any, error) {
+		<-handlerContext.Done()
+		causes <- context.Cause(handlerContext)
+		return nil, nil
+	})
+	finished := make(chan error, 1)
+	go func() {
+		_, err := worker.RunOnce(ctx)
+		finished <- err
+	}()
+	defer func() {
+		close(writer.release)
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Errorf("RunOnce returned %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("RunOnce did not stop after the log write resumed")
+		}
+	}()
+	select {
+	case <-writer.started:
+	case <-ctx.Done():
+		t.Fatal("late warning did not reach the log output")
+	}
+	var pastExpiry time.Duration
+	for pastExpiry < 50*time.Millisecond {
+		var expiry, now time.Time
+		err := observer.QueryRow(ctx, "SELECT expires_at, clock_timestamp() FROM workhorse.task_runtime WHERE task_id = $1::uuid", taskID).Scan(&expiry, &now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pastExpiry = now.Sub(expiry)
+		if pastExpiry < 50*time.Millisecond {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	select {
+	case cause := <-causes:
+		if !errors.Is(cause, workhorse.ErrLeaseLost) {
+			t.Fatalf("unexpected cause %v", cause)
+		}
+	default:
+		t.Fatalf("PostgreSQL was %s past the stored expires_at and the context-aware Go handler had received no lease-loss signal", pastExpiry)
+	}
+}

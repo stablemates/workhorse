@@ -236,7 +236,7 @@ describe("workhorse dashboard trusted proxies", () => {
     });
 
     expect(code).toBe(1);
-    expect(output).toContain('Invalid dashboard trusted proxy ""');
+    expect(output).toContain("Invalid dashboard trusted proxy (entry 2)");
   });
 });
 

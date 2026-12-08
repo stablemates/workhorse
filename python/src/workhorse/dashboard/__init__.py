@@ -35,6 +35,7 @@ from ._backend import (
 from ._connections import (
     FactoryConnections as _FactoryConnections,
     LentExecutor as _LentExecutor,
+    _PooledConnections,
     connection_source as _connection_source,
 )
 from ._errors import DashboardRPCError as _DashboardRPCError
@@ -638,6 +639,22 @@ class DashboardHost:
             **backend.procedures(),
             **{name: _application_procedure(handler) for name, handler in extensions.items()},
         }
+        # With a pool, the public callbacks run after the host gives its connection back, so a
+        # callback can borrow from the same pool without waiting for the connection that its own
+        # request holds. With one connection or a factory, the host runs one procedure at a time,
+        # and a callback can use that connection, so the callbacks stay inside the lend.
+        self._callbacks = (
+            frozenset(
+                name
+                for name, callback in (
+                    ("enqueueTest", enqueue_test),
+                    ("setSchedulePaused", set_schedule_paused),
+                )
+                if callback is not None
+            )
+            if isinstance(source, _PooledConnections)
+            else frozenset()
+        )
         self._skip_compatibility_check = _skip_compatibility_check
         self._compatible = False
         self._compatibility_lock = Lock()
@@ -818,6 +835,7 @@ class DashboardHost:
                 input_value["audit"] = {**input_value["audit"], "actor": actor}
             calling = True
             try:
+                callback = procedure in self._callbacks
                 with self._executor.lend():
                     try:
                         self._assert_lent_compatible()
@@ -825,6 +843,9 @@ class DashboardHost:
                         # The refusal goes out of the lend as an error, so the lend does not
                         # examine the connection as after a procedure that completed.
                         raise _CompatibilityRefused(error) from error
+                    if not callback:
+                        result = handler(input_value, actor)
+                if callback:
                     result = handler(input_value, actor)
             except _CompatibilityRefused as refused:
                 return self._compatibility_refusal(refused.error)

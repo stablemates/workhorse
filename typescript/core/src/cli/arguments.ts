@@ -34,6 +34,34 @@ export type DatabaseUrlSource = "--database-url" | "WORKHORSE_DATABASE_URL" | "D
  */
 let lastResolvedSource: DatabaseUrlSource | undefined;
 
+/** The URL {@link resolveDatabaseUrl} returned last, which {@link redactDatabaseUrl} removes. */
+const knownUrls = new Set<string>();
+
+/**
+ * Record a database URL whose text and password {@link redactDatabaseUrl} removes. The dashboard
+ * records each workspace URL, and {@link resolveDatabaseUrl} records the URL it returns.
+ */
+export function rememberDatabaseUrl(url: string): void {
+  if (url.length > 0) knownUrls.add(url);
+}
+
+/**
+ * `text` without the database URLs the command uses.
+ *
+ * A server can quote any text in an error it sends after the connection opens, also a connection
+ * string that it received. The top-level handler prints such errors, so it replaces each whole URL
+ * first. A password alone in server text stays: a password is often an ordinary word, such as the
+ * name of the database, and replacing every copy of it would garble the message.
+ */
+export function redactDatabaseUrl(text: string): string {
+  let redacted = text;
+  // A longer URL goes first, so a URL that holds another one is replaced whole.
+  for (const url of [...knownUrls].toSorted((left, right) => right.length - left.length)) {
+    redacted = redacted.replaceAll(url, "[database URL]");
+  }
+  return redacted;
+}
+
 /** The source {@link resolveDatabaseUrl} chose, or `undefined` before any command resolved one. */
 export function resolvedDatabaseUrlSource(): DatabaseUrlSource | undefined {
   return lastResolvedSource;
@@ -95,6 +123,7 @@ export function resolveDatabaseUrl(options: DatabaseOptions): string {
       throw new CliUsageError("--database-url requires a value");
     }
     lastResolvedSource = "--database-url";
+    rememberDatabaseUrl(options["database-url"]);
     return options["database-url"];
   }
   // `??` rather than a truthiness chain: WORKHORSE_DATABASE_URL set to an empty string is a
@@ -108,5 +137,6 @@ export function resolveDatabaseUrl(options: DatabaseOptions): string {
     );
   }
   lastResolvedSource = preferred === undefined ? "DATABASE_URL" : "WORKHORSE_DATABASE_URL";
+  rememberDatabaseUrl(url);
   return url;
 }

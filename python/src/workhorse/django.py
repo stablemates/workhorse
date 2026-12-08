@@ -15,6 +15,7 @@ import psycopg
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connections
 from django.db.transaction import TransactionManagementError
+from psycopg.pq import TransactionStatus
 
 from ._compatibility import CachedCompatibilityCheck as _CachedCompatibilityCheck
 from .client import Queue
@@ -139,5 +140,61 @@ def enqueue(
             "enqueue requires autocommit or transaction.atomic(using=alias)"
         )
     else:
-        database.ensure_connection()
+        return _enqueue_standalone(database, task_type, payload, options)
     return _enqueue_on(database, task_type, payload, options, "enqueue")
+
+
+def _refuse_an_open_transaction(database: BaseDatabaseWrapper) -> None:
+    """Refuse a transaction that SQL began, such as a cursor that ran BEGIN.
+
+    Django stays in autocommit outside an atomic block then. An enqueue there would roll back with
+    that transaction.
+    """
+    raw = database.connection
+    if (
+        isinstance(raw, psycopg.Connection)
+        and not raw.closed
+        and raw.info.transaction_status != TransactionStatus.IDLE
+    ):
+        raise TransactionManagementError(
+            "enqueue outside transaction.atomic(using=alias) requires a connection with no open "
+            "transaction"
+        )
+
+
+def _enqueue_standalone(
+    database: BaseDatabaseWrapper,
+    task_type: str,
+    payload: Json,
+    options: EnqueueOptions | None,
+) -> EnqueueResult:
+    """Enqueue outside an atomic block, so the task commits at once.
+
+    Django's cursor path runs the ``CONN_HEALTH_CHECKS`` check and replaces a connection that
+    PostgreSQL closed. This path borrows the raw connection, so it does the same first. A failed
+    statement is not sent again. A later call gets a new connection.
+    """
+    if database.connection is not None and not isinstance(database.connection, psycopg.Connection):
+        # _enqueue_on names the backend that this helper requires.
+        return _enqueue_on(database, task_type, payload, options, "enqueue")
+    # The transaction check comes before the health check. A failed statement in a transaction
+    # that SQL began fails the health probe too, and the probe would close the caller's
+    # transaction instead of refusing.
+    _refuse_an_open_transaction(database)
+    if database.connection is not None and database.connection.closed:
+        database.close()
+    database.close_if_health_check_failed()
+    database.ensure_connection()
+    # A replacement connection takes the AUTOCOMMIT setting of the alias, which can differ from
+    # the mode the caller set on the connection that it replaced.
+    if not database.get_autocommit():
+        raise TransactionManagementError(
+            "enqueue requires autocommit or transaction.atomic(using=alias)"
+        )
+    _refuse_an_open_transaction(database)
+    try:
+        return _enqueue_on(database, task_type, payload, options, "enqueue")
+    except psycopg.Error:
+        # Django checks the connection at the end of the request only after an error.
+        database.errors_occurred = True
+        raise
