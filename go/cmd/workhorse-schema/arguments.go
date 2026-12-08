@@ -51,8 +51,8 @@ type parsedArguments struct {
 
 // parseArguments reads the options of one command with the rules of the Node.js CLI: the strict
 // mode of node:util parseArgs with no positional argument. Its errors use the text of
-// parseCommandArgs of the Node.js CLI, with one difference: a positional argument is always named
-// "argument". The Python workhorse-schema command gives the same errors.
+// parseCommandArgs of the Node.js CLI, which also names a positional argument only "argument".
+// The Python workhorse-schema command gives the same errors.
 func parseArguments(command string, args []string, options []option) (parsedArguments, error) {
 	parsed := parsedArguments{values: map[string]string{}, flags: map[string]bool{}}
 	find := func(match func(option) bool) (option, bool) {

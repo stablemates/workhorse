@@ -293,6 +293,7 @@ export const SQL_STATEMENTS = {
     "SELECT pg_catalog.current_setting('server_version_num') AS number,\n            pg_catalog.current_setting('server_version') AS version",
   database_time: "SELECT clock_timestamp() AS now",
   current_database: "SELECT current_database() AS database",
+  cast_cursor_time: "SELECT $1::timestamptz AS time",
   create_task_group_v1:
     "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)",
   add_task_group_members_v1:

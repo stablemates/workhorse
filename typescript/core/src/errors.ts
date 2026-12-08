@@ -14,6 +14,8 @@
  * error off `meta.driverAdapterError`, and that error's `cause` carries the SQLSTATE.
  */
 
+import { hasConnectionOpenMark } from "./connection-open-failure.js";
+
 /** Longest wrapper chain either walker inspects before giving up. */
 const MAX_ERROR_WRAPPERS = 16;
 
@@ -120,6 +122,23 @@ export function databaseErrorCode(error: unknown): string | undefined {
   }
 
   return prismaCode;
+}
+
+/**
+ * The SQLSTATE of `error` that the library can translate into an error of Workhorse, or
+ * `undefined`.
+ *
+ * Each translator reads its SQLSTATE here, for example P1007 for {@link fastTierRejection}. If
+ * `error`, or an error that it wraps, came from a connection attempt before the connection opened,
+ * this gives `undefined`. A proxy can send any SQLSTATE and DETAIL at connection startup, and the
+ * DETAIL can quote the password, so the CLI must print its fixed sentence for that error. Only the
+ * pools of the CLI mark such errors (see `connection-open-failure.ts`).
+ */
+export function translatableErrorCode(error: unknown): string | undefined {
+  for (const wrapper of wrappedErrors(error)) {
+    if (hasConnectionOpenMark(wrapper)) return undefined;
+  }
+  return databaseErrorCode(error);
 }
 
 /**
@@ -259,7 +278,7 @@ export class FastTierUnsupportedError extends WorkhorseError {
 
 /** Translate PostgreSQL's P1007 into {@link FastTierUnsupportedError}, or return null. */
 export function fastTierRejection(error: unknown): FastTierUnsupportedError | null {
-  if (databaseErrorCode(error) !== "P1007") return null;
+  if (translatableErrorCode(error) !== "P1007") return null;
   for (const detail of databaseErrorDetails(error)) {
     try {
       const parsed = JSON.parse(detail) as Record<string, unknown>;

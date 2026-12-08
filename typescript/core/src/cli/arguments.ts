@@ -7,6 +7,16 @@ export class CliUsageError extends Error {
   }
 }
 
+/**
+ * The line that the top-level handler prints for a usage error or a refusal, for example
+ * `Error: Unknown command.` No message of the CLI quotes a value now. The line removes the terminal
+ * control characters also so, because a later message can quote an option name or a value.
+ */
+export function usageLine(prefix: "Error" | "Refused", message: string): string {
+  // eslint-disable-next-line no-control-regex -- the class names the characters to remove.
+  return `${prefix}: ${message.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, "")}\n`;
+}
+
 export interface DatabaseOptions {
   readonly "database-url"?: string;
 }
@@ -29,7 +39,14 @@ export function resolvedDatabaseUrlSource(): DatabaseUrlSource | undefined {
   return lastResolvedSource;
 }
 
-/** Parse one command's declared options and replace Node's parser text with stable CLI messages. */
+/**
+ * Parse one command's declared options and replace Node's parser text with stable CLI messages.
+ *
+ * A message never holds the value of a positional argument or of an option, because the value can
+ * be a database URL with its password. It names an option by the start of its name that matches
+ * `--?[\w-]+`, and a positional argument by the word `argument`. The native schema runners give
+ * the same messages.
+ */
 export function parseCommandArgs<const T extends ParseArgsConfig>(
   command: string,
   config: T,
@@ -48,11 +65,27 @@ export function parseCommandArgs<const T extends ParseArgsConfig>(
       throw new CliUsageError(option ? `${option} requires a value` : `Invalid ${command} option`);
     }
     if (code === "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL") {
-      const positional = message.match(/'([^']+)'/)?.[1];
-      throw new CliUsageError(`Unexpected ${command} argument: ${positional ?? "argument"}`);
+      throw new CliUsageError(unexpectedArgument(command));
     }
     throw new CliUsageError(`Invalid ${command} arguments`);
   }
+}
+
+/**
+ * The usage error for a positional argument that `command` does not accept. It does not repeat the
+ * argument, because the argument can be a database URL.
+ */
+export function unexpectedArgument(command: string): string {
+  return `Unexpected ${command} argument: argument`;
+}
+
+/**
+ * The usage error for an unknown command word of `group`, for example `schema`. It does not repeat
+ * the word, because the word can be a database URL.
+ */
+export function unknownCommand(group: string | undefined): string {
+  const name = group === undefined ? "workhorse" : `workhorse ${group}`;
+  return `Unknown ${group === undefined ? "" : `${group} `}command. Use "${name} --help" for the commands.`;
 }
 
 /** Resolve every database-backed command through the packaged CLI's shared precedence order. */

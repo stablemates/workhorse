@@ -57,8 +57,8 @@ func usage(message string) outcome {
 }
 
 // Each usage error has the text of the Python workhorse-schema command with the same arguments.
-// That text is the text of "workhorse schema" in the Node.js CLI, except that it never repeats the
-// value of an argument.
+// That text is the text of "workhorse schema" in the Node.js CLI. No runner repeats the value of
+// an argument.
 func TestUsage(t *testing.T) {
 	none := map[string]string{}
 	nodeOnly := func(action string) outcome {

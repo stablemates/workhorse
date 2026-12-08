@@ -1298,6 +1298,9 @@ module Stablemates
       # `current_database` (admin)
       CURRENT_DATABASE = 'SELECT current_database() AS database'
 
+      # `cast_cursor_time` (admin)
+      CAST_CURSOR_TIME = 'SELECT $1::timestamptz AS time'
+
       # `create_task_group_v1` (internal)
       CREATE_TASK_GROUP_V1 = 'SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)'
 

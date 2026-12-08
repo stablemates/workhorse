@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import readline from "node:readline/promises";
-import { Pool } from "pg";
 import { MAX_DEPENDENCY_DRIFT_LIMIT, PurgeIdempotencyConflictError } from "../admin.js";
 import { FastTierUnsupportedError } from "../errors.js";
 import type { QueueTier } from "../queue/queue-administration.js";
@@ -12,7 +11,14 @@ import {
 import type { DeadLetterFilter, TaskListQuery, TaskState } from "../types.js";
 import type { ExternalWaitCursor } from "../queue/external-waits.js";
 import { MAX_TASK_GROUP_PAGE_SIZE, type TaskGroupState } from "../queue/task-groups.js";
-import { CliUsageError, parseCommandArgs, resolveDatabaseUrl } from "./arguments.js";
+import {
+  CliUsageError,
+  parseCommandArgs,
+  resolveDatabaseUrl,
+  unexpectedArgument,
+  unknownCommand,
+} from "./arguments.js";
+import { openDatabasePool } from "./database-pool.js";
 import {
   AdminSafetyError,
   WorkhorseAdminClient,
@@ -52,10 +58,13 @@ import {
   workersTableRows,
 } from "./admin-format.js";
 import {
+  checkCursorFormat,
+  checkCursorTime,
   continuationHint,
   parseCursor,
   parseDateRange,
   readDeliveryPayload,
+  UUID_PATTERN,
 } from "./admin-input.js";
 import {
   validateExternalWaitDeliveryRequest,
@@ -229,9 +238,7 @@ function parseStates(values: readonly string[] | undefined): TaskState[] | undef
   if (states.length === 0) return undefined;
   for (const state of states) {
     if (!TASK_STATES.includes(state as TaskState)) {
-      throw new CliUsageError(
-        `Unknown task state: ${state}. Known states: ${TASK_STATES.join(", ")}`,
-      );
+      throw new CliUsageError(`Unknown task state. Known states: ${TASK_STATES.join(", ")}`);
     }
   }
   return [...new Set(states)] as TaskState[];
@@ -264,13 +271,14 @@ function parseExternalWaitCursor(
   for (const field of fields) {
     if (typeof cursor[field] !== "string" || cursor[field] === "") throw malformed;
   }
+  checkCursorFormat(cursor as Record<string, string>, flag);
   return cursor as unknown as ExternalWaitCursor;
 }
 
 function parseTier(value: string | undefined): QueueTier {
   if (value === undefined) throw new CliUsageError("admin set-tier requires --tier <fast|full>");
   if (value !== "fast" && value !== "full") {
-    throw new CliUsageError(`--tier must be fast or full, not ${value}`);
+    throw new CliUsageError("--tier must be fast or full");
   }
   return value;
 }
@@ -279,7 +287,7 @@ function parseSwitch(value: string | undefined, flag: string): boolean | undefin
   if (value === undefined) return undefined;
   if (value === "on") return true;
   if (value === "off") return false;
-  throw new CliUsageError(`${flag} must be on or off, not ${value}`);
+  throw new CliUsageError(`${flag} must be on or off`);
 }
 
 /**
@@ -288,9 +296,43 @@ function parseSwitch(value: string | undefined, flag: string): boolean | undefin
  */
 function tierRefusal(error: FastTierUnsupportedError, tier: QueueTier): string {
   if (error.feature === "tier change") {
-    return `Queue ${error.queue} has live tasks, so its tier cannot change.`;
+    return "The queue has live tasks, so its tier cannot change.";
   }
-  return `Queue ${error.queue} cannot move to the ${tier} tier: the fast tier does not support ${error.feature}.`;
+  return `The queue cannot move to the ${tier} tier: the fast tier does not support ${printableFeature(error)}.`;
+}
+
+/**
+ * The feature that a fast-tier queue does not support, as the database named it. It is a fixed
+ * name, such as `tier change`, so the CLI prints it without control characters.
+ */
+function printableFeature(error: FastTierUnsupportedError): string {
+  // eslint-disable-next-line no-control-regex -- the class names the characters to remove.
+  return error.feature.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
+/**
+ * The text of an admin refusal. A message of the library can quote a queue name or a request id
+ * that the operator gave, so the CLI writes its own sentence for each of these errors.
+ */
+function refusalMessage(
+  error: AdminSafetyError | PurgeIdempotencyConflictError | FastTierUnsupportedError,
+): string {
+  if (error instanceof PurgeIdempotencyConflictError) {
+    return (
+      "An earlier purge of the queue used this request id with different fields: " +
+      `${error.details.conflictingFields.map(printableField).join(", ")}.`
+    );
+  }
+  if (error instanceof FastTierUnsupportedError) {
+    return `The fast tier does not support ${printableFeature(error)}.`;
+  }
+  return error.message;
+}
+
+/** A field name of a purge conflict, which the database gives, without control characters. */
+function printableField(field: string): string {
+  // eslint-disable-next-line no-control-regex -- the class names the characters to remove.
+  return field.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, "");
 }
 
 /** The largest page `dashboard_task_groups_v1` returns, and the largest page number it accepts. */
@@ -298,8 +340,6 @@ const MAX_TASK_GROUP_LIST_PAGE_SIZE = 100;
 const MAX_TASK_GROUP_LIST_PAGE = 1_000;
 
 const TASK_GROUP_STATES: readonly TaskGroupState[] = ["open", "sealed", "finished"];
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `dashboard_task_groups_v1` selects one state or every state, so the filter takes one value. */
 function parseTaskGroupState(values: readonly string[] | undefined): TaskGroupState | undefined {
@@ -311,7 +351,7 @@ function parseTaskGroupState(values: readonly string[] | undefined): TaskGroupSt
   const state = states[0] as TaskGroupState;
   if (!TASK_GROUP_STATES.includes(state)) {
     throw new CliUsageError(
-      `Unknown task group state: ${state}. Known states: ${TASK_GROUP_STATES.join(", ")}`,
+      `Unknown task group state. Known states: ${TASK_GROUP_STATES.join(", ")}`,
     );
   }
   return state;
@@ -336,20 +376,27 @@ function parseAfter(value: string): number {
   return after;
 }
 
-/** A malformed group id is a usage error, not a PostgreSQL cast failure. */
-function requireGroupId(positionals: readonly string[], command: string): string {
-  const groupId = requirePositional(positionals, command, "group-id");
-  if (!UUID_PATTERN.test(groupId)) {
-    throw new CliUsageError(`admin ${command} requires a UUID <group-id>, not ${groupId}`);
+/**
+ * A malformed group id or task id is a usage error, not a PostgreSQL cast failure. The cast
+ * failure quotes the value, and the value can be a database URL by mistake.
+ */
+function requireUuid(
+  positionals: readonly string[],
+  command: string,
+  name: "group-id" | "task-id",
+): string {
+  const id = requirePositional(positionals, command, name);
+  if (!UUID_PATTERN.test(id)) {
+    throw new CliUsageError(`admin ${command} requires a UUID <${name}>`);
   }
-  return groupId;
+  return id;
 }
 
 function requirePositional(positionals: readonly string[], command: string, name: string): string {
   const target = positionals[0];
   if (target === undefined) throw new CliUsageError(`admin ${command} requires a <${name}>`);
   if (positionals.length > 1) {
-    throw new CliUsageError(`Unexpected admin ${command} argument: ${positionals[1]}`);
+    throw new CliUsageError(unexpectedArgument(`admin ${command}`));
   }
   return target;
 }
@@ -399,7 +446,7 @@ export async function runAdminCommand(
     return;
   }
   if (!READ_COMMANDS.has(command) && !MUTATION_COMMANDS.has(command)) {
-    throw new CliUsageError(`Unknown admin command: ${command}`);
+    throw new CliUsageError(unknownCommand("admin"));
   }
   const { values, positionals } = parseCommandArgs(`admin ${command}`, {
     args: args.slice(1),
@@ -463,7 +510,7 @@ export async function runAdminCommand(
   }
   const definition = ADMIN_COMMANDS.find((entry) => entry.name === command)!;
   if (definition.positionals.length === 0 && positionals.length > 0) {
-    throw new CliUsageError(`Unexpected admin ${command} argument: ${positionals[0]}`);
+    throw new CliUsageError(unexpectedArgument(`admin ${command}`));
   }
   const limit =
     values.limit === undefined ? undefined : parsePositiveInteger(values.limit, "--limit");
@@ -501,19 +548,21 @@ export async function runAdminCommand(
     finishedBefore,
   };
   const json = values.json ?? false;
-  const pool = new Pool({ connectionString: resolveDatabaseUrl(values) });
+  const pool = openDatabasePool(resolveDatabaseUrl(values));
   const client = new WorkhorseAdminClient(pool);
   try {
     if (command === "tasks") {
+      const cursor = parseCursor(values.cursor, ["createdAt", "taskId", "signature"]);
       const query: TaskListQuery = {
         queue: values.queue,
         type: values.type,
         states: parseStates(values.state),
         createdAfter,
         createdBefore,
-        cursor: parseCursor(values.cursor, ["createdAt", "taskId", "signature"]),
+        cursor,
         limit,
       };
+      await checkCursorTime(pool, "--cursor", cursor?.createdAt);
       const page = await client.listTasks(query);
       io.out(
         json
@@ -523,10 +572,10 @@ export async function runAdminCommand(
       return;
     }
     if (command === "task") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       const snapshot = await client.getTask(taskId);
       if (snapshot === null) {
-        io.error(`Task ${taskId} was not found.\n`);
+        io.error("The task was not found.\n");
         process.exitCode = 1;
         return;
       }
@@ -536,7 +585,7 @@ export async function runAdminCommand(
       return;
     }
     if (command === "timeline") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       const cursor = parseCursor(values.cursor, ["taskId", "occurredAt", "kind", "recordId"]);
       if (
         cursor !== undefined &&
@@ -544,6 +593,7 @@ export async function runAdminCommand(
       ) {
         throw new CliUsageError("--cursor must belong to this task and have kind event or attempt");
       }
+      await checkCursorTime(pool, "--cursor", cursor?.occurredAt);
       const page = await client.getTaskTimeline(taskId, {
         limit,
         cursor:
@@ -559,11 +609,11 @@ export async function runAdminCommand(
       return;
     }
     if (command === "checkpoints") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       if (values.name !== undefined) {
         const checkpoint = await client.getCheckpoint(taskId, values.name);
         if (checkpoint === null) {
-          io.error(`Task ${taskId} has no checkpoint named ${values.name}.\n`);
+          io.error("The task has no checkpoint with this name.\n");
           process.exitCode = 1;
           return;
         }
@@ -583,11 +633,11 @@ export async function runAdminCommand(
       return;
     }
     if (command === "waits") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       if (values.name !== undefined) {
         const wait = await client.getWait(taskId, values.name);
         if (wait === null) {
-          io.error(`Task ${taskId} has no wait named ${values.name}.\n`);
+          io.error("The task has no wait with this name.\n");
           process.exitCode = 1;
           return;
         }
@@ -603,11 +653,11 @@ export async function runAdminCommand(
       return;
     }
     if (command === "external-waits") {
-      const waits = await client.externalWaits({
-        limit,
-        humanCursor: parseExternalWaitCursor(values["human-cursor"], "--human-cursor"),
-        signalCursor: parseExternalWaitCursor(values["signal-cursor"], "--signal-cursor"),
-      });
+      const humanCursor = parseExternalWaitCursor(values["human-cursor"], "--human-cursor");
+      const signalCursor = parseExternalWaitCursor(values["signal-cursor"], "--signal-cursor");
+      await checkCursorTime(pool, "--human-cursor", humanCursor?.createdAt);
+      await checkCursorTime(pool, "--signal-cursor", signalCursor?.createdAt);
+      const waits = await client.externalWaits({ limit, humanCursor, signalCursor });
       io.out(
         json
           ? toAdminJson("admin external-waits", waits)
@@ -616,11 +666,9 @@ export async function runAdminCommand(
       return;
     }
     if (command === "failures") {
-      const page = await client.listDeadLetters({
-        ...failureFilter,
-        limit,
-        cursor: parseCursor(values.cursor, ["finishedAt", "taskId"]),
-      });
+      const cursor = parseCursor(values.cursor, ["finishedAt", "taskId"]);
+      await checkCursorTime(pool, "--cursor", cursor?.finishedAt);
+      const page = await client.listDeadLetters({ ...failureFilter, limit, cursor });
       io.out(
         json
           ? toAdminJson("admin failures", page)
@@ -678,13 +726,13 @@ export async function runAdminCommand(
       return;
     }
     if (command === "task-group") {
-      const groupId = requireGroupId(positionals, command);
+      const groupId = requireUuid(positionals, command, "group-id");
       const detail = await client.getTaskGroupDetail(groupId, {
         after: values.after === undefined ? undefined : parseAfter(values.after),
         limit,
       });
       if (detail === null) {
-        io.error(`Task group ${groupId} was not found.\n`);
+        io.error("The task group was not found.\n");
         process.exitCode = 1;
         return;
       }
@@ -720,6 +768,7 @@ export async function runAdminCommand(
         requestId: values["request-id"] ?? "workhorse-admin-preview",
       };
       const options = { limit, cursor: parseCursor(values.cursor, ["finishedAt", "taskId"]) };
+      await checkCursorTime(pool, "--cursor", options.cursor?.finishedAt);
       const environment = values["dry-run"]
         ? null
         : await confirmMutation(client, io, values, command, values.queue ?? "all queues");
@@ -794,7 +843,7 @@ export async function runAdminCommand(
       return;
     }
     if (command === "signal" || command === "complete-human") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       if (!values.name) throw new CliUsageError(`admin ${command} requires --name <name>`);
       if (!values["request-id"]?.trim())
         throw new CliUsageError(`admin ${command} requires --request-id <id>`);
@@ -823,7 +872,7 @@ export async function runAdminCommand(
         if ("deliveredAt" in result) io.out(toAdminJson("admin signal", result));
         else io.out(toAdminJson("admin complete-human", result));
       } else {
-        const message = `${command} ${taskId} / ${values.name}: ${result.status}.\n`;
+        const message = `${command}: ${result.status}.\n`;
         if (accepted) io.out(message);
         else io.error(message);
       }
@@ -831,7 +880,7 @@ export async function runAdminCommand(
       return;
     }
     if (command === "cancel") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       const environment = await confirmMutation(client, io, values, "cancel", taskId);
       if (environment === null) return;
       const result = await client.cancel(environment, taskId, {
@@ -839,19 +888,19 @@ export async function runAdminCommand(
         reason: values.reason,
       });
       if (json) io.out(toAdminJson("admin cancel", result));
-      else if (result.status === "canceled") io.out(`Canceled task ${taskId}.\n`);
+      else if (result.status === "canceled") io.out("Canceled the task.\n");
       else if (result.status === "cancel_requested") {
-        io.out(`Requested cooperative cancellation of active task ${taskId}.\n`);
+        io.out("Requested cooperative cancellation of the active task.\n");
       } else if (result.status === "already_terminal") {
-        io.out(`Task ${taskId} is already terminal (${result.state ?? "unknown"}).\n`);
-      } else io.error(`Task ${taskId} was not found.\n`);
+        io.out(`The task is already terminal (${result.state ?? "unknown"}).\n`);
+      } else io.error("The task was not found.\n");
       if (result.status === "already_terminal" || result.status === "not_found") {
         process.exitCode = 1;
       }
       return;
     }
     if (command === "redrive") {
-      const taskId = requirePositional(positionals, command, "task-id");
+      const taskId = requireUuid(positionals, command, "task-id");
       if (!values.reason?.trim()) throw new CliUsageError("admin redrive requires --reason <text>");
       const environment = await confirmMutation(client, io, values, "redrive", taskId);
       if (environment === null) return;
@@ -862,19 +911,17 @@ export async function runAdminCommand(
       });
       if (json) io.out(toAdminJson("admin redrive", result));
       else if (result.status === "redriven" || result.status === "replayed") {
-        io.out(
-          `Redrove task ${taskId} as ${result.targetTaskId ?? "unknown"} (${result.status}).\n`,
-        );
+        io.out(`Redrove the task as ${result.targetTaskId ?? "unknown"} (${result.status}).\n`);
       } else if (result.status === "not_failed") {
         io.error(
-          `Task ${taskId} is not a terminal failure (state ${result.sourceState ?? "unknown"}).\n`,
+          `The task is not a terminal failure (state ${result.sourceState ?? "unknown"}).\n`,
         );
-      } else io.error(`Task ${taskId} was not found.\n`);
+      } else io.error("The task was not found.\n");
       if (result.status === "not_found" || result.status === "not_failed") process.exitCode = 1;
       return;
     }
     if (command === "cancel-task-group") {
-      const groupId = requireGroupId(positionals, command);
+      const groupId = requireUuid(positionals, command, "group-id");
       if (!values.reason?.trim())
         throw new CliUsageError(`admin ${command} requires --reason <text>`);
       const environment = await confirmMutation(client, io, values, command, groupId);
@@ -889,12 +936,12 @@ export async function runAdminCommand(
         const pending = result.group!.counts.pending;
         io.out(
           result.group!.state === "finished"
-            ? `Canceled task group ${groupId}. It finished with the result ${result.group!.result ?? "-"}.\n`
-            : `Canceled task group ${groupId}. ${pending} active member task(s) must stop before it finishes.\n`,
+            ? `Canceled the task group. It finished with the result ${result.group!.result ?? "-"}.\n`
+            : `Canceled the task group. ${pending} active member task(s) must stop before it finishes.\n`,
         );
       } else if (result.status === "already_finished") {
-        io.out(`Task group ${groupId} is already finished (${result.group!.result ?? "-"}).\n`);
-      } else io.error(`Task group ${groupId} was not found.\n`);
+        io.out(`The task group is already finished (${result.group!.result ?? "-"}).\n`);
+      } else io.error("The task group was not found.\n");
       if (result.status !== "canceled") process.exitCode = 1;
       return;
     }
@@ -913,13 +960,13 @@ export async function runAdminCommand(
         requestId: values["request-id"] ?? randomUUID(),
       });
       if (result === null) {
-        io.error(`Worker ${workerId} is not registered.\n`);
+        io.error("The worker is not registered.\n");
         process.exitCode = 1;
         return;
       }
       if (json) {
         io.out(toAdminJson(paused ? "admin pause-worker" : "admin resume-worker", result));
-      } else io.out(`${paused ? "Paused" : "Resumed"} worker ${workerId}.\n`);
+      } else io.out(`${paused ? "Paused" : "Resumed"} the worker.\n`);
       return;
     }
     if (command === "set-tier") {
@@ -946,7 +993,7 @@ export async function runAdminCommand(
         return;
       }
       if (json) io.out(toAdminJson("admin set-tier", { queue: queueName, tier: changed }));
-      else io.out(`Queue ${queueName} is on the ${changed} tier.\n`);
+      else io.out(`The queue is on the ${changed} tier.\n`);
       return;
     }
     if (command === "set-history") {
@@ -973,19 +1020,19 @@ export async function runAdminCommand(
       if (json) io.out(toAdminJson("admin set-history", { queue: queueName, ...change }));
       else {
         io.out(
-          `Queue ${queueName} records attempts ${change.recordAttempts ? "on" : "off"}, ` +
+          `The queue records attempts ${change.recordAttempts ? "on" : "off"}, ` +
             `claims ${change.recordClaims ? "on" : "off"}.\n`,
         );
       }
       if (change.tier === "full") {
         io.error(
-          `Note: queue ${queueName} is on the full tier, which records all history. ` +
+          "Note: the queue is on the full tier, which records all history. " +
             "These settings take effect if the queue moves to the fast tier.\n",
         );
       }
       if (!knownBefore) {
         io.error(
-          `Warning: queue ${queueName} had no control row and no live tasks; check the name. ` +
+          "Warning: the queue had no control row and no live tasks; check the name. " +
             "This command created its control row.\n",
         );
       }
@@ -1004,7 +1051,7 @@ export async function runAdminCommand(
     if (command === "purge") {
       const deletedCount = await client.purgeQueue(environment, queueName, request);
       if (json) io.out(toAdminJson("admin purge", { queue: queueName, deletedCount }));
-      else io.out(`Purged ${deletedCount} task(s) from queue ${queueName}.\n`);
+      else io.out(`Purged ${deletedCount} task(s) from the queue.\n`);
       return;
     }
     if (command === "pause") await client.pauseQueue(environment, queueName, request);
@@ -1012,14 +1059,14 @@ export async function runAdminCommand(
     const paused = command === "pause";
     if (json) {
       io.out(toAdminJson(paused ? "admin pause" : "admin resume", { queue: queueName, paused }));
-    } else io.out(`${paused ? "Paused" : "Resumed"} queue ${queueName}.\n`);
+    } else io.out(`${paused ? "Paused" : "Resumed"} the queue.\n`);
   } catch (error) {
     if (
       error instanceof AdminSafetyError ||
       error instanceof PurgeIdempotencyConflictError ||
       error instanceof FastTierUnsupportedError
     ) {
-      io.error(`Refused: ${error.message}\n`);
+      io.error(`Refused: ${refusalMessage(error)}\n`);
       process.exitCode = 1;
       return;
     }

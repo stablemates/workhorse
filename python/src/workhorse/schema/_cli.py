@@ -3,9 +3,9 @@
 The command gives the report lines, the refusal sentences, the usage errors, and the exit codes of
 ``workhorse schema install`` and ``workhorse schema migrate`` of the Node.js CLI in
 ``typescript/core/src/cli/workhorse.ts``. It prints no stack trace for a refusal or a database
-error. Two outputs are not the same. For a connection that the command could not open, it never
-prints the text of the driver, because that text can quote the database URL. A usage error never
-prints the value of an argument, because the argument can be a database URL.
+error. For a connection that the command could not open, it never prints the text of the driver,
+because that text can quote the database URL. A usage error never prints the value of an argument,
+because the argument can be a database URL. The Node.js CLI follows the same two rules.
 ``schema status`` and ``schema contract`` stay in the Node.js CLI.
 """
 
@@ -90,8 +90,8 @@ class UsageError(Exception):
     """A command line that the command does not accept. It exits with `USAGE_EXIT_CODE`.
 
     The message never holds the value of an argument or of an option, because the value can be a
-    database URL with its password. The Node.js CLI prints a positional argument, and here the
-    message has the word ``argument`` in its place.
+    database URL with its password. As in the Node.js CLI, the message has the word ``argument``
+    in the place of a positional argument.
     """
 
 
@@ -116,8 +116,8 @@ def _parse(command: str, args: Sequence[str], *, database_url: bool) -> tuple[bo
     """Parse the options of one command as ``parseArgs`` of Node.js does in strict mode.
 
     Give whether ``--help`` is set, and the value of ``--database-url``. The messages are those of
-    ``parseCommandArgs`` in ``typescript/core/src/cli/arguments.ts``, with one difference: a
-    positional argument is always named ``argument``, and never by its value.
+    ``parseCommandArgs`` in ``typescript/core/src/cli/arguments.ts``. A positional argument is
+    always named ``argument``, and never by its value.
     """
     help_requested = False
     url: str | None = None

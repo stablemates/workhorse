@@ -109,6 +109,9 @@ describe("the declared CLI surface", () => {
   it("refuses a name the table does not declare", () => {
     const result = runCli(["notacommand"]);
     expect(result.code).toBe(64);
-    expect(result.stderr).toContain("Unknown command: notacommand");
+    expect(result.stderr).toContain(
+      'Error: Unknown command. Use "workhorse --help" for the commands.\n',
+    );
+    expect(result.stderr).not.toContain("notacommand");
   });
 });

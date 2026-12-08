@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import readline from "node:readline";
-import { Pool } from "pg";
 import type { DeadLetter, TaskListItem, QueueHealth, WorkerRegistryEntry } from "../types.js";
 import type { StoredSchedule } from "../queue/cron-schedules.js";
 import {
@@ -9,6 +8,8 @@ import {
   type AdminQueueStatus,
   type ConfirmedEnvironment,
 } from "./admin-client.js";
+import { describeFailureLine } from "./database-failure.js";
+import { openDatabasePool } from "./database-pool.js";
 import {
   FAILURES_TABLE_HEADERS,
   TASKS_TABLE_HEADERS,
@@ -219,9 +220,7 @@ async function applyTuiPendingAction(client: WorkhorseAdminClient, state: TuiSta
     }
     state.message = `${action.kind === "pause" ? "Paused" : "Resumed"} queue ${action.queue}.`;
   } catch (error) {
-    state.message = `Failed to ${action.kind} ${action.queue}: ${
-      error instanceof Error ? error.message : String(error)
-    }`;
+    state.message = `Failed to ${action.kind} ${action.queue}: ${describeFailureLine(error)}`;
   }
 }
 
@@ -234,7 +233,7 @@ export async function runTuiCommand(options: TuiCommandOptions): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new AdminSafetyError("workhorse tui requires an interactive terminal");
   }
-  const pool = new Pool({ connectionString: options.databaseUrl });
+  const pool = openDatabasePool(options.databaseUrl);
   try {
     const client = new WorkhorseAdminClient(pool);
     const environment =
@@ -262,7 +261,7 @@ export async function runTuiCommand(options: TuiCommandOptions): Promise<void> {
       try {
         await refreshTuiState(client, state);
       } catch (error) {
-        state.message = `Refresh failed: ${error instanceof Error ? error.message : String(error)}`;
+        state.message = `Refresh failed: ${describeFailureLine(error)}`;
       } finally {
         refreshing = false;
       }

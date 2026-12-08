@@ -671,6 +671,10 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
         "SELECT current_database() AS database",
         "SELECT current_database() AS database",
     ),
+    "cast_cursor_time": (
+        "SELECT %s::timestamptz AS time",
+        "SELECT $1::timestamptz AS time",
+    ),
     "create_task_group_v1": (
         "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1(%s::jsonb, %s::jsonb, %s::boolean)",
         "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)",

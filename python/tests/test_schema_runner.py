@@ -338,7 +338,7 @@ def test_the_command_prints_its_help() -> None:
         ([""], "Unexpected schema argument: argument"),
         (["migrate", ""], "Unexpected schema migrate argument: argument"),
         (["--verbose"], _cli.UNKNOWN_COMMAND),
-        # A usage error never repeats an argument. Node.js prints it.
+        # A usage error never repeats an argument. Node.js does not repeat it either.
         (["--help", "install"], "Unexpected schema argument: argument"),
         (["install", "now"], "Unexpected schema install argument: argument"),
         (["install", "--", "now"], "Unexpected schema install argument: argument"),

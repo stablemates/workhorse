@@ -1,6 +1,82 @@
 import { readFile } from "node:fs/promises";
+import { SQL_STATEMENTS } from "../queue/sql-catalogue.generated.js";
 import type { Json } from "../types.js";
 import { CliUsageError } from "./arguments.js";
+import { isConnectionOpenFailure } from "./database-failure.js";
+
+/** A UUID in its text form, for example a task id or the record id of a timeline cursor. */
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The format of each cursor field that PostgreSQL casts to `uuid`. A cast error quotes the value,
+ * and an operator can put a database URL in a field by mistake. So the CLI refuses a field in
+ * another format with a fixed sentence before the query.
+ *
+ * The time fields have no check here. PostgreSQL prints a time in the form of the `DateStyle` of
+ * the session, and the CLI gives the printed form back. A check of one form refuses a cursor that
+ * the CLI printed under another `DateStyle`. {@link checkCursorTime} covers these fields.
+ */
+const CURSOR_FIELD_FORMATS: Readonly<Record<string, RegExp>> = {
+  taskId: UUID_PATTERN,
+  recordId: UUID_PATTERN,
+};
+
+/** The sentence for a cursor that is not the `nextCursor` of an earlier page. */
+function cursorSentence(flag: string): string {
+  return `${flag} must be the "nextCursor" object that an earlier page printed`;
+}
+
+/** Refuse a cursor whose fields do not have the format of a printed `nextCursor`. */
+export function checkCursorFormat(cursor: Readonly<Record<string, string>>, flag: string): void {
+  for (const [field, value] of Object.entries(cursor)) {
+    const format = CURSOR_FIELD_FORMATS[field];
+    if (format !== undefined && !format.test(value)) {
+      throw new CliUsageError(cursorSentence(flag));
+    }
+  }
+}
+
+/** The part of a pool that {@link checkCursorTime} uses. */
+interface CursorCheckDatabase {
+  query(text: string, values: unknown[]): Promise<unknown>;
+}
+
+/**
+ * Refuse a cursor whose time field PostgreSQL cannot cast, before the query of the command.
+ *
+ * Each cursor has one time field, and the query of each cursor command casts it to `timestamptz`.
+ * If the value is not a time, the cast fails with a SQLSTATE of class 22, for example 22007 or
+ * 22008, and the message quotes the value. An operator can put a database URL in the field by
+ * mistake. So this function casts the value in a separate query first. If that query fails with
+ * class 22, the CLI gives the fixed cursor sentence and not the server text.
+ *
+ * The server casts the value with the `DateStyle` of the session, so a cursor that the CLI printed
+ * under any `DateStyle` passes. The query of the command then runs with the usual error handling,
+ * so an error of a data row keeps its own message. An error of the connection attempt keeps its
+ * own sentence, because its SQLSTATE does not come from the cursor. If the operator gave no
+ * cursor, `time` is `undefined` and this function sends no query.
+ */
+export async function checkCursorTime(
+  database: CursorCheckDatabase,
+  flag: string,
+  time: string | undefined,
+): Promise<void> {
+  if (time === undefined) return;
+  try {
+    await database.query(SQL_STATEMENTS["cast_cursor_time"], [time]);
+  } catch (error) {
+    if (isConnectionOpenFailure(error) || !isDataException(error)) throw error;
+    // oxlint-disable-next-line preserve-caught-error -- the cause quotes the value of the cursor.
+    throw new CliUsageError(cursorSentence(flag));
+  }
+}
+
+/** Whether `error` has a SQLSTATE of class 22 (data exception). */
+function isDataException(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const { code } = error as { readonly code?: unknown };
+  return typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code);
+}
 
 /** Preserve PostgreSQL timestamp precision by treating cursor fields as opaque strings. */
 export function parseCursor<const K extends string>(
@@ -23,6 +99,7 @@ export function parseCursor<const K extends string>(
   for (const field of fields) {
     if (typeof record[field] !== "string" || record[field] === "") throw malformed;
   }
+  checkCursorFormat(record as Record<string, string>, "--cursor");
   return record as Record<K, string>;
 }
 

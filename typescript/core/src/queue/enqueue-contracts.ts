@@ -1,9 +1,9 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import {
-  databaseErrorCode,
   databaseErrorDetails,
   fastTierRejection,
   WorkhorseError,
+  translatableErrorCode,
 } from "../errors.js";
 import { injectTraceContext, logDebug, telemetryMetrics, withSpan } from "../telemetry.js";
 import type {
@@ -271,7 +271,7 @@ function validEnqueueConflictDetails(value: unknown): value is EnqueueIdempotenc
 }
 
 function enqueueConflict(error: unknown): EnqueueIdempotencyConflictError | null {
-  if (databaseErrorCode(error) !== "P1001") return null;
+  if (translatableErrorCode(error) !== "P1001") return null;
   return new EnqueueIdempotencyConflictError(
     parsedErrorDetails(error, validEnqueueConflictDetails, sanitizedEnqueueConflictDetails),
   );
@@ -317,7 +317,7 @@ function validDependencyCycleDetails(value: unknown): value is DependencyCycleDe
 }
 
 function dependencyLimit(error: unknown): DependencyLimitExceededError | null {
-  if (databaseErrorCode(error) !== "P1005") return null;
+  if (translatableErrorCode(error) !== "P1005") return null;
   const details = parsedErrorDetails<DependencyLimitDetails>(error, validDependencyLimitDetails, {
     taskId: "unknown",
     limit: "unknown",
@@ -327,7 +327,7 @@ function dependencyLimit(error: unknown): DependencyLimitExceededError | null {
 }
 
 function dependencyCycle(error: unknown): DependencyCycleError | null {
-  if (databaseErrorCode(error) !== "P1003") return null;
+  if (translatableErrorCode(error) !== "P1003") return null;
   return new DependencyCycleError(
     parsedErrorDetails<DependencyCycleDetails>(error, validDependencyCycleDetails, {
       dependentTaskId: "unknown",

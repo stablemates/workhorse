@@ -537,6 +537,28 @@ Each cursor must have these fields:
 For a timeline cursor, `kind` must be `event` or `attempt`, and the task must match. If a cursor
 has a malformed shape, the command exits 64.
 
+PostgreSQL casts `taskId` and `recordId` to `uuid`, and `createdAt`, `occurredAt`, and `finishedAt`
+to `timestamptz`. Its cast error quotes the value, and an operator can put a database URL in a
+field by mistake. Thus `parseCursor` and the external wait cursors check that a task id or a record
+id is a UUID before the query.
+
+The CLI does not check the form of a time field. PostgreSQL prints a time in the form of the
+`DateStyle` of the session, for example `07/12/2026 20:23:51.123456 UTC` for `SQL, DMY`. A cursor
+holds that form, and the next page gives it back. Thus, before the query of the command,
+`checkCursorTime` casts the time field to `timestamptz` in a separate query. The server casts it
+with the `DateStyle` of the session. If this cast fails with a SQLSTATE that starts with 22 (data
+exception), for example 22007 or 22008, the CLI replaces the server text. The CLI sends this query
+only when the operator gave a cursor.
+
+If a task id or a record id is not a UUID, or if the cast of the time field fails, the command
+exits 64. It prints `--cursor must be the "nextCursor" object that an earlier page printed`, or the
+same sentence with `--human-cursor` or `--signal-cursor`. The sentence quotes no value.
+
+The query of the command then has the usual error handling. If a data row holds a value that
+PostgreSQL cannot cast, the command exits 1 with the error of the row. If the server refuses the
+connection with a SQLSTATE that starts with 22, the command exits 1 with the sentence for a refused
+connection.
+
 PostgreSQL still verifies the task-list signatures against the normalized filters. These pages stay
 weakly consistent. CLI continuation adds no snapshot guarantee.
 

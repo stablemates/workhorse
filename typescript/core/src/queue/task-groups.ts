@@ -1,9 +1,9 @@
 import { MAX_ENQUEUE_BATCH_SIZE, SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import {
-  databaseErrorCode,
   databaseErrorDetails,
   expectOneRow,
   WorkhorseError,
+  translatableErrorCode,
 } from "../errors.js";
 import type {
   ClaimedTask,
@@ -254,7 +254,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /** Translate the task group SQLSTATEs into their errors, or return null. */
 function taskGroupRejection(error: unknown): WorkhorseError | null {
-  switch (databaseErrorCode(error)) {
+  switch (translatableErrorCode(error)) {
     case "P1008":
       return new TaskGroupClosedError(
         parsedDetail(

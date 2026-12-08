@@ -996,6 +996,12 @@ internal static class SqlCatalogue
         "SELECT current_database() AS database",
         0);
 
+    /// <summary><c>cast_cursor_time</c> (admin).</summary>
+    internal static readonly Statement CastCursorTime = new(
+        "cast_cursor_time",
+        "SELECT $1::timestamptz AS time",
+        1);
+
     /// <summary><c>create_task_group_v1</c> (internal).</summary>
     internal static readonly Statement CreateTaskGroupV1 = new(
         "create_task_group_v1",
@@ -1232,6 +1238,7 @@ internal static class SqlCatalogue
         PostgresSupport,
         DatabaseTime,
         CurrentDatabase,
+        CastCursorTime,
         CreateTaskGroupV1,
         AddTaskGroupMembersV1,
         SealTaskGroupV1,

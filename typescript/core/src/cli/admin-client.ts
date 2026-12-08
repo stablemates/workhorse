@@ -262,6 +262,12 @@ function isDefaultControl(row: QueueControlRow): boolean {
  * requires a {@link ConfirmedEnvironment}, so no front end can reach a destructive operation
  * without the explicit-target check.
  */
+/** `name` without terminal control characters, so that a name from the server cannot change the terminal. */
+function printableName(name: string): string {
+  // eslint-disable-next-line no-control-regex -- the class names the characters to remove.
+  return name.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
 export class WorkhorseAdminClient {
   readonly admin: Admin;
   readonly queue: Queue;
@@ -288,7 +294,9 @@ export class WorkhorseAdminClient {
     const database = await this.targetDatabase();
     if (environment !== database) {
       throw new AdminSafetyError(
-        `--env "${environment}" does not match the connected database "${database}". ` +
+        // The value of --env is not repeated, because it can be a database URL by mistake. The
+        // name comes from the server and can hold control characters, so they are removed.
+        `--env does not match the connected database "${printableName(database)}". ` +
           "Refusing to mutate a database the command did not name.",
       );
     }

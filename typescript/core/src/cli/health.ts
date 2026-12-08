@@ -1,5 +1,5 @@
-import { Pool } from "pg";
 import { Queue } from "../index.js";
+import { openDatabasePool } from "./database-pool.js";
 import { DEGRADED_EXIT_CODE, type CliJsonPayloads } from "./surface.js";
 
 export interface HealthCommandOptions {
@@ -8,7 +8,7 @@ export interface HealthCommandOptions {
 }
 
 export async function runHealthCommand(options: HealthCommandOptions): Promise<void> {
-  const pool = new Pool({ connectionString: options.databaseUrl });
+  const pool = openDatabasePool(options.databaseUrl);
   try {
     const health: CliJsonPayloads["health"] = await new Queue(pool).health();
     if (options.json) {

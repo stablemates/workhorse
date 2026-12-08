@@ -1317,6 +1317,12 @@
       "catalogues": ["admin"]
     },
     {
+      "name": "cast_cursor_time",
+      "arity": 1,
+      "contract": "SELECT $1::timestamptz AS time",
+      "catalogues": ["admin"]
+    },
+    {
       "name": "create_task_group_v1",
       "arity": 3,
       "contract": "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)",

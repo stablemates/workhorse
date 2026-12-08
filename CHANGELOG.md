@@ -43,6 +43,62 @@ step. Thus the second run reports "Workhorse schema v109 is already current."
 The check of the PostgreSQL version now calls `pg_catalog.current_setting`. Thus a function of
 the same name in another schema of the `search_path` cannot change the result of the check.
 
+### The `workhorse` CLI keeps the text of the database URL out of its messages
+
+A database URL can hold a password, and the output of the CLI often goes to a deployment log. An
+operator runs `workhorse schema migrate` with a URL whose host is an IPv6 link-local address with a
+zone, for example `fe80::1%2`. Before, the error copied the zone, and a malformed URL can put the
+password in the place of the zone. The messages of the CLI now follow the rules of the native
+schema runners:
+
+- The sentence for an unreachable server names only a numeric IP address and the port. It names no
+  IPv6 zone, no host name, and no Unix socket path. A socket error can have a code that no rule
+  names, for example `ECONNABORTED`, or `EINVAL` for a socket path that is too long. Such an error
+  gets the same sentence, also after the connection opens.
+- A usage error never repeats the value of an argument or of an option. For example,
+  `workhorse schema "postgresql://…"` now prints
+  `Unknown schema command. Use "workhorse schema --help" for the commands.` An unexpected argument
+  is named `argument`. The usage line has no terminal control characters.
+- If PostgreSQL refuses a new connection, the CLI prints a fixed reason for SQLSTATE 28P01, 28000,
+  3D000, and 57P03. Another failure of the connection attempt can have no SQLSTATE, or a code that
+  is not a SQLSTATE. For each such failure, the CLI prints a fixed sentence such as
+  `PostgreSQL refused the connection.` A server or a proxy can quote the password in its startup
+  text, so the CLI does not print that text. An error after the connection opens keeps its server
+  text, without terminal control characters.
+- A proxy can also send a SQLSTATE of Workhorse at connection startup, for example P1007 or P1006,
+  with the password in its DETAIL. The library does not turn such an error into an error of
+  Workhorse, such as `FastTierUnsupportedError`. Thus `admin set-tier`, `admin purge`, and
+  `admin redrive` print the fixed sentence for a refused connection, and no field of the DETAIL.
+- These rules apply to the pools that the CLI makes for `schema`, `health`, `admin`, `tui`, and
+  `dashboard`. The driver can fail to parse the URL of such a pool, or its host can hold a NUL
+  character. In each case, the CLI prints a fixed sentence and no stack. A port that is not a
+  number no longer stops these commands with no message. A TLS file that cannot be read is not
+  named, also when it is removed after the command started.
+- `workhorse dashboard` names its `--config` file as "the --config file". Its messages quote no
+  text of the file, no workspace name, and no `urlEnv` value. The dashboard does not accept some
+  workspace names, for example a URL in `--workspace` that holds `=`. Such a name gets a fixed
+  sentence before the dashboard starts.
+- The messages of `workhorse admin` do not repeat a value that the operator gave. Thus they quote
+  no queue name, worker id, task id, or task group id. They also quote no checkpoint or wait name,
+  no purge request id, and no value of `--env`. The `--env` refusal names the database that the
+  connection reports, without terminal control characters. A task id must now be a UUID, as a task
+  group id already must. The JSON output and the interactive confirmation prompt do not change.
+- PostgreSQL casts a task id or a record id of a `workhorse admin` cursor to `uuid`, and a time to
+  `timestamptz`. Its cast error quotes the value. The CLI now refuses a task id or a record id that
+  is not a UUID before the query. It casts the time in a separate query first. If that cast fails,
+  the CLI prints a fixed sentence and not the server text. The CLI accepts a cursor that it printed
+  under any `DateStyle`.
+- `workhorse worker` gives no path when it cannot import the module of `--config`. The message
+  names only a Node.js error code of module loading, for example `ERR_MODULE_NOT_FOUND`. The module
+  can throw an error with any code, so the message names no other code. The message for a module
+  with no default export also quotes no path.
+- These rules cover the pools and the output of the CLI. `workhorse worker` runs the configuration
+  module of the operator, with its own pools and logger. The CLI cannot know where an error of that
+  code came from. Thus the CLI gives the definition, the pools, and the errors of the module to
+  the worker process as they are, as in 1.1.0. The text of such an error is output of the module.
+  If the error stops the command, the CLI formats it with the rules of 1.1.0. The last message of
+  the CLI has no terminal control characters.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

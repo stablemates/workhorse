@@ -2,8 +2,9 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 import type { DashboardSingleAdminOptions } from "@stablemates/workhorse-dashboard-contract";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import {
   contractSchema,
   installSchema,
@@ -26,9 +27,17 @@ import {
   parseCommandArgs,
   resolveDatabaseUrl,
   resolvedDatabaseUrlSource,
+  unexpectedArgument,
+  unknownCommand,
+  usageLine,
 } from "./arguments.js";
 import { describeDatabaseCause } from "./database-cause.js";
-import { describeDatabaseFailure, describeStepCause } from "./database-failure.js";
+import {
+  describeDatabaseFailure,
+  describeStepFailureCause,
+  markCliFailure,
+} from "./database-failure.js";
+import { openDatabasePool } from "./database-pool.js";
 import { startDashboardServer } from "./dashboard.js";
 import { runHealthCommand } from "./health.js";
 import { initializeProject } from "./init.js";
@@ -276,17 +285,66 @@ function isWorkerProcessDefinition(value: unknown): value is WorkerProcessDefini
   return typeof candidate.adapter === "function" && Array.isArray(candidate.workers);
 }
 
+/**
+ * Import the worker configuration module of `--config`.
+ *
+ * A message quotes no path. An operator can give a database URL to `--config` by mistake, and the
+ * resolved path then holds the password. The message names only a Node.js error code of module
+ * loading from {@link MODULE_LOADING_CODES}, such as `ERR_MODULE_NOT_FOUND`. Another code is not
+ * printed, because the module can throw an error with any `code`. For example, a PostgreSQL
+ * ErrorResponse sets `code` to the text of its `C` field.
+ *
+ * The error of the import is not kept as the `cause`. Its text comes from the module, and the
+ * module can connect to the database while it is imported, so the text can be startup text of the
+ * server. The top-level handler gives each driver error in a `cause` chain a `Cause:` line with
+ * its message, detail, and hint. Without a cause, the handler prints only this fixed message and
+ * its stack. The stack of the outer error names only files of the CLI.
+ */
+/**
+ * The Node.js error codes that an `import()` of a file gives when it cannot resolve or load the
+ * module. See "Node.js error codes" in the Node.js documentation.
+ */
+const MODULE_LOADING_CODES = new Set([
+  "ERR_IMPORT_ATTRIBUTE_MISSING",
+  "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+  "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+  "ERR_INVALID_MODULE_SPECIFIER",
+  "ERR_INVALID_PACKAGE_CONFIG",
+  "ERR_INVALID_PACKAGE_TARGET",
+  "ERR_INVALID_TYPESCRIPT_SYNTAX",
+  "ERR_MODULE_NOT_FOUND",
+  "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+  "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  "ERR_REQUIRE_ASYNC_MODULE",
+  "ERR_REQUIRE_CYCLE_MODULE",
+  "ERR_REQUIRE_ESM",
+  "ERR_UNKNOWN_BUILTIN_MODULE",
+  "ERR_UNKNOWN_FILE_EXTENSION",
+  "ERR_UNKNOWN_MODULE_FORMAT",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+  "ERR_UNSUPPORTED_ESM_URL_SCHEME",
+  "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
+  "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+  "ERR_WEBASSEMBLY_NOT_SUPPORTED",
+]);
+
 async function loadDefinition(configPath: string): Promise<WorkerProcessDefinition> {
   const absolutePath = path.resolve(process.cwd(), configPath);
   let module: Record<string, unknown>;
   try {
     module = (await import(pathToFileURL(absolutePath).href)) as Record<string, unknown>;
   } catch (error) {
-    throw new Error(`Failed to import worker configuration at ${absolutePath}`, { cause: error });
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    // oxlint-disable-next-line preserve-caught-error -- the cause can hold server startup text.
+    throw new Error(
+      `Failed to import the worker configuration of --config${
+        typeof code === "string" && MODULE_LOADING_CODES.has(code) ? ` (${code})` : ""
+      }`,
+    );
   }
   if (!isWorkerProcessDefinition(module.default)) {
     throw new Error(
-      `Worker configuration at ${absolutePath} must default-export defineWorkerProcess({...})`,
+      "The worker configuration of --config must default-export defineWorkerProcess({...})",
     );
   }
   return module.default;
@@ -403,7 +461,7 @@ async function runSchemaCommand(args: readonly string[]): Promise<void> {
     }
   }
   if (!isSchemaAction(action)) {
-    throw new CliUsageError(`Unknown schema command: ${String(action)}`);
+    throw new CliUsageError(unknownCommand("schema"));
   }
   const values = parseSchemaOptions(action, args.slice(1));
   if (values.help) {
@@ -419,7 +477,7 @@ async function runSchemaCommand(args: readonly string[]): Promise<void> {
     return;
   }
   const databaseUrl = resolveDatabaseUrl(values);
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool = openDatabasePool(databaseUrl);
   try {
     if (action === "status") {
       // A database with no Workhorse schema is a normal answer to "status", not a failure, so the
@@ -567,6 +625,24 @@ interface DashboardWorkspaceUrls {
   defaultWorkspace?: string;
 }
 
+/**
+ * The rule of the dashboard host for a workspace name, in `dashboard-server/src/server/host.ts`.
+ * The host refuses another name with an error that quotes it. The name can be text of a URL, for
+ * example when `--workspace` gets a URL with `=` in its query, so the CLI checks the name first
+ * and gives a fixed sentence.
+ */
+const WORKSPACE_NAME = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/i;
+const RESERVED_WORKSPACE_NAMES = new Set(["rpc", "assets", "login", "logout"]);
+const INVALID_WORKSPACE_NAME =
+  "A workspace name must have 1 to 64 letters, digits, hyphens, or underscores, must start and " +
+  "end with a letter or a digit, and must not be rpc, assets, login, or logout";
+
+function checkWorkspaceName(name: string): void {
+  if (!WORKSPACE_NAME.test(name) || RESERVED_WORKSPACE_NAMES.has(name.toLowerCase())) {
+    throw new CliUsageError(INVALID_WORKSPACE_NAME);
+  }
+}
+
 function parseWorkspaceFlag(entries: readonly string[]): Record<string, string> {
   const workspaces: Record<string, string> = {};
   for (const entry of entries) {
@@ -574,51 +650,65 @@ function parseWorkspaceFlag(entries: readonly string[]): Record<string, string> 
     if (separator < 1 || separator === entry.length - 1) {
       throw new CliUsageError("--workspace requires <name>=<database-url>");
     }
-    workspaces[entry.slice(0, separator)] = entry.slice(separator + 1);
+    const name = entry.slice(0, separator);
+    checkWorkspaceName(name);
+    workspaces[name] = entry.slice(separator + 1);
   }
   return workspaces;
 }
 
 async function readWorkspaceConfigFile(file: string): Promise<DashboardWorkspaceUrls> {
-  let parsed: unknown;
+  // A message names the file as "the --config file". It quotes no path, no text of the file, no
+  // workspace name, and no value, because the file holds database URLs. The parse error of JSON
+  // quotes the text, and an operator can put a URL in "urlEnv" or in the place of a name.
+  let text: string;
   try {
-    parsed = JSON.parse(await readFile(file, "utf8"));
+    text = await readFile(file, "utf8");
   } catch (error) {
+    const code =
+      error && typeof error === "object" && "code" in error ? String(error.code) : undefined;
     throw new CliUsageError(
-      `Cannot read --config ${file}: ${error instanceof Error ? error.message : String(error)}`,
+      `Cannot read the --config file${code && /^E[A-Z]+$/.test(code) ? ` (${code})` : ""}`,
     );
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new CliUsageError("The --config file is not valid JSON");
+  }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new CliUsageError(`--config ${file} must contain a JSON object`);
+    throw new CliUsageError("The --config file must contain a JSON object");
   }
   const { workspaces, defaultWorkspace } = parsed as {
     workspaces?: unknown;
     defaultWorkspace?: unknown;
   };
   if (typeof workspaces !== "object" || workspaces === null || Array.isArray(workspaces)) {
-    throw new CliUsageError(`--config ${file} must declare a "workspaces" object`);
+    throw new CliUsageError('The --config file must declare a "workspaces" object');
   }
   if (defaultWorkspace !== undefined && typeof defaultWorkspace !== "string") {
-    throw new CliUsageError(`--config ${file}: "defaultWorkspace" must be a workspace name`);
+    throw new CliUsageError('The --config file: "defaultWorkspace" must be a workspace name');
   }
   const urls: Record<string, string> = {};
   for (const [name, entry] of Object.entries(workspaces)) {
     const workspace = entry as { url?: unknown; urlEnv?: unknown };
     const inline = typeof workspace?.url === "string" ? workspace.url : undefined;
     const variable = typeof workspace?.urlEnv === "string" ? workspace.urlEnv : undefined;
+    checkWorkspaceName(name);
     if (Boolean(inline) === Boolean(variable)) {
       throw new CliUsageError(
-        `--config ${file}: workspace "${name}" must state exactly one of "url" or "urlEnv"`,
+        'The --config file: each workspace must state exactly one of "url" or "urlEnv"',
       );
     }
     const url = inline ?? process.env[variable as string];
     if (!url) {
-      throw new CliUsageError(
-        `--config ${file}: workspace "${name}" names the unset variable ${variable}`,
-      );
+      throw new CliUsageError('The --config file: a workspace names an unset variable in "urlEnv"');
     }
     urls[name] = url;
   }
+  // The check that the default names a workspace waits for the --workspace entries, because one
+  // of them can define it. See runDashboardCommand.
   return { workspaces: urls, defaultWorkspace };
 }
 
@@ -642,6 +732,14 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
           defaultWorkspace: fromFile?.defaultWorkspace,
         }
       : undefined;
+  if (
+    workspaceUrls?.defaultWorkspace !== undefined &&
+    !Object.hasOwn(workspaceUrls.workspaces, workspaceUrls.defaultWorkspace)
+  ) {
+    throw new CliUsageError(
+      'The --config file: "defaultWorkspace" must name a workspace in "workspaces" or --workspace',
+    );
+  }
   if (workspaceUrls && values["database-url"] !== undefined) {
     throw new CliUsageError("--database-url cannot be combined with workspaces");
   }
@@ -674,7 +772,7 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
 
   const pools: Pool[] = [];
   const connect = (url: string): Pool => {
-    const pool = new Pool({ connectionString: url });
+    const pool = openDatabasePool(url);
     pools.push(pool);
     return pool;
   };
@@ -812,6 +910,19 @@ async function packageVersion(): Promise<string> {
   }
 }
 
+/**
+ * Run a command that uses only the pools that the CLI makes, and mark each error that it gives.
+ * The top-level handler then formats the error with the rules of the CLI. `worker` and `init` do
+ * not use this function: the errors of `worker` come from the module of the operator.
+ */
+async function runOwnCommand(run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    throw markCliFailure(error);
+  }
+}
+
 async function main(args: readonly string[]): Promise<void> {
   const command = args[0];
   if (!command) {
@@ -819,7 +930,7 @@ async function main(args: readonly string[]): Promise<void> {
     return;
   }
   if (command === "help") {
-    if (args.length !== 1) throw new CliUsageError(`Unexpected workhorse argument: ${args[1]}`);
+    if (args.length !== 1) throw new CliUsageError(unexpectedArgument("workhorse"));
     process.stdout.write(ROOT_HELP);
     return;
   }
@@ -851,9 +962,9 @@ async function main(args: readonly string[]): Promise<void> {
       allowPositionals: false,
     });
   }
-  if (!ROOT_COMMANDS.has(command)) throw new CliUsageError(`Unknown command: ${command}`);
+  if (!ROOT_COMMANDS.has(command)) throw new CliUsageError(unknownCommand(undefined));
   if (command === "dashboard") {
-    await runDashboardCommand(args.slice(1));
+    await runOwnCommand(() => runDashboardCommand(args.slice(1)));
     return;
   }
   if (command === "init") {
@@ -861,20 +972,20 @@ async function main(args: readonly string[]): Promise<void> {
     return;
   }
   if (command === "schema") {
-    await runSchemaCommand(args.slice(1));
+    await runOwnCommand(() => runSchemaCommand(args.slice(1)));
     return;
   }
   if (command === "admin") {
     const { runAdminCommand } = await import("./admin.js");
-    await runAdminCommand(args.slice(1));
+    await runOwnCommand(() => runAdminCommand(args.slice(1)));
     return;
   }
   if (command === "tui") {
-    await runTui(args.slice(1));
+    await runOwnCommand(() => runTui(args.slice(1)));
     return;
   }
   if (command === "health") {
-    await runHealth(args.slice(1));
+    await runOwnCommand(() => runHealth(args.slice(1)));
     return;
   }
   if (command === "worker") {
@@ -892,14 +1003,25 @@ async function main(args: readonly string[]): Promise<void> {
   throw new Error(`No handler for the declared command: ${command}`);
 }
 
+/** The stack of `error`, or its text, without terminal control characters apart from tab. */
+function printableStack(error: unknown): string {
+  return printableText(error instanceof Error ? (error.stack ?? error.message) : inspect(error));
+}
+
+/** `text` without terminal control characters apart from tab and line feed. */
+function printableText(text: string): string {
+  // eslint-disable-next-line no-control-regex -- the class names the characters to remove.
+  return text.replaceAll(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+}
+
 try {
   await main(process.argv.slice(2));
 } catch (error) {
   if (error instanceof CliUsageError) {
-    process.stderr.write(`Error: ${error.message}\n`);
+    process.stderr.write(usageLine("Error", error.message));
     process.exitCode = USAGE_EXIT_CODE;
   } else if (error instanceof Error && error.name === "AdminSafetyError") {
-    process.stderr.write(`Refused: ${error.message}\n`);
+    process.stderr.write(usageLine("Refused", error.message));
     process.exitCode = 1;
   } else {
     // A database this command could not use is a fault in the URL, so it earns a sentence naming
@@ -912,12 +1034,14 @@ try {
       : describeDatabaseFailure(error, resolvedDatabaseUrlSource());
     if (failure) process.stderr.write(`Error: ${failure}\n`);
     else {
-      console.error(error instanceof Error ? (error.stack ?? error.message) : error);
+      // The message of a driver error is server text. A control sequence in it must not change
+      // the terminal, so each line of the stack loses its control characters, also the first.
+      process.stderr.write(`${printableStack(error)}\n`);
       // A failed migration step keeps the PostgreSQL error as its cause. Its lines go after the
       // outer error, so the first line that a script matches does not change.
-      const cause =
-        describeDatabaseCause(error) ??
-        (stepFailure ? describeStepCause(error, resolvedDatabaseUrlSource()) : undefined);
+      const cause = stepFailure
+        ? describeStepFailureCause(error, resolvedDatabaseUrlSource())
+        : describeDatabaseCause(error);
       if (cause !== undefined) process.stderr.write(cause);
     }
     process.exitCode = 1;
