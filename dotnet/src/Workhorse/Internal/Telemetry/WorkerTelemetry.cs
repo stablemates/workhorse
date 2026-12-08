@@ -293,6 +293,18 @@ internal static class WorkerTelemetry
         }
     }
 
+    /// <summary>
+    /// Counts <paramref name="count"/> accepted renewals of one round that found less than one
+    /// heartbeat interval left in their lease window (SM-2103). The counter has no attributes.
+    /// </summary>
+    internal static void HeartbeatLateRenewals(int count)
+    {
+        if (HeartbeatLateRenewal.Enabled)
+        {
+            HeartbeatLateRenewal.Add(count);
+        }
+    }
+
     private static void RecordHeartbeatRoundFailure(string reason) =>
         HeartbeatRoundFailure.Add(1, new KeyValuePair<string, object?>(Names.HeartbeatFailureReason, reason));
 

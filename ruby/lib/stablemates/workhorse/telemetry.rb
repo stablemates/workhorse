@@ -24,6 +24,8 @@ module Stablemates
           "Worker heartbeats rejected by PostgreSQL ownership or timing checks", "{heartbeat}"],
         "workhorse.worker.heartbeat.round_failure" => [:counter,
           "Worker heartbeat rounds that failed before PostgreSQL gave a verdict", "{round}"],
+        "workhorse.worker.heartbeat.late_renewal" => [:counter,
+          "Accepted lease renewals that found less than one heartbeat interval left", "{renewal}"],
         "workhorse.tasks.cancellation" => [:counter, "Task cancellation requests by durable result", "{request}"],
         "workhorse.tasks.redrive" => [:counter, "Task redrive requests by durable result", "{request}"],
         "workhorse.schedule.fired" => [:counter, "Recurring schedule occurrences durably fired", "{occurrence}"],
@@ -239,6 +241,23 @@ module Stablemates
           {"workhorse.heartbeat.failure_reason" => heartbeat_round_failure_reason(error)})
       rescue
         nil
+      end
+
+      # Reports +count+ late renewals of the worker of +member+ in one heartbeat round: one count
+      # each in +workhorse.worker.heartbeat.late_renewal+, and one warning. +margin+ is the smallest
+      # time, in seconds, that a lease window had left. The record states it in whole milliseconds,
+      # rounded down and at least 0.
+      def record_heartbeat_late_renewals(member, count, margin)
+        begin
+          add("workhorse.worker.heartbeat.late_renewal", count)
+        rescue
+          nil
+        end
+        log(member.logger, :warn, "workhorse.worker.heartbeat_late",
+          "Worker renewed leases with less than one heartbeat interval left",
+          "workhorse.worker.id" => member.worker_id, "workhorse.task.count" => count,
+          "workhorse.heartbeat.margin_ms" => [(margin * 1000).floor, 0].max,
+          "workhorse.heartbeat.interval_ms" => (member.interval * 1000).round)
       end
 
       # The +workhorse.heartbeat.failure_reason+ of a failed heartbeat round: "timeout",

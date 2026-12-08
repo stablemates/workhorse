@@ -85,6 +85,33 @@ Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps
   URL holds an IP address. The address holds only the numeric IP and the port, never an IPv6 zone.
   `schema status` and `schema contract` stay in the Node.js CLI.
 
+### The worker warns about a late heartbeat renewal
+
+A worker container can get too little CPU, for example during a deploy. Then its heartbeat rounds
+run late, and a lease can expire while its task still runs. Before this change, the operator saw
+the problem only in the `lease_expired` attempts. A renewal that PostgreSQL accepted late left no
+record (SM-2103).
+
+Now the worker reports a late renewal. A renewal is late when PostgreSQL accepts it and the local
+lease window before it had less than one heartbeat interval (`WorkerOptions::heartbeat_interval`)
+left when the answer arrived. For each heartbeat round with a late renewal, the worker writes one
+warning, `workhorse.worker.heartbeat_late`. The record carries `workhorse.worker.id`,
+`workhorse.task.count`, the smallest remaining time in `workhorse.heartbeat.margin_ms`, and the
+threshold in `workhorse.heartbeat.interval_ms`.
+
+The worker also counts each late renewal in the new counter
+`workhorse.worker.heartbeat.late_renewal`, with the unit `{renewal}` and no attributes. The worker
+measures both times on its monotonic clock. Every SDK uses the same names and the same rule. The new
+log event and the new instrument are additions.
+
+The worker now judges an accepted renewal by the time its answer arrived, not by the time the
+execution task read it. Before, an execution task that ran late, for example on a busy
+single-threaded runtime or behind a slow `tracing` subscriber, could refuse a renewal that
+PostgreSQL accepted inside the lease window, and the task ended as a lost lease. When the watchdog
+fires, the execution task first applies a renewal that is still waiting, and leaves a later verdict
+for the regular path. A renewal whose answer arrived after the window ended still does not open it
+again.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

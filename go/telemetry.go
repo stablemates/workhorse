@@ -91,6 +91,8 @@ type workerMetrics struct {
 	heartbeatFailures otelmetric.Int64Counter
 	// heartbeatRoundFailures counts the rounds that failed before PostgreSQL gave a verdict.
 	heartbeatRoundFailures otelmetric.Int64Counter
+	// heartbeatLateRenewals counts the accepted renewals that found less than one interval left.
+	heartbeatLateRenewals otelmetric.Int64Counter
 }
 
 const maxTraceContextBytes = 1_024
@@ -231,6 +233,14 @@ func bindWorkerMetrics() (*workerMetrics, error) {
 	if err != nil {
 		return nil, err
 	}
+	heartbeatLateRenewals, err := meter.Int64Counter(
+		heartbeatLateRenewalsInstrument,
+		otelmetric.WithDescription(heartbeatLateRenewalsDescription),
+		otelmetric.WithUnit(telemetryRenewalUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
 	return &workerMetrics{
 		enabled: true, claimed: recoveringInt64Counter{claimed}, completed: recoveringInt64Counter{completed},
 		failed: recoveringInt64Counter{failed}, retried: recoveringInt64Counter{retried},
@@ -240,6 +250,7 @@ func bindWorkerMetrics() (*workerMetrics, error) {
 		handlerExecutions: recoveringInt64Counter{handlerExecutions}, batchSize: recoveringInt64Histogram{batchSize},
 		batchLinger: recoveringFloat64Histogram{batchLinger}, heartbeatFailures: recoveringInt64Counter{heartbeatFailures},
 		heartbeatRoundFailures: recoveringInt64Counter{heartbeatRoundFailures},
+		heartbeatLateRenewals:  recoveringInt64Counter{heartbeatLateRenewals},
 	}, nil
 }
 

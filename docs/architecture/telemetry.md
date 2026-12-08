@@ -63,6 +63,7 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.schedule.lag`                   | histogram, `s`          | Delay from the planned occurrence to the successful fire, with the schedule attributes.                                                                                                                                                                                   |
 | `workhorse.worker.heartbeat.failure`       | counter, `{heartbeat}`  | Every per-task `heartbeat_many_v2` status other than `accepted`, `busy` too, by `workhorse.heartbeat.status`. TypeScript also counts the answers of `Queue.heartbeatStatus` and `Queue.tryHeartbeat`.                                                                     |
 | `workhorse.worker.heartbeat.round_failure` | counter, `{round}`      | One heartbeat round that failed before PostgreSQL returned a status, by the bounded `workhorse.heartbeat.failure_reason`. Every worker records it.                                                                                                                        |
+| `workhorse.worker.heartbeat.late_renewal`  | counter, `{renewal}`    | One accepted renewal that found less than one heartbeat interval left in the lease window before it ([Late heartbeat renewals](#late-heartbeat-renewals)). It has no attributes. Every worker records it.                                                                 |
 | `workhorse.maintenance.runs`               | counter, `{run}`        | Each maintenance result, by loop, phase, and skipped-lock flag.                                                                                                                                                                                                           |
 | `workhorse.maintenance.rows`               | counter, `{row}`        | Rows affected by the same result and attributes.                                                                                                                                                                                                                          |
 | `workhorse.maintenance.duration`           | histogram, `ms`         | SQL-reported duration for the same result and attributes.                                                                                                                                                                                                                 |
@@ -146,6 +147,48 @@ duration with the outcome `unknown` and counts no execution, as TypeScript does.
 operation that performs the write of the activation counts that write. That counter is
 `workhorse.tasks.completed`, `workhorse.tasks.failed`, or `workhorse.tasks.retried`.
 
+#### Late heartbeat renewals
+
+A worker can renew a lease so late that one more slow round loses it. For example, CPU starvation
+during a deploy can delay the rounds of a worker. Each renewal still succeeds, so no other signal
+shows the risk before a lease expires while its task still runs. A late renewal is that early
+signal.
+
+A renewal is late when PostgreSQL accepts it and the local lease window before it has less than one
+heartbeat interval left when the answer reaches the worker. The threshold is the heartbeat interval
+of the worker that holds the lease, `heartbeatMs` or the option of its SDK. The local lease window
+starts when the request of the claim or of the last accepted round leaves, and it lasts one lease.
+The lease watchdog of the attempt ends the attempt at the end of the same window. PostgreSQL starts
+its lease later, when it accepts the round, so the local window never ends after it. Thus the
+remaining time is a lower bound of the time that the lease in PostgreSQL had left.
+
+The worker reads both times from the monotonic clock of its SDK, the clock of the heartbeat
+schedule ([Heartbeat schedule](lifecycle.md#heartbeat-schedule)). The wall clock of the worker host
+does not change the result. The worker reads the time once for each answer, before it renews any
+window of the answer. The .NET worker sends one transaction for each batch, so it reads the time
+once for each batch.
+
+For each heartbeat round with one or more late renewals, each worker writes one warning,
+`workhorse.worker.heartbeat_late` ([Warning event names](#warning-event-names)). A busy retry is a
+round for this rule. The Ruby, JVM, and .NET round carries the leases of several workers, so each
+of those workers writes its own record. The worker also adds the count of the late renewals of the
+round to `workhorse.worker.heartbeat.late_renewal`. The counter has no attributes.
+
+The margin of the record is the smallest remaining time of the late renewals of the round. The
+record states it in whole milliseconds, rounded down. A window that ended before the answer arrived
+gives a negative remaining time, and the record states 0. Then the watchdog ended the attempt or
+ends it soon, although PostgreSQL accepted the renewal. A late answer never opens a window again.
+
+With the default interval, one third of the lease, one failed round followed by an accepted round
+gives a late renewal. The accepted round starts two intervals into the window, so less than one
+interval remains.
+
+The Go worker keeps the end of the window that its heartbeat loop granted last. The attempt applies
+the same renewal on its own goroutine, so the shared window can lag behind the answer. The loop uses
+the later of the two ends. The Go and Rust attempts judge a renewal by the arrival time of its
+answer ([Lease watchdog](lifecycle.md#lease-watchdog)). Thus a late warning that the loop writes
+after it sends the renewal cannot use up the window that the renewal moves.
+
 ### Go worker metrics
 
 The Go worker emits these instruments from the table:
@@ -155,7 +198,8 @@ The Go worker emits these instruments from the table:
 - `workhorse.leases.expired`
 - `workhorse.claim.duration`
 - all five `workhorse.handler.*` instruments
-- `workhorse.worker.heartbeat.failure` and `workhorse.worker.heartbeat.round_failure`
+- `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
+  `workhorse.worker.heartbeat.late_renewal`
 
 The worker binds these instruments to the global meter provider when it is built. If the process
 registered no meter provider, the worker builds no instrument and records no metric. If the meter
@@ -189,14 +233,15 @@ bounded dimensions. This matches the TypeScript fallback.
 
 The Rust worker records metrics only when the crate's `opentelemetry` feature is on.
 `rust/src/telemetry.rs` binds the instruments to the global meter provider when the worker is
-built. The Rust worker emits these 13 instruments from the table:
+built. The Rust worker emits these 14 instruments from the table:
 
 - `workhorse.tasks.claimed`, `workhorse.tasks.completed`, `workhorse.tasks.failed`, and
   `workhorse.tasks.retried`
 - `workhorse.leases.expired`
 - `workhorse.claim.duration`
 - all five `workhorse.handler.*` instruments
-- `workhorse.worker.heartbeat.failure` and `workhorse.worker.heartbeat.round_failure`
+- `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
+  `workhorse.worker.heartbeat.late_renewal`
 
 `Queue::cancel` and the dashboard backend also record `workhorse.tasks.cancellation`.
 `record_cancellation` in `rust/src/telemetry.rs` reads the global meter provider on each record,
@@ -216,14 +261,15 @@ count of the result is larger than the number of entries, recovery adds the diff
 ### Ruby worker metrics
 
 The Ruby worker records metrics only when the application loads `opentelemetry-metrics-api` and a
-global meter provider exists. `Stablemates::Workhorse::Telemetry` declares these 21 instruments:
+global meter provider exists. `Stablemates::Workhorse::Telemetry` declares these 22 instruments:
 
 - `workhorse.tasks.claimed`, `workhorse.tasks.completed`, `workhorse.tasks.failed`, and
   `workhorse.tasks.retried`
 - `workhorse.leases.expired`
 - `workhorse.claim.duration`
 - all five `workhorse.handler.*` instruments
-- `workhorse.worker.heartbeat.failure` and `workhorse.worker.heartbeat.round_failure`
+- `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
+  `workhorse.worker.heartbeat.late_renewal`
 - `workhorse.schedule.fired` and `workhorse.schedule.lag`
 - `workhorse.maintenance.runs`, `workhorse.maintenance.rows`, `workhorse.maintenance.duration`, and
   `workhorse.maintenance.errors`
@@ -285,7 +331,7 @@ the queue stores none. Thus a telemetry failure never changes the result of a qu
 worker operation. The telemetry does not catch an `Error`, because an `Error` can be a failure of
 the JVM. An error of the operation itself reaches the caller.
 
-The Java SDK emits the 21 instruments of the Ruby SDK, `workhorse.maintenance.drift`,
+The Java SDK emits the 22 instruments of the Ruby SDK, `workhorse.maintenance.drift`,
 `workhorse.tasks.enqueue.outcomes`, and `workhorse.tasks.enqueued`. The `Instrument` enum declares
 them with the same units and descriptions, and `WorkerTelemetry` and `Queue` record the same
 attribute keys. `Queue.enqueue`, `Queue.enqueueMany`, and task group member enqueues record
@@ -303,8 +349,8 @@ runtime supplies that type, so the core has no OpenTelemetry package dependency.
 an instrument records nothing. An application that uses OpenTelemetry adds the meter with
 `AddMeter("workhorse")`.
 
-The .NET SDK emits the 21 instruments of the Ruby SDK and `workhorse.maintenance.drift`. `Workhorse.Internal.Telemetry.Instrumentation`
-declares 21 of them, and `AdminTelemetry` declares the redrive counter. They have the same units and
+The .NET SDK emits the 22 instruments of the Ruby SDK and `workhorse.maintenance.drift`. `Workhorse.Internal.Telemetry.Instrumentation`
+declares 22 of them, and `AdminTelemetry` declares the redrive counter. They have the same units and
 descriptions, and `WorkerTelemetry` records the same attribute keys. `Queue.CancelAsync` records `workhorse.tasks.cancellation` through
 `QueueTelemetry.Cancellation`. The dashboard calls the queue, so a dashboard cancel counts once.
 `Admin.RedriveAsync` and `Admin.RedriveManyAsync` record `workhorse.tasks.redrive` through
@@ -899,11 +945,11 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 
 #### Severity coverage
 
-| Severity | Records cover                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                                                                                                                                                                                      |
-| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, redrive, and maintenance that changes rows or returns an error.                                                                                                                                                                                                                          |
-| Warning  | Handlers that catch a durable-wait suspension signal and then return or throw another error, a claimed task that has no handler, batch evidence that the worker cannot record, a worker that polls without a notification listener, a reporter callback that fails, a completion or a release after the shutdown abort that fails, a maintenance pass or a claim that waits longer than the stop budget, and a Django connection that does not close after a task. |
+| Severity | Records cover                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                                                                                                                                                                                                                                                                        |
+| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, redrive, and maintenance that changes rows or returns an error.                                                                                                                                                                                                                                                                                                            |
+| Warning  | Handlers that catch a durable-wait suspension signal and then return or throw another error, a claimed task that has no handler, batch evidence that the worker cannot record, a worker that polls without a notification listener, a reporter callback that fails, a completion or a release after the shutdown abort that fails, a maintenance pass or a claim that waits longer than the stop budget, a heartbeat round that renews a lease with less than one heartbeat interval left, and a Django connection that does not close after a task. |
 
 #### Debug event names
 
@@ -1002,6 +1048,13 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
   waited at the moment of the warning. A maintenance pass or a claim that waits longer than the stop
   budget emits it once, and the statement can continue to wait after it.
   [Statement bounds](lifecycle.md#statement-bounds) states the stop budget of each SDK.
+
+- `workhorse.worker.heartbeat_late` carries `workhorse.worker.id`, `workhorse.task.count`, the
+  count of the late renewals of the round, `workhorse.heartbeat.margin_ms`, the smallest remaining
+  time in whole milliseconds and at least 0, and `workhorse.heartbeat.interval_ms`, the threshold.
+  Each of the seven workers emits it once for each heartbeat round that renews a lease late. The
+  body is "Worker renewed leases with less than one heartbeat interval left". [Late heartbeat
+  renewals](#late-heartbeat-renewals) states the rule.
 
 - `workhorse.worker.shutdown_settlement_failed` carries bounded task and worker identity and
   `error.type`. Each of the seven workers emits it when the completion or the release
@@ -1462,6 +1515,7 @@ attributes.
 | Claim latency                                                   | `workhorse.queue.name` and the bounded `workhorse.claim.result`                  |
 | Maintenance instruments                                         | Retain their bounded loop attribute                                              |
 | `workhorse.worker.heartbeat.round_failure`                      | Only the bounded `workhorse.heartbeat.failure_reason`                            |
+| `workhorse.worker.heartbeat.late_renewal`                       | None                                                                             |
 
 The `workhorse.attempt.outcome` values are those `fail_v1` returns: `ready`, `scheduled`, `failed`,
 `cancel_requested`, `deadline_exceeded`, `timeout_exceeded`, and `stale`.
@@ -1478,7 +1532,8 @@ The Python worker records these worker instruments:
 - `workhorse.claim.duration`
 - `workhorse.handler.duration`, `workhorse.handler.runtime`, `workhorse.handler.executions`,
   `workhorse.handler.batch.size`, and `workhorse.handler.batch.linger`
-- `workhorse.worker.heartbeat.failure` and `workhorse.worker.heartbeat.round_failure`
+- `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
+  `workhorse.worker.heartbeat.late_renewal`
 
 Maintenance and schedule firing also record these instruments:
 

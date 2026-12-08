@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken as StopToken;
 use tracing::Instrument;
@@ -56,6 +57,34 @@ fn cancel_reason(status: OwnershipStatus) -> CancelReason {
         OwnershipStatus::TimeoutExceeded => CancelReason::ExecutionTimeout,
         _ => CancelReason::LeaseLost,
     }
+}
+
+/// What waited in the beat channel when the lease watchdog fired.
+enum Waiting {
+    Nothing,
+    /// An accepted renewal moved the window. It now ends at this instant.
+    Renewed(Instant),
+    Rejected(OwnershipStatus),
+}
+
+/// Reads the beats that wait when the lease watchdog fires. The heartbeat loop can queue a renewal
+/// whose answer arrived inside the window, and the execution can read it only after the window
+/// ended, because `select!` picks a ready branch at random. Such a renewal still moves the window.
+/// A renewal whose answer arrived after the window ended does not open it again. The read stops at
+/// the first renewal that moves the window and at the first verdict. The beats after it stay in
+/// the channel for the beat branch, so the result is the same as when the beat branch reads each
+/// beat in turn.
+fn waiting_beats(beats: &mut mpsc::Receiver<Beat>, ends_at: Instant, lease: Duration) -> Waiting {
+    while let Ok(beat) = beats.try_recv() {
+        match beat {
+            Beat::Renewed { sent_at, answered_at } if answered_at < ends_at => {
+                return Waiting::Renewed(sent_at + lease);
+            }
+            Beat::Renewed { .. } => {}
+            Beat::Rejected(status) => return Waiting::Rejected(status),
+        }
+    }
+    Waiting::Nothing
 }
 
 impl Inner {
@@ -112,6 +141,23 @@ impl Inner {
             tokio::select! {
                 result = &mut future => break result,
                 () = &mut watchdog, if watchdog_armed => {
+                    match waiting_beats(&mut membership.beats, watchdog.deadline(), lease) {
+                        Waiting::Renewed(ends_at) => {
+                            watchdog.as_mut().reset(ends_at);
+                            continue;
+                        }
+                        Waiting::Rejected(OwnershipStatus::Stale) if expiring.is_some() => {
+                            stale_beat = true;
+                        }
+                        Waiting::Rejected(status) => {
+                            rejected.get_or_insert(status);
+                            watchdog_armed = false;
+                            token.cancel(cancel_reason(status));
+                            membership.leave();
+                            continue;
+                        }
+                        Waiting::Nothing => {}
+                    }
                     // No renewal was accepted within the lease, so another worker may own the task.
                     // A handler that ignores its token must not keep the lease alive.
                     watchdog_armed = false;
@@ -173,7 +219,11 @@ impl Inner {
                     }
                 }
                 beat = membership.beats.recv(), if beats_open => match beat {
-                    Some(Beat::Renewed(sent_at)) => watchdog.as_mut().reset(sent_at + lease),
+                    Some(Beat::Renewed { sent_at, answered_at }) => {
+                        if answered_at < watchdog.deadline() {
+                            watchdog.as_mut().reset(sent_at + lease);
+                        }
+                    }
                     Some(Beat::Rejected(OwnershipStatus::Stale)) if expiring.is_some() => {
                         stale_beat = true;
                         membership.leave();
@@ -224,11 +274,28 @@ impl Inner {
                         break;
                     }
                     () = &mut watchdog, if watchdog_armed => {
+                        match waiting_beats(&mut membership.beats, watchdog.deadline(), lease) {
+                            Waiting::Renewed(ends_at) => {
+                                watchdog.as_mut().reset(ends_at);
+                                continue;
+                            }
+                            // A stale verdict ends the wait as the watchdog does.
+                            Waiting::Rejected(OwnershipStatus::Stale) | Waiting::Nothing => {}
+                            Waiting::Rejected(status) => {
+                                rejected.get_or_insert(status);
+                                membership.leave();
+                                break;
+                            }
+                        }
                         rejected.get_or_insert(OwnershipStatus::Stale);
                         break;
                     }
                     beat = membership.beats.recv(), if beats_open => match beat {
-                        Some(Beat::Renewed(sent_at)) => watchdog.as_mut().reset(sent_at + lease),
+                        Some(Beat::Renewed { sent_at, answered_at }) => {
+                            if answered_at < watchdog.deadline() {
+                                watchdog.as_mut().reset(sent_at + lease);
+                            }
+                        }
                         Some(Beat::Rejected(OwnershipStatus::Stale)) => {
                             stale_beat = true;
                             membership.leave();
@@ -1185,5 +1252,251 @@ mod tests {
 
         release.notify_one();
         run.await.unwrap().unwrap();
+    }
+
+    /// A PostgreSQL socket that takes each connection and never answers, so a request on it
+    /// stays in flight. Its directory goes away with it. It needs a Unix socket, so it and the
+    /// tests that use it build only on Unix.
+    #[cfg(unix)]
+    struct SilentPostgres {
+        directory: std::path::PathBuf,
+        listener: std::os::unix::net::UnixListener,
+        connections: Vec<std::os::unix::net::UnixStream>,
+    }
+
+    #[cfg(unix)]
+    impl SilentPostgres {
+        fn new() -> Self {
+            let directory =
+                std::env::temp_dir().join(format!("workhorse-silent-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&directory).unwrap();
+            let listener =
+                std::os::unix::net::UnixListener::bind(directory.join(".s.PGSQL.5432")).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            Self { directory, listener, connections: Vec::new() }
+        }
+
+        /// Takes the connections that wait, and returns how many connected so far.
+        fn connected(&mut self) -> usize {
+            while let Ok((stream, _)) = self.listener.accept() {
+                self.connections.push(stream);
+            }
+            self.connections.len()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for SilentPostgres {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    /// One execution that a test holds. `release` lets the handler return.
+    struct HeldExecution {
+        inner: std::sync::Arc<super::super::Inner>,
+        task_id: uuid::Uuid,
+        /// The end of the first lease window.
+        window_ends: tokio::time::Instant,
+        cancellation: super::super::CancellationToken,
+        release: std::sync::Arc<tokio::sync::Notify>,
+        run: tokio::task::JoinHandle<Result<(), Error>>,
+    }
+
+    /// Starts one execution on a pool that reaches `host`, and waits until the handler runs. The
+    /// handler returns only when the test releases it. A task with `deadline_at` asks PostgreSQL to
+    /// expire it from that time on.
+    async fn held_execution_on(
+        host: &std::path::Path,
+        deadline_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> HeldExecution {
+        use std::sync::Arc;
+
+        use chrono::Utc;
+        use futures_util::FutureExt;
+        use tokio::sync::{oneshot, Notify};
+        use tokio::time::Instant;
+        use tokio_util::sync::CancellationToken as StopToken;
+        use uuid::Uuid;
+
+        use super::super::Worker;
+        use crate::{ClaimedTask, WorkerOptions};
+
+        let mut config = deadpool_postgres::Config::new();
+        config.host = Some(host.to_str().unwrap().into());
+        config.dbname = Some("unused".into());
+        config.pool = Some(deadpool_postgres::PoolConfig::new(3));
+        let pool = config
+            .create_pool(Some(deadpool_postgres::Runtime::Tokio1), tokio_postgres::NoTls)
+            .unwrap();
+        let worker = Worker::new(pool, WorkerOptions::default()).unwrap();
+        let inner = Arc::clone(&worker.0);
+        let task_id = Uuid::new_v4();
+        let claim_sent_at = Instant::now();
+        let task = ClaimedTask {
+            id: task_id,
+            task_type: "work".into(),
+            queue: "default".into(),
+            priority: 0,
+            payload: json!({}),
+            contract_version: None,
+            result_max_bytes: None,
+            redact_error_details: false,
+            trace_context: None,
+            attempt: 1,
+            max_attempts: 1,
+            retry_policy: json!({}),
+            deadline_at,
+            execution_timeout: None,
+            attempt_timeout_at: None,
+            fence_token: 1,
+            lease_expires_at: Utc::now(),
+            claim_sent_at,
+            fast_tier: false,
+        };
+        let (started_tx, started_rx) = oneshot::channel();
+        let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+        let release = Arc::new(Notify::new());
+        let held = Arc::clone(&release);
+        let handler = Arc::new(move |_payload, context: crate::HandlerContext| {
+            let started_tx = Arc::clone(&started_tx);
+            let held = Arc::clone(&held);
+            async move {
+                if let Some(tx) = started_tx.lock().unwrap().take() {
+                    let _ = tx.send(context.cancellation().clone());
+                }
+                held.notified().await;
+                Ok(json!(null))
+            }
+            .boxed()
+        });
+        let run = tokio::spawn({
+            let inner = Arc::clone(&inner);
+            async move { inner.execute(task, handler, StopToken::new(), None).await }
+        });
+        let cancellation = started_rx.await.unwrap();
+        let window_ends = claim_sent_at + inner.options.lease_duration;
+        HeldExecution { inner, task_id, window_ends, cancellation, release, run }
+    }
+
+    /// Starts one execution whose handler does not return, on a pool that cannot connect.
+    async fn held_execution() -> (
+        std::sync::Arc<super::super::Inner>,
+        uuid::Uuid,
+        tokio::time::Instant,
+        tokio::task::JoinHandle<Result<(), Error>>,
+    ) {
+        let held =
+            held_execution_on(std::path::Path::new("/nonexistent-workhorse-socket"), None).await;
+        (held.inner, held.task_id, held.window_ends, held.run)
+    }
+
+    // SM-2103: the heartbeat loop queues a renewal that PostgreSQL accepted 1 ms before the window
+    // ends, and the execution reads it only at the end, for example after a slow log record. On the
+    // paused current-thread clock, the test wakes at the end of the window in the same timer pass
+    // as the watchdog and is polled first, so it queues the renewal while the watchdog is ready.
+    // The execution then has two ready branches, and `select!` picks one at random. The case repeats
+    // so that it reaches both. The renewal moves the window, so the task keeps its lease.
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_answered_inside_the_window_survives_a_late_read() {
+        use super::super::heartbeat::Beat;
+
+        for _ in 0..24 {
+            let (inner, task_id, window_ends, run) = held_execution().await;
+            tokio::time::sleep_until(window_ends).await;
+            let beats = inner.heartbeats.member_beats(task_id).expect("task registered");
+            let answered_at = window_ends - Duration::from_millis(1);
+            beats.try_send(Beat::Renewed { sent_at: answered_at, answered_at }).unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert!(
+                inner.heartbeats.member_beats(task_id).is_some(),
+                "a renewal answered inside the window lost the lease"
+            );
+            run.abort();
+        }
+    }
+
+    // SM-2103: a renewal whose answer arrived after the window ended does not open it again, also
+    // when the execution reads it together with the watchdog.
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_answered_after_the_window_does_not_reopen_it() {
+        use super::super::heartbeat::Beat;
+
+        for _ in 0..8 {
+            let (inner, task_id, window_ends, run) = held_execution().await;
+            tokio::time::sleep_until(window_ends).await;
+            let beats = inner.heartbeats.member_beats(task_id).expect("task registered");
+            beats
+                .try_send(Beat::Renewed { sent_at: window_ends, answered_at: window_ends })
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert!(
+                inner.heartbeats.member_beats(task_id).is_none(),
+                "a renewal answered after the window kept the lease"
+            );
+            run.abort();
+        }
+    }
+
+    // SM-2103: the watchdog fires while an expiry request is in flight. The beat channel holds a
+    // renewal that PostgreSQL accepted 1 ms before the window ended, then a stale verdict. The beat
+    // branch reads them in turn: the renewal moves the window, and the stale verdict waits for the
+    // expiry answer. The watchdog must have the same result, so the handler keeps its lease. The
+    // case repeats so that `select!` picks each ready branch.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_before_a_stale_verdict_keeps_the_lease_while_an_expiry_runs() {
+        use super::super::heartbeat::Beat;
+        use super::super::OwnershipStatus;
+
+        for _ in 0..24 {
+            let mut postgres = SilentPostgres::new();
+            let held = held_execution_on(&postgres.directory, Some(chrono::Utc::now())).await;
+            tokio::time::sleep_until(held.window_ends).await;
+            let beats = held.inner.heartbeats.member_beats(held.task_id).expect("task registered");
+            let answered_at = held.window_ends - Duration::from_millis(1);
+            beats.try_send(Beat::Renewed { sent_at: answered_at, answered_at }).unwrap();
+            beats.try_send(Beat::Rejected(OwnershipStatus::Stale)).unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(postgres.connected(), 1, "the expiry request did not start");
+            assert!(
+                !held.cancellation.is_cancelled(),
+                "a renewal before a stale verdict lost the lease while the expiry request ran: {:?}",
+                held.cancellation.reason()
+            );
+            held.run.abort();
+        }
+    }
+
+    // SM-2103: the handler returned, and the execution waits for the answer of its expiry request.
+    // The watchdog fires with a timely renewal and then a stale verdict in the beat channel. The
+    // renewal moves the window, so the execution keeps waiting until the new window ends.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_before_a_stale_verdict_keeps_the_wait_for_the_expiry_answer() {
+        use super::super::heartbeat::Beat;
+        use super::super::OwnershipStatus;
+
+        for _ in 0..24 {
+            let mut postgres = SilentPostgres::new();
+            let held = held_execution_on(&postgres.directory, Some(chrono::Utc::now())).await;
+            tokio::time::sleep_until(held.window_ends - Duration::from_millis(2)).await;
+            assert_eq!(postgres.connected(), 1, "the expiry request did not start");
+            held.release.notify_one();
+            tokio::time::sleep_until(held.window_ends).await;
+            let beats = held.inner.heartbeats.member_beats(held.task_id).expect("task registered");
+            let answered_at = held.window_ends - Duration::from_millis(1);
+            beats.try_send(Beat::Renewed { sent_at: answered_at, answered_at }).unwrap();
+            beats.try_send(Beat::Rejected(OwnershipStatus::Stale)).unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert!(
+                !held.run.is_finished(),
+                "a renewal before a stale verdict ended the wait for the expiry answer"
+            );
+            tokio::time::sleep_until(answered_at + held.inner.options.lease_duration).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert!(held.run.is_finished(), "the renewed window did not bound the wait");
+            held.run.await.unwrap().unwrap();
+        }
     }
 }

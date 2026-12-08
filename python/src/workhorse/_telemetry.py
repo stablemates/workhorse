@@ -70,6 +70,7 @@ WorkhorseLogEvent = Literal[
     "workhorse.schedules.synchronized",
     "workhorse.worker.deregistered",
     "workhorse.worker.expiration_request_failed",
+    "workhorse.worker.heartbeat_late",
     "workhorse.worker.paused",
     "workhorse.worker.polling_only",
     "workhorse.worker.registered",
@@ -212,6 +213,11 @@ _heartbeat_round_failures = _counter(
     "workhorse.worker.heartbeat.round_failure",
     "Worker heartbeat rounds that failed before PostgreSQL gave a verdict",
     "{round}",
+)
+_heartbeat_late_renewals = _counter(
+    "workhorse.worker.heartbeat.late_renewal",
+    "Accepted lease renewals that found less than one heartbeat interval left",
+    "{renewal}",
 )
 # The cancellation counter is created on its first count, inside the guard of
 # record_cancellation, so a meter that rejects it cannot stop the import of the SDK. A test can set
@@ -540,6 +546,17 @@ def record_heartbeat_round_failure(error: BaseException) -> None:
     _heartbeat_round_failures.add(
         1, {"workhorse.heartbeat.failure_reason": heartbeat_round_failure_reason(error)}
     )
+
+
+def record_heartbeat_late_renewals(count: int) -> None:
+    """Count the late renewals of one heartbeat round.
+
+    A renewal is late when PostgreSQL accepted it and the local lease window before it had less
+    than one heartbeat interval left when the answer arrived. The counter has no attributes.
+    """
+    # The signal observes renewals that already happened. A failed meter must not change them.
+    with suppress(Exception):
+        _heartbeat_late_renewals.add(count)
 
 
 def record_handler_execution(

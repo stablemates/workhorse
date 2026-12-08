@@ -445,11 +445,15 @@ type heartbeatMember struct {
 	task          ClaimedTask
 	cancelHandler context.CancelCauseFunc
 	result        chan ownershipResult
-	renewed       chan time.Time
+	renewed       chan acceptedRenewal
 	// leaseEnd is the end of the attempt's local lease window, which the supervising goroutine
 	// moves on each accepted renewal. A busy retry never runs past it. Write it only through
 	// publishLeaseEnd.
 	leaseEnd atomic.Pointer[time.Time]
+	// acceptedUntil is the end of the window that the latest accepted round granted. Only the
+	// heartbeat loop reads and writes it, one round at a time. The supervising goroutine applies the
+	// same renewal later, so leaseEnd can still show the window before it when the next round ends.
+	acceptedUntil time.Time
 	// expiring is set while an expire_owned request of the supervising goroutine is in flight. A
 	// stale heartbeat answer can then come from that expiry itself, so it does not cancel the
 	// handler: the expiry answer selects the cause.
@@ -462,12 +466,23 @@ func (member *heartbeatMember) publishLeaseEnd(end time.Time) {
 	member.leaseEnd.Store(&end)
 }
 
-// renew reports an accepted renewal to the supervising goroutine without blocking. The reported
-// instant is when the round's request was sent, which is when the granted lease started.
-func (member *heartbeatMember) renew(sentAt time.Time) {
+// acceptedRenewal is one renewal that PostgreSQL accepted. sentAt is when the round's request was
+// sent, which is when the granted lease started. answeredAt is when the answer arrived. Both carry
+// the monotonic clock.
+type acceptedRenewal struct {
+	sentAt     time.Time
+	answeredAt time.Time
+}
+
+// renew reports an accepted renewal to the supervising goroutine without blocking. It reports false
+// when an earlier renewal still waits in the channel and this one is dropped: the watchdog then
+// applies only the earlier one.
+func (member *heartbeatMember) renew(renewal acceptedRenewal) bool {
 	select {
-	case member.renewed <- sentAt:
+	case member.renewed <- renewal:
+		return true
 	default:
+		return false
 	}
 }
 
@@ -3155,7 +3170,7 @@ func (worker *Worker) superviseOwnership(
 	exited := make(chan struct{})
 	member := &heartbeatMember{
 		ctx: ctx, task: task, cancelHandler: cancelHandler, result: make(chan ownershipResult, 1),
-		renewed: make(chan time.Time, 1),
+		renewed: make(chan acceptedRenewal, 1),
 	}
 	leaseEnd := worker.leaseEndFrom(task.claimSentAt)
 	member.publishLeaseEnd(leaseEnd)
@@ -3182,6 +3197,19 @@ func (worker *Worker) superviseOwnership(
 		watchdog := time.NewTimer(untilLeaseEnd(leaseEnd))
 		defer watchdog.Stop()
 		handlerRunning := true
+		// applyRenewal moves the window for a renewal whose answer arrived before the window ended.
+		// The supervisor can read the renewal later than that, for example after a slow log
+		// record, so the instant it reads the renewal does not decide. A renewal whose answer
+		// arrived after the window ended does not open it again, and applyRenewal reports false.
+		applyRenewal := func(renewal acceptedRenewal) bool {
+			if !renewal.answeredAt.Before(leaseEnd) {
+				return false
+			}
+			leaseEnd = worker.leaseEndFrom(renewal.sentAt)
+			member.publishLeaseEnd(leaseEnd)
+			resetTimer(watchdog, untilLeaseEnd(leaseEnd))
+			return true
+		}
 		loseLease := func() {
 			worker.recordLeaseWatchdog(ctx, task)
 			if handlerRunning {
@@ -3227,16 +3255,21 @@ func (worker *Worker) superviseOwnership(
 					done <- result
 				}
 				return
-			case sentAt := <-member.renewed:
-				// A renewal that arrives after the local window closed does not open it again.
-				if !time.Now().Before(leaseEnd) {
+			case renewal := <-member.renewed:
+				if !applyRenewal(renewal) {
 					loseLease()
 					return
 				}
-				leaseEnd = worker.leaseEndFrom(sentAt)
-				member.publishLeaseEnd(leaseEnd)
-				resetTimer(watchdog, untilLeaseEnd(leaseEnd))
 			case <-watchdog.C:
+				// select picks one ready case at random, so a renewal that arrived in time can
+				// still wait in the channel. Apply it before the lease is declared lost.
+				select {
+				case renewal := <-member.renewed:
+					if applyRenewal(renewal) {
+						continue
+					}
+				default:
+				}
 				loseLease()
 				return
 			case <-expiration:
@@ -3645,6 +3678,11 @@ func (worker *Worker) refreshOwnershipMany(members []*heartbeatMember, deadline 
 	// than the database's renewal, so a local lease window never outlasts the real one.
 	sentAt := time.Now()
 	statuses, err := worker.heartbeatRound(members, deadline)
+	// An accepted renewal is late when the window before it had less than one interval left when
+	// the answer arrived. The clock is read before the membership lock, so a wait for that lock
+	// cannot move a timely answer past the end of the window. Both readings carry the monotonic
+	// clock. The supervising goroutine judges each renewal by this same arrival instant.
+	answeredAt := time.Now()
 	if err != nil {
 		// The deadline check comes before the log record, so a slow logger cannot change the reason.
 		deadlineReached := !time.Now().Before(deadline)
@@ -3658,6 +3696,8 @@ func (worker *Worker) refreshOwnershipMany(members []*heartbeatMember, deadline 
 	// Two members can name the same task while an old attempt has not unregistered yet, so each
 	// status belongs to the member at its position, not to its task ID.
 	registered := worker.registeredHeartbeats(members)
+	late := 0
+	var margin time.Duration
 	var busy []*heartbeatMember
 	for index, member := range members {
 		if !registered[member] {
@@ -3666,7 +3706,21 @@ func (worker *Worker) refreshOwnershipMany(members []*heartbeatMember, deadline 
 		status := statuses[index]
 		switch status {
 		case workerOwnershipAccepted:
-			member.renew(sentAt)
+			previous := member.acceptedUntil
+			if end := member.leaseEnd.Load(); end != nil && end.After(previous) {
+				previous = *end
+			}
+			if remaining := previous.Sub(answeredAt); !previous.IsZero() && remaining < worker.heartbeatInterval {
+				if late == 0 || remaining < margin {
+					margin = remaining
+				}
+				late++
+			}
+			// A dropped renewal leaves the watchdog on the earlier window, so acceptedUntil keeps
+			// it too, and the next round still sees how little of that window is left.
+			if member.renew(acceptedRenewal{sentAt: sentAt, answeredAt: answeredAt}) {
+				member.acceptedUntil = worker.leaseEndFrom(sentAt)
+			}
 			logWorkerEvent(member.ctx, worker.logger, slog.LevelDebug, heartbeatAcceptedEvent,
 				heartbeatAcceptedLogMessage, func() []any { return taskLogAttributes(member.task, worker.workerID) })
 		case workerOwnershipBusy:
@@ -3682,6 +3736,7 @@ func (worker *Worker) refreshOwnershipMany(members []*heartbeatMember, deadline 
 			member.deliver(ownershipResult{status: status})
 		}
 	}
+	worker.recordHeartbeatLateRenewals(context.Background(), late, margin)
 	return busy
 }
 

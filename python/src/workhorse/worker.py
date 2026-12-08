@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
@@ -96,6 +97,7 @@ from ._telemetry import (
     record_failure as _record_failure,
     record_handler_execution as _record_handler_execution,
     record_heartbeat_failure as _record_heartbeat_failure,
+    record_heartbeat_late_renewals as _record_heartbeat_late_renewals,
     record_heartbeat_round_failure as _record_heartbeat_round_failure,
     record_maintenance as _record_maintenance,
     record_recovery as _record_recovery,
@@ -1956,6 +1958,11 @@ class Worker:
             try:
                 statuses = {str(row["task_id"]): row["status"] for row in rows}
                 round_busy: list[_HeartbeatMember] = []
+                # An accepted renewal is late when the window before it had less than one interval
+                # left when the answer arrived. Both readings use the monotonic clock.
+                answered_at = monotonic()
+                late = 0
+                margin_ms = math.inf
                 for member in members:
                     task = member.task
                     # A result counts only for the lease object that the round sent. A lease that
@@ -1964,6 +1971,10 @@ class Worker:
                         continue
                     status = statuses.get(task.id, "stale")
                     if status == "accepted":
+                        remaining_ms = (member.lease_ends_at() - answered_at) * 1000
+                        if remaining_ms < self.heartbeat_ms:
+                            late += 1
+                            margin_ms = min(margin_ms, remaining_ms)
                         if not member.renew(sent_at):
                             # The answer came after the local lease window ended. The attempt
                             # already ended with lease loss, so the answer renews nothing.
@@ -1998,6 +2009,20 @@ class Worker:
                 if round_busy:
                     busy = round_busy
                     retry_at = monotonic() + _busy_retry_delay_ms(self.heartbeat_ms) / 1000
+                if late:
+                    # One warning for the round. The margin is in whole milliseconds and at least 0.
+                    _record_heartbeat_late_renewals(late)
+                    _emit_log(
+                        "WARN",
+                        "workhorse.worker.heartbeat_late",
+                        "Worker renewed leases with less than one heartbeat interval left",
+                        {
+                            "workhorse.worker.id": self.worker_id,
+                            "workhorse.task.count": late,
+                            "workhorse.heartbeat.margin_ms": max(0, math.floor(margin_ms)),
+                            "workhorse.heartbeat.interval_ms": self.heartbeat_ms,
+                        },
+                    )
             except BaseException as error:
                 for member in members:
                     if not self._heartbeat_registered(member):

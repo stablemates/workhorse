@@ -570,7 +570,8 @@ func TestARenewalAndABusyRetrySelectionDoNotRace(t *testing.T) {
 			case <-stop:
 				return
 			default:
-				member.renew(time.Now())
+				now := time.Now()
+				member.renew(acceptedRenewal{sentAt: now, answeredAt: now})
 				runtime.Gosched()
 			}
 		}

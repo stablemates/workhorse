@@ -42,6 +42,7 @@ import {
   logDebug,
   logInfo,
   logWarn,
+  recordHeartbeatLateRenewals,
   recordHeartbeatRoundFailure,
   recordMaintenanceMetrics,
   telemetryMetrics,
@@ -1044,6 +1045,11 @@ export class Worker {
     void heartbeat
       .then(
         (statuses) => {
+          // An accepted renewal is late when the window before it had less than one interval
+          // left when the answer arrived. Both readings use the monotonic clock.
+          const answeredAt = monotonicNow();
+          let late = 0;
+          let marginMs = Number.POSITIVE_INFINITY;
           const busy: HeartbeatLease[] = [];
           for (const lease of leases) {
             // A result counts only for the lease object that the round sent. A lease that left or
@@ -1051,11 +1057,30 @@ export class Worker {
             if (this.heartbeatLeases.get(lease.task.id) !== lease) continue;
             const status = statuses.get(lease.task.id) ?? "stale";
             if (status === "busy") busy.push(lease);
+            const endsAt = status === "accepted" ? lease.leaseEndsAt() : undefined;
+            if (endsAt !== undefined && endsAt - answeredAt < this.heartbeatMs) {
+              late += 1;
+              marginMs = Math.min(marginMs, endsAt - answeredAt);
+            }
             lease.status(status, sentAt);
           }
           if (busy.length > 0) {
             this.busyRetryLeases = busy;
             this.busyRetryAt = monotonicNow() + this.busyRetryDelayMs();
+          }
+          if (late > 0) {
+            // One warning for the round. The margin is in whole milliseconds and at least 0.
+            recordHeartbeatLateRenewals(late);
+            logWarn(
+              "workhorse.worker.heartbeat_late",
+              "Worker renewed leases with less than one heartbeat interval left",
+              {
+                "workhorse.worker.id": this.workerId,
+                "workhorse.task.count": late,
+                "workhorse.heartbeat.margin_ms": Math.max(0, Math.floor(marginMs)),
+                "workhorse.heartbeat.interval_ms": this.heartbeatMs,
+              },
+            );
           }
         },
         (error: unknown) => {

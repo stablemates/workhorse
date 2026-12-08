@@ -11,6 +11,7 @@ import {
   taskMetricAttributes,
   recordHandlerExecution,
   recordHeartbeatFailure,
+  recordHeartbeatLateRenewals,
   recordHeartbeatRoundFailure,
   telemetryMetrics,
 } from "../src/telemetry.js";
@@ -58,6 +59,7 @@ telemetryMetrics.handlerBatchSize.record(1, batchAttributes);
 telemetryMetrics.handlerBatchLinger.record(1, batchAttributes);
 recordHeartbeatFailure("stale");
 recordHeartbeatRoundFailure(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+recordHeartbeatLateRenewals(1);
 
 await provider.forceFlush();
 const catalog = Object.fromEntries(

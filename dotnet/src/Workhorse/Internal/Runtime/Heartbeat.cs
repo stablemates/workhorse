@@ -148,6 +148,15 @@ internal sealed class Heartbeat
 
         /// <summary>Records an error that <see cref="Settle"/> threw.</summary>
         void Fail(Exception error);
+
+        /// <summary>
+        /// Reports <paramref name="count"/> late renewals of this member's worker in one round: one
+        /// warning, and one count for each renewal. <paramref name="marginNanos"/> is the smallest
+        /// time that a lease window had left, and it can be negative (SM-2103).
+        /// </summary>
+        void LateRenewals(int count, long marginNanos)
+        {
+        }
     }
 
     /// <summary>The number of rounds that started. A test reads it to tell one round from the next.</summary>
@@ -743,6 +752,80 @@ internal sealed class Heartbeat
     {
         _roundExpired = false;
         var busy = new List<IMember>();
+        var late = new Dictionary<string, LateRenewals>(StringComparer.Ordinal);
+        try
+        {
+            SendBatches(batches, first, deadline, busy, late);
+        }
+        finally
+        {
+            ReportLateRenewals(late);
+        }
+
+        return busy;
+    }
+
+    /// <summary>The late renewals of one worker in one round, and the member that reports them.</summary>
+    private sealed class LateRenewals(IMember reporter, long margin)
+    {
+        internal IMember Reporter { get; } = reporter;
+
+        internal int Count { get; set; }
+
+        internal long Margin { get; set; } = margin;
+    }
+
+    /// <summary>
+    /// Adds the late renewals of one answered batch to <paramref name="late"/>, before
+    /// <see cref="Settle"/> moves the lease windows. A renewal is late when PostgreSQL accepted it
+    /// and the local lease window before it had less than one heartbeat interval of its worker left
+    /// when the answer arrived. Both readings are <see cref="Monotonic"/> values (SM-2103).
+    /// </summary>
+    private void CollectLateRenewals(List<IMember> members, Dictionary<string, string> statuses, Dictionary<string, LateRenewals> late)
+    {
+        var answeredAt = Monotonic.Now();
+        foreach (var member in members)
+        {
+            if (statuses.GetValueOrDefault(member.TaskId.ToString()) != "accepted" || !Registered(member))
+            {
+                continue;
+            }
+
+            var remaining = member.LeaseEndsAt - answeredAt;
+            if (remaining >= member.IntervalNanos)
+            {
+                continue;
+            }
+
+            if (!late.TryGetValue(member.WorkerId, out var entry))
+            {
+                entry = new LateRenewals(member, remaining);
+                late[member.WorkerId] = entry;
+            }
+
+            entry.Count++;
+            entry.Margin = Math.Min(entry.Margin, remaining);
+        }
+    }
+
+    /// <summary>Gives each worker of the round with a late renewal one report.</summary>
+    private static void ReportLateRenewals(Dictionary<string, LateRenewals> late)
+    {
+        foreach (var entry in late.Values)
+        {
+            try
+            {
+                entry.Reporter.LateRenewals(entry.Count, entry.Margin);
+            }
+            catch (Exception)
+            {
+                // The signal observes renewals that PostgreSQL already accepted. It must not change them.
+            }
+        }
+    }
+
+    private void SendBatches(List<Batch> batches, int first, long deadline, List<IMember> busy, Dictionary<string, LateRenewals> late)
+    {
         for (var index = 0; index < batches.Count; index++)
         {
             var batch = batches[(first + index) % batches.Count];
@@ -752,7 +835,7 @@ internal sealed class Heartbeat
                 // The round reached its deadline, and this batch and the batches after it stay
                 // unrenewed. The round counts once.
                 WorkerTelemetry.HeartbeatRoundReachedDeadline();
-                return busy;
+                return;
             }
 
             // An earlier batch of this round can take long enough for a member to leave, or for its
@@ -781,7 +864,7 @@ internal sealed class Heartbeat
                     WorkerTelemetry.HeartbeatRoundFailed(error, deadlineReached: true);
                 }
 
-                return busy;
+                return;
             }
             catch (Exception error)
             {
@@ -796,10 +879,9 @@ internal sealed class Heartbeat
                 statuses[row.RequiredText("task_id")] = row.RequiredText("status");
             }
 
+            CollectLateRenewals(members, statuses, late);
             Settle(members, statuses, sentAt, busy);
         }
-
-        return busy;
     }
 
     /// <summary>

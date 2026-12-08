@@ -344,6 +344,49 @@ The code that shows the row is `discard` in
 `go/heartbeat_connection.go`, `HeartbeatRoundExpiredCleanly` in `typescript/core/src/heartbeat-connection.ts`, and `Holding::settle` in `rust/src/worker/heartbeat.rs`.
 [Pool renewal](architecture/lifecycle.md#pool-renewal) states the connection of each SDK.
 
+## Late heartbeat renewals
+
+A late renewal is a renewal that PostgreSQL accepts when the local lease window before it has less
+than one heartbeat interval left. It is the early sign that a starved worker can lose a lease while
+its task still runs. Every SDK reports it with the same names and the same rule
+([Telemetry: Late heartbeat renewals](architecture/telemetry.md#late-heartbeat-renewals)):
+
+- The threshold is the heartbeat interval of the worker that holds the lease.
+- The worker compares the end of the local lease window with the arrival of the answer. It reads
+  both times from its monotonic clock, before it renews a window of the answer.
+- For each heartbeat round with a late renewal, each worker writes one warning,
+  `workhorse.worker.heartbeat_late`. The record carries `workhorse.worker.id`,
+  `workhorse.task.count`, `workhorse.heartbeat.margin_ms`, and `workhorse.heartbeat.interval_ms`.
+  The margin is the smallest remaining time in whole milliseconds, rounded down and at least 0.
+- The worker adds the count of the late renewals to the counter
+  `workhorse.worker.heartbeat.late_renewal`, with the unit `{renewal}` and no attributes.
+
+No SDK needs a new record of the lease. Each SDK already keeps the end of the local lease window for
+its lease watchdog and its busy retry:
+
+| SDK        | End of the local lease window                                                   | Clock                  |
+| ---------- | ------------------------------------------------------------------------------- | ---------------------- |
+| TypeScript | `leaseEndsAt()` of the heartbeat lease, from `TaskAttempt.leaseWindowEndsAt`    | `monotonicNow()`       |
+| Python     | `lease_ends_at()` of `_HeartbeatMember`, from `lease_deadline()` of the attempt | `time.monotonic()`     |
+| Go         | `heartbeatMember.leaseEnd`, or the later `acceptedUntil` of the heartbeat loop  | monotonic `time.Time`  |
+| Rust       | `Member::lease_ends_at`                                                         | `tokio::time::Instant` |
+| Ruby       | `lease_ends_at` of `Heartbeat::Member`, from `lease_deadline` of the ownership  | `CLOCK_MONOTONIC`      |
+| JVM        | `Heartbeat.Member.leaseEndsAt()`, from `Ownership.leaseDeadline()`              | `System.nanoTime()`    |
+| .NET       | `Heartbeat.IMember.LeaseEndsAt`, from `Ownership.LeaseDeadline`                 | `Monotonic.Now()`      |
+
+The Go attempt applies an accepted renewal on its own goroutine, so `leaseEnd` can lag behind the
+answer. Thus the Go heartbeat loop keeps the end that it granted last in `acceptedUntil`, and uses
+the later of the two ends. The .NET worker sends one transaction for each batch of one worker. Thus
+it reads the arrival time once for each batch, and the other workers read it once for each round.
+These are not differences in the result: each SDK measures the window that its watchdog uses.
+
+The TypeScript, Python, Ruby, JVM, and .NET workers apply the accepted renewals of a round before
+they write the warning. The Go and Rust heartbeat loops send each renewal to its attempt, which
+applies it on its own goroutine or task, so the warning can come first. The Go and Rust attempts
+judge each renewal by the arrival time of its answer, not by the time when they read it. Thus a slow
+log handler or a delayed attempt does not refuse a renewal that arrived inside its window. This is
+not a difference in the result.
+
 ## Active Job reachability
 
 The Ruby column above records the native SDK. A Rails application can also reach Workhorse through

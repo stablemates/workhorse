@@ -28,8 +28,13 @@ use crate::{ClaimedTask, Error};
 
 /// What one round reports to the supervising execution. A busy lease gets no beat.
 pub(super) enum Beat {
-    /// PostgreSQL accepted the renewal sent at this instant, which is when the new lease started.
-    Renewed(Instant),
+    /// PostgreSQL accepted a renewal. `sent_at` is when the round's request was sent, which is when
+    /// the new lease started. `answered_at` is when the answer arrived. The execution judges the
+    /// renewal by `answered_at`, so a beat that it reads late still counts.
+    Renewed {
+        sent_at: Instant,
+        answered_at: Instant,
+    },
     Rejected(OwnershipStatus),
 }
 
@@ -769,6 +774,10 @@ impl Inner {
     ) -> Vec<Sent> {
         let lease = self.options.lease_duration;
         let now = Instant::now();
+        // An accepted renewal is late when the window before it had less than one interval left
+        // when the answer arrived. `Instant` is monotonic.
+        let mut late = 0_u64;
+        let mut margin: Option<Duration> = None;
         let mut busy = Vec::new();
         let mut state = self.heartbeats.state();
         for sent in members {
@@ -793,9 +802,17 @@ impl Inner {
                         workhorse.worker.id = %self.worker_id,
                         "Task heartbeat accepted"
                     );
+                    let remaining = member.lease_ends_at.saturating_duration_since(now);
+                    if remaining < self.heartbeat_interval {
+                        late += 1;
+                        margin = Some(margin.map_or(remaining, |margin| margin.min(remaining)));
+                    }
                     // A late answer never reopens a window that has ended. The watchdog owns it.
                     if now < member.lease_ends_at
-                        && member.sender.try_send(Beat::Renewed(sent_at)).is_ok()
+                        && member
+                            .sender
+                            .try_send(Beat::Renewed { sent_at, answered_at: now })
+                            .is_ok()
                     {
                         member.lease_ends_at = member.lease_ends_at.max(sent_at + lease);
                     }
@@ -826,7 +843,32 @@ impl Inner {
                 let _ = member.sender.try_send(beat);
             }
         }
+        drop(state);
+        if let Some(margin) = margin {
+            self.report_late_renewals(late, margin);
+        }
         busy
+    }
+
+    /// Reports the late renewals of one round: one warning, and one count for each renewal. The
+    /// margin is the smallest time that a window had left, in whole milliseconds rounded down. A
+    /// window that had already ended gives 0 (SM-2103).
+    fn report_late_renewals(&self, late: u64, margin: Duration) {
+        self.metrics.add(Counter::HeartbeatLateRenewals, late as f64, &[]);
+        let margin_ms = u64::try_from(margin.as_millis()).unwrap_or(u64::MAX);
+        let interval_ms = u64::try_from(self.heartbeat_interval.as_millis()).unwrap_or(u64::MAX);
+        // A subscriber that panics must not stop the heartbeat loop.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::telemetry::log_event!(
+                warn,
+                event.name = "workhorse.worker.heartbeat_late",
+                workhorse.worker.id = %self.worker_id,
+                workhorse.task.count = late,
+                workhorse.heartbeat.margin_ms = margin_ms,
+                workhorse.heartbeat.interval_ms = interval_ms,
+                "Worker renewed leases with less than one heartbeat interval left"
+            );
+        }));
     }
 }
 
@@ -1096,14 +1138,16 @@ mod tests {
                 suspended.beats.try_recv(),
                 Err(mpsc::error::TryRecvError::Disconnected)
             ));
-            assert!(matches!(unchanged.beats.try_recv(), Ok(Beat::Renewed(at)) if at == sent_at));
+            assert!(
+                matches!(unchanged.beats.try_recv(), Ok(Beat::Renewed { sent_at: at, .. }) if at == sent_at)
+            );
             // Leaving the old execution again must preserve the new membership.
             drop(suspended);
             let current = sent(&worker, &resumed);
             let busy = worker.0.deliver_heartbeats(&[current], &statuses, sent_at);
             match status.unwrap_or(LeaseStatus::Owner(OwnershipStatus::Stale)) {
                 LeaseStatus::Owner(OwnershipStatus::Accepted) => assert!(
-                    matches!(resumed.beats.try_recv(), Ok(Beat::Renewed(at)) if at == sent_at)
+                    matches!(resumed.beats.try_recv(), Ok(Beat::Renewed { sent_at: at, .. }) if at == sent_at)
                 ),
                 // A busy lease gets no beat and no verdict. It stays registered for a retry.
                 LeaseStatus::Busy => {
@@ -1424,6 +1468,141 @@ mod tests {
         assert_eq!(verdicts, 0, "a failed round counted as a heartbeat verdict");
     }
 
+    /// The value of each `workhorse.worker.heartbeat.late_renewal` point, after a flush.
+    #[cfg(feature = "opentelemetry")]
+    fn late_renewal_points(
+        provider: &opentelemetry_sdk::metrics::SdkMeterProvider,
+        exporter: &opentelemetry_sdk::metrics::InMemoryMetricExporter,
+    ) -> Vec<(usize, u64)> {
+        use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+
+        provider.force_flush().unwrap();
+        let mut points = Vec::new();
+        for resource in exporter.get_finished_metrics().unwrap() {
+            for scope in resource.scope_metrics() {
+                for metric in scope.metrics() {
+                    if metric.name() != "workhorse.worker.heartbeat.late_renewal" {
+                        continue;
+                    }
+                    assert_eq!(metric.unit(), "{renewal}");
+                    let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
+                        panic!("late_renewal is not an integer sum");
+                    };
+                    points.extend(
+                        sum.data_points().map(|point| (point.attributes().count(), point.value())),
+                    );
+                }
+            }
+        }
+        points
+    }
+
+    /// A worker that records to its own meter, with the exporter that reads it.
+    #[cfg(feature = "opentelemetry")]
+    fn metered_worker(
+        interval: Duration,
+    ) -> (
+        Worker,
+        opentelemetry_sdk::metrics::SdkMeterProvider,
+        opentelemetry_sdk::metrics::InMemoryMetricExporter,
+    ) {
+        use opentelemetry::metrics::MeterProvider;
+        use opentelemetry_sdk::metrics::{
+            InMemoryMetricExporter, PeriodicReader, SdkMeterProvider,
+        };
+
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(exporter.clone()).build())
+            .build();
+        let mut worker = worker_with(interval, Duration::from_secs(30));
+        Arc::get_mut(&mut worker.0).expect("a new worker is not shared").metrics =
+            crate::telemetry::Metrics::with_meter(&provider.meter("workhorse"));
+        (worker, provider, exporter)
+    }
+
+    // SM-2103: the window of the lease ends 1.5 s after it registers. The first round leaves at
+    // 1 s, and its answer arrives at 1.3 s, so 200 ms remain: less than the 1 s interval. The worker
+    // writes one warning for the round and counts one late renewal. The next window starts at 1 s
+    // and ends at 31 s, so the second round is on time and writes nothing.
+    //
+    // `tracing` caches the interest of each callsite for the whole process. Another test thread
+    // without a subscriber can register the warning's callsite and cache it as disabled, also
+    // after this thread installs its capture, because an in-flight registration can overwrite the
+    // rebuild. A second dispatcher kept alive makes most registrations ask every dispatcher, but it
+    // cannot stop one that is already in flight. The counter does not depend on that cache. So an
+    // attempt that counted exactly one late renewal but captured no record runs again, at most three
+    // times. A worker that never writes the record still fails every attempt.
+    #[cfg(feature = "opentelemetry")]
+    #[tokio::test(start_paused = true)]
+    async fn a_late_accepted_renewal_warns_once_for_its_round() {
+        let _registry = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        for attempt in 1..=3 {
+            let interval = Duration::from_secs(1);
+            let (worker, provider, exporter) = metered_worker(interval);
+            let log = crate::worker::tests::CapturedLog::default();
+            let guard = log.install();
+            let rounds = Rounds::install(&worker, Duration::from_millis(300), |_, members| {
+                Ok(answer(members, ACCEPTED, &[]))
+            });
+            tracing::callsite::rebuild_interest_cache();
+            let started = Instant::now();
+            let membership = worker.0.register_heartbeat(
+                Uuid::new_v4(),
+                1,
+                started + Duration::from_millis(1_500),
+            );
+            tokio::time::sleep(interval * 25 / 10).await;
+            assert_eq!(rounds.calls().len(), 2, "two accepted rounds ran");
+            drop(membership);
+            drop(guard);
+
+            assert_eq!(late_renewal_points(&provider, &exporter), [(0, 1)], "one late renewal");
+            let text = log.text();
+            let records: Vec<_> = text
+                .lines()
+                .filter(|line| line.contains("workhorse.worker.heartbeat_late"))
+                .collect();
+            if records.is_empty() && attempt < 3 {
+                continue;
+            }
+            assert_eq!(records.len(), 1, "{text}");
+            for field in [
+                "WARN",
+                "workhorse.task.count=1",
+                "workhorse.heartbeat.margin_ms=200",
+                "workhorse.heartbeat.interval_ms=1000",
+                "Worker renewed leases with less than one heartbeat interval left",
+            ] {
+                assert!(records[0].contains(field), "{field} in {text}");
+            }
+            assert!(records[0].contains(&format!("workhorse.worker.id={}", worker.0.worker_id)));
+            return;
+        }
+    }
+
+    // SM-2103: a renewal with more than one interval left in its window writes nothing.
+    #[cfg(feature = "opentelemetry")]
+    #[tokio::test(start_paused = true)]
+    async fn a_timely_renewal_writes_no_late_warning() {
+        let interval = Duration::from_secs(1);
+        let (worker, provider, exporter) = metered_worker(interval);
+        let log = crate::worker::tests::CapturedLog::default();
+        let _guard = log.install();
+        let rounds = Rounds::install(&worker, Duration::from_millis(300), |_, members| {
+            Ok(answer(members, ACCEPTED, &[]))
+        });
+        let started = Instant::now();
+        let _membership =
+            worker.0.register_heartbeat(Uuid::new_v4(), 1, started + Duration::from_secs(30));
+        tokio::time::sleep(interval * 35 / 10).await;
+        assert_eq!(rounds.calls().len(), 3, "three accepted rounds ran");
+
+        let text = log.text();
+        assert!(!text.contains("workhorse.worker.heartbeat_late"), "{text}");
+        assert_eq!(late_renewal_points(&provider, &exporter), []);
+    }
+
     // A busy lease that left or was replaced before its retry is not retried, and its replacement
     // waits for the regular slot.
     #[tokio::test(start_paused = true)]
@@ -1549,7 +1728,9 @@ mod tests {
         assert_eq!(calls[0].at, started + interval);
         assert_eq!(calls[1].at, started + interval * 2, "the regular round did not come next");
         assert_eq!(calls[1].tasks, [task]);
-        assert!(matches!(membership.beats.try_recv(), Ok(Beat::Renewed(at)) if at == calls[1].at));
+        assert!(
+            matches!(membership.beats.try_recv(), Ok(Beat::Renewed { sent_at: at, .. }) if at == calls[1].at)
+        );
     }
 
     /// A worker whose rounds use the reserved connection to `database`, with that connection taken.

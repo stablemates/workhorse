@@ -1448,6 +1448,30 @@ public final class Worker implements AutoCloseable {
   }
 
   /**
+   * Reports {@code count} late renewals of one heartbeat round: one count each in {@code
+   * workhorse.worker.heartbeat.late_renewal}, and one warning. The record states the smallest
+   * margin in whole milliseconds, rounded down and at least 0 (SM-2103).
+   */
+  private void reportLateRenewals(int count, long marginNanos) {
+    try {
+      WorkerTelemetry.heartbeatLateRenewals(telemetry.telemetry(), count);
+    } catch (RuntimeException ignored) {
+      // OpenTelemetry failed.
+    }
+    log(
+        System.Logger.Level.WARNING,
+        "workhorse.worker.heartbeat_late",
+        "Worker renewed leases with less than one heartbeat interval left",
+        Map.of(
+            Names.TASK_COUNT,
+            count,
+            Names.HEARTBEAT_MARGIN_MS,
+            Math.max(0, TimeUnit.NANOSECONDS.toMillis(marginNanos)),
+            Names.HEARTBEAT_INTERVAL_MS,
+            heartbeatMs));
+  }
+
+  /**
    * Starts the timer of one maintenance pass or claim statement, and returns the action that
    * cancels it. If the statement still runs after {@code shutdownGrace}, the timer logs one warning
    * with the time waited, so a lock wait names its statement. The caller cancels the timer when the
@@ -4417,6 +4441,11 @@ public final class Worker implements AutoCloseable {
           @Override
           public Telemetry telemetry() {
             return telemetry.telemetry();
+          }
+
+          @Override
+          public void lateRenewals(int count, long marginNanos) {
+            reportLateRenewals(count, marginNanos);
           }
 
           @Override

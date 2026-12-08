@@ -107,6 +107,7 @@ public sealed class LogTemplateTests
         WorkerLog.Resumed(log, "worker-1", "remotely", Queues);
         WorkerLog.PollingOnly(log, "worker-1", Queues, "unknown");
         WorkerLog.StatementSlow(log, "worker-1", "claim", 1234L);
+        WorkerLog.HeartbeatLate(log, "worker-1", 2, 150L, 10_000L);
         WorkerLog.RegistrationFailed(log, "worker-1", Queues, "Npgsql.NpgsqlException");
         WorkerLog.ReporterFailed(log, "worker-1", "maintenance", "System.InvalidOperationException", 5L);
         WorkerLog.Registered(log, Queues, "worker-1", 4, 2, true, false);
@@ -125,6 +126,9 @@ public sealed class LogTemplateTests
         AssertRecord(log, "workhorse.worker.polling_only", LogLevel.Warning, With(worker, ("workhorse.worker.pool_max_size", "unknown")));
         AssertRecord(log, "workhorse.worker.statement_slow", LogLevel.Warning, Values(
             ("workhorse.worker.id", "worker-1"), ("workhorse.worker.statement", "claim"), ("workhorse.worker.elapsed_ms", 1234L)));
+        AssertRecord(log, "workhorse.worker.heartbeat_late", LogLevel.Warning, Values(
+            ("workhorse.worker.id", "worker-1"), ("workhorse.task.count", 2), ("workhorse.heartbeat.margin_ms", 150L),
+            ("workhorse.heartbeat.interval_ms", 10_000L)));
         AssertRecord(log, "workhorse.worker.registration_failed", LogLevel.Information, With(worker, ("error.type", "Npgsql.NpgsqlException")));
         AssertRecord(log, "workhorse.worker.reporter_failed", LogLevel.Error, Values(
             ("workhorse.worker.id", "worker-1"), ("workhorse.worker.reporter", "maintenance"), ("error.type", "System.InvalidOperationException")));

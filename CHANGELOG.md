@@ -24,6 +24,25 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### The worker warns about a late heartbeat renewal
+
+A worker container can get too little CPU, for example during a deploy. Then its heartbeat rounds
+run late, and a lease can expire while its task still runs. Before this change, the operator saw
+the problem only in the `lease_expired` attempts. A renewal that PostgreSQL accepted late left no
+record (SM-2103).
+
+Now the TypeScript worker and the workers of the other six SDKs report a late renewal. A renewal is
+late when PostgreSQL accepts it and the local lease window before it had less than one heartbeat
+interval (`heartbeatMs`) left when the answer arrived. For each heartbeat round with a late renewal,
+the worker writes one warning, `workhorse.worker.heartbeat_late`. The record carries
+`workhorse.worker.id`, `workhorse.task.count`, the smallest remaining time in
+`workhorse.heartbeat.margin_ms`, and the threshold in `workhorse.heartbeat.interval_ms`.
+
+The worker also counts each late renewal in the new counter
+`workhorse.worker.heartbeat.late_renewal`, with the unit `{renewal}` and no attributes. The worker
+measures both times on its monotonic clock. Every SDK uses the same names and the same rule. The new
+log event and the new instrument are additions.
+
 ### `installSchema` ends the transaction of a failed install script
 
 An application calls `installSchema` with a dedicated `pg.Client` whose session is read-only. The

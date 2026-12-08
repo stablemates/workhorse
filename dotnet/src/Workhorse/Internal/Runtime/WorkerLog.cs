@@ -23,6 +23,7 @@ internal static partial class WorkerLog
     private static readonly SdkLog ClaimsAbandonedEvent = new("workhorse.worker.claims_abandoned", LogLevel.Warning);
     private static readonly SdkLog StopStepAbandonedEvent = new("workhorse.worker.stop_step_abandoned", LogLevel.Warning);
     private static readonly SdkLog StatementSlowEvent = new("workhorse.worker.statement_slow", LogLevel.Warning);
+    private static readonly SdkLog HeartbeatLateEvent = new("workhorse.worker.heartbeat_late", LogLevel.Warning);
     private static readonly SdkLog RegistrationFailedEvent = new("workhorse.worker.registration_failed", LogLevel.Information);
     private static readonly SdkLog ReporterFailedEvent = new("workhorse.worker.reporter_failed", LogLevel.Error);
     private static readonly SdkLog NotificationFailedEvent = new("workhorse.worker.notification_failed", LogLevel.Warning);
@@ -139,6 +140,15 @@ internal static partial class WorkerLog
         {
             StatementSlowEvent.Write(logger, "Worker statement is still waiting after the stop budget: worker {workhorse.worker.id}, statement {workhorse.worker.statement}, {workhorse.worker.elapsed_ms} ms",
                 workerId, statement, elapsedMs);
+        }
+    }
+
+    internal static void HeartbeatLate(ILogger logger, string workerId, int count, long marginMs, long intervalMs)
+    {
+        if (HeartbeatLateEvent.Enabled(logger))
+        {
+            HeartbeatLateEvent.Write(logger, "Worker {workhorse.worker.id} renewed {workhorse.task.count} leases with less than one heartbeat interval left: the smallest margin was {workhorse.heartbeat.margin_ms} ms of {workhorse.heartbeat.interval_ms} ms",
+                workerId, count, marginMs, intervalMs);
         }
     }
 
