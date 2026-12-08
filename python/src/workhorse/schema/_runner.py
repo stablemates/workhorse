@@ -57,7 +57,8 @@ class SchemaConnectionError(SchemaError):
     """A connection that the runner could not open from a connection string.
 
     The message is a fixed sentence. It holds no text of the connection string or of the driver.
-    It holds only a socket error code, a SQLSTATE, and a numeric address that the runner checked.
+    It holds only a socket error code, a SQLSTATE, and a numeric address and port that the runner
+    checked. The address has no IPv6 zone, because the zone is text of the connection string.
     The driver error is in `driver_error`, and not in ``__cause__`` or ``__context__``. libpq
     quotes parts of the connection string in its messages, and a malformed URL can put the
     password in such a part. Thus a traceback of this error never shows the password.
@@ -259,7 +260,11 @@ INVALID_URL_SENTENCE = "Could not connect to PostgreSQL: the database URL is not
 
 
 def _address(message: str) -> str | None:
-    """``127.0.0.1:5432`` when the libpq message names a numeric address, otherwise ``None``."""
+    """``127.0.0.1:5432`` when the libpq message names a numeric address, otherwise ``None``.
+
+    The text has no IPv6 scope ID (zone). libpq writes the zone of the connection string as the
+    caller wrote it, for example ``fe80::1%eno1`` or ``fe80::1%0042``, so the zone is URL text.
+    """
     match = _LIBPQ_SERVER_ADDRESS.search(message)
     if match is None:
         return None
@@ -270,7 +275,9 @@ def _address(message: str) -> str | None:
             address = ipaddress.ip_address(candidate)
         except ValueError:
             continue
-        return f"{address}:{int(match.group(3))}"
+        # The packed bytes hold no scope ID, and the text of an IPv6Address keeps it.
+        numeric = ipaddress.ip_address(address.packed)
+        return f"{numeric}:{int(match.group(3))}"
     return None
 
 

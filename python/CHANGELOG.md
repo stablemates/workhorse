@@ -23,8 +23,10 @@ command reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_U
 sentences, the usage errors, and the exit codes of the two Node.js commands. The command prints no
 stack trace. Two outputs are not the same as those of Node.js, because each can disclose the
 password. If the command cannot open a connection, it prints a fixed sentence. It never prints the
-text of the driver, because that text can quote the database URL. A usage error never repeats the
-value of an argument, because the argument can be a database URL.
+text of the driver, because that text can quote the database URL. For a refused connection, the
+sentence can name the numeric address and the port. The address has no IPv6 zone, for example
+`fe80::1` for `fe80::1%eno1`, because libpq writes the zone as the URL gives it. A usage error never
+repeats the value of an argument, because the argument can be a database URL.
 
 The new module `workhorse.schema` gives `install_schema(database)` and
 `migrate_schema(database, *, lock_timeout_ms=None)`. Each function takes a connection string, or a
