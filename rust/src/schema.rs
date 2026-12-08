@@ -49,21 +49,26 @@
 //! does not read `sslmode=allow`, a client certificate, or a revocation list. Such a URL is refused
 //! with [`SchemaErrorKind::InvalidDatabaseUrl`].
 //!
+//! With `verify-full`, the certificate must name the host in a Subject Alternative Name: a DNS
+//! name for a host name, or an IP address for an address. Unlike libpq, the runner does not use the
+//! Common Name of a certificate without such a name.
+//!
+//! A Unix-domain socket uses no TLS. As libpq, the runner ignores `sslmode`, `sslrootcert`, and
+//! `sslnegotiation` for a host that is a socket directory. A TCP host in the same URL keeps them.
+//!
 //! With `sslnegotiation=direct`, the client starts TLS without the PostgreSQL TLS request. Over
 //! TCP, `sslmode` must then be `require`, `verify-ca`, or `verify-full`, as in libpq. Otherwise the
 //! startup message could go to the server in plain text. Thus, with direct TLS, a run refuses
 //! `disable` and `prefer` with [`SchemaErrorKind::Connection`] before it connects, if the URL gives
-//! a TCP host or a `hostaddr`.
-//!
-//! A run does not apply this check to a URL that gives only Unix sockets and no `hostaddr`. Over a
-//! Unix socket, direct TLS behaves differently in the Python, Go, and Rust runners. This
-//! difference is open for a later change.
+//! a TCP host or a `hostaddr`. A URL that gives only Unix sockets and no `hostaddr` uses no TLS, so
+//! a run does not refuse it.
 //!
 //! The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. Thus, to keep the
 //! check that the Node.js CLI did, set `sslmode=verify-full`.
 //!
 //! Without the `tls` feature, the URL helpers connect without TLS. They refuse a URL that asks for
-//! TLS before they connect. The `cli` feature turns on `tls`.
+//! TLS before they connect, unless the URL gives only Unix sockets. The `cli` feature turns on
+//! `tls`.
 //!
 //! # Connect timeout
 //!
@@ -132,7 +137,7 @@ use database_url::{SslMode, TlsOptions, UrlError};
 
 use serde::Deserialize;
 use serde_json::Value;
-use tokio_postgres::config::{Host, LoadBalanceHosts, SslNegotiation};
+use tokio_postgres::config::{Host, LoadBalanceHosts, SslMode as DriverSslMode, SslNegotiation};
 use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage, Socket};
 
@@ -629,6 +634,19 @@ impl Tls {
     }
 
     async fn open(&self, config: &Config) -> Result<(Client, Task), tokio_postgres::Error> {
+        // tokio-postgres sends an SSLRequest on a Unix-domain socket for each mode except
+        // `disable`, and PostgreSQL refuses TLS there. libpq ignores `sslmode` for such a socket,
+        // so the runner gives the driver `disable` for it. A TCP host of the same URL keeps the
+        // mode of the URL. The connector of the run still makes the attempt, so it records that
+        // the attempt has no TLS.
+        let mut local;
+        let config = if unix_sockets_only(config) {
+            local = config.clone();
+            local.ssl_mode(DriverSslMode::Disable);
+            &local
+        } else {
+            config
+        };
         match self {
             Self::Plain => open(config, NoTls).await,
             #[cfg(feature = "tls")]
@@ -851,7 +869,9 @@ impl Dedicated {
             ));
         }
         let direct = config.get_ssl_negotiation() == SslNegotiation::Direct;
-        let tls = Tls::for_options(&options, direct)?;
+        let local = unix_sockets_only(&config);
+        // A Unix-domain socket uses no TLS, so the URL needs no TLS setup, as in libpq.
+        let tls = if local { Tls::Plain } else { Tls::for_options(&options, direct)? };
         name_addresses(&mut config, options.mode)?;
         let (client, task) = tls.connect(&config).await.map_err(|error| match error {
             OpenError::Driver(error) => connection_failure(&config, options.mode, &error),
@@ -950,6 +970,16 @@ fn plaintext_direct_start(config: &Config, mode: SslMode) -> bool {
         && matches!(mode, SslMode::Disable | SslMode::Prefer)
         && (!config.get_hostaddrs().is_empty()
             || config.get_hosts().iter().any(|host| matches!(host, Host::Tcp(_))))
+}
+
+/// Whether each endpoint of `config` is a Unix-domain socket: a host path with no `hostaddr`.
+/// PostgreSQL has no TLS on a Unix-domain socket, and libpq ignores `sslmode` and
+/// `sslnegotiation` there.
+fn unix_sockets_only(config: &Config) -> bool {
+    let hosts = config.get_hosts();
+    config.get_hostaddrs().is_empty()
+        && !hosts.is_empty()
+        && hosts.iter().all(|host| !matches!(host, Host::Tcp(_)))
 }
 
 /// The message of a `verify-full` URL that gives `hostaddr` and no `host`.
@@ -2124,6 +2154,127 @@ mod tests {
         assert_eq!(startup[..4], [0, 3, 0, 0]);
     }
 
+    /// A server on a Unix-domain socket in a new directory, as `host` of a URL names it. It answers
+    /// one connection with a startup error. It answers an SSLRequest with `N`, as PostgreSQL does
+    /// on a Unix-domain socket. The thread gives whether the client sent an SSLRequest.
+    #[cfg(unix)]
+    fn unix_refusing_server(
+        code: &str,
+    ) -> (std::path::PathBuf, u16, std::thread::JoinHandle<bool>) {
+        use std::io::{Read, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        fn packet(socket: &mut UnixStream) -> std::io::Result<Vec<u8>> {
+            let mut length = [0; 4];
+            socket.read_exact(&mut length)?;
+            let length = usize::try_from(u32::from_be_bytes(length)).expect("a length");
+            let mut body = vec![0; length.saturating_sub(4)];
+            socket.read_exact(&mut body)?;
+            Ok(body)
+        }
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "workhorse-schema-unix-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).expect("a socket directory");
+        let port = 5432;
+        let listener =
+            UnixListener::bind(directory.join(format!(".s.PGSQL.{port}"))).expect("bind a socket");
+        let fields = format!("SFATAL\0VFATAL\0C{code}\0Mrefused\0\0");
+        // A run that does not connect must not leave the thread waiting, so the accept has a
+        // deadline.
+        listener.set_nonblocking(true).expect("a socket that does not block");
+        let thread = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return false,
+                }
+            };
+            let _ = socket.set_nonblocking(false);
+            let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
+            let Ok(mut body) = packet(&mut socket) else { return false };
+            let mut ssl_request = false;
+            if body == 80_877_103_u32.to_be_bytes() {
+                ssl_request = true;
+                let _ = socket.write_all(b"N");
+                let Ok(next) = packet(&mut socket) else { return true };
+                body = next;
+            }
+            assert!(!body.is_empty(), "a startup message");
+            let length = u32::try_from(fields.len() + 4).expect("a short message");
+            let mut reply = vec![b'E'];
+            reply.extend(length.to_be_bytes());
+            reply.extend(fields.as_bytes());
+            let _ = socket.write_all(&reply);
+            ssl_request
+        });
+        (directory, port, thread)
+    }
+
+    /// PostgreSQL has no TLS on a Unix-domain socket. As libpq, the runner ignores `sslmode`,
+    /// `sslrootcert`, and `sslnegotiation` for such a socket, and sends no SSLRequest.
+    #[cfg(unix)]
+    #[test]
+    fn a_unix_socket_ignores_the_tls_options_as_libpq_does() {
+        for options in [
+            "sslmode=require",
+            "sslmode=verify-full",
+            "sslmode=verify-ca sslrootcert=/nonexistent-workhorse/ca.pem",
+            "sslmode=prefer",
+            "sslmode=disable sslnegotiation=direct",
+            "sslmode=require sslnegotiation=direct",
+        ] {
+            let (directory, port, server) = unix_refusing_server("28P01");
+            let url = format!(
+                "host={} port={port} user=user password=Marker-7f3a dbname=none {options}",
+                directory.display()
+            );
+            let error = block_on_io(install_url(&url)).expect_err("the stub refuses");
+            let ssl_request = server.join().expect("the stub");
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(
+                error.message(),
+                "PostgreSQL refused the connection: password authentication failed (28P01).",
+                "{options}"
+            );
+            assert!(
+                !ssl_request,
+                "{options}: the runner sent an SSLRequest on a Unix-domain socket"
+            );
+        }
+    }
+
+    /// In a URL with a TCP host and a Unix-domain socket, the TCP host keeps the TLS policy.
+    #[cfg(all(unix, feature = "tls"))]
+    #[test]
+    fn a_tcp_host_next_to_a_unix_socket_keeps_the_tls_policy() {
+        // The TCP stub refuses TLS. If the runner gave it the startup message, its 3D000 refusal
+        // would come first.
+        let (tcp_port, tcp_server) = refusing_server("3D000", "unused");
+        let (directory, port, server) = unix_refusing_server("28P01");
+        let url = format!(
+            "host=127.0.0.1,{} port={tcp_port},{port} user=user password=Marker-7f3a dbname=none \
+             sslmode=require",
+            directory.display()
+        );
+        let error = block_on_io(install_url(&url)).expect_err("the stubs refuse");
+        let ssl_request = server.join().expect("the Unix stub");
+        drop(tcp_server);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(
+            error.message(),
+            "PostgreSQL refused the connection: password authentication failed (28P01)."
+        );
+        assert!(!ssl_request, "the runner sent an SSLRequest on a Unix-domain socket");
+    }
+
     /// Assert that no text of `error` holds a marker: its `Display`, its `Debug` and alternate
     /// `Debug`, its message, its source, and the `Debug` of a copy of its kind.
     fn assert_quotes_none(error: &SchemaError, markers: &[&str]) {
@@ -3188,6 +3339,30 @@ mod tests {
             message
         }
 
+        /// The nonce of a SCRAM client-first message, such as `p=tls-server-end-point,,n=,r=...`.
+        /// The fields have commas between them, and a nonce has no comma. A nonce can hold `r=`,
+        /// so the stub takes the whole field that starts with `r=`.
+        fn client_nonce(first: &str) -> Option<&str> {
+            first.split(',').find_map(|field| field.strip_prefix("r="))
+        }
+
+        #[test]
+        fn the_stub_reads_a_client_nonce_that_holds_r_equals() {
+            for (first, nonce) in [
+                (
+                    "p=tls-server-end-point,,n=,r=Abcdefghijr=KLMNOPQRSTUV",
+                    "Abcdefghijr=KLMNOPQRSTUV",
+                ),
+                ("n,,n=,r=r=bcdefghijklmnopqrstuvwx", "r=bcdefghijklmnopqrstuvwx"),
+                (
+                    "p=tls-server-end-point,,n=,r=fyko+d2lbbFgONRv9qkxdawL",
+                    "fyko+d2lbbFgONRv9qkxdawL",
+                ),
+            ] {
+                assert_eq!(client_nonce(first), Some(nonce), "{first}");
+            }
+        }
+
         #[test]
         fn scram_plus_binds_an_rsa_pss_certificate_with_the_hash_of_its_parameters() {
             // The certificate says RSASSA-PSS with SHA-384. The key is ECDSA P-256, so the TLS
@@ -3227,7 +3402,7 @@ mod tests {
                 let end = initial.iter().position(|byte| *byte == 0)?;
                 let mechanism = String::from_utf8(initial[..end].to_vec()).ok()?;
                 let first = std::str::from_utf8(initial.get(end + 5..)?).ok()?;
-                let nonce = first.split("r=").nth(1)?;
+                let nonce = client_nonce(first)?;
                 let challenge = format!("r={nonce}server,s=c2FsdA==,i=4096");
                 stream.write_all(&authentication(11, challenge.as_bytes())).ok()?;
                 stream.flush().ok()?;

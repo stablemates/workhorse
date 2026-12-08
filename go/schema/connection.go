@@ -303,16 +303,58 @@ func operationWith(err error, errno syscall.Errno) *net.OpError {
 	return nil
 }
 
+// emptyURLSentence refuses a database URL that is empty or holds only white space. pgx reads such
+// a value as a key/value string with no settings. It then takes the host, the database, and the
+// user from PGHOST, PGDATABASE, a service file, or its defaults, which can name a database that the
+// operator did not select.
+const emptyURLSentence = "Could not connect to PostgreSQL: the database URL is empty."
+
+// invalidSSLNegotiationSentence refuses an sslnegotiation value that is not postgres or direct.
+// pgx keeps an unknown value and starts with an SSLRequest, so a typing error of direct would
+// remove the direct TLS checks. libpq refuses the same URL. The sentence does not quote the value.
+const invalidSSLNegotiationSentence = "Could not connect to PostgreSQL: sslnegotiation must be postgres or direct."
+
+// hostaddrSentence refuses a URL with hostaddr. pgx does not use hostaddr as the address to dial.
+// It sends hostaddr to the server as a startup setting, which PostgreSQL refuses. A proxy that
+// ignores the setting lets the connection go to the address of host, not to hostaddr.
+const hostaddrSentence = "Could not connect to PostgreSQL: the Go schema runner does not support the hostaddr setting. Put the address in host."
+
+// urlRefusal is the driver error of a URL that connect refuses before it dials. Its text is the
+// sentence, which holds no part of the URL.
+type urlRefusal string
+
+func (refusal urlRefusal) Error() string { return string(refusal) }
+
+// refuseURL gives the driver error for a parsed URL that connect must not dial, or nil. The text
+// of the error is the sentence of the refusal.
+func refuseURL(config *pgconn.Config) error {
+	switch config.SSLNegotiation {
+	case "", "postgres", "direct":
+	default:
+		return urlRefusal(invalidSSLNegotiationSentence)
+	}
+	if _, ok := config.RuntimeParams["hostaddr"]; ok {
+		return urlRefusal(hostaddrSentence)
+	}
+	if plaintextDirectStart(config) {
+		return errWeakDirectSSLMode
+	}
+	return nil
+}
+
 // connect opens the dedicated connection of one run. Each failure is a *ConnectionError.
 func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
+	if strings.TrimSpace(databaseURL) == "" {
+		return nil, newConnectionError(emptyURLSentence, urlRefusal(emptyURLSentence))
+	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		// pgx gives a *pgconn.ParseConfigError for most URLs, and a plain error for some settings
 		// of pgx itself. Each one is a URL that pgx cannot read.
 		return nil, newConnectionError(invalidURLSentence, err)
 	}
-	if plaintextDirectStart(&config.Config) {
-		return nil, newConnectionError(weakDirectSSLModeSentence, errWeakDirectSSLMode)
+	if refusal := refuseURL(&config.Config); refusal != nil {
+		return nil, newConnectionError(refusal.Error(), refusal)
 	}
 	requirePostgresqlALPN(&config.Config)
 	conn, err := pgx.ConnectConfig(ctx, config)

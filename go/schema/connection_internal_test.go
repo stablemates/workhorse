@@ -609,3 +609,80 @@ func TestUnverifiedTLSFollowsTheConfigurationOfPgx(t *testing.T) {
 		}
 	}
 }
+
+// A database URL that is empty or holds only white space is refused before any connection. pgx
+// would read it as a key/value string with no settings and take the database from PGHOST and
+// PGPORT, here a stub that the URL does not name. A key/value string with settings still connects.
+func TestBlankURLIsRefusedBeforeAnyConnection(t *testing.T) {
+	const marker = "Mk7zQ9blankmarker"
+	stub := refusingserver.Start(t, "28P01", marker)
+	host, port, _ := net.SplitHostPort(stub)
+	t.Setenv("PGHOST", host)
+	t.Setenv("PGPORT", port)
+	t.Setenv("PGUSER", "workhorse")
+	t.Setenv("PGPASSWORD", marker)
+	t.Setenv("PGDATABASE", "unselected")
+	t.Setenv("PGSSLMODE", "disable")
+	t.Setenv("PGSERVICE", "")
+	t.Setenv("PGSERVICEFILE", "")
+	for _, databaseURL := range []string{"", " ", "\t\n ", " "} {
+		for _, failure := range connectionFailures(t, databaseURL) {
+			if got := failure.Error(); got != emptyURLSentence {
+				t.Fatalf("URL %q: got %q, want %q", databaseURL, got, emptyURLSentence)
+			}
+		}
+	}
+	refused := "PostgreSQL refused the connection: password authentication failed (28P01)."
+	for _, failure := range connectionFailures(t, " host="+host+" port="+port+" dbname=named ") {
+		if got := failure.Error(); got != refused {
+			t.Fatalf("key/value URL: got %q, want %q", got, refused)
+		}
+		assertNoMarker(t, failure, marker)
+	}
+}
+
+// An sslnegotiation value that is not postgres or direct is refused before any connection, as
+// libpq refuses it. The sentence does not quote the value. postgres and an empty value still
+// connect.
+func TestInvalidSSLNegotiationIsRefusedBeforeAnyConnection(t *testing.T) {
+	const marker = "Mk7zQ9negmarker"
+	stub := refusingserver.Start(t, "28P01", marker)
+	host, port, _ := net.SplitHostPort(stub)
+	base := "host=" + host + " port=" + port + " user=workhorse password=" + marker + " dbname=db sslmode=disable"
+	for _, value := range []string{"dircet" + marker, "Direct", "none"} {
+		for _, failure := range connectionFailures(t, base+" sslnegotiation="+value) {
+			if got := failure.Error(); got != invalidSSLNegotiationSentence {
+				t.Fatalf("sslnegotiation=%s: got %q, want %q", value, got, invalidSSLNegotiationSentence)
+			}
+			assertNoMarker(t, failure, marker)
+			assertNoMarker(t, failure, "dircet")
+		}
+	}
+	refused := "PostgreSQL refused the connection: password authentication failed (28P01)."
+	for _, suffix := range []string{"", " sslnegotiation=postgres"} {
+		for _, failure := range connectionFailures(t, base+suffix) {
+			if got := failure.Error(); got != refused {
+				t.Fatalf("%q: got %q, want %q", suffix, got, refused)
+			}
+		}
+	}
+}
+
+// pgx sends hostaddr to the server as a startup setting and does not dial it. Thus a URL with
+// hostaddr is refused before any connection, in the URL form and in the key/value form.
+func TestHostaddrIsRefusedBeforeAnyConnection(t *testing.T) {
+	const marker = "Mk7zQ9hostaddrmarker"
+	stub := refusingserver.Start(t, "28P01", marker)
+	host, port, _ := net.SplitHostPort(stub)
+	for _, databaseURL := range []string{
+		"postgres://workhorse:" + marker + "@localhost:" + port + "/db?sslmode=disable&hostaddr=" + host,
+		"host=localhost hostaddr=" + host + " port=" + port + " user=workhorse password=" + marker + " dbname=db sslmode=disable",
+	} {
+		for _, failure := range connectionFailures(t, databaseURL) {
+			if got := failure.Error(); got != hostaddrSentence {
+				t.Fatalf("got %q, want %q", got, hostaddrSentence)
+			}
+			assertNoMarker(t, failure, marker)
+		}
+	}
+}

@@ -165,23 +165,30 @@ const (
 )
 
 // resolveDatabaseURL takes --database-url first, then WORKHORSE_DATABASE_URL, then DATABASE_URL.
-// It gives the URL and its source. A WORKHORSE_DATABASE_URL set to an empty value wins and fails,
-// so the run does not connect to a database that the operator did not name.
+// It gives the URL and its source. A value that is empty or holds only white space is not a URL:
+// pgx reads it as a key/value string with no settings, and takes the database from PGHOST, a
+// service file, or its defaults. Thus such a --database-url or WORKHORSE_DATABASE_URL wins and
+// fails, so the run does not connect to a database that the operator did not name.
 func resolveDatabaseURL(parsed parsedArguments, lookup func(string) (string, bool)) (string, string, error) {
 	if value, ok := parsed.values[databaseURLOption.name]; ok {
-		if value == "" {
+		if blank(value) {
 			return "", "", &usageError{message: "--database-url requires a value"}
 		}
 		return value, sourceOption, nil
 	}
 	if value, ok := lookup(sourceWorkhorseEnv); ok {
-		if value == "" {
+		if blank(value) {
 			return "", "", &usageError{message: missingDatabaseURLMsg}
 		}
 		return value, sourceWorkhorseEnv, nil
 	}
-	if value, ok := lookup(sourceDatabaseURLEnv); ok && value != "" {
+	if value, ok := lookup(sourceDatabaseURLEnv); ok && !blank(value) {
 		return value, sourceDatabaseURLEnv, nil
 	}
 	return "", "", &usageError{message: missingDatabaseURLMsg}
+}
+
+// blank reports a value that is empty or holds only white space.
+func blank(value string) bool {
+	return strings.TrimSpace(value) == ""
 }

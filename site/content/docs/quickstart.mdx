@@ -155,7 +155,8 @@ It needs no Node.js. Workhorse 1.1.0 and earlier have no such command.
 
 - Python: run `workhorse-schema install`. The package of step 1 installed the command.
 - Go: run `go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install` from the
-  directory of your module.
+  directory of your module. `go run` gives exit code 1 for each failure. A script that checks for
+  the usage exit code 64 builds the command with `go build` and runs the binary.
 - Rust: run `cargo install workhorse --locked --features cli --version <version>` with the version of
   step 1. Then run `workhorse-schema install`.
 
