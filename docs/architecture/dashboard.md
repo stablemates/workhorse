@@ -252,8 +252,9 @@ The HTTP tests of the Python, Go, Rust, Ruby, JVM, and .NET backends assert both
 
 ### Python backend
 
-`workhorse.dashboard.DashboardHost` is the Python WSGI backend. Its constructor takes one
-caller-owned Psycopg connection plus these arguments:
+`workhorse.dashboard.DashboardHost` is the Python WSGI backend. Its first argument, `connection`,
+gives the host its database connections (see [Python connections](#python-connections)). The
+constructor also takes these arguments:
 
 - `authorize`, `path`, `environment`, `audit_actor`, `read_only`;
 - `browser_modules`, `configured_workers`, `maintenance_loops`, `allowed_hosts`;
@@ -261,10 +262,8 @@ caller-owned Psycopg connection plus these arguments:
 - `redact_error_stacks` (see [Error-stack redaction](#error-stack-redaction));
 - the optional `enqueue_test` extension.
 
-The connection must have `autocommit=True`. The host rejects transactional connections. Thus a WSGI
-request cannot leave locks or an idle transaction open. The host runs one procedure at a time on
-the connection, because one read uses several statements in one transaction. No other code may use
-the connection while a request runs.
+Each connection must have `autocommit=True`. Thus a WSGI request cannot leave locks or an idle
+transaction open.
 
 `DashboardPrincipal.actor` is the authenticated identity. `DashboardResponse` lets the authorization
 hook return a complete denial or redirect response. `audit_actor` names the actor only when
@@ -274,7 +273,7 @@ The host handles a request in this order:
 
 1. A non-empty `allowed_hosts` refuses any other `HTTP_HOST` with 421.
 2. `authorize` runs.
-3. `assert_sync_compatible` runs.
+3. `assert_sync_compatible` runs (see [Python connections](#python-connections) for when).
 4. The host refuses a cross-origin read (see [Cross-origin reads](#cross-origin-reads)). It rejects
    a cross-origin mutation, before decoding input.
 5. It validates through `dashboard_v1.validate_input`, and it drops each input key that the schema
@@ -296,6 +295,99 @@ through `_ecma_pattern` before `re` reads it:
 - It compiles the result with `re.ASCII`. Thus `\d` matches only the ten ASCII digits.
 
 `typescript/dashboard-server/spec/generate-bindings.ts` writes this function with the validator.
+
+### Python connections
+
+The `connection` argument of `DashboardHost` takes one of three values.
+`workhorse.dashboard._connections.connection_source` reads it in this order:
+
+| Value                                                       | What the host does                                                                                                                                                           |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A `psycopg_pool.ConnectionPool`                             | It borrows one connection with `pool.connection()` for each procedure and for each compatibility check. It returns the connection on every path, also after an error.        |
+| A callable with no `cursor` attribute: a connection factory | It calls the factory when a request first needs a connection, and it keeps that connection. It runs one procedure at a time on it.                                           |
+| Any other value: one connection                             | It runs one procedure at a time on that connection. It never replaces the connection. The constructor raises `ValueError` if the connection does not have `autocommit=True`. |
+
+A read uses several statements in one transaction. With a factory or one connection, the host runs
+one procedure at a time, so a statement of another request cannot run inside the read transaction.
+No other code may use that connection while a request runs. With a pool, the procedures of
+different requests run at the same time, each on its own connection. A context variable gives
+each procedure the connection that the host lent to it.
+
+`FactoryConnections.lend` calls the factory on the request thread while it holds the lock of the
+host. `psycopg.connect` has no default `connect_timeout`, so a factory without one can wait until
+the operating system ends the TCP connection attempt, for example after a network failure that drops
+packets. Each other request of that host then waits for the lock and keeps its WSGI thread. Thus a
+request waits for the factory lock at most `statement_timeout_ms`, 15,000 ms by default. A request
+can then wait for one read of another request, because that option also bounds each read.
+
+After the bound, the lend raises `_ConnectionWaitTimeoutError`, and the request fails without a
+connection. The host does not send its procedure. The compatibility check before a procedure
+answers the fixed `503`, and the lend of the procedure answers `500 INTERNAL_SERVER_ERROR`. The log
+records the error in both cases. Only the request that holds the lock calls the factory, so only
+one request replaces the connection.
+
+A factory host checks compatibility only for a procedure request. The page, its assets, and the
+redirect read no database, so they do not wait for the lock and do not call the factory. The
+request that calls the factory still waits until the factory returns. Thus each factory must bound
+its connect time, for example with
+`partial(psycopg.connect, url, autocommit=True, connect_timeout=5)` for 5 seconds.
+
+With one connection, the wait for the lock has no bound, as before. With a pool, the pool opens
+connections in its own threads. A request waits for a connection at most the `timeout` of the pool,
+30 seconds by default in `psycopg_pool`, and then fails with `PoolTimeout`.
+
+The host replaces a connection only after a procedure ends:
+
+- With a factory, if the connection is closed, broken, or not idle when the procedure ends, the
+  host closes it and forgets it. The next request calls the factory again.
+- With a pool, the pool decides. `psycopg_pool` discards a closed or broken connection and opens
+  another.
+- With one connection, the host keeps the connection. After the connection is lost, each request
+  fails until the application makes a new host.
+
+The host never sends a procedure again. The request that finds a lost connection fails with the
+answer that any driver error gets: `500 INTERNAL_SERVER_ERROR` from a procedure, or the fixed `503`
+answer from the compatibility check (see [Schema compatibility answer](#schema-compatibility-answer)).
+Thus a mutation runs at most one time for each request.
+
+The host refuses a factory or pool connection that it cannot use, before a statement runs on it. It
+refuses a connection without `autocommit=True`. It also refuses a connection that psycopg does not
+report idle, for example after the factory sent `BEGIN`. Otherwise a mutation runs inside that
+transaction and answers `200`. Then the host closes the connection, and the change rolls back. The
+host makes this check each time it lends a connection, also for a factory connection that it kept
+from an earlier request, because the application can change that connection between two requests.
+The host closes and forgets a refused factory connection, and a refused pool connection goes back to
+the pool. The request fails with the same answers, and the log records the error.
+
+The host examines a factory or pool connection again after a procedure returns normally. If the
+procedure left the connection without `autocommit=True`, or psycopg does not report it idle, the
+request fails with `500 INTERNAL_SERVER_ERROR`, and the log records the error. An example is a
+procedure that sends `BEGIN`, enqueues a task, and returns. The host closes the connection, so the
+open transaction ends with no commit. Without this rule, a factory host answers `200` for a task
+that then rolls back. `pool.connection()` commits an open transaction when its block ends normally,
+so without this rule a pool host commits a transaction that the procedure did not end. The host
+forgets the closed factory connection, and the pool replaces the closed pool connection. If the
+procedure raises, its error stays the error of the request. The host does not send the procedure
+again. One connection keeps its behavior: the host does not examine it after a procedure.
+
+The host checks compatibility as follows:
+
+- With a pool or one connection, the host caches a passing answer for its life. These connections
+  reach one database. The other hosts also cache one passing answer. The .NET host also clears its
+  answer when a procedure reports a compatibility error, so the next request checks again.
+- With a factory, the host checks each new connection before a procedure uses it. It caches the
+  passing answer for that connection only, because a factory can give a connection to a different
+  database. The host checks in the lend of the procedure too, so a connection that another request
+  replaced cannot skip the check.
+
+A failed check caches nothing. The next request checks again, on the same connection if it is
+usable. The host replaces a factory connection only when it is closed, broken, or not idle, or when
+it does not use `autocommit=True`, not because a check refused it.
+
+The health document cache (see [Human waits](#human-waits)) follows the same
+rule. With a factory, a cached document holds only for the connection that read it. After the host
+replaces the connection, the next procedure that needs the document reads it again. With a pool or
+one connection, the document holds for three seconds, as in the other hosts.
 
 ### Procedure document functions
 
@@ -2129,7 +2221,7 @@ not `TIMEOUT`. Keep such a client limit above the read bound.
 | Host       | Option                                | The host owns the transaction of a read on                                                                                            |
 | ---------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | TypeScript | `statementTimeoutMs`                  | a connection that it borrows from a queryable with `connect()` or from an attached pool                                               |
-| Python     | `statement_timeout_ms`                | the caller's connection, when psycopg reports it idle                                                                                 |
+| Python     | `statement_timeout_ms`                | a connection from the caller, a factory, or a `psycopg_pool.ConnectionPool`, when psycopg reports it idle                             |
 | Go         | `HandlerOptions.StatementTimeout`     | a `pgxpool.Pool` or an `sql.DB`; a `pgx.Conn` or `pgxpool.Conn` that pgx reports idle; an `sql.Conn` that the pgx driver reports idle |
 | Rust       | `DashboardOptions::statement_timeout` | a connection that it takes from a `deadpool_postgres::Pool`                                                                           |
 | Ruby       | `statement_timeout_ms:`               | a connection that libpq reports idle when the read starts                                                                             |
@@ -2150,12 +2242,12 @@ through a caller transaction runs inside it with no bound, and the host commits 
 nothing back. A read that fails there leaves the caller's transaction in the state that PostgreSQL
 gives it. If the caller's own `statement_timeout` cancels the read, the procedure answers `TIMEOUT`.
 
-The Python host reads on one connection that the caller owns. It reads
-`connection.info.transaction_status` when a read starts. If the connection is idle, the host opens
-its own read-only transaction with the bound and ends it. Otherwise the transaction is the
-caller's, because the host ends each transaction of its own before the read returns. The Python
-host also runs one procedure at a time on the connection, so a statement of another request cannot
-run inside the read transaction. The Go host does the same when its executor wraps one connection:
+The Python host reads `connection.info.transaction_status` when a read starts. If the connection
+is idle, the host opens its own read-only transaction with the bound and ends it. Otherwise the
+transaction is the caller's, because the host ends each transaction of its own before the read
+returns. The Python host runs one procedure at a time on one connection, and with a pool it lends
+each procedure a connection of its own. Thus a statement of another request cannot run inside the
+read transaction (see [Python connections](#python-connections)). The Go host does the same when its executor wraps one connection:
 a `pgx.Conn`, a `pgxpool.Conn`, or an `sql.Conn`. The Ruby host does the same when its executor is
 one `PG::Connection`, and each Ruby statement and read takes a lock of its connection, so a `with`
 source that yields one shared connection is safe too.
@@ -2484,7 +2576,8 @@ attribution.
 ### Schema compatibility answer
 
 Every dashboard host checks schema compatibility after authorization and before it serves a
-request. It caches only a passing answer.
+request. It caches only a passing answer. A Python host with a connection factory checks only
+before a procedure (see [Python connections](#python-connections)).
 
 - A compatibility verdict, such as `schema-too-old`, answers `503` with the verdict's message. That
   message names only codes and versions.

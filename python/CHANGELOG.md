@@ -11,6 +11,44 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Let the dashboard host recover from a lost connection
+
+Before, `workhorse.dashboard.DashboardHost` took one Psycopg connection. If PostgreSQL closed that
+connection, for example after a restart or an idle timeout, each later request failed until the
+application made a new host. Now the first argument can also be a connection factory or a
+`psycopg_pool.ConnectionPool`. A connection factory is a callable with no arguments that returns a
+new connection with `autocommit=True`.
+
+- With a factory, the host opens the connection when a request first needs it. If a procedure ends
+  with the connection closed, broken, or inside a transaction, the host closes it. The next request
+  gets a new connection from the factory.
+- The host calls a factory while it holds its lock. Another dashboard request waits for the lock
+  at most `statement_timeout_ms`, and then fails without its procedure. The compatibility check
+  answers the fixed `503`, and a procedure answers `500`. The page and its assets do not wait for
+  the factory, because they read no database.
+- The request that calls the factory waits until the factory returns. Thus a factory must bound
+  its connect time, for example with `connect_timeout=5`. With a pool, the `timeout` of the pool
+  bounds the wait for a connection.
+- With a factory, the host checks schema compatibility on each new connection before a procedure
+  uses it, because a factory can connect to a different database. With a pool or one connection,
+  the host checks one time, as before.
+- With a pool, the host borrows one connection for each procedure and each compatibility check,
+  and returns it to the pool on every path. Procedures of different requests can run at the same
+  time.
+- If a factory or a pool gives a connection without `autocommit=True`, or one that is not idle,
+  for example after `BEGIN`, the host does not use it. The host checks a kept factory connection
+  again on each request. The request fails, and the log records the error. Thus a mutation cannot
+  answer 200 inside a transaction that then rolls back.
+- If a procedure returns and leaves its factory or pool connection without `autocommit=True`, or
+  not idle, for example after it sends `BEGIN`, the request fails with `500`. The host closes the
+  connection, so the open transaction does not commit, and the log records the error. A procedure
+  error stays the error of the request.
+- With a factory, the host does not use a cached health document from an earlier connection. Thus
+  `queues`, `humanWaits`, `settings`, and `system` show the figures of the current database.
+- The host never sends a procedure again after it loses a connection. The request that finds the
+  lost connection fails with the existing answer, and only the next request uses a new connection.
+- A single connection works as before. The host does not replace it.
+
 ### Install and migrate the schema without Node.js
 
 Before, a Python deployment ran `npx --package @stablemates/workhorse workhorse schema install` or

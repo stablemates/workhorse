@@ -136,6 +136,7 @@ class DashboardBackend:
         read_only: bool,
         statement_timeout_ms: int = DASHBOARD_STATEMENT_TIMEOUT_MS,
         redact_error_stacks: bool = False,
+        connection_generation: Callable[[], int] | None = None,
     ) -> None:
         self._executor = executor
         self._statement_timeout_ms = statement_timeout_ms
@@ -146,7 +147,12 @@ class DashboardBackend:
         self._read_only = read_only
         self._redact_error_stacks = redact_error_stacks
         self._health_lock = threading.Lock()
-        self._health: tuple[float, object] | None = None
+        # The expiry, the connection generation, and the document of the last health read.
+        self._health: tuple[float, int, object] | None = None
+        # A connection factory can replace its connection with one to another database. Each
+        # health document holds only for the connection generation that read it. One connection
+        # or a pool reaches one database, so its generation does not change.
+        self._connection_generation = connection_generation or (lambda: 0)
 
     def procedures(self) -> dict[str, Callable[[object, str], object]]:
         return {
@@ -213,15 +219,17 @@ class DashboardBackend:
         from several procedures. Each procedure accepts the document as its ``health`` input, so
         the page pays for one. The lock serialises concurrent misses, so a burst shares one read.
         A failed read is never cached. The document stays as PostgreSQL returned it, because its
-        only use is to go straight back as procedure input.
+        only use is to go straight back as procedure input. A document read on an earlier factory
+        connection does not apply, because the new connection can reach another database.
         """
         with self._health_lock:
             now = time.monotonic()
-            if self._health is not None and self._health[0] > now:
-                return self._health[1]
+            generation = self._connection_generation()
+            if self._health is not None and self._health[0] > now and self._health[1] == generation:
+                return self._health[2]
             value = self._read_rows("SELECT workhorse.queue_health_v1() AS result")[0]["result"]
             document = json.loads(value) if isinstance(value, str | bytes) else value
-            self._health = (time.monotonic() + QUEUE_HEALTH_TTL, document)
+            self._health = (time.monotonic() + QUEUE_HEALTH_TTL, generation, document)
             return document
 
     def meta(self, _input: object, _actor: str) -> object:
