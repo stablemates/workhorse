@@ -583,8 +583,10 @@ Some facts of this comparison need more words:
 - A direct TLS URL with a mode that can connect without TLS sends the startup packet in plain text.
   Thus libpq refuses such a URL. The Go and Rust commands refuse it when the URL has a TCP host,
   and Rust also when it has a `hostaddr`. They give the sentence
-  `With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full.` For a URL with
-  only Unix sockets, the behaviour differs between the commands.
+  `With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full.` Over a Unix
+  socket, each native command uses no TLS, as libpq does. For a URL with only Unix sockets and such
+  a mode, libpq, and thus the Python command, still refuses direct TLS. The Go and Rust commands
+  connect over the socket without TLS.
 - `pg` reads `prefer`, `require`, and `verify-ca` as `verify-full`, and it warns about it. It reads
   `allow` as `verify-full` too, without a warning. It also reads `no-verify`, which the native
   commands refuse.

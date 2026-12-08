@@ -27,6 +27,10 @@ Before processes of a new release start, migrate the schema in the same way:
 go run github.com/stablemates/workhorse/go/cmd/workhorse-schema migrate
 ```
 
+`go run` gives exit code 1 for each failure of the command, and writes the real code on standard
+error, such as `exit status 64`. If a deployment script checks for the usage exit code 64, build
+the command with `go build` or `go install`, and run the binary.
+
 The command reads the database URL from `--database-url`, then `WORKHORSE_DATABASE_URL`, then
 `DATABASE_URL`. Prefer the environment variables, because other users of the machine can read a
 `--database-url` value in the process list. `workhorse-schema install` and `workhorse-schema migrate`
@@ -40,6 +44,10 @@ certificate. With `require`, it verifies the chain only if `sslrootcert`
 names a root certificate file. The Node.js CLI reads `require` as `verify-full`. If the connection
 uses TLS and does not verify the server, the command writes a warning on standard error. To verify
 the server, set `sslmode=verify-full`.
+
+The command and the package refuse a URL with `hostaddr` before they connect, because pgx does not
+dial that address. Put the address in `host`. They also refuse an `sslnegotiation` value other than
+`postgres` or `direct`, and an empty URL or a URL of only white space.
 
 A Go deployment program can call `schema.Install` and `schema.Migrate` of the package
 `github.com/stablemates/workhorse/go/schema` in place of the command. If a function cannot open a

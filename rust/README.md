@@ -75,23 +75,31 @@ The command reads `sslmode` and `sslrootcert` of the URL as libpq does:
 the root certificates of the platform. `sslrootcert=system` also uses them, and it needs
 `verify-full`. Unlike libpq, the command does not read `~/.postgresql/root.crt`.
 
+With `verify-full`, the certificate of the server must name the host of the URL in a Subject
+Alternative Name, a DNS name for a host name or an IP address for an address. Unlike libpq, the
+command does not use the Common Name of a certificate without such a name, and refuses the
+certificate. Reissue it with a Subject Alternative Name.
+
+A Unix-domain socket uses no TLS. As libpq, the command ignores `sslmode`, `sslrootcert`, and
+`sslnegotiation` for a host that is a socket directory. A TCP host in the same URL keeps them.
+
 The command also reads `sslnegotiation=direct`, which starts TLS without the PostgreSQL TLS request.
 Each TLS connection offers the `postgresql` ALPN protocol, which PostgreSQL 17 and later need for
 direct TLS. With direct TLS, the server must select that protocol, as libpq requires. If it does
-not, the command stops before it sends the startup message or a cancel request. A URL can give
-`hostaddr` without `host`. Then the command uses the IP address as the server name. With
-`verify-full`, the URL must also give `host`, because the command verifies that name. Unlike libpq,
-the command refuses a `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, as a URL that does not
-parse.
+not, the command stops before it sends the startup message or a cancel request.
+
+A URL can give `hostaddr` without `host`. Then the command uses the IP address as the server name.
+With `verify-full`, the URL must also give `host`, because the command verifies that name. Unlike
+libpq, the command refuses a `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, as a URL that
+does not parse.
 
 With direct TLS over TCP, `sslmode` must be `require`, `verify-ca`, or `verify-full`. Otherwise
 the startup message could go to the server in plain text. The startup message holds the user name
 and the database. Thus, with direct TLS, the command refuses `disable` and `prefer`, the default,
 before it connects, if the URL gives a TCP host or a `hostaddr`. libpq also refuses these modes.
 
-The command does not apply this check to a URL that gives only Unix sockets and no `hostaddr`.
-Over a Unix socket, direct TLS behaves differently in the Python, Go, and Rust runners. This
-difference is open for a later change.
+The command does not apply this check to a URL that gives only Unix sockets and no `hostaddr`,
+because a Unix-domain socket uses no TLS.
 
 `connect_timeout` of the URL, in seconds, bounds the connection to each address of each host. The
 bound includes the TCP connection, the TLS handshake, and the startup and authentication messages,
@@ -123,7 +131,7 @@ the server. Then the command writes a warning on standard error, and the exit co
 To run the step from your own deployment binary, call the library. `workhorse::schema::install_url`
 and `workhorse::schema::migrate_url` open their own connection. They read `sslmode` and
 `sslrootcert` when the `tls` feature is on, and the `cli` feature turns it on. Without `tls`, they
-refuse a URL that asks for TLS. You can cancel such a run. The runner then sends a cancel request
+refuse a URL that asks for TLS, unless the URL gives only Unix sockets. You can cancel such a run. The runner then sends a cancel request
 for the running query and closes the connection. Thus PostgreSQL rolls back the step and ends the
 session.
 

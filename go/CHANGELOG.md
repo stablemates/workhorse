@@ -104,6 +104,24 @@ select no protocol.
 With `sslnegotiation=direct`, `sslmode=allow` and `sslmode=disable` can start without TLS. Thus
 `Install` and `Migrate` refuse them before they connect, as libpq does.
 
+`Install` and `Migrate` also refuse these URLs before they connect. Each refusal is a
+`ConnectionError` with a fixed sentence that does not quote the URL:
+
+- An empty URL or a URL of only white space gives "Could not connect to PostgreSQL: the database URL
+  is empty.". pgx reads such a value as a key/value string with no settings. It then takes the
+  database from `PGHOST`, `PGDATABASE`, a service file, or its defaults, which the operator did not
+  name. A key/value string with settings still connects.
+- An `sslnegotiation` value other than `postgres` or `direct` gives "Could not connect to
+  PostgreSQL: sslnegotiation must be postgres or direct.". pgx keeps an unknown value and uses an
+  SSLRequest, so a typing error of `direct` removed the direct TLS checks. libpq refuses the value
+  too.
+- A URL with `hostaddr` gives "Could not connect to PostgreSQL: the Go schema runner does not
+  support the hostaddr setting. Put the address in host.". pgx does not dial `hostaddr`. It sends
+  the setting to the server, and PostgreSQL refuses the startup.
+
+The command reads a `--database-url` or `WORKHORSE_DATABASE_URL` of only white space as an empty
+value. It exits with code 64 and does not try the next source.
+
 `MigrateOptions.LockTimeout` bounds the wait of each step for a table lock. Its zero value gives
 the default of the plan, 5 seconds, and `schema.NoLockTimeout` removes the bound, as
 `lockTimeoutMs: 0` of the TypeScript SDK does. If a step fails or its context is cancelled, the

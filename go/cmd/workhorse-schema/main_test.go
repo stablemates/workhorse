@@ -389,6 +389,33 @@ func TestDatabaseURLPrecedence(t *testing.T) {
 		expect(t, usage("No database URL. Pass --database-url, or set WORKHORSE_DATABASE_URL or DATABASE_URL."))
 }
 
+// A value that holds only white space is not a URL: pgx would take the database from PGHOST, a
+// service file, or its defaults. It fails as an empty value does, and it does not fall through to a
+// later source.
+func TestBlankDatabaseURLIsAUsageError(t *testing.T) {
+	const fallback = "postgres://workhorse:secret@127.0.0.1:3/fallback"
+	// If a guard regressed, pgx would read these and reach a stub that refuses each startup, not a
+	// database of the host.
+	host, port, err := net.SplitHostPort(refusingserver.Start(t, "28000", "blank-url-guard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PGHOST", host)
+	t.Setenv("PGPORT", port)
+	t.Setenv("PGSERVICE", "")
+	t.Setenv("PGSERVICEFILE", filepath.Join(t.TempDir(), "none"))
+	missing := usage("No database URL. Pass --database-url, or set WORKHORSE_DATABASE_URL or DATABASE_URL.")
+	for _, blank := range []string{" ", "\t", " \n ", "\u00a0"} {
+		t.Run(fmt.Sprintf("%q", blank), func(t *testing.T) {
+			both := map[string]string{"WORKHORSE_DATABASE_URL": fallback, "DATABASE_URL": fallback}
+			runCommand(t, both, "migrate", "--database-url", blank).expect(t, usage("--database-url requires a value"))
+			runCommand(t, both, "install", "--database-url="+blank).expect(t, usage("--database-url requires a value"))
+			runCommand(t, map[string]string{"WORKHORSE_DATABASE_URL": blank, "DATABASE_URL": fallback}, "migrate").expect(t, missing)
+			runCommand(t, map[string]string{"DATABASE_URL": blank}, "install").expect(t, missing)
+		})
+	}
+}
+
 func driverError(message string, code, detail, hint string) *pgconn.PgError {
 	return &pgconn.PgError{Severity: "ERROR", Message: message, Code: code, Detail: detail, Hint: hint}
 }

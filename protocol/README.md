@@ -418,8 +418,9 @@ without TLS over TCP. The sentence is
 that still has a TCP attempt without TLS after pgx reads it. pgx changes `prefer` to `require`, and
 `sslrootcert=system` makes each mode `verify-full`. For a TCP host or a
 `hostaddr`, Rust refuses `disable` and `prefer` before it connects. Rust refuses `allow` in each
-URL. For a URL with only Unix sockets, the behaviour differs between the commands. libpq refuses
-such a `sslmode` with direct TLS for each host, and the Python command gives its fallback sentence.
+URL. Over a Unix socket, each native command uses no TLS, as libpq does. For a URL with only Unix
+sockets, libpq still refuses such a `sslmode` with direct TLS for each host, and the Python command
+gives its fallback sentence. The Go and Rust commands connect over the socket without TLS.
 [TLS of the schema commands](../docs/compatibility.md#tls-of-the-schema-commands) compares the TLS
 options of each command.
 

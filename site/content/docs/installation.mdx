@@ -251,7 +251,9 @@ users of the machine can read a command line.
 - Python: install `stablemates-workhorse` at the version of your application, in the environment
   of the deployment step. Run `workhorse-schema install`.
 - Go: run `go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install` from the
-  directory of your application module. This form uses the version in `go.mod`.
+  directory of your application module. This form uses the version in `go.mod`. `go run` gives exit
+  code 1 for each failure of the command. If a deployment script checks for the usage exit code 64,
+  build the command with `go build` or `go install`, and run the binary.
 - Rust: install the command with the `cli` feature of the `workhorse` crate. Use the version in
   `Cargo.lock`. Then run `workhorse-schema install`.
 

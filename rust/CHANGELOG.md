@@ -36,7 +36,8 @@ Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps
   and `sslrootcert` of the URL as libpq does. `verify-ca` verifies the certificate chain, and
   `verify-full` also verifies the host name. `prefer` and `require` verify nothing, unless
   `sslrootcert` names a root certificate file. Without `sslrootcert`, the verify modes use the root
-  certificates of the platform. Without `tls`, they refuse a URL that asks for TLS.
+  certificates of the platform. Without `tls`, they refuse a URL that asks for TLS, unless the
+  URL gives only Unix sockets.
 - The runner supports `sslnegotiation=direct`: each TLS connection offers the `postgresql` ALPN
   protocol. With direct TLS, a server that does not select that protocol gets no startup message
   and no cancel request, as in libpq. A URL with `hostaddr` and no `host` cannot use
@@ -48,11 +49,17 @@ Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps
   with direct TLS, the runner refuses these two modes before it connects, if the URL gives a TCP
   host or a `hostaddr`. libpq also refuses them. The `SchemaErrorKind::Connection` sentence is
   "With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full."
-- The runner does not apply this check to a URL that gives only Unix sockets and no `hostaddr`.
-  Over a Unix socket, direct TLS behaves differently in the Python, Go, and Rust runners. This
-  difference is open for a later change.
+- The runner does not apply this check to a URL that gives only Unix sockets and no `hostaddr`,
+  because a Unix-domain socket uses no TLS.
 - The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. To keep that check
   with the Rust runner, set `sslmode=verify-full`.
+- A Unix-domain socket uses no TLS, as in libpq. The runner ignores `sslmode`, `sslrootcert`, and
+  `sslnegotiation` for it, and sends no TLS request. Before, `require` and the verify modes failed
+  on such a socket. A TCP host in the same URL keeps the TLS options of the URL.
+- With `verify-full`, the certificate of the server must name the host in a Subject Alternative
+  Name: a DNS name for a host name, or an IP address for an address. Unlike libpq, the runner does
+  not use the Common Name when the certificate has no such name. Reissue such a certificate with a
+  Subject Alternative Name.
 - If the connection of the `workhorse-schema` binary uses TLS and does not verify the server
   certificate, the binary writes one line on standard error before its other output:
   `Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it.`
