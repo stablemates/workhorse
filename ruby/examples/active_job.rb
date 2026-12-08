@@ -132,7 +132,7 @@ module ActiveJobExamples
 
   def self.boot_worker
     # docs:start active-job-worker
-    pool = ConnectionPool.new(size: 6) { PG.connect(ENV.fetch("DATABASE_URL")) }
+    pool = ConnectionPool.new(size: 8) { PG.connect(ENV.fetch("DATABASE_URL")) }
     worker = Stablemates::Workhorse::Worker.new(pool, queues: %w[default ml], concurrency: 5)
     Stablemates::Workhorse::ActiveJob.handle(worker, jobs: [ClassifyImageJob])
     worker.handle("invoice.charge") { |payload, _context| Billing.charge(payload["invoice_id"]) }

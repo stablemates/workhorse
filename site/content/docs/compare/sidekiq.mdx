@@ -103,7 +103,7 @@ ActiveRecord::Base.transaction do
   queue.enqueue("order.confirm", {"orderId" => order.id}, max_attempts: 6)
 end
 
-pool = ConnectionPool.new(size: 6) { PG.connect(ENV.fetch("DATABASE_URL")) }
+pool = ConnectionPool.new(size: 8) { PG.connect(ENV.fetch("DATABASE_URL")) }
 worker = Stablemates::Workhorse::Worker.new(pool, queues: ["orders"], concurrency: 5)
 worker.handle("order.confirm") do |payload, _context|
   OrderMailer.confirm(payload["orderId"]).deliver_now

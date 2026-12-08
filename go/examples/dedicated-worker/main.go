@@ -19,7 +19,13 @@ func main() {
 	runContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(runContext, os.Getenv("WORKHORSE_DATABASE_URL"))
+	config, err := pgxpool.ParseConfig(os.Getenv("WORKHORSE_DATABASE_URL"))
+	if err != nil {
+		panic(err)
+	}
+	// 3 connections for the listener, the heartbeat, and a claim, plus 1 for each slot.
+	config.MaxConns = 11
+	pool, err := pgxpool.NewWithConfig(runContext, config)
 	if err != nil {
 		panic(err)
 	}

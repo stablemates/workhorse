@@ -16,7 +16,7 @@ def send_email(payload: Email, _context: HandlerContext) -> dict[str, Json]:
 
 database_url = os.environ["DATABASE_URL"]
 with ConnectionPool(
-    database_url, min_size=3, max_size=3, kwargs={"autocommit": True}
+    database_url, min_size=3, max_size=11, kwargs={"autocommit": True}
 ) as pool:
     worker = Worker(
         pool,

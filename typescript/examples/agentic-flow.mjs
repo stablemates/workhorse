@@ -200,7 +200,7 @@ const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1]
 if (invokedPath === import.meta.url) {
   const databaseUrl = process.env.DATABASE_URL ?? process.env.DATABASE_URL_TEST_PACKED;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
-  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
   try {
     const outcome = await runAgenticFlowExample({ database: pool });
     process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);

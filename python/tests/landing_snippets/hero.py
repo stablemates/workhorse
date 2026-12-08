@@ -18,6 +18,6 @@ def run(database_url: str) -> None:
         return {"deliveredTo": payload["to"]}
 
     with ConnectionPool(
-        database_url, min_size=3, max_size=3, kwargs={"autocommit": True}
+        database_url, min_size=3, max_size=7, kwargs={"autocommit": True}
     ) as pool:
         Worker(pool, concurrency=4).handle("email.welcome", welcome).run()

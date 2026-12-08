@@ -8,7 +8,7 @@ require "pg"
 require "stablemates/workhorse"
 
 url = ENV.fetch("WORKHORSE_DATABASE_URL")
-pool = ConnectionPool.new(size: 10) { PG.connect(url) }
+pool = ConnectionPool.new(size: 11) { PG.connect(url) }
 
 worker = Stablemates::Workhorse::Worker.new(pool,
   queues: ["orders"], worker_id: "orders-worker", concurrency: 8, shutdown_grace: 20)

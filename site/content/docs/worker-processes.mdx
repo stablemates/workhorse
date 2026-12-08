@@ -25,7 +25,7 @@ import { generateReport, sendEmail } from "./tasks.js";
 
 export default defineWorkerProcess({
   adapter() {
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 11 });
     return createWorkhorseAdapter({
       database: pool,
       adaptTransaction: (transaction: typeof pool) => transaction,

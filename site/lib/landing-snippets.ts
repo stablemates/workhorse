@@ -76,7 +76,7 @@ def run(database_url: str) -> None:
         return {"deliveredTo": payload["to"]}
 
     with ConnectionPool(
-        database_url, min_size=3, max_size=3, kwargs={"autocommit": True}
+        database_url, min_size=3, max_size=7, kwargs={"autocommit": True}
     ) as pool:
         Worker(pool, concurrency=4).handle("email.welcome", welcome).run()`,
 
@@ -2798,7 +2798,7 @@ import { generateReport, sendEmail } from "./tasks.js";
 
 export default defineWorkerProcess({
   adapter() {
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 11 });
     return createWorkhorseAdapter({
       database: pool,
       adaptTransaction: (tx) => tx,
@@ -2833,7 +2833,7 @@ def send_email(payload: Email, _context: HandlerContext) -> dict[str, Json]:
 
 database_url = os.environ["DATABASE_URL"]
 with ConnectionPool(
-    database_url, min_size=3, max_size=3, kwargs={"autocommit": True}
+    database_url, min_size=3, max_size=11, kwargs={"autocommit": True}
 ) as pool:
     worker = Worker(
         pool,
@@ -2902,7 +2902,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }`,
   deployRuby: `def self.run
-  pool = ConnectionPool.new(size: 10) { PG.connect(ENV.fetch("DATABASE_URL")) }
+  pool = ConnectionPool.new(size: 11) { PG.connect(ENV.fetch("DATABASE_URL")) }
 
   worker = Stablemates::Workhorse::Worker.new(pool,
     queues: ["email"],
@@ -2917,7 +2917,7 @@ end`,
   // The application supplies the pool. JDBC_DATABASE_URL holds a jdbc:postgresql: URL.
   HikariDataSource dataSource = new HikariDataSource();
   dataSource.setJdbcUrl(System.getenv("JDBC_DATABASE_URL"));
-  dataSource.setMaximumPoolSize(10);
+  dataSource.setMaximumPoolSize(11);
 
   Worker worker =
       Worker.builder(dataSource)
@@ -2935,7 +2935,7 @@ end`,
   val dataSource =
     HikariDataSource().apply {
       jdbcUrl = System.getenv("JDBC_DATABASE_URL")
-      maximumPoolSize = 10
+      maximumPoolSize = 11
     }
 
   val worker =

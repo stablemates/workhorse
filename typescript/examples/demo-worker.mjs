@@ -27,7 +27,7 @@ export function createDemoWorker(databaseUrl) {
   const workerId = `demo-typescript-${hostname().replaceAll(/[^\w.-]/g, "-")}-${process.pid}-${randomUUID().slice(0, 8)}`;
   return defineWorkerProcess({
     adapter() {
-      const pool = new Pool({ connectionString: databaseUrl, max: 5 });
+      const pool = new Pool({ connectionString: databaseUrl, max: 6 });
       return createWorkhorseAdapter({
         database: pool,
         adaptTransaction: (transaction) => transaction,

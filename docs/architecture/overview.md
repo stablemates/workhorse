@@ -409,8 +409,35 @@ its own transport, so the worker has no pool to check.
    the replacement is ready, each worker on the pool identity claims at once and does not wait for
    its next poll.
 
-The docs recommend a pool of 3 connections plus the number of statements that run at the same
-time. No SDK checks this recommendation.
+Workhorse borrows a pool connection for each statement. It does not reserve a connection for each
+running handler. For handlers that run their statements on the same pool, the docs recommend a
+starting pool of 3 connections plus the total concurrency of the workers on the pool identity. Then
+every handler and the next claim can run a statement at the same time. For example, one worker with
+concurrency 8 gets a pool of 11. In Rust, the listener connection is outside the pool, so a pool of
+2 plus the total concurrency gives the same headroom.
+
+Routines, registration writes, expiry requests, and application queries can use the pool at the
+same time as the handlers. Thus the recommended size gives headroom, but statements can still wait
+for a free connection. A smaller pool also works, with more waits. No SDK checks this
+recommendation.
+
+Some handlers run their statements on their own connections, such as Django ORM connections or a
+TypeScript adapter whose statements use another transport. Budget those connections separately.
+The worker pool can then be smaller, but never below the minimum of 3 in rule 1.
+
+Each SDK sets the pool size through the setting of its pool library. Several library defaults are
+smaller than the recommendation for a worker with concurrency 8, so set the size explicitly.
+
+| SDK            | Pool and setting                                                   | Library default                 |
+| -------------- | ------------------------------------------------------------------ | ------------------------------- |
+| TypeScript     | node-postgres `Pool`, `max`                                        | 10                              |
+| Python psycopg | `ConnectionPool` or `AsyncConnectionPool`, `max_size`              | `min_size`, which defaults to 4 |
+| Python asyncpg | `asyncpg.create_pool`, `max_size`                                  | 10                              |
+| Go             | `pgxpool.Config.MaxConns`, or `pool_max_conns` in the URL          | 4 or the CPU count, the larger  |
+| Rust           | deadpool `PoolBuilder::max_size`                                   | 2 × the CPU count               |
+| Ruby           | `ConnectionPool.new(size:)`                                        | 5                               |
+| JVM            | HikariCP `maximumPoolSize`. Give the same value to `poolMaxSize`.  | 10                              |
+| .NET           | `Max Pool Size` in the connection string of the `NpgsqlDataSource` | 100                             |
 
 ##### Polling warnings
 

@@ -254,6 +254,25 @@ the pool, so 18 connections remain for claims and handlers. In Rust, the workers
 heartbeat connection in the pool, so 19 connections remain. The server or the pooler must accept
 one more client for the Rust listener connection.
 
+Then give the handlers connections. Concurrency is the number of tasks that one worker runs at the
+same time. Workhorse borrows a connection for each statement. It does not keep a connection for each
+running handler. If your handlers run their statements on the same pool, start with one connection
+for each slot. Add the reserved connections and one connection for the next claim. Then every
+handler and the next claim can run a statement at the same time.
+
+Other statements can use the pool at the same time: routines, registration writes, expiry requests,
+and your application queries. A routine is scheduled maintenance, such as the tick. Thus this size
+gives headroom, but statements can still wait for a free connection. A smaller pool also works, with
+more waits. No SDK checks this size.
+
+If your handlers use their own connections, budget those connections separately. Django ORM
+connections and a TypeScript adapter whose statements use another transport are examples. The worker
+pool can then be smaller, but it must keep the minimum size that
+[the next section](#keep-a-dedicated-heartbeat-connection) describes.
+
+Set the size explicitly, because the default size of several pool libraries is too small for a busy
+worker.
+
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/pgbouncer-budget-narrow-dark.png">
   <source media="(max-width: 600px)" srcset="../../site/public/diagrams/pgbouncer-budget-narrow-light.png">
@@ -284,6 +303,25 @@ one more client for the Rust listener connection.
   with `Multiplexing=true`.
 - If a .NET keepalive or wait fails, the listener disposes the connection, logs one warning, and
   connects again with backoff. After it connects, it runs `LISTEN` again and wakes the workers once.
+
+**Pool size**
+
+- For handlers that run their statements on the same pool, start with a pool of 3 plus the total
+  concurrency of the workers on the pool. In Rust, start with 2 plus the total concurrency.
+- For example, one worker with concurrency 8 gets a pool of 11.
+- If the handlers use their own connections, budget those connections separately. The worker pool
+  still needs at least 3 connections.
+
+| SDK            | Pool and setting                                                   | Library default                 |
+| -------------- | ------------------------------------------------------------------ | ------------------------------- |
+| TypeScript     | node-postgres `Pool`, `max`                                        | 10                              |
+| Python psycopg | `ConnectionPool` or `AsyncConnectionPool`, `max_size`              | `min_size`, which defaults to 4 |
+| Python asyncpg | `asyncpg.create_pool`, `max_size`                                  | 10                              |
+| Go             | `pgxpool.Config.MaxConns`, or `pool_max_conns` in the URL          | 4 or the CPU count, the larger  |
+| Rust           | deadpool `PoolBuilder::max_size`                                   | 2 × the CPU count               |
+| Ruby           | `ConnectionPool.new(size:)`                                        | 5                               |
+| JVM            | HikariCP `maximumPoolSize`. Give the same value to `poolMaxSize`.  | 10                              |
+| .NET           | `Max Pool Size` in the connection string of the `NpgsqlDataSource` | 100                             |
 
 More detail: [Overview: Connection budgets per language](../architecture/overview.md#connection-budgets-per-language), [Schema and SQL protocol: JVM connections](../architecture/schema-and-protocol.md#jvm-connections), and [Schema and SQL protocol: .NET connections](../architecture/schema-and-protocol.md#net-connections).
 

@@ -32,7 +32,7 @@ export function createOrderWorkers(queue) {
 }
 
 export async function runOrchestrationExample(databaseUrl) {
-  const pool = new Pool({ connectionString: databaseUrl, max: 4 });
+  const pool = new Pool({ connectionString: databaseUrl, max: 6 });
   try {
     const queue = new Queue(pool, "orders");
     const admin = new Admin(pool);
