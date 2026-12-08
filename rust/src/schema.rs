@@ -33,7 +33,7 @@
 //! # TLS
 //!
 //! With the `tls` feature, [`install_url`] and [`migrate_url`] read `sslmode` and `sslrootcert`
-//! of the URL as libpq does. Thus the same URL connects as with psycopg or pgx.
+//! of the URL as libpq does. The table gives what each mode does.
 //!
 //! | `sslmode`          | TLS                      | Certificate check                         |
 //! | ------------------ | ------------------------ | ----------------------------------------- |
@@ -48,6 +48,16 @@
 //! and it needs `verify-full`. Unlike libpq, the runner does not read `~/.postgresql/root.crt`. It
 //! does not read `sslmode=allow`, a client certificate, or a revocation list. Such a URL is refused
 //! with [`SchemaErrorKind::InvalidDatabaseUrl`].
+//!
+//! With `sslnegotiation=direct`, the client starts TLS without the PostgreSQL TLS request. Over
+//! TCP, `sslmode` must then be `require`, `verify-ca`, or `verify-full`, as in libpq. Otherwise the
+//! startup message could go to the server in plain text. Thus, with direct TLS, a run refuses
+//! `disable` and `prefer` with [`SchemaErrorKind::Connection`] before it connects, if the URL gives
+//! a TCP host or a `hostaddr`.
+//!
+//! A run does not apply this check to a URL that gives only Unix sockets and no `hostaddr`. Over a
+//! Unix socket, direct TLS behaves differently in the Python, Go, and Rust runners. This
+//! difference is open for a later change.
 //!
 //! The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. Thus, to keep the
 //! check that the Node.js CLI did, set `sslmode=verify-full`.
@@ -776,6 +786,12 @@ struct Dedicated {
 impl Dedicated {
     async fn connect(database_url: &str) -> Result<Self, SchemaError> {
         let (mut config, options) = parse_url(database_url)?;
+        if plaintext_direct_start(&config, options.mode) {
+            return Err(SchemaError::new(
+                SchemaErrorKind::Connection,
+                WEAK_DIRECT_SSLMODE.to_owned(),
+            ));
+        }
         let direct = config.get_ssl_negotiation() == SslNegotiation::Direct;
         let tls = Tls::for_options(&options, direct)?;
         name_addresses(&mut config, options.mode)?;
@@ -846,6 +862,27 @@ fn name_addresses(config: &mut Config, mode: SslMode) -> Result<(), SchemaError>
         config.host(address.to_string());
     }
     Ok(())
+}
+
+/// The refusal of `sslnegotiation=direct` with an `sslmode` that can start without TLS. Without
+/// it, the startup message could go to the server in plain text. The startup message holds the
+/// user name and the database.
+const WEAK_DIRECT_SSLMODE: &str =
+    "With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full.";
+
+/// Whether a direct TLS URL has a TCP host or a `hostaddr`, and an `sslmode` that can start
+/// without TLS. With
+/// `disable`, the driver sends the startup message in plain text. With `prefer`, a build without
+/// the `tls` feature also does that, and tokio-postgres refuses it in a build with the feature.
+/// The runner reads no `allow`. Thus the runner refuses `disable` and `prefer` before it connects.
+///
+/// A `hostaddr` is a TCP address, and tokio-postgres connects to it, also when `host` names a Unix
+/// socket. A URL that gives only Unix sockets and no `hostaddr` is not refused here.
+fn plaintext_direct_start(config: &Config, mode: SslMode) -> bool {
+    config.get_ssl_negotiation() == SslNegotiation::Direct
+        && matches!(mode, SslMode::Disable | SslMode::Prefer)
+        && (!config.get_hostaddrs().is_empty()
+            || config.get_hosts().iter().any(|host| matches!(host, Host::Tcp(_))))
 }
 
 /// The message of a `verify-full` URL that gives `hostaddr` and no `host`.
@@ -1831,6 +1868,193 @@ mod tests {
             );
             assert_quotes_none(&error, &["Marker-7f3a"]);
         }
+    }
+
+    /// A listener that accepts no connection while a run goes. [`received`] then reads its
+    /// backlog.
+    fn idle_listener() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a stub server");
+        let port = listener.local_addr().expect("the stub address").port();
+        (listener, port)
+    }
+
+    /// The number of connections in the backlog of `listener`, and the number of bytes that the
+    /// client sent on them.
+    fn received(listener: &std::net::TcpListener) -> (usize, usize) {
+        use std::io::Read;
+        listener.set_nonblocking(true).expect("a nonblocking listener");
+        let (mut connections, mut bytes) = (0, 0);
+        while let Ok((mut socket, _)) = listener.accept() {
+            connections += 1;
+            socket.set_nonblocking(false).expect("a blocking socket");
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut sink = [0; 512];
+            while let Ok(read @ 1..) = socket.read(&mut sink) {
+                bytes += read;
+            }
+        }
+        (connections, bytes)
+    }
+
+    #[test]
+    fn direct_tls_with_an_sslmode_that_can_start_in_plain_text_is_refused_before_it_connects() {
+        const MARKER: &str = "Pw-Marker-6b0e";
+        // `connect_timeout` ends a run that connects. A refused run does not wait for it.
+        let cases: [fn(u16) -> String; 9] = [
+            |port| {
+                format!("postgres://u:{MARKER}@127.0.0.1:{port}/{MARKER}?sslnegotiation=direct&sslmode=disable&connect_timeout=1")
+            },
+            |port| {
+                format!("postgres://u:{MARKER}@127.0.0.1:{port}/{MARKER}?sslmode=disable&sslnegotiation=direct&connect_timeout=1")
+            },
+            |port| {
+                format!("postgres://u:{MARKER}@127.0.0.1:{port}/{MARKER}?sslnegotiation=direct&sslmode=prefer&connect_timeout=1")
+            },
+            // The default sslmode is prefer.
+            |port| {
+                format!("postgres://u:{MARKER}@127.0.0.1:{port}/{MARKER}?sslnegotiation=direct&connect_timeout=1")
+            },
+            |port| {
+                format!("postgres://u:{MARKER}@127.0.0.1:{port},127.0.0.1:{port}/{MARKER}?sslnegotiation=direct&sslmode=disable&connect_timeout=1")
+            },
+            |port| {
+                format!("host=127.0.0.1 port={port} user=u password={MARKER} dbname={MARKER} sslnegotiation=direct sslmode=disable connect_timeout=1")
+            },
+            |port| {
+                format!("hostaddr=127.0.0.1 port={port} user=u password={MARKER} dbname={MARKER} sslnegotiation=direct sslmode=disable connect_timeout=1")
+            },
+            // A Unix socket before a TCP host does not make the TCP host safe.
+            |port| {
+                format!("host=/nonexistent-workhorse-socket,127.0.0.1 port={port},{port} user=u password={MARKER} dbname={MARKER} sslnegotiation=direct sslmode=disable connect_timeout=1")
+            },
+            |port| {
+                format!("host=localhost hostaddr=127.0.0.1 port={port} user=u password={MARKER} dbname={MARKER} sslnegotiation=direct sslmode=prefer connect_timeout=1")
+            },
+        ];
+        for url in cases {
+            let (listener, port) = idle_listener();
+            let url = url(port);
+            let error = block_on_io(install_url(&url)).expect_err("the URL is refused");
+            assert_eq!(
+                (error.kind(), error.message()),
+                (SchemaErrorKind::Connection, WEAK_DIRECT_SSLMODE),
+                "{url}"
+            );
+            assert!(std::error::Error::source(&error).is_none(), "{url}");
+            assert_quotes_none(&error, &[MARKER]);
+            assert_eq!(received(&listener), (0, 0), "connections and bytes for {url}");
+        }
+    }
+
+    #[test]
+    fn only_a_direct_tls_url_with_a_weak_sslmode_and_a_tcp_host_starts_in_plain_text() {
+        let starts = |url: &str| {
+            let (config, options) = parse_url(url).expect("the URL parses");
+            plaintext_direct_start(&config, options.mode)
+        };
+        for url in [
+            "postgres://h/d?sslnegotiation=direct&sslmode=disable",
+            "postgres://h/d?sslnegotiation=direct&sslmode=prefer",
+            "postgres://h/d?sslnegotiation=direct",
+            "postgres://h1,h2/d?sslnegotiation=direct&sslmode=disable",
+            "hostaddr=127.0.0.1 sslnegotiation=direct sslmode=disable",
+            "host=/var/run/postgresql,h sslnegotiation=direct sslmode=disable",
+        ] {
+            assert!(starts(url), "{url}");
+        }
+        for url in [
+            "postgres://h/d?sslnegotiation=direct&sslmode=require",
+            "postgres://h/d?sslnegotiation=direct&sslmode=verify-ca",
+            "postgres://h/d?sslnegotiation=direct&sslmode=verify-full",
+            "postgres://h/d?sslnegotiation=postgres&sslmode=disable",
+            "postgres://h/d?sslmode=disable",
+            "postgres://h/d",
+            // No host and no hostaddr: the driver refuses the configuration before it connects.
+            "postgres:///d?sslnegotiation=direct&sslmode=disable",
+        ] {
+            assert!(!starts(url), "{url}");
+        }
+        #[cfg(unix)]
+        for url in [
+            "host=/var/run/postgresql sslnegotiation=direct sslmode=disable",
+            "host=/var/run/postgresql,/tmp sslnegotiation=direct sslmode=prefer",
+            "postgres://%2Fvar%2Frun%2Fpostgresql/d?sslnegotiation=direct&sslmode=disable",
+        ] {
+            assert!(!starts(url), "{url}");
+        }
+    }
+
+    /// The refusal of a direct TLS URL with a weak `sslmode` applies only to TCP. With
+    /// `sslmode=disable` and only Unix socket hosts, the runner sends the startup message over the
+    /// socket, as in the Go runner. The stub stops after a deadline. Thus, if the client does not
+    /// connect, the test fails after 10 seconds and does not wait without a limit.
+    #[cfg(unix)]
+    #[test]
+    fn direct_tls_with_a_weak_sslmode_still_connects_to_a_unix_socket() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let directory = std::env::temp_dir()
+            .join(format!("workhorse-schema-direct-unix-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a test directory");
+        let listener =
+            UnixListener::bind(directory.join(".s.PGSQL.5432")).expect("bind a Unix socket stub");
+        listener.set_nonblocking(true).expect("a nonblocking listener");
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => panic!("the stub could not accept a connection: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).expect("a blocking socket");
+            let _ = socket.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut length = [0; 4];
+            socket.read_exact(&mut length).expect("a startup message");
+            let mut body = vec![0; (u32::from_be_bytes(length) as usize).saturating_sub(4)];
+            socket.read_exact(&mut body).expect("a startup message");
+            let fields = "SFATAL\0VFATAL\0C28P01\0Mpassword authentication failed\0\0";
+            let mut reply = vec![b'E'];
+            reply.extend(u32::try_from(fields.len() + 4).expect("a short message").to_be_bytes());
+            reply.extend(fields.as_bytes());
+            socket.write_all(&reply).expect("the refusal");
+            Some(body)
+        });
+        // A percent-encoded URI host keeps a temporary directory with a space, a quote or a comma
+        // in one host. In the key-value form, the driver splits a host value at a comma.
+        let host: String = std::os::unix::ffi::OsStrExt::as_bytes(directory.as_os_str())
+            .iter()
+            .copied()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
+        let url = format!(
+            "postgresql://u:p@{host}:5432/x?sslnegotiation=direct&sslmode=disable&connect_timeout=5"
+        );
+        let error = block_on_io(install_url(&url)).expect_err("the stub refuses the password");
+        let startup = server.join().expect("the stub server");
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(
+            (error.kind(), error.message()),
+            (
+                SchemaErrorKind::Connection,
+                "PostgreSQL refused the connection: password authentication failed (28P01)."
+            )
+        );
+        let startup = startup.expect("the runner connects to the Unix socket before the deadline");
+        // The protocol version 3.0, and then the parameters.
+        assert_eq!(startup[..4], [0, 3, 0, 0]);
     }
 
     /// Assert that no text of `error` holds a marker: its `Display`, its `Debug` and alternate
