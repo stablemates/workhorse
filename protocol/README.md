@@ -343,8 +343,8 @@ the test sends its support query in place of the support query of the TypeScript
 plan cannot change the format of a runner that reads no plan. Thus the test runs a scenario whose
 fixture plan holds `formatVersion` only through the reference runner.
 `python/tests/test_schema_runner_conformance.py` runs each scenario through the Python runner.
-`go/schema/conformance_internal_test.go` runs each scenario through the Go runner. The Rust runner
-does not exist yet.
+`go/schema/conformance_internal_test.go` runs each scenario through the Go runner.
+`rust/tests/crate_private/schema_runner.rs` runs each scenario through the Rust runner.
 
 The scenarios cannot show that a runner sends no query before the format check. Thus each native
 runner must also have a test with a recording connection. The connection records each query that
@@ -352,7 +352,8 @@ the runner sends, and fails the test on a query. The test gives the runner a pla
 and it expects the refusal and no query, on install and on migrate. In Python, this test is
 `test_a_plan_in_another_format_is_refused_before_any_query` in `python/tests/test_schema_runner.py`.
 In Go, this test is `TestAPlanInAnotherFormatIsRefusedBeforeAnyQuery` in
-`go/schema/plan_internal_test.go`.
+`go/schema/plan_internal_test.go`. In Rust, it is `a_plan_in_another_format_is_refused_before_any_query`
+in `rust/src/schema.rs`.
 
 ## Durable-script fixtures
 

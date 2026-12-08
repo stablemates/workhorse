@@ -6,9 +6,11 @@
 # regeneration. Blanket impls are omitted because each follows from a bound listed here. An
 # item that `#[doc(hidden)]` hides is still public, so it is listed too.
 
+feature cli
 feature dashboard
 feature opentelemetry
 feature sqlx
+feature tls
 
 pub mod workhorse
 pub use workhorse::deadpool_postgres
@@ -255,6 +257,151 @@ impl core::marker::Sync for workhorse::policies::RateLimitPolicyDefinition
 impl core::marker::Unpin for workhorse::policies::RateLimitPolicyDefinition
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::policies::RateLimitPolicyDefinition
 impl core::panic::unwind_safe::UnwindSafe for workhorse::policies::RateLimitPolicyDefinition
+pub mod workhorse::schema
+#[non_exhaustive] pub enum workhorse::schema::SchemaErrorKind
+pub workhorse::schema::SchemaErrorKind::BelowBaseline
+pub workhorse::schema::SchemaErrorKind::Connection
+pub workhorse::schema::SchemaErrorKind::ConnectionInTransaction
+pub workhorse::schema::SchemaErrorKind::Database
+pub workhorse::schema::SchemaErrorKind::InstallNotClean
+pub workhorse::schema::SchemaErrorKind::InstallUnversioned
+pub workhorse::schema::SchemaErrorKind::InvalidDatabaseUrl
+pub workhorse::schema::SchemaErrorKind::InvalidLockTimeout
+pub workhorse::schema::SchemaErrorKind::MigrateNotInstalled
+pub workhorse::schema::SchemaErrorKind::MigrateVersionAmbiguous
+pub workhorse::schema::SchemaErrorKind::MigrateVersionUnreadable
+pub workhorse::schema::SchemaErrorKind::NewerThanRuntime
+pub workhorse::schema::SchemaErrorKind::NoStepStarts
+pub workhorse::schema::SchemaErrorKind::PlanFormatUnsupported
+pub workhorse::schema::SchemaErrorKind::StepFailedPartWay
+pub workhorse::schema::SchemaErrorKind::StepFinishedShort
+pub workhorse::schema::SchemaErrorKind::StepRolledBack
+pub workhorse::schema::SchemaErrorKind::UnexpectedResult
+pub workhorse::schema::SchemaErrorKind::UnsupportedPostgres
+impl core::clone::Clone for workhorse::schema::SchemaErrorKind
+pub fn workhorse::schema::SchemaErrorKind::clone(&self) -> workhorse::schema::SchemaErrorKind
+impl core::cmp::Eq for workhorse::schema::SchemaErrorKind
+impl core::cmp::PartialEq for workhorse::schema::SchemaErrorKind
+pub fn workhorse::schema::SchemaErrorKind::eq(&self, other: &workhorse::schema::SchemaErrorKind) -> bool
+impl core::fmt::Debug for workhorse::schema::SchemaErrorKind
+pub fn workhorse::schema::SchemaErrorKind::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::schema::SchemaErrorKind
+pub fn workhorse::schema::SchemaErrorKind::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::schema::SchemaErrorKind
+impl core::marker::StructuralPartialEq for workhorse::schema::SchemaErrorKind
+impl core::marker::Freeze for workhorse::schema::SchemaErrorKind
+impl core::marker::Send for workhorse::schema::SchemaErrorKind
+impl core::marker::Sync for workhorse::schema::SchemaErrorKind
+impl core::marker::Unpin for workhorse::schema::SchemaErrorKind
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::schema::SchemaErrorKind
+impl core::panic::unwind_safe::UnwindSafe for workhorse::schema::SchemaErrorKind
+#[non_exhaustive] pub struct workhorse::schema::ContractStop
+pub workhorse::schema::ContractStop::file: alloc::string::String
+pub workhorse::schema::ContractStop::from_version: i32
+pub workhorse::schema::ContractStop::message: alloc::string::String
+pub workhorse::schema::ContractStop::retires_protocol_versions: alloc::vec::Vec<i32>
+pub workhorse::schema::ContractStop::to_version: i32
+impl core::clone::Clone for workhorse::schema::ContractStop
+pub fn workhorse::schema::ContractStop::clone(&self) -> workhorse::schema::ContractStop
+impl core::cmp::Eq for workhorse::schema::ContractStop
+impl core::cmp::PartialEq for workhorse::schema::ContractStop
+pub fn workhorse::schema::ContractStop::eq(&self, other: &workhorse::schema::ContractStop) -> bool
+impl core::fmt::Debug for workhorse::schema::ContractStop
+pub fn workhorse::schema::ContractStop::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::schema::ContractStop
+impl core::marker::Freeze for workhorse::schema::ContractStop
+impl core::marker::Send for workhorse::schema::ContractStop
+impl core::marker::Sync for workhorse::schema::ContractStop
+impl core::marker::Unpin for workhorse::schema::ContractStop
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::schema::ContractStop
+impl core::panic::unwind_safe::UnwindSafe for workhorse::schema::ContractStop
+#[non_exhaustive] pub struct workhorse::schema::InstallReport
+pub workhorse::schema::InstallReport::version: i32
+impl workhorse::schema::InstallReport
+pub fn workhorse::schema::InstallReport::message(&self) -> &str
+impl core::clone::Clone for workhorse::schema::InstallReport
+pub fn workhorse::schema::InstallReport::clone(&self) -> workhorse::schema::InstallReport
+impl core::cmp::Eq for workhorse::schema::InstallReport
+impl core::cmp::PartialEq for workhorse::schema::InstallReport
+pub fn workhorse::schema::InstallReport::eq(&self, other: &workhorse::schema::InstallReport) -> bool
+impl core::fmt::Debug for workhorse::schema::InstallReport
+pub fn workhorse::schema::InstallReport::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for workhorse::schema::InstallReport
+pub fn workhorse::schema::InstallReport::fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::schema::InstallReport
+impl core::marker::Freeze for workhorse::schema::InstallReport
+impl core::marker::Send for workhorse::schema::InstallReport
+impl core::marker::Sync for workhorse::schema::InstallReport
+impl core::marker::Unpin for workhorse::schema::InstallReport
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::schema::InstallReport
+impl core::panic::unwind_safe::UnwindSafe for workhorse::schema::InstallReport
+#[non_exhaustive] pub struct workhorse::schema::MigrateOptions
+pub workhorse::schema::MigrateOptions::lock_timeout: core::option::Option<core::time::Duration>
+impl workhorse::schema::MigrateOptions
+pub fn workhorse::schema::MigrateOptions::new() -> Self
+pub fn workhorse::schema::MigrateOptions::with_lock_timeout(self, lock_timeout: core::time::Duration) -> Self
+impl core::clone::Clone for workhorse::schema::MigrateOptions
+pub fn workhorse::schema::MigrateOptions::clone(&self) -> workhorse::schema::MigrateOptions
+impl core::cmp::Eq for workhorse::schema::MigrateOptions
+impl core::cmp::PartialEq for workhorse::schema::MigrateOptions
+pub fn workhorse::schema::MigrateOptions::eq(&self, other: &workhorse::schema::MigrateOptions) -> bool
+impl core::default::Default for workhorse::schema::MigrateOptions
+pub fn workhorse::schema::MigrateOptions::default() -> workhorse::schema::MigrateOptions
+impl core::fmt::Debug for workhorse::schema::MigrateOptions
+pub fn workhorse::schema::MigrateOptions::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::schema::MigrateOptions
+impl core::marker::Freeze for workhorse::schema::MigrateOptions
+impl core::marker::Send for workhorse::schema::MigrateOptions
+impl core::marker::Sync for workhorse::schema::MigrateOptions
+impl core::marker::Unpin for workhorse::schema::MigrateOptions
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::schema::MigrateOptions
+impl core::panic::unwind_safe::UnwindSafe for workhorse::schema::MigrateOptions
+#[non_exhaustive] pub struct workhorse::schema::MigrateReport
+pub workhorse::schema::MigrateReport::contract_stop: core::option::Option<workhorse::schema::ContractStop>
+pub workhorse::schema::MigrateReport::finished_version: i32
+pub workhorse::schema::MigrateReport::start_version: i32
+impl workhorse::schema::MigrateReport
+pub fn workhorse::schema::MigrateReport::message(&self) -> &str
+impl core::clone::Clone for workhorse::schema::MigrateReport
+pub fn workhorse::schema::MigrateReport::clone(&self) -> workhorse::schema::MigrateReport
+impl core::cmp::Eq for workhorse::schema::MigrateReport
+impl core::cmp::PartialEq for workhorse::schema::MigrateReport
+pub fn workhorse::schema::MigrateReport::eq(&self, other: &workhorse::schema::MigrateReport) -> bool
+impl core::fmt::Debug for workhorse::schema::MigrateReport
+pub fn workhorse::schema::MigrateReport::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for workhorse::schema::MigrateReport
+pub fn workhorse::schema::MigrateReport::fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::schema::MigrateReport
+impl core::marker::Freeze for workhorse::schema::MigrateReport
+impl core::marker::Send for workhorse::schema::MigrateReport
+impl core::marker::Sync for workhorse::schema::MigrateReport
+impl core::marker::Unpin for workhorse::schema::MigrateReport
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::schema::MigrateReport
+impl core::panic::unwind_safe::UnwindSafe for workhorse::schema::MigrateReport
+pub struct workhorse::schema::SchemaError
+impl workhorse::schema::SchemaError
+pub fn workhorse::schema::SchemaError::database_error(&self) -> core::option::Option<&tokio_postgres::error::Error>
+pub fn workhorse::schema::SchemaError::is_step_failure(&self) -> bool
+pub fn workhorse::schema::SchemaError::kind(&self) -> workhorse::schema::SchemaErrorKind
+pub fn workhorse::schema::SchemaError::message(&self) -> &str
+impl core::convert::From<tokio_postgres::error::Error> for workhorse::schema::SchemaError
+pub fn workhorse::schema::SchemaError::from(error: tokio_postgres::error::Error) -> Self
+impl core::error::Error for workhorse::schema::SchemaError
+pub fn workhorse::schema::SchemaError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for workhorse::schema::SchemaError
+pub fn workhorse::schema::SchemaError::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for workhorse::schema::SchemaError
+pub fn workhorse::schema::SchemaError::fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for workhorse::schema::SchemaError
+impl core::marker::Send for workhorse::schema::SchemaError
+impl core::marker::Sync for workhorse::schema::SchemaError
+impl core::marker::Unpin for workhorse::schema::SchemaError
+impl !core::panic::unwind_safe::RefUnwindSafe for workhorse::schema::SchemaError
+impl !core::panic::unwind_safe::UnwindSafe for workhorse::schema::SchemaError
+pub async fn workhorse::schema::install(client: &tokio_postgres::client::Client) -> core::result::Result<workhorse::schema::InstallReport, workhorse::schema::SchemaError>
+pub async fn workhorse::schema::install_url(database_url: &str) -> core::result::Result<workhorse::schema::InstallReport, workhorse::schema::SchemaError>
+pub async fn workhorse::schema::migrate(client: &tokio_postgres::client::Client, options: workhorse::schema::MigrateOptions) -> core::result::Result<workhorse::schema::MigrateReport, workhorse::schema::SchemaError>
+pub async fn workhorse::schema::migrate_url(database_url: &str, options: workhorse::schema::MigrateOptions) -> core::result::Result<workhorse::schema::MigrateReport, workhorse::schema::SchemaError>
 pub enum workhorse::BatchResult<R>
 pub workhorse::BatchResult::Failed(workhorse::HandlerError)
 pub workhorse::BatchResult::Succeeded(R)
@@ -3036,6 +3183,8 @@ pub type workhorse::RegistrationErrorHook = alloc::sync::Arc<(dyn core::ops::fun
 pub type workhorse::RetryDelay = alloc::sync::Arc<(dyn core::ops::function::Fn(i32, &workhorse::ClaimedTask) -> core::option::Option<core::time::Duration> + core::marker::Send + core::marker::Sync)>
 pub type workhorse::RetryPolicy = serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 
+#[cfg(feature = "cli")] adds no public items
+
 #[cfg(feature = "dashboard")] pub mod workhorse::dashboard
 #[cfg(feature = "dashboard")] pub use workhorse::dashboard::bytes
 #[cfg(feature = "dashboard")] pub use workhorse::dashboard::http
@@ -3161,3 +3310,5 @@ pub type workhorse::RetryPolicy = serde_json::map::Map<alloc::string::String, se
 #[cfg(feature = "sqlx")] pub use workhorse::sqlx
 #[cfg(feature = "sqlx")] impl workhorse::EnqueueTransport for sqlx_core::transaction::Transaction<'_, sqlx_postgres::database::Postgres>
 #[cfg(feature = "sqlx")] pub async fn sqlx_core::transaction::Transaction<'_, sqlx_postgres::database::Postgres>::query(&mut self, query: workhorse::EnqueueQuery<'_>) -> core::result::Result<alloc::vec::Vec<workhorse::EnqueueRow>, workhorse::Error>
+
+#[cfg(feature = "tls")] adds no public items

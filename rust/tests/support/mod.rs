@@ -159,6 +159,7 @@ pub async fn scratch_database(test: &str) -> Option<ScratchDatabase> {
     for host in source_config.get_hosts() {
         let loopback = match host {
             Host::Tcp(name) => matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1"),
+            #[cfg(unix)]
             Host::Unix(_) => true,
         };
         assert!(loopback, "Rust integration tests refuse a non-loopback database: {host:?}");
@@ -169,7 +170,7 @@ pub async fn scratch_database(test: &str) -> Option<ScratchDatabase> {
     let name = scratch_name(source_name, test, std::process::id());
     let mut admin = source_config.clone();
     admin.dbname("postgres");
-    let url = replace_database(&source, &name);
+    let url = scratch_url(&source, &name);
 
     let client = connect(&admin).await;
     client
@@ -267,17 +268,34 @@ fn scratch_name(source: &str, test: &str, process: u32) -> String {
     format!("{prefix}_rs_{}", &digest[..10])
 }
 
-fn replace_database(url: &str, database: &str) -> String {
-    let (base, query) =
-        url.split_once('?').map_or((url, None), |(base, query)| (base, Some(query)));
-    let authority = base.find("://").map_or(0, |index| index + 3);
-    let path = base[authority..].find('/').map_or(base.len(), |index| authority + index);
-    let mut replaced = format!("{}/{database}", &base[..path]);
-    if let Some(query) = query {
-        replaced.push('?');
-        replaced.push_str(query);
-    }
-    replaced
+/// The URL of `database` on the server of `source`. A URL can name its database in the path and in
+/// a `dbname` query parameter, and the parameter wins, so the URL keeps no `dbname` parameter. A
+/// key-value connection string gets a last `dbname`, which wins over an earlier one. The function
+/// panics unless the URL that it gives names `database`, so a scenario never drops the schema of
+/// another database.
+pub fn scratch_url(source: &str, database: &str) -> String {
+    let url = if source.starts_with("postgres://") || source.starts_with("postgresql://") {
+        let (base, query) =
+            source.split_once('?').map_or((source, None), |(base, query)| (base, Some(query)));
+        let authority = base.find("://").map_or(0, |index| index + 3);
+        let path = base[authority..].find('/').map_or(base.len(), |index| authority + index);
+        let mut replaced = format!("{}/{database}", &base[..path]);
+        let kept: Vec<&str> = query
+            .into_iter()
+            .flat_map(|query| query.split('&'))
+            .filter(|pair| !pair.is_empty() && pair.split('=').next() != Some("dbname"))
+            .collect();
+        if !kept.is_empty() {
+            replaced.push('?');
+            replaced.push_str(&kept.join("&"));
+        }
+        replaced
+    } else {
+        format!("{source} dbname='{database}'")
+    };
+    let config: Config = url.parse().expect("the scratch database URL parses");
+    assert_eq!(config.get_dbname(), Some(database), "the scratch URL names another database");
+    url
 }
 
 fn quote(identifier: &str) -> String {
