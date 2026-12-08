@@ -61,6 +61,8 @@ public final class Names {
   public static final String HANDLER_DURATION_MS = "workhorse.handler.duration_ms";
   public static final String HANDLER_OUTCOME = "workhorse.handler.outcome";
   public static final String HEARTBEAT_FAILURE_REASON = "workhorse.heartbeat.failure_reason";
+  public static final String HEARTBEAT_INTERVAL_MS = "workhorse.heartbeat.interval_ms";
+  public static final String HEARTBEAT_MARGIN_MS = "workhorse.heartbeat.margin_ms";
   public static final String HEARTBEAT_STATUS = "workhorse.heartbeat.status";
   public static final String HUMAN_WAIT_NAME = "workhorse.human_wait.name";
   public static final String HUMAN_WAIT_STATUS = "workhorse.human_wait.status";
@@ -161,6 +163,7 @@ public final class Names {
           "workhorse.tasks.redrive_processed",
           "workhorse.worker.deregistered",
           "workhorse.worker.expiration_request_failed",
+          "workhorse.worker.heartbeat_late",
           "workhorse.worker.paused",
           "workhorse.worker.polling_only",
           "workhorse.worker.registered",

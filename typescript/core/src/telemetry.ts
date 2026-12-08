@@ -186,6 +186,7 @@ export type WorkhorseLogEvent =
   | "workhorse.schedules.synchronized"
   | "workhorse.worker.deregistered"
   | "workhorse.worker.expiration_request_failed"
+  | "workhorse.worker.heartbeat_late"
   | "workhorse.worker.paused"
   | "workhorse.worker.polling_only"
   | "workhorse.worker.registered"
@@ -365,6 +366,10 @@ export const telemetryMetrics = {
     description: "Worker heartbeat rounds that failed before PostgreSQL gave a verdict",
     unit: "{round}",
   }),
+  heartbeatLateRenewals: lazyCounter("workhorse.worker.heartbeat.late_renewal", {
+    description: "Accepted lease renewals that found less than one heartbeat interval left",
+    unit: "{renewal}",
+  }),
   maintenanceRuns: lazyCounter("workhorse.maintenance.runs", {
     description: "Workhorse maintenance phase executions",
     unit: "{run}",
@@ -525,6 +530,20 @@ export function recordHeartbeatRoundFailure(error: unknown): void {
   telemetryMetrics.heartbeatRoundFailures.add(1, {
     "workhorse.heartbeat.failure_reason": heartbeatRoundFailureReason(error),
   });
+}
+
+/**
+ * Count the late renewals of one heartbeat round. A renewal is late when PostgreSQL accepted it and
+ * the local lease window before it had less than one heartbeat interval left when the answer
+ * arrived. The counter has no attributes.
+ */
+export function recordHeartbeatLateRenewals(count: number): void {
+  // The signal observes renewals that already happened. A failed provider must not change them.
+  try {
+    telemetryMetrics.heartbeatLateRenewals.add(count);
+  } catch {
+    // The measurement is lost.
+  }
 }
 
 export function taskSpanAttributes(

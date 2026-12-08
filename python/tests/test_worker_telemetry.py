@@ -10,6 +10,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -60,6 +61,7 @@ from workhorse._telemetry import (
     record_batch,
     record_failure,
     record_heartbeat_failure,
+    record_heartbeat_late_renewals,
     record_heartbeat_round_failure,
     record_recovery,
 )
@@ -173,6 +175,7 @@ def test_worker_telemetry_matches_the_typescript_contract(database_url: str) -> 
     record_batch(catalog_task.queue, catalog_task.type, 1, 0, True)
     record_heartbeat_failure("stale")
     record_heartbeat_round_failure(ConnectionResetError("reset"))
+    record_heartbeat_late_renewals(1)
 
     expected_metrics = _typescript_worker_metric_catalog()
     # The queue records workhorse.tasks.cancellation and the admin records workhorse.tasks.redrive,
@@ -557,6 +560,105 @@ def test_a_failed_heartbeat_round_counts_by_reason_and_the_task_completes(
     # A later round that reaches its deadline is a second failed round (SM-1817).
     assert set(added) <= {connection_reason, timeout_reason}, added
     assert _counter_values("workhorse.worker.heartbeat.failure") == heartbeat_failures_before
+
+
+def _late_renewal_records(worker_id: str) -> list[Any]:
+    return [
+        record
+        for record in _log_records("workhorse.worker.heartbeat_late")
+        if (record.attributes or {}).get("workhorse.worker.id") == worker_id
+    ]
+
+
+def test_a_late_accepted_renewal_warns_once_for_its_round(database_url: str) -> None:
+    """An accepted renewal whose answer arrives late writes one warning and counts once (SM-2103).
+
+    The first round commits its renewal, and then its answer waits 1,300 ms, as on a starved host.
+    The round leaves at about 1,000 ms, so the answer arrives at about 2,300 ms. The window of the
+    claim ends at 3,000 ms, so about 700 ms remain: less than the 1,000 ms interval.
+    """
+    with psycopg.connect(database_url) as connection:
+        Queue(connection, "late-renewal").enqueue("late.renewal", {})
+        connection.commit()
+    late_before = _counter_values("workhorse.worker.heartbeat.late_renewal")
+    worker_id = f"python-late-renewal-{uuid4().hex[:8]}"
+    worker = Worker(
+        worker_pool,
+        queue="late-renewal",
+        worker_id=worker_id,
+        lease_ms=3_000,
+        heartbeat_ms=1_000,
+    )
+    send_round = worker._heartbeat_rows
+    rounds: list[str] = []
+
+    def heartbeat_rows(*args: Any, **kwargs: Any) -> Any:
+        rows = send_round(*args, **kwargs)
+        rounds.append("answered")
+        if len(rounds) == 1:
+            time.sleep(1.3)
+        return rows
+
+    worker._heartbeat_rows = heartbeat_rows  # type: ignore[method-assign]
+
+    def handle(_payload: object, context: HandlerContext) -> None:
+        eventually(
+            lambda: bool(_late_renewal_records(worker_id)),
+            "the late renewal wrote its warning",
+            timeout_s=10,
+        )
+        assert not context.cancellation.cancelled
+
+    worker.handle("late.renewal", handle)
+    assert worker.run_once() is True
+
+    records = _late_renewal_records(worker_id)
+    assert len(records) == 1
+    assert records[0].severity_text == "WARN"
+    attributes = dict(records[0].attributes or {})
+    margin = attributes.pop("workhorse.heartbeat.margin_ms")
+    assert 0 <= margin < 1_000
+    assert attributes == {
+        "workhorse.worker.id": worker_id,
+        "workhorse.task.count": 1,
+        "workhorse.heartbeat.interval_ms": 1_000,
+    }
+    late = _counter_values("workhorse.worker.heartbeat.late_renewal")
+    assert late.get((), 0) - late_before.get((), 0) == 1
+
+
+def test_a_timely_renewal_writes_no_late_warning(database_url: str) -> None:
+    """A renewal with more than one interval left in its window writes nothing (SM-2103)."""
+    with psycopg.connect(database_url) as connection:
+        Queue(connection, "timely-renewal").enqueue("timely.renewal", {})
+        connection.commit()
+    late_before = _counter_values("workhorse.worker.heartbeat.late_renewal")
+    worker_id = f"python-timely-renewal-{uuid4().hex[:8]}"
+    worker = Worker(
+        worker_pool,
+        queue="timely-renewal",
+        worker_id=worker_id,
+        lease_ms=3_000,
+        heartbeat_ms=200,
+    )
+    send_round = worker._heartbeat_rows
+    rounds: list[str] = []
+
+    def heartbeat_rows(*args: Any, **kwargs: Any) -> Any:
+        rows = send_round(*args, **kwargs)
+        rounds.append("answered")
+        return rows
+
+    worker._heartbeat_rows = heartbeat_rows  # type: ignore[method-assign]
+
+    def handle(_payload: object, _context: HandlerContext) -> None:
+        eventually(lambda: len(rounds) >= 3, "three rounds were answered", timeout_s=10)
+
+    worker.handle("timely.renewal", handle)
+    assert worker.run_once() is True
+
+    assert _late_renewal_records(worker_id) == []
+    assert _counter_values("workhorse.worker.heartbeat.late_renewal") == late_before
 
 
 def _renewed(connection: psycopg.Connection[Any], task_id: str) -> bool:

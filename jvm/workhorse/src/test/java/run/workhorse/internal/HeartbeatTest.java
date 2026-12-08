@@ -260,6 +260,12 @@ class HeartbeatTest {
     final AtomicInteger renewals = new AtomicInteger();
     final List<String> statuses = new CopyOnWriteArrayList<>();
 
+    /**
+     * Each report of late renewals that reached this member: the count, the margin, and the
+     * renewals that this member had applied when the report came.
+     */
+    final List<long[]> lateReports = new CopyOnWriteArrayList<>();
+
     /** The telemetry that counts a failed round of this member. */
     Telemetry telemetry = Telemetry.NOOP;
 
@@ -328,6 +334,75 @@ class HeartbeatTest {
     public Telemetry telemetry() {
       return telemetry;
     }
+
+    @Override
+    public void lateRenewals(int count, long marginNanos) {
+      lateReports.add(new long[] {count, marginNanos, renewals.get()});
+    }
+  }
+
+  /**
+   * SM-2103: an accepted renewal is late when its lease window had less than one interval left when
+   * the answer arrived. Each worker of the round with a late renewal gets one report, with the
+   * count of its late renewals and the smallest margin. A worker whose renewals are on time gets
+   * none.
+   */
+  @Test
+  void reportsTheLateRenewalsOfARoundOnceForEachWorker() throws Exception {
+    long interval = millis(10_000);
+    FakeMember first = new FakeMember("late", interval);
+    FakeMember second = new FakeMember("late", interval);
+    FakeMember timely = new FakeMember("timely", interval);
+    // The windows of the late worker end within 4 s and 2 s, less than the 10 s interval.
+    long now = System.nanoTime();
+    first.leaseEndsAt.set(now + millis(4_000));
+    second.leaseEndsAt.set(now + millis(2_000));
+    List<FakeMember> all = List.of(first, second, timely);
+    // The fixed round is never due within the test: the member interval is 10 s.
+    Heartbeat dedicated = new Heartbeat(null, (timeoutNanos, statement, parameters) -> List.of());
+    List<Runnable> removals = new ArrayList<>();
+    all.forEach(member -> removals.add(dedicated.register(member)));
+    Recorder round = new Recorder(0, (index, call) -> answer(call, all, null));
+    try {
+      dedicated.sendBatches(
+          Heartbeat.batches(List.copyOf(all)), System.nanoTime() + millis(60_000), round);
+    } finally {
+      removals.forEach(Runnable::run);
+    }
+    List<long[]> reports = new ArrayList<>(first.lateReports);
+    reports.addAll(second.lateReports);
+    assertEquals(1, reports.size(), "one report for the late worker");
+    assertEquals(2, reports.get(0)[0], "both late renewals count");
+    assertTrue(
+        reports.get(0)[1] <= millis(2_000) && reports.get(0)[1] > 0,
+        "the smallest margin: " + reports.get(0)[1]);
+    assertEquals(
+        1,
+        reports.get(0)[2],
+        "the round applies the accepted renewal before it reports, so a slow report cannot use up"
+            + " the lease window");
+    assertEquals(List.of(), timely.lateReports, "a timely worker gets no report");
+    assertEquals(1, first.renewals.get());
+    assertEquals(1, second.renewals.get());
+    assertEquals(1, timely.renewals.get());
+  }
+
+  /** SM-2103: a round whose renewals all had more than one interval left reports nothing. */
+  @Test
+  void reportsNoLateRenewalForATimelyRound() throws Exception {
+    long interval = millis(10_000);
+    FakeMember member = new FakeMember("timely", interval);
+    Heartbeat dedicated = new Heartbeat(null, (timeoutNanos, statement, parameters) -> List.of());
+    Runnable removal = dedicated.register(member);
+    Recorder round = new Recorder(0, (index, call) -> answer(call, List.of(member), null));
+    try {
+      dedicated.sendBatches(
+          Heartbeat.batches(List.of(member)), System.nanoTime() + millis(60_000), round);
+    } finally {
+      removal.run();
+    }
+    assertEquals(List.of(), member.lateReports);
+    assertEquals(1, member.renewals.get());
   }
 
   /** One statement that a scheduler test round received. */

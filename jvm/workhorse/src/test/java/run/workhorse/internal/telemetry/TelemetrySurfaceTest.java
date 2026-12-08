@@ -179,7 +179,7 @@ class TelemetrySurfaceTest {
     while (matcher.find()) {
       events.add(matcher.group(1));
     }
-    assertEquals(59, events.size(), "the union has 59 events");
+    assertEquals(60, events.size(), "the union has 60 events");
     assertEquals(events, new TreeSet<>(Names.LOG_EVENTS));
   }
 

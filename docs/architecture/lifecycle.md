@@ -2252,6 +2252,22 @@ the window at once, not on the next timer turn. `TaskAttempt.requireLease()` als
 window before it answers. The worker calls it just before the handler. Thus a claim answer that
 arrives a full lease late never starts the handler.
 
+In Go and Rust, the heartbeat loop does not move the watchdog itself. It sends each accepted
+renewal to the attempt, and the attempt moves its watchdog later, on its own goroutine or task. A
+slow log handler or a busy runtime can delay that step past the end of the window. Thus each
+renewal also carries the time when its answer arrived: `acceptedRenewal.answeredAt` in Go, and
+`answered_at` of `Beat::Renewed` in Rust. Both come from the monotonic clock of the heartbeat
+schedule. In Go, `refreshOwnershipMany` reads the time when `heartbeatRound` returns, before it
+takes `heartbeatMu`, so a wait for that lock does not make a timely answer late. The attempt applies
+a renewal when its answer arrived before the window ended, also when the attempt reads it after that
+end. If the watchdog fires while a renewal waits, the attempt first reads the renewal and applies it
+with the same rule. In Go, `superviseOwnership` does this. In Rust, `waiting_beats` in
+`Inner::execute` does it, also after the handler returns. `waiting_beats` stops at the first renewal
+that moves the window. A verdict after that renewal stays in the channel, and the beat branch
+applies it as it applies each verdict. Thus the result is the same as when the beat branch reads
+each beat in turn. A renewal whose answer arrived after the window ended does not open the window
+again (SM-2103).
+
 If one lease passes without a newer accepted renewal, the watchdog does these steps:
 
 1. Submits `lease_expired`.

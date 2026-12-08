@@ -64,6 +64,7 @@ func TestGoWorkerMetricsMatchTypeScriptInstrumentCatalog(t *testing.T) {
 	emitGoRecoveryMetrics(t, ctx, pool)
 	emitGoHeartbeatFailureMetric(t, ctx, pool, reader)
 	emitGoHeartbeatRoundFailureMetric(t, ctx, pool, reader)
+	emitGoHeartbeatLateRenewalMetric(t, ctx, pool, reader)
 
 	var collected metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &collected); err != nil {
@@ -348,6 +349,43 @@ func emitGoHeartbeatRoundFailureMetric(
 	}
 	if !collectedMetric(t, ctx, reader, "workhorse.worker.heartbeat.round_failure") {
 		t.Fatal("Go worker did not record workhorse.worker.heartbeat.round_failure")
+	}
+}
+
+// emitGoHeartbeatLateRenewalMetric runs a worker whose heartbeat interval is more than half of its
+// lease. Its first round leaves two thirds into the lease window of the claim, so PostgreSQL accepts
+// the renewal with less than one interval left, and the worker counts a late renewal (SM-2103).
+func emitGoHeartbeatLateRenewalMetric(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	reader *sdkmetric.ManualReader,
+) {
+	t.Helper()
+	queueName := "go-worker-catalog-heartbeat-late"
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
+	if _, err := queue.Enqueue(ctx, "catalog-heartbeat-late", nil); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue: queueName, WorkerID: "go-catalog-heartbeat-late", LeaseDuration: 3 * time.Second,
+		HeartbeatInterval: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Handle("catalog-heartbeat-late", func(context.Context, any, *workhorse.HandlerContext) (any, error) {
+		deadline := time.Now().Add(heartbeatMetricWait)
+		for !collectedMetric(t, ctx, reader, "workhorse.worker.heartbeat.late_renewal") {
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("go worker did not record workhorse.worker.heartbeat.late_renewal within %s", heartbeatMetricWait)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return nil, nil
+	})
+	if worked, err := worker.RunOnce(ctx); err != nil || !worked {
+		t.Fatalf("RunOnce() = %v, %v", worked, err)
 	}
 }
 

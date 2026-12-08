@@ -697,7 +697,46 @@ module Stablemates
             batch = Integer(row["batch"], 10) - 1
             statuses[batch][row["task_id"]] = row["status"] if batch.between?(0, batches.size - 1)
           end
-          batches.each_with_index.flat_map { |(_worker_id, group), index| settle(group, statuses[index], sent_at) }
+          late = late_renewals(batches, statuses)
+          busy = batches.each_with_index.flat_map { |(_worker_id, group), index| settle(group, statuses[index], sent_at) }
+          report_late_renewals(late)
+          busy
+        end
+
+        # Collects the late renewals of one round, before +settle+ moves the lease windows. A
+        # renewal is late when PostgreSQL accepted it and the local lease window before it had less
+        # than one heartbeat interval of its worker left when the answer arrived. Returns one entry
+        # for each worker of the round with a late renewal: a member, the count, and the smallest
+        # margin. The caller reports them only after +settle+, so a slow logger cannot delay a
+        # renewal that PostgreSQL accepted (SM-2103).
+        def late_renewals(batches, statuses)
+          answered_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          late = {}
+          batches.each_with_index do |(worker_id, group), index|
+            group.each do |member|
+              next unless statuses[index][member.task.id] == "accepted" && registered?(member)
+
+              ends_at = member.lease_ends_at.call
+              next if ends_at.nil? || ends_at - answered_at >= member.interval
+
+              entry = (late[worker_id] ||= {member: member, count: 0, margin: ends_at - answered_at})
+              entry[:count] += 1
+              entry[:margin] = [entry[:margin], ends_at - answered_at].min
+            end
+          end
+          late
+        rescue
+          # The signal observes renewals that PostgreSQL already accepted. It must not change them.
+          {}
+        end
+
+        # Sends one warning and the counter for each entry of +late_renewals+. Each worker of the
+        # round with a late renewal gets one warning on its logger, and the count goes to
+        # +workhorse.worker.heartbeat.late_renewal+.
+        def report_late_renewals(late)
+          late.each_value { |entry| Telemetry.record_heartbeat_late_renewals(entry[:member], entry[:count], entry[:margin]) }
+        rescue
+          nil
         end
 
         # The lease objects of one batch of heartbeat_pool_v1.

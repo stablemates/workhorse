@@ -10,6 +10,27 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### The worker warns about a late heartbeat renewal
+
+A worker container can get too little CPU, for example during a deploy. Then its heartbeat rounds
+run late, and a lease can expire while its task still runs. Before this change, the operator saw
+the problem only in the `lease_expired` attempts. A renewal that PostgreSQL accepted late left no
+record (SM-2103).
+
+Now the worker reports a late renewal. A renewal is late when PostgreSQL accepts it and the local
+lease window before it had less than one heartbeat interval (`WorkerOptions.Heartbeat`) left when
+the answer arrived. For each heartbeat round with a late renewal, the worker writes one warning,
+`workhorse.worker.heartbeat_late`. The record carries `workhorse.worker.id`, `workhorse.task.count`,
+the smallest remaining time in `workhorse.heartbeat.margin_ms`, and the threshold in
+`workhorse.heartbeat.interval_ms`.
+
+The worker also counts each late renewal in the new counter
+`workhorse.worker.heartbeat.late_renewal`, with the unit `{renewal}` and no attributes. The worker
+measures both times on its monotonic clock. Every SDK uses the same names and the same rule. The new
+log event and the new instrument are additions.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

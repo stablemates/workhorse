@@ -6,11 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.logs.Severity;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.logs.data.LogRecordData;
 import io.opentelemetry.sdk.metrics.data.LongPointData;
 import io.opentelemetry.sdk.metrics.data.MetricData;
 import io.opentelemetry.sdk.metrics.data.PointData;
@@ -799,6 +801,74 @@ class WorkerTelemetryDatabaseTest {
     assertEquals(
         taskId.toString(), text(recording.spans(Names.SPAN_HANDLER).get(0), Names.TASK_ID));
     recording.assertGoverned(Telemetry.TRACE_ATTRIBUTE_COUNT_LIMIT);
+  }
+
+  /**
+   * SM-2103: the heartbeat interval is two thirds of the lease, so the first round leaves two
+   * thirds into the lease window of the claim. PostgreSQL accepts the renewal with about one third
+   * of the lease left, less than one interval. The worker writes one warning for the round and
+   * counts one late renewal.
+   */
+  @Test
+  void warnsOnceForARoundWhoseAcceptedRenewalHadLessThanOneIntervalLeft() {
+    queue.enqueue("email.send", Map.of(), options());
+    Worker subject =
+        worker()
+            .lease(Duration.ofSeconds(3))
+            .heartbeat(Duration.ofSeconds(2))
+            .handle(
+                "email.send",
+                Object.class,
+                (context, payload) -> {
+                  waitUntil(() -> !recording.logs("workhorse.worker.heartbeat_late").isEmpty());
+                  return null;
+                })
+            .build();
+    assertTrue(subject.runOnce());
+
+    List<LogRecordData> logs = recording.logs("workhorse.worker.heartbeat_late");
+    assertEquals(1, logs.size(), logs.toString());
+    LogRecordData log = logs.get(0);
+    assertEquals(Severity.WARN, log.getSeverity());
+    Attributes attributes = log.getAttributes();
+    assertEquals(1L, attributes.get(AttributeKey.longKey("workhorse.task.count")));
+    assertEquals(2_000L, attributes.get(AttributeKey.longKey("workhorse.heartbeat.interval_ms")));
+    long margin = attributes.get(AttributeKey.longKey("workhorse.heartbeat.margin_ms"));
+    assertTrue(margin >= 0 && margin < 2_000, "margin " + margin);
+    MetricData late = metric("workhorse.worker.heartbeat.late_renewal");
+    assertEquals("{renewal}", late.getUnit());
+    List<LongPointData> points = List.copyOf(late.getLongSumData().getPoints());
+    assertEquals(1, points.size(), points.toString());
+    assertEquals(1, points.get(0).getValue());
+    assertEquals(Attributes.empty(), points.get(0).getAttributes());
+    recording.assertGoverned(Integer.MAX_VALUE);
+  }
+
+  /** SM-2103: a renewal with more than one interval left in its window writes nothing. */
+  @Test
+  void writesNoLateWarningForATimelyRenewal() {
+    UUID taskId = queue.enqueue("email.send", Map.of(), options()).taskId();
+    Worker subject =
+        worker()
+            .lease(Duration.ofSeconds(10))
+            .heartbeat(Duration.ofMillis(100))
+            .handle(
+                "email.send",
+                Object.class,
+                (context, payload) -> {
+                  waitUntil(() -> renewed(taskId));
+                  Thread.sleep(300);
+                  return null;
+                })
+            .build();
+    assertTrue(subject.runOnce());
+
+    assertEquals(List.of(), recording.logs("workhorse.worker.heartbeat_late"));
+    assertTrue(
+        recording.metrics().stream()
+            .noneMatch(
+                metric -> metric.getName().equals("workhorse.worker.heartbeat.late_renewal")),
+        "a timely renewal is not late");
   }
 
   /**

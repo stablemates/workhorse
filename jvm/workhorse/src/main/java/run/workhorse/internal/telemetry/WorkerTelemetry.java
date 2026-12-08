@@ -248,6 +248,14 @@ public final class WorkerTelemetry {
         Instrument.HEARTBEAT_ROUND_FAILURE, 1, Map.of(Names.HEARTBEAT_FAILURE_REASON, reason));
   }
 
+  /**
+   * Counts {@code count} accepted renewals of one round that found less than one heartbeat interval
+   * left in their lease window (SM-2103). The counter has no attributes.
+   */
+  public static void heartbeatLateRenewals(Telemetry telemetry, int count) {
+    telemetry.add(Instrument.HEARTBEAT_LATE_RENEWAL, count, Map.of());
+  }
+
   /** The telemetry that this worker telemetry records to. */
   public Telemetry telemetry() {
     return telemetry;

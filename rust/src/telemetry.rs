@@ -35,6 +35,7 @@ pub(crate) enum Counter {
     HandlerExecutions,
     HeartbeatFailures,
     HeartbeatRoundFailures,
+    HeartbeatLateRenewals,
     /// A millisecond counter, so it is the one fractional counter.
     HandlerRuntime,
 }
@@ -247,6 +248,11 @@ mod otel {
                         "workhorse.worker.heartbeat.round_failure",
                         "Worker heartbeat rounds that failed before PostgreSQL gave a verdict",
                         "{round}",
+                    ),
+                    counter(
+                        "workhorse.worker.heartbeat.late_renewal",
+                        "Accepted lease renewals that found less than one heartbeat interval left",
+                        "{renewal}",
                     ),
                 ],
                 runtime: meter

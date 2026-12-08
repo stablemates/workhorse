@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/attribute"
@@ -96,4 +98,26 @@ func (worker *Worker) recordHeartbeatRoundFailure(ctx context.Context, err error
 			),
 		)
 	}
+}
+
+// recordHeartbeatLateRenewals reports the late renewals of one heartbeat round. A renewal is late
+// when PostgreSQL accepted it and the local lease window before it had less than one heartbeat
+// interval left when the answer arrived. margin is the smallest such remainder. The record states
+// it in whole milliseconds, rounded down and at least 0. The worker writes one warning for the
+// round and counts each late renewal once (SM-2103).
+func (worker *Worker) recordHeartbeatLateRenewals(ctx context.Context, count int, margin time.Duration) {
+	if count == 0 {
+		return
+	}
+	if worker.metrics.enabled {
+		worker.metrics.heartbeatLateRenewals.Add(ctx, int64(count))
+	}
+	logWorkerEvent(ctx, worker.logger, slog.LevelWarn, heartbeatLateEvent, heartbeatLateLogMessage, func() []any {
+		return []any{
+			slog.String(workerIDAttribute, worker.workerID),
+			slog.Int(taskCountAttribute, count),
+			slog.Int64(heartbeatMarginAttribute, max(0, margin.Milliseconds())),
+			slog.Int64(heartbeatIntervalAttribute, worker.heartbeatInterval.Milliseconds()),
+		}
+	})
 }

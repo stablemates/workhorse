@@ -146,6 +146,13 @@ public final class Heartbeat {
     default Telemetry telemetry() {
       return Telemetry.NOOP;
     }
+
+    /**
+     * Reports {@code count} late renewals of this member's worker in one round: one warning and one
+     * count for each renewal. {@code marginNanos} is the smallest time that a lease window had
+     * left, and it can be negative.
+     */
+    default void lateRenewals(int count, long marginNanos) {}
   }
 
   /** The most exceptions that {@link #roundFailureReason} reads in one failure. */
@@ -1002,10 +1009,70 @@ public final class Heartbeat {
         statuses.get(batch - 1).put(row.requiredText("task_id"), row.requiredText("status"));
       }
     }
+    Map<String, LateRenewals> late = lateRenewals(batches, statuses);
     for (int index = 0; index < batches.size(); index++) {
       settle(batches.get(index).members(), statuses.get(index), sentAt, busy);
     }
+    reportLateRenewals(late);
     return busy;
+  }
+
+  /**
+   * Collects the late renewals of one round, before {@link #settle} moves the lease windows. A
+   * renewal is late when PostgreSQL accepted it and the local lease window before it had less than
+   * one heartbeat interval of its worker left when the answer arrived. Both readings are {@link
+   * System#nanoTime} values. The caller reports them only after {@link #settle}, so a slow reporter
+   * cannot delay a renewal that PostgreSQL accepted (SM-2103).
+   */
+  private Map<String, LateRenewals> lateRenewals(
+      List<Batch> batches, List<Map<String, String>> statuses) {
+    long answeredAt = System.nanoTime();
+    Map<String, LateRenewals> late = new LinkedHashMap<>();
+    for (int index = 0; index < batches.size(); index++) {
+      Map<String, String> batchStatuses = statuses.get(index);
+      for (Member member : batches.get(index).members()) {
+        if (!"accepted".equals(batchStatuses.get(member.taskId().toString()))
+            || !registered(member)) {
+          continue;
+        }
+        long remaining = member.leaseEndsAt() - answeredAt;
+        if (remaining < member.intervalNanos()) {
+          late.computeIfAbsent(member.workerId(), worker -> new LateRenewals(member))
+              .add(remaining);
+        }
+      }
+    }
+    return late;
+  }
+
+  /**
+   * Reports each entry of {@link #lateRenewals}: each worker of the round with a late renewal gets
+   * one report, through one of its members.
+   */
+  private static void reportLateRenewals(Map<String, LateRenewals> late) {
+    for (LateRenewals renewals : late.values()) {
+      try {
+        renewals.reporter.lateRenewals(renewals.count, renewals.margin);
+      } catch (RuntimeException ignored) {
+        // The signal observes renewals that PostgreSQL already accepted. It must not change them.
+      }
+    }
+  }
+
+  /** The late renewals of one worker in one round, and the member that reports them. */
+  private static final class LateRenewals {
+    final Member reporter;
+    int count;
+    long margin = Long.MAX_VALUE;
+
+    LateRenewals(Member reporter) {
+      this.reporter = reporter;
+    }
+
+    void add(long remaining) {
+      count++;
+      margin = Math.min(margin, remaining);
+    }
   }
 
   /**

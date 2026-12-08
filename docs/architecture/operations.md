@@ -161,6 +161,10 @@ These failures do not stop the worker:
 - A failed heartbeat round. The handlers keep running, the next round retries, and
   `workhorse.worker.heartbeat.round_failure` counts the round. The lease watchdog aborts an attempt
   whose last accepted renewal is one full lease old.
+- A late heartbeat renewal. PostgreSQL accepts the renewal, but the lease window before it had less
+  than one heartbeat interval left. The handlers keep running. The worker writes the warning
+  `workhorse.worker.heartbeat_late` and counts `workhorse.worker.heartbeat.late_renewal`
+  ([Telemetry: Late heartbeat renewals](telemetry.md#late-heartbeat-renewals)).
 - A lost heartbeat connection. The worker starts no claim until the reserved connection is ready
   again.
 

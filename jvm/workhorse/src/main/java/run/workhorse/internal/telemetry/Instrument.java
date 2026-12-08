@@ -47,6 +47,11 @@ public enum Instrument {
       Kind.COUNTER,
       "{round}",
       "Worker heartbeat rounds that failed before PostgreSQL gave a verdict"),
+  HEARTBEAT_LATE_RENEWAL(
+      "workhorse.worker.heartbeat.late_renewal",
+      Kind.COUNTER,
+      "{renewal}",
+      "Accepted lease renewals that found less than one heartbeat interval left"),
   TASKS_CANCELLATION(
       "workhorse.tasks.cancellation",
       Kind.COUNTER,
