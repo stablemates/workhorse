@@ -9,8 +9,9 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.1.x to 1.2.0
 
-1.2.0 lets an operator set a default retry policy for a queue. The upgrade is a rolling deployment, and a mixed fleet is
-supported while it runs.
+1.2.0 lets an operator set a default retry policy for a queue. Python, Go, and Rust also get a
+`workhorse-schema` command that installs and migrates the schema without Node.js. The upgrade is a
+rolling deployment, and a mixed fleet is supported while it runs.
 
 1. Run `workhorse schema migrate` from the deployment pipeline before any 1.2.0 process starts. The
    command applies migrations 0111 through 0112 and leaves the schema at version 111. The SDK

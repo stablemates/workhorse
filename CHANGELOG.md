@@ -22,7 +22,34 @@ public beta, and any 0.x minor release could change behaviour. From `0.1.0` the 
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
-## Unreleased
+## 1.2.0 — 2026-12-08
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v110**, Node.js **22** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.1.x to 1.2.0
+
+**Migrate the schema before any 1.2.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.2.0 packages. Migrations 0111 and 0112 move the schema from
+version 109 to version **111**, and the SDK compatibility floor rises from **109** to **110**, so
+`assertSchemaCompatible` refuses a schema below version 110. Migration 0112 validates the new check
+constraint of `queue_control` under `SHARE UPDATE EXCLUSIVE`, so reads and writes of the table
+continue. A 1.1.x process keeps working on schema 111, so the upgrade is a rolling deployment. A
+clean installation of 1.2.0 installs schema version **111**, from `sql/releases/0111.sql`.
+
+[The upgrade notes](docs/upgrading.md#upgrade-from-11x-to-120) give each migration and step.
+
+### Python, Go, and Rust install and migrate the schema without Node.js
+
+The Python package, the Go module, and the Rust crate now have a `workhorse-schema` command. Its
+`install` and `migrate` give the report lines, refusals, and exit codes of `workhorse schema install`
+and `workhorse schema migrate`, and they send the steps of the same schema plan
+([ADR 0128](./docs/decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)).
+`workhorse schema status` and `workhorse schema contract` stay in this package.
+[`python/CHANGELOG.md`](python/CHANGELOG.md), [`go/CHANGELOG.md`](go/CHANGELOG.md), and
+[`rust/CHANGELOG.md`](rust/CHANGELOG.md) give each command.
 
 ### The CLI repeats less of its input in errors
 
@@ -82,13 +109,18 @@ history of the task.
 [ADR 0130](./docs/decisions/0130-add-a-default-retry-policy-for-each-queue.md)
 gives the reasons.
 
-### Migrate the schema to version 111
+### The dashboard shows the pointer cursor and wraps the task history
 
-Run `workhorse schema migrate` before any process of this release starts. Migrations 0111 and 0112
-move the schema from version 109 to version **111**, and the SDK compatibility floor rises from
-**109** to **110**, so `assertSchemaCompatible` refuses a schema below version 110. Migration 0112
-validates the new check constraint of `queue_control` under `SHARE UPDATE EXCLUSIVE`, so reads and
-writes of the table continue. A 1.1.x process keeps working on schema 111.
+Buttons, links, and other clickable dashboard controls show the pointer cursor again. On a narrow
+screen, a row of the task history wraps its summary and shows the full text, which a desktop shows
+in the hover title. This includes the explanation of a retry after an execution timeout. Both
+changes are in the shared dashboard bundle, so every SDK host that embeds it gets them.
+
+### The GitHub release attests `schema.sql`
+
+The GitHub release of each version attaches `schema.sql.sigstore.json`, the provenance attestation
+of its `schema.sql`. Verify the file with
+`gh attestation verify schema.sql --repo stablemates/workhorse`.
 
 ### `installSchema` ends the transaction of a failed install script
 
@@ -100,11 +132,11 @@ error unchanged. Thus the client is usable again.
 
 ### `workhorse schema migrate` reports the run that it did
 
-Two deployments run `workhorse schema migrate` on a schema at version 106 at the same time. The
-first run migrates the schema to version 109. The second run read the version before its
-migration started, so it reported "Migrated Workhorse schema v106 to v109.", although it applied
+Two deployments run `workhorse schema migrate` on a schema at version 109 at the same time. The
+first run migrates the schema to version 111. The second run read the version before its
+migration started, so it reported "Migrated Workhorse schema v109 to v111.", although it applied
 no step. The command now reports from the version that the migration itself reads before its first
-step. Thus the second run reports "Workhorse schema v109 is already current."
+step. Thus the second run reports "Workhorse schema v111 is already current."
 
 The check of the PostgreSQL version now calls `pg_catalog.current_setting`. Thus a function of
 the same name in another schema of the `search_path` cannot change the result of the check.
