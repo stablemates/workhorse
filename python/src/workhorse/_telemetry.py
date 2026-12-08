@@ -81,6 +81,8 @@ WorkhorseLogEvent = Literal[
     "workhorse.worker.statement_slow",
     "workhorse.worker.stop_requested",
     "workhorse.worker.stopped",
+    # Only the Django Tasks backend writes this event. No other SDK has a Django integration.
+    "workhorse.django.connection_close_failed",
 ]
 
 INSTRUMENTATION_NAME = "workhorse"

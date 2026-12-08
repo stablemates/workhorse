@@ -18,6 +18,7 @@ from django.utils.json import normalize_json
 from django.utils.module_loading import import_string
 
 from ._compatibility import CachedCompatibilityCheck as _CachedCompatibilityCheck
+from ._telemetry import emit_log as _emit_log, task_span_attributes as _task_span_attributes
 from .client import Queue
 from .types import EnqueueOptions, EnqueueResult, HandlerContext, Json
 from .worker import Worker
@@ -183,6 +184,36 @@ class WorkhorseTaskBackend(BaseTaskBackend):
         registry = {path: self._resolve(path) for path in self.task_paths}
 
         def execute(payload: Any, context: HandlerContext) -> Json:
+            # Each task runs on its own handler thread, which ends with the task. Thus a Django
+            # connection that the task opened is never reused. Close it here, so that a persistent
+            # connection does not stay open until garbage collection. A Django pool gets the
+            # connection back.
+            try:
+                return run_task(payload, context)
+            finally:
+                close_connections(context)
+
+        def close_connections(context: HandlerContext) -> None:
+            # A failed close must not change the outcome of the task or replace its error, and
+            # the other aliases must still close. Thus each alias closes on its own, and the
+            # worker only logs a failure.
+            for connection in connections.all(initialized_only=True):
+                try:
+                    connection.close()
+                except Exception as error:
+                    _emit_log(
+                        "WARN",
+                        "workhorse.django.connection_close_failed",
+                        "Django connection could not be closed after a task",
+                        {
+                            **_task_span_attributes(context.task),
+                            "workhorse.worker.id": worker.worker_id,
+                            "workhorse.django.database_alias": connection.alias,
+                            "error.type": error.__class__.__name__,
+                        },
+                    )
+
+        def run_task(payload: Any, context: HandlerContext) -> Json:
             if (
                 not isinstance(payload, dict)
                 or set(payload) != {"version", "backend", "path", "queue", "args", "kwargs"}

@@ -899,11 +899,11 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 
 #### Severity coverage
 
-| Severity | Records cover                                                                                                                                                                                                                                                                                                                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                                                                                                                                |
-| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, redrive, and maintenance that changes rows or returns an error.                                                                                                                                                                    |
-| Warning  | Handlers that catch a durable-wait suspension signal and then return or throw another error, a claimed task that has no handler, batch evidence that the worker cannot record, a worker that polls without a notification listener, a reporter callback that fails, a completion or a release after the shutdown abort that fails, and a maintenance pass or a claim that waits longer than the stop budget. |
+| Severity | Records cover                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                                                                                                                                                                                      |
+| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, redrive, and maintenance that changes rows or returns an error.                                                                                                                                                                                                                          |
+| Warning  | Handlers that catch a durable-wait suspension signal and then return or throw another error, a claimed task that has no handler, batch evidence that the worker cannot record, a worker that polls without a notification listener, a reporter callback that fails, a completion or a release after the shutdown abort that fails, a maintenance pass or a claim that waits longer than the stop budget, and a Django connection that does not close after a task. |
 
 #### Debug event names
 
@@ -1029,6 +1029,13 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
   the expiry, so `fail_v1` then settles the attempt. The Go and .NET workers write no record for a
   request that fails after the stop of the run cancels it. [Worker log
   differences](../parity.md#worker-log-differences) states which of these differences stay.
+
+- `workhorse.django.connection_close_failed` carries bounded task and worker identity,
+  `workhorse.django.database_alias`, and `error.type`. Only the Python SDK writes it, because only
+  the Python SDK has a Django Tasks backend. After each task, the worker of `WorkhorseTaskBackend`
+  closes the Django connections of the task thread. If the close of one alias raises an
+  `Exception`, the worker emits this record and closes the other aliases. The outcome and the error
+  of the task do not change. The record never carries the error message.
 
 - `workhorse.worker.reporter_failed` carries `workhorse.worker.id`, `workhorse.worker.reporter`,
   and `error.type`. `workhorse.worker.reporter` names the reporter callback that failed:
