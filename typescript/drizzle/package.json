@@ -1,6 +1,6 @@
 {
   "name": "@stablemates/workhorse-drizzle",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Drizzle ORM provider for Workhorse",
   "homepage": "https://workhorse.run",
   "bugs": {

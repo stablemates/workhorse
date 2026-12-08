@@ -3,7 +3,22 @@
 `stablemates-workhorse` gem versions and release notes live here. The gem carries the version the
 other SDKs carry, because every tag names one release of all of them.
 
-## Unreleased
+## 1.2.0 — 2026-12-08
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v110**, Ruby **3.3** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.1.x to 1.2.0
+
+**Migrate the schema before any 1.2.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.2.0 gem. Migrations 0111 and 0112 move the schema from
+version 109 to version **111**, and the SDK compatibility floor rises from **109** to **110**, so
+the compatibility check refuses a schema below version 110. A 1.1.x process keeps working on schema
+111, so the upgrade is a rolling deployment.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-11x-to-120) give each migration and step.
 
 ### The worker warns about a late heartbeat renewal
 
@@ -43,13 +58,6 @@ can run while the handler of the timed-out attempt still runs. To delay that ret
 retry policy, or set a default retry policy for its queue.
 [ADR 0130](../docs/decisions/0130-add-a-default-retry-policy-for-each-queue.md)
 gives the reasons.
-
-### Migrate the schema to version 111
-
-Run `workhorse schema migrate` before any process of this release starts. Migrations 0111 and 0112
-move the schema from version 109 to version **111**, and the SDK compatibility floor rises from
-**109** to **110**, so the compatibility check refuses a schema below version 110. A 1.1.x process
-keeps working on schema 111.
 
 ## 1.1.0 — 2026-12-05
 

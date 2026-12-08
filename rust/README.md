@@ -152,7 +152,7 @@ contract command applies a contract step. That CLI also gives `schema install` a
 `schema migrate`, with the same result. Pin it to the version of the `workhorse` crate:
 
 ```bash
-npx --package @stablemates/workhorse@1.1.0 workhorse schema install
+npx --package @stablemates/workhorse@1.2.0 workhorse schema install
 ```
 
 The crate and the Node.js CLI are released together from one commit, so the numbers match. The application refuses a schema

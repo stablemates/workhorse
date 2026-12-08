@@ -9,7 +9,23 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.2.0 — 2026-12-08
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v110** and Go **1.26** or newer.
+
+### Upgrade from 1.1.x to 1.2.0
+
+**Migrate the schema before any 1.2.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.2.0 module. Migrations 0111 and 0112 move the schema from
+version 109 to version **111**, and the SDK compatibility floor rises from **109** to **110**, so
+`Queue.AssertCompatible` refuses a schema below version 110. A 1.1.x process keeps working on schema
+111, so the upgrade is a rolling deployment.
+The `workhorse-schema migrate` command of this release applies the same steps without Node.js.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-11x-to-120) give each migration and step.
 
 ### The lease watchdog stops the handler before it writes its log record
 
@@ -64,13 +80,6 @@ can run while the handler of the timed-out attempt still runs. To delay that ret
 retry policy, or set a default retry policy for its queue.
 [ADR 0130](../docs/decisions/0130-add-a-default-retry-policy-for-each-queue.md)
 gives the reasons.
-
-### Migrate the schema to version 111
-
-Run `workhorse schema migrate` before any process of this release starts. Migrations 0111 and 0112
-move the schema from version 109 to version **111**, and the SDK compatibility floor rises from
-**109** to **110**, so `Queue.AssertCompatible` refuses a schema below version 110. A 1.1.x process
-keeps working on schema 111.
 
 ### Install and migrate the schema with no Node.js
 
@@ -130,7 +139,9 @@ server must select the postgresql ALPN protocol in the TLS handshake. The server
 it.". A TLS connection after an SSLRequest does not change, because PostgreSQL 16 and earlier
 select no protocol.
 With `sslnegotiation=direct`, `sslmode=allow` and `sslmode=disable` can start without TLS. Thus
-`Install` and `Migrate` refuse them before they connect, as libpq does.
+`Install` and `Migrate` refuse them before they connect when the URL has a TCP host, as libpq does.
+A Unix-domain socket uses no TLS, so a URL with only Unix sockets still connects, where libpq
+refuses it.
 
 `Install` and `Migrate` also refuse these URLs before they connect. Each refusal is a
 `ConnectionError` with a fixed sentence that does not quote the URL:
@@ -165,13 +176,13 @@ Node.js CLI:
 go run github.com/stablemates/workhorse/go/cmd/workhorse-schema migrate
 ```
 
-The command has the options, the exit codes, and the report on stdout of the Node.js commands. It
+The command has the options, the exit codes, and the report on stdout of the Node.js commands.
+`go run` gives exit code 1 for each failure of the program, so a script that checks for the usage
+exit code 64 builds the command with `go build` or `go install` and runs the binary. It
 has the same `Error:`, `Cause:`, `Detail:`, and `Hint:` lines for a refusal or a failed step. Its
 help and its usage errors are those of the Python `workhorse-schema` command. The command differs from the Node.js CLI in these ways:
 
 - It writes no stack trace.
-- It removes terminal control characters from text that the server sent, also on the `Error:` line.
-  The Node.js CLI removes them only from the `Cause:`, `Detail:`, and `Hint:` lines.
 - If it cannot open a connection, it writes the fixed sentence of `ConnectionError`. It never
   writes the text of pgx or the message of a startup error of the server.
 - A usage error never repeats the value of an argument or of an option, because the value can be a

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 — 2026-12-08
+
+- No changes. This is a version-only release of the adapter. The npm packages, Python distribution,
+  Go module, Rust crate, Ruby gem, JVM artifacts, and .NET packages release from one source commit.
+  The core requires **schema v110**. The peer range on `@stablemates/workhorse` stays
+  `>=1.0.0 <2.0.0`.
+
+### Upgrade from 1.1.x to 1.2.0
+
+**Migrate the schema before any 1.2.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.2.0 packages. Migrations 0111 and 0112 move the schema from
+version 109 to version **111**, and the SDK compatibility floor rises from **109** to **110**. The
+adapter has no code changes.
+
+[The 1.2.0 entry of `CHANGELOG.md`](../../CHANGELOG.md) and
+[the upgrade notes](../../docs/upgrading.md#upgrade-from-11x-to-120) give each change.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
