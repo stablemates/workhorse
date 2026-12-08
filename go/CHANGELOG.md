@@ -75,6 +75,24 @@ the first of them and Python names the last. For example, `host=127.0.0.2,127.0.
 of a startup error of the server by its SQLSTATE. psycopg gives no SQLSTATE for a startup error, so
 the Python SDK selects its sentence by the text of libpq.
 
+The command reads `sslmode` as pgx does. With `prefer`, the default, pgx does not verify the server
+certificate, also with `sslrootcert`. With `require`, pgx verifies the chain only if `sslrootcert`
+names a root certificate file. The Node.js CLI reads `require` as `verify-full`. Thus if the
+connection uses TLS and does not verify the server certificate, the command writes one line on
+standard error before its other output:
+
+```text
+Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it.
+```
+
+The exit code does not change. A connection without TLS, a connection that verifies the
+certificate, and a connection that did not open give no warning. The Python and Rust commands
+write the same line. `Install` and `Migrate` write no warning.
+
+The command ignores SIGPIPE. Thus a closed pipe on standard error does not stop the command at
+the warning. If standard output is a closed pipe, the command exits with code 1 and writes no
+`Error:` line, as the Rust command does.
+
 With `sslnegotiation=direct` in the URL, the client starts TLS with no SSLRequest, and pgx offers
 the `postgresql` ALPN protocol. If the server does not select that protocol, `Install` and `Migrate`
 refuse the server before they send the startup message. libpq and the Rust runner do the same. The

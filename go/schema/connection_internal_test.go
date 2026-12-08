@@ -575,3 +575,37 @@ func TestRequirePostgresqlALPNKeepsVerifyConnection(t *testing.T) {
 		t.Fatalf("the previous check ran %d times, want 3", calls)
 	}
 }
+
+// unverifiedTLS follows the TLS configuration that pgx makes for each sslmode, and is false for a
+// connection without TLS.
+func TestUnverifiedTLSFollowsTheConfigurationOfPgx(t *testing.T) {
+	root := refusingserver.StartTLSProxy(t, "127.0.0.1:1", true).RootCertificate
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	encrypted := tls.Client(client, &tls.Config{InsecureSkipVerify: true})
+	for _, testCase := range []struct {
+		options    string
+		unverified bool
+	}{
+		{"", true},
+		{"sslmode=prefer", true},
+		{"sslmode=allow", true},
+		{"sslmode=require", true},
+		{"sslmode=prefer&sslrootcert=" + url.QueryEscape(root), true},
+		{"sslmode=require&sslrootcert=" + url.QueryEscape(root), false},
+		{"sslmode=verify-ca&sslrootcert=" + url.QueryEscape(root), false},
+		{"sslmode=verify-full&sslrootcert=" + url.QueryEscape(root), false},
+		{"sslmode=verify-full", false},
+	} {
+		config, err := pgconn.ParseConfig("postgres://workhorse@127.0.0.1:5432/workhorse?" + testCase.options)
+		if err != nil {
+			t.Fatalf("%s: %v", testCase.options, err)
+		}
+		if got := unverifiedTLS(config, encrypted); got != testCase.unverified {
+			t.Errorf("%s with TLS: got %v, want %v", testCase.options, got, testCase.unverified)
+		}
+		if unverifiedTLS(config, client) {
+			t.Errorf("%s without TLS: got true", testCase.options)
+		}
+	}
+}

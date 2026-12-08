@@ -5,7 +5,9 @@
 // error text or the output of a command. The package also gives a silent server, which accepts
 // each connection and never answers, for a test of the connect timeout. A resetting server accepts
 // each connection and resets it, for a test of a connection with more than one host. A direct TLS
-// stub accepts a TLS start with no SSLRequest, for a test of sslnegotiation=direct.
+// stub accepts a TLS start with no SSLRequest, for a test of sslnegotiation=direct. A TLS proxy
+// accepts TLS and copies each session to a real server without TLS, for a test of a connection
+// that opens.
 package refusingserver
 
 import (
@@ -333,4 +335,117 @@ func selfSignedCertificate(t testing.TB) (tls.Certificate, []byte) {
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// TLSProxy is a TLS stub in front of a real PostgreSQL server. It accepts an SSLRequest, does the
+// TLS handshake with a self-signed certificate, and then copies the bytes of the session to the
+// server without TLS. It refuses a GSSENCRequest. A startup without TLS goes to the server
+// unchanged. Thus a run through the proxy uses TLS whatever the TLS setting of the server is.
+// A proxy that does not accept TLS refuses each SSLRequest, as a server without TLS does.
+type TLSProxy struct {
+	// Address is the address of the proxy as host:port.
+	Address string
+	// RootCertificate is the path of a PEM file with the certificate of the proxy. The certificate
+	// is self-signed and names 127.0.0.1, ::1, and localhost, so it is also the root of
+	// sslmode=verify-ca and sslmode=verify-full.
+	RootCertificate string
+}
+
+// StartTLSProxy starts a TLS proxy on the loopback address in front of the server at upstream, a
+// host:port. If acceptTLS is false, the proxy refuses each SSLRequest. A cleanup of t stops it.
+func StartTLSProxy(t testing.TB, upstream string, acceptTLS bool) *TLSProxy {
+	t.Helper()
+	certificate, rootPEM := selfSignedCertificate(t)
+	rootPath := filepath.Join(t.TempDir(), "root.pem")
+	if err := os.WriteFile(rootPath, rootPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+	var connections sync.WaitGroup
+	accepted := make(chan struct{})
+	go func() {
+		defer close(accepted)
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connections.Go(func() { relaySession(connection, upstream, config, acceptTLS) })
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-accepted
+		connections.Wait()
+	})
+	return &TLSProxy{Address: listener.Addr().String(), RootCertificate: rootPath}
+}
+
+// relaySession answers the requests for encryption, and then copies the session to upstream.
+func relaySession(client net.Conn, upstream string, config *tls.Config, acceptTLS bool) {
+	defer func() { _ = client.Close() }()
+	_ = client.SetDeadline(time.Now().Add(ioTimeout))
+	for {
+		var header [8]byte
+		if _, err := io.ReadFull(client, header[:]); err != nil {
+			return
+		}
+		size := binary.BigEndian.Uint32(header[:4])
+		if size < 8 || size > 1<<16 {
+			return
+		}
+		code := binary.BigEndian.Uint32(header[4:])
+		switch {
+		case code == gssencRequestCode || (code == sslRequestCode && !acceptTLS):
+			if _, err := client.Write([]byte{'N'}); err != nil {
+				return
+			}
+			continue
+		case code == sslRequestCode:
+			if _, err := client.Write([]byte{'S'}); err != nil {
+				return
+			}
+			encrypted := tls.Server(client, config)
+			if err := encrypted.Handshake(); err != nil {
+				return
+			}
+			relay(encrypted, upstream, nil)
+		default:
+			rest := make([]byte, size-8)
+			if _, err := io.ReadFull(client, rest); err != nil {
+				return
+			}
+			relay(client, upstream, append(header[:], rest...))
+		}
+		return
+	}
+}
+
+// relay sends first to upstream, and then copies the bytes in the two directions until one side
+// closes.
+func relay(client net.Conn, upstream string, first []byte) {
+	server, err := net.DialTimeout("tcp", upstream, ioTimeout)
+	if err != nil {
+		return
+	}
+	defer func() { _ = server.Close() }()
+	_ = client.SetDeadline(time.Time{})
+	if _, err := server.Write(first); err != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	copyTo := func(destination, source net.Conn) {
+		_, _ = io.Copy(destination, source)
+		done <- struct{}{}
+	}
+	go copyTo(server, client)
+	go copyTo(client, server)
+	<-done
+	_ = client.Close()
+	_ = server.Close()
+	<-done
 }

@@ -6,7 +6,9 @@ The command gives the report lines, the refusal sentences, the usage errors, and
 error. For a connection that the command could not open, it never prints the text of the driver,
 because that text can quote the database URL. A usage error never prints the value of an argument,
 because the argument can be a database URL. The Node.js CLI follows the same two rules.
-``schema status`` and ``schema contract`` stay in the Node.js CLI.
+``schema status`` and ``schema contract`` stay in the Node.js CLI. If the connection uses TLS and
+does not verify the server certificate, the command writes `UNVERIFIED_TLS_WARNING` on standard
+error.
 """
 
 from __future__ import annotations
@@ -14,8 +16,9 @@ from __future__ import annotations
 import os
 import re
 import sys
-from collections.abc import Mapping, Sequence
-from typing import Literal, TextIO
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Literal, TextIO
 
 import psycopg
 
@@ -82,6 +85,15 @@ starts with 22 or 23, a field that can quote the values of a row or an input is 
 """
 
 _NODE_ONLY_ACTIONS = ("contract", "status")
+
+UNVERIFIED_TLS_WARNING = (
+    "Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server"
+    " certificate. Set sslmode=verify-full in the database URL to verify it."
+)
+"""The line on standard error for a connection that uses TLS and does not verify the server
+certificate. The Go and Rust ``workhorse-schema`` commands write the same line. The Node.js CLI
+reads ``sslmode=require`` as ``verify-full``, and libpq does not, so the line tells an operator who
+moves a deployment step from the Node.js CLI to this command."""
 
 DatabaseUrlSource = Literal["--database-url", "WORKHORSE_DATABASE_URL", "DATABASE_URL"]
 
@@ -299,7 +311,83 @@ def _report_failure(error: BaseException, source: DatabaseUrlSource | None, stde
         stderr.write(cause)
 
 
-def _run(action: str, args: Sequence[str], environment: Mapping[str, str], stdout: TextIO) -> None:
+def _windows_appdata_folder() -> str | None:
+    """The roaming application data folder of the user, as libpq finds it on Windows.
+
+    libpq asks Windows with ``SHGetFolderPathA(CSIDL_APPDATA)``, the ANSI form, and does not read
+    the ``APPDATA`` variable. So this function asks Windows in the same way. A folder name with a
+    character outside the active code page gets ``?`` in the ANSI form. libpq then finds no file,
+    and this function also finds no file.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes  # noqa: PLC0415 - Windows only.
+
+    return _ansi_folder(ctypes, "mbcs")
+
+
+def _ansi_folder(ctypes_module: Any, codec: str) -> str | None:
+    """Ask ``SHGetFolderPathA`` for the roaming application data folder, and decode it."""
+    csidl_appdata = 0x001A
+    buffer = ctypes_module.create_string_buffer(260)
+    if ctypes_module.windll.shell32.SHGetFolderPathA(None, csidl_appdata, None, 0, buffer) != 0:
+        return None
+    raw: bytes = buffer.value
+    return raw.decode(codec, "replace") or None
+
+
+def _default_root_certificate(
+    platform: str, appdata_folder: Callable[[], str | None] = _windows_appdata_folder
+) -> Path | None:
+    """The root certificate file that libpq reads when ``sslrootcert`` has no value.
+
+    On Windows, libpq finds the file in the roaming application data folder that Windows reports.
+    If Windows reports no folder, libpq reads no default file, so the function gives ``None``.
+    """
+    if platform == "nt":
+        folder = appdata_folder()
+        return Path(folder) / "postgresql" / "root.crt" if folder else None
+    return Path.home() / ".postgresql" / "root.crt"
+
+
+def _unverified_tls(connection: psycopg.Connection[Any]) -> bool:
+    """Whether the connection uses TLS, and libpq did not verify the certificate of the server.
+
+    libpq verifies the certificate chain with ``verify-ca`` and ``verify-full``. With another
+    ``sslmode``, it verifies the chain only if a root certificate file exists. That file is the
+    ``sslrootcert`` file, or ``~/.postgresql/root.crt`` when ``sslrootcert`` has no value. The
+    options are those that libpq used, also the values from ``PGSSLMODE`` and ``PGSSLROOTCERT``.
+
+    libpq 16 and later read ``sslrootcert=system`` as the root certificates of the system. An
+    earlier libpq reads it as a file path. The path keeps the bytes that libpq gives, because a
+    path that is not UTF-8 is a different file after a decode.
+    """
+    if not connection.pgconn.ssl_in_use:
+        return False
+    options = {option.keyword: option.val or b"" for option in connection.pgconn.info}
+    if options.get(b"sslmode", b"").startswith(b"verify"):
+        return False
+    root = options.get(b"sslrootcert", b"")
+    if root == b"system" and psycopg.pq.version() >= 160000:
+        return False
+    try:
+        # os.fsdecode keeps each byte of the path, so the check finds the file that libpq reads.
+        path = Path(os.fsdecode(root)) if root else _default_root_certificate(os.name)
+        if path is None:
+            return True
+        path.stat()
+    except (OSError, ValueError, RuntimeError):
+        return True
+    return False
+
+
+def _run(
+    action: str,
+    args: Sequence[str],
+    environment: Mapping[str, str],
+    stdout: TextIO,
+    stderr: TextIO,
+) -> None:
     help_requested, option = _parse(f"schema {action}", args, database_url=True)
     if help_requested:
         stdout.write(SCHEMA_INSTALL_HELP if action == "install" else SCHEMA_MIGRATE_HELP)
@@ -309,6 +397,8 @@ def _run(action: str, args: Sequence[str], environment: Mapping[str, str], stdou
     try:
         check_format(plan)
         with connect(url) as connection:
+            if _unverified_tls(connection):
+                _warn(stderr, UNVERIFIED_TLS_WARNING)
             if action == "install":
                 install(connection, plan)
                 stdout.write(f"{install_report(plan)}\n")
@@ -317,6 +407,40 @@ def _run(action: str, args: Sequence[str], environment: Mapping[str, str], stdou
                 stdout.write(f"{migrate_report(plan, result)}\n")
     except (SchemaError, psycopg.Error) as error:
         raise _Failure(error, source) from error
+
+
+def _warn(stderr: TextIO | None, warning: str) -> None:
+    """Write ``warning`` on ``stderr``, and ignore a failed write.
+
+    A warning must not change the exit code, as in the Go and Rust commands. Standard error can
+    be absent (``2>&-``), full (/dev/full) or a closed pipe. A buffered write that fails keeps its
+    bytes in the buffer, and Python then fails the flush at exit with exit code 120. So the line
+    goes straight to the file descriptor when the stream has one, and nothing stays in the buffer.
+
+    The direct write is correct only for an encoding that writes no byte order mark. For an
+    encoding that writes one (UTF-16, UTF-32 and UTF-8-SIG), the line goes through the stream, so
+    the stream writes its one mark at the start. With such an encoding and a standard error that
+    does not accept the line, Python can still exit with code 120 at exit. That setup is rare, so
+    the command accepts it.
+    """
+    if stderr is None:
+        return
+    line = f"{warning}\n"
+    try:
+        descriptor = stderr.fileno()
+    except (AttributeError, OSError, ValueError):
+        descriptor = None
+    try:
+        encoding = getattr(stderr, "encoding", None) or "utf-8"
+        errors = getattr(stderr, "errors", None) or "strict"
+        if descriptor is None or "".encode(encoding, errors) != b"":
+            stderr.write(line)
+            stderr.flush()
+        else:
+            stderr.flush()
+            os.write(descriptor, line.encode(encoding, errors))
+    except (LookupError, OSError, ValueError):
+        pass
 
 
 class _Failure(Exception):
@@ -356,7 +480,7 @@ def run(
             )
         if action not in ("install", "migrate"):
             raise UsageError(UNKNOWN_COMMAND)
-        _run(action, args[1:], env, out)
+        _run(action, args[1:], env, out, err)
         return 0
     except UsageError as error:
         err.write(f"Error: {error}\n")

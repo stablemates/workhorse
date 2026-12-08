@@ -3183,7 +3183,9 @@ pub type workhorse::RegistrationErrorHook = alloc::sync::Arc<(dyn core::ops::fun
 pub type workhorse::RetryDelay = alloc::sync::Arc<(dyn core::ops::function::Fn(i32, &workhorse::ClaimedTask) -> core::option::Option<core::time::Duration> + core::marker::Send + core::marker::Sync)>
 pub type workhorse::RetryPolicy = serde_json::map::Map<alloc::string::String, serde_json::value::Value>
 
-#[cfg(feature = "cli")] adds no public items
+#[cfg(feature = "cli")] pub mod workhorse::schema::cli
+#[cfg(feature = "cli")] pub async fn workhorse::schema::cli::install_url(database_url: &str, on_unverified_tls: &mut (dyn core::ops::function::FnMut + core::marker::Send)) -> core::result::Result<workhorse::schema::InstallReport, workhorse::schema::SchemaError>
+#[cfg(feature = "cli")] pub async fn workhorse::schema::cli::migrate_url(database_url: &str, on_unverified_tls: &mut (dyn core::ops::function::FnMut + core::marker::Send)) -> core::result::Result<workhorse::schema::MigrateReport, workhorse::schema::SchemaError>
 
 #[cfg(feature = "dashboard")] pub mod workhorse::dashboard
 #[cfg(feature = "dashboard")] pub use workhorse::dashboard::bytes

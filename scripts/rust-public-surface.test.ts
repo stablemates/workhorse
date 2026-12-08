@@ -26,6 +26,12 @@ const keptHiddenItems: readonly { file: string; item: string; reason: string }[]
     reason:
       "ADR 0074: a durable wait returns it and a handler propagates it, so the variant is public",
   },
+  {
+    file: "src/schema.rs",
+    item: "pub mod cli {",
+    reason:
+      "ADR 0128: the workhorse-schema binary learns from it when its connection opens without a certificate check, and a binary target can call only public items",
+  },
 ];
 
 /** The public records and enums that stay closed, with the reason that a later release keeps them so. */

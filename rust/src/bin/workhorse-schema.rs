@@ -10,15 +10,22 @@
 //! `schema status` and `schema contract` stay in the Node.js CLI.
 //!
 //! The feature turns on the `tls` feature, so the command reads `sslmode` and `sslrootcert` of
-//! the URL as libpq does. See the TLS section of `workhorse::schema`.
+//! the URL as libpq does. See the TLS section of `workhorse::schema`. If the connection uses TLS
+//! and does not verify the server certificate, the command writes a warning on standard error.
 use std::io::{ErrorKind, Write};
 use std::net::IpAddr;
 use std::process::ExitCode;
 
-use workhorse::schema::{install_url, migrate_url, MigrateOptions, SchemaError, SchemaErrorKind};
+use workhorse::schema::{cli, SchemaError, SchemaErrorKind};
 
 /// The exit code of a usage error, `USAGE_EXIT_CODE` of the Node.js CLI.
 const USAGE_EXIT_CODE: u8 = 64;
+
+/// The line on standard error for a connection that uses TLS and does not verify the certificate
+/// of the server. The Python and Go `workhorse-schema` commands write the same line. The Node.js
+/// CLI reads `sslmode=require` as `verify-full`, and this command does not, so the line tells an
+/// operator who moves a deployment step from the Node.js CLI to this command.
+const UNVERIFIED_TLS_WARNING: &str = "Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it.\n";
 
 const SCHEMA_HELP: &str = "Usage:
   workhorse-schema install [options]
@@ -438,6 +445,10 @@ fn main() -> ExitCode {
 
 /// Run one command line, and give its output and its exit code. Exit code 0 writes the output to
 /// standard output, and each other code writes it to standard error.
+///
+/// If the connection uses TLS and does not verify the certificate of the server, the run writes
+/// the TLS warning on standard error when the connection opens, before the first step. Thus the
+/// warning comes before the output, also for a long run or a run that a signal stops.
 fn run(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> (String, u8) {
     let (action, url, source) = match parse(args, env) {
         Ok(Command::Print(text)) => return (text, 0),
@@ -448,11 +459,17 @@ fn run(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> (String, u8) {
         Ok(runtime) => runtime,
         Err(error) => return (format!("Error: {error}\n"), 1),
     };
+    let mut warn = || {
+        // The warning does not change the exit code, also if standard error is closed.
+        let _ = std::io::stderr().write_all(UNVERIFIED_TLS_WARNING.as_bytes());
+    };
     let outcome = runtime.block_on(async {
         match action {
-            Action::Install => install_url(&url).await.map(|report| report.to_string()),
+            Action::Install => {
+                cli::install_url(&url, &mut warn).await.map(|report| report.to_string())
+            }
             Action::Migrate => {
-                migrate_url(&url, MigrateOptions::default()).await.map(|report| report.to_string())
+                cli::migrate_url(&url, &mut warn).await.map(|report| report.to_string())
             }
         }
     });

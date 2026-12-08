@@ -3,19 +3,25 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 import ipaddress
 import json
 import os
+import select
 import socket
+import ssl
 import struct
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import zipfile
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
@@ -805,11 +811,24 @@ def test_a_usage_error_never_repeats_the_url(args: list[str], message: str) -> N
     assert (code, stdout, stderr) == (64, "", f"Error: {message}\n")
 
 
+def with_options(database_url: str, **options: str) -> str:
+    """``database_url`` with each option added to its query."""
+    parsed = urlsplit(database_url)
+    added = "&".join(f"{name}={value}" for name, value in options.items())
+    return urlunsplit(parsed._replace(query=f"{parsed.query}&{added}" if parsed.query else added))
+
+
+def plain_text(database_url: str) -> str:
+    """``database_url`` with ``sslmode=disable``. A test that compares the standard error exactly
+    uses it, because a local server with TLS gives the TLS warning for the default ``prefer``."""
+    return with_options(database_url, sslmode="disable")
+
+
 def test_the_command_installs_and_migrates(database_url: str) -> None:
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute("DROP SCHEMA workhorse CASCADE")
     current = PLAN["currentVersion"]
-    environment = {"DATABASE_URL": database_url}
+    environment = {"DATABASE_URL": plain_text(database_url)}
     assert run_command(["migrate"], environment) == (
         1,
         "",
@@ -840,7 +859,7 @@ def test_a_failed_step_names_the_step_and_its_cause(
         monkeypatch.setitem(
             lock_probe["migrate"], "lockTimeout", {**PLAN["migrate"]["lockTimeout"]}
         )
-        code, stdout, stderr = run_command(["migrate", "--database-url", database_url])
+        code, stdout, stderr = run_command(["migrate", "--database-url", plain_text(database_url)])
         blocker.execute("ROLLBACK")
     assert (code, stdout) == (1, "")
     assert stderr == (
@@ -849,6 +868,426 @@ def test_a_failed_step_names_the_step_and_its_cause(
         " end it and rerun the migration\n"
         "Cause: canceling statement due to lock timeout (SQLSTATE 55P03)\n"
     )
+
+
+# The TLS warning of the command
+
+
+def self_signed_certificate(directory: Path) -> tuple[Path, Path]:
+    """A certificate for 127.0.0.1 and localhost, and its key. The certificate is its own root."""
+    certificate = directory / "server.pem"
+    key = directory / "server.key"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-days", "2", "-subj", "/CN=localhost",
+            "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+            "-keyout", str(key), "-out", str(certificate),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )  # fmt: skip
+    return certificate, key
+
+
+def _relay(client: socket.socket, upstream: socket.socket) -> None:
+    """Copy the bytes in the two directions until one side closes."""
+    sockets = [client, upstream]
+    while True:
+        pending = [side for side in sockets if isinstance(side, ssl.SSLSocket) and side.pending()]
+        ready = pending or select.select(sockets, [], [], 30)[0]
+        if not ready:
+            return
+        for side in ready:
+            data = side.recv(65536)
+            if not data:
+                return
+            (upstream if side is client else client).sendall(data)
+
+
+@contextmanager
+def tls_proxy(
+    database_url: str, certificate: Path, key: Path, *, accept_tls: bool = True
+) -> Iterator[int]:
+    """A TLS stub in front of the test database. Give its port on 127.0.0.1.
+
+    The stub accepts an SSLRequest, does the TLS handshake with ``certificate``, and then copies the
+    bytes of the session to the database without TLS. It refuses a GSSENCRequest. A startup
+    without TLS goes to the database unchanged. Thus a run through the stub uses TLS whatever the
+    TLS setting of the test database is. With ``accept_tls=False``, the stub refuses each
+    SSLRequest, as a server without TLS does.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    parsed = urlsplit(database_url)
+    upstream_address = (parsed.hostname or "localhost", parsed.port or 5432)
+    server = socket.create_server(("127.0.0.1", 0))
+    workers: list[threading.Thread] = []
+
+    def session(client: socket.socket) -> None:
+        try:
+            client.settimeout(30)
+            while True:
+                (size,) = struct.unpack("!I", _read_exactly(client, 4))
+                body = _read_exactly(client, size - 4)
+                code = body[:4]
+                if code == struct.pack("!I", 80877104) or (
+                    code == struct.pack("!I", 80877103) and not accept_tls
+                ):
+                    client.sendall(b"N")
+                    continue
+                with socket.create_connection(upstream_address, timeout=30) as upstream:
+                    if code == struct.pack("!I", 80877103):
+                        client.sendall(b"S")
+                        client = context.wrap_socket(client, server_side=True)
+                    else:
+                        upstream.sendall(struct.pack("!I", size) + body)
+                    _relay(client, upstream)
+                return
+        except (OSError, EOFError):
+            return
+        finally:
+            client.close()
+
+    def accept() -> None:
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            worker = threading.Thread(target=session, args=(client,), daemon=True)
+            workers.append(worker)
+            worker.start()
+
+    acceptor = threading.Thread(target=accept, daemon=True)
+    acceptor.start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        # The shutdown wakes the blocked accept at once. A close alone does not wake it on Linux.
+        with suppress(OSError):
+            server.shutdown(socket.SHUT_RDWR)
+        server.close()
+        acceptor.join(timeout=10)
+        for worker in workers:
+            worker.join(timeout=10)
+
+
+def through(database_url: str, port: int, **options: str) -> str:
+    """``database_url`` with the address of the stub and each option."""
+    parsed = urlsplit(database_url)
+    netloc = parsed.netloc.rsplit("@", 1)[0] + f"@127.0.0.1:{port}"
+    return with_options(urlunsplit(parsed._replace(netloc=netloc)), **options)
+
+
+def test_the_command_warns_once_for_tls_that_does_not_verify_the_server(
+    database_url: str, tmp_path: Path
+) -> None:
+    certificate, key = self_signed_certificate(tmp_path)
+    current = PLAN["currentVersion"]
+    report = f"Workhorse schema v{current} is already current.\n"
+    warning = f"{_cli.UNVERIFIED_TLS_WARNING}\n"
+    # A file that does not exist, so that a ~/.postgresql/root.crt of the machine has no effect.
+    no_root = str(tmp_path / "no-root.crt")
+    with tls_proxy(database_url, certificate, key) as port:
+        for options, expected in [
+            ({"sslmode": "require", "sslrootcert": no_root}, warning),
+            ({"sslrootcert": no_root}, warning),
+            ({"sslmode": "verify-full", "sslrootcert": str(certificate)}, ""),
+            ({"sslmode": "verify-ca", "sslrootcert": str(certificate)}, ""),
+            # As libpq does, a root certificate file makes require verify the chain.
+            ({"sslmode": "require", "sslrootcert": str(certificate)}, ""),
+            ({"sslmode": "disable"}, ""),
+        ]:
+            url = through(database_url, port, **options)
+            assert run_command(["migrate", "--database-url", url]) == (0, report, expected), options
+        # A connection that failed gives no warning.
+        missing = through(database_url, port, sslmode="require", sslrootcert=no_root)
+        missing = urlunsplit(urlsplit(missing)._replace(path="/workhorse_schema_tls_missing"))
+        assert run_command(["install"], {"DATABASE_URL": missing}) == (
+            1,
+            "",
+            "Error: PostgreSQL refused the connection: the database does not exist (3D000)."
+            " The database URL came from $DATABASE_URL.\n",
+        )
+    # A prefer connection to a server that refuses TLS has no TLS, and gives no warning.
+    with tls_proxy(database_url, certificate, key, accept_tls=False) as port:
+        url = through(database_url, port, sslmode="prefer", sslrootcert=no_root)
+        assert run_command(["migrate", "--database-url", url]) == (0, report, "")
+        url = through(database_url, port, sslmode="require", sslrootcert=no_root)
+        assert run_command(["migrate", "--database-url", url])[0] == 1
+    assert run_command(["migrate", "--database-url", plain_text(database_url)]) == (0, report, "")
+
+
+def test_the_tls_proxy_stops_at_once(database_url: str, tmp_path: Path) -> None:
+    certificate, key = self_signed_certificate(tmp_path)
+    with tls_proxy(database_url, certificate, key):
+        start = time.monotonic()
+    assert time.monotonic() - start < 2
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "freebsd"), reason="the file system must accept a non-UTF-8 name"
+)
+def test_a_root_certificate_path_that_is_not_utf_8_verifies_the_chain(
+    database_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """libpq reads the bytes of the ``PGSSLROOTCERT`` path. The command must check the same file,
+    so it gives no warning for a chain that libpq verified. psycopg refuses such a path in the
+    URL, so only the environment can give it."""
+    certificate, key = self_signed_certificate(tmp_path)
+    root = tmp_path / os.fsdecode(b"root-\xff.crt")
+    root.write_bytes(certificate.read_bytes())
+    monkeypatch.setenv("PGSSLROOTCERT", str(root))
+    report = f"Workhorse schema v{PLAN['currentVersion']} is already current.\n"
+    with tls_proxy(database_url, certificate, key) as port:
+        # With verify-ca, libpq refuses the connection if it cannot read the file.
+        verify = through(database_url, port, sslmode="verify-ca")
+        assert run_command(["migrate", "--database-url", verify]) == (0, report, "")
+        url = through(database_url, port, sslmode="require")
+        assert run_command(["migrate", "--database-url", url]) == (0, report, "")
+
+
+def _tls_connection(**options: bytes) -> Any:
+    """A stand-in for a connection that uses TLS, with the options that libpq reports."""
+    info = [SimpleNamespace(keyword=name.encode(), val=value) for name, value in options.items()]
+    return SimpleNamespace(pgconn=SimpleNamespace(ssl_in_use=True, info=info))
+
+
+def test_windows_reads_the_root_certificate_from_the_folder_that_windows_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """libpq on Windows asks Windows for the application data folder and does not read APPDATA.
+    A file in the working directory, or in an APPDATA folder that Windows does not report, must
+    not count, and a file in the reported folder must count."""
+    monkeypatch.chdir(tmp_path)
+    reported = tmp_path / "reported"
+    elsewhere = tmp_path / "elsewhere"
+    for folder in (tmp_path, reported, elsewhere):
+        (folder / "postgresql").mkdir(parents=True)
+        (folder / "postgresql" / "root.crt").write_text("root")
+    monkeypatch.setenv("APPDATA", str(elsewhere))
+    assert _cli._default_root_certificate("nt", lambda: None) is None
+    assert _cli._default_root_certificate("nt", lambda: str(reported)) == (
+        reported / "postgresql" / "root.crt"
+    )
+    real = _cli._default_root_certificate
+    monkeypatch.setattr(
+        _cli, "_default_root_certificate", lambda _platform: real("nt", lambda: None)
+    )
+    assert _cli._unverified_tls(_tls_connection(sslmode=b"require", sslrootcert=b""))
+    monkeypatch.setattr(
+        _cli, "_default_root_certificate", lambda _platform: real("nt", lambda: str(reported))
+    )
+    assert not _cli._unverified_tls(_tls_connection(sslmode=b"require", sslrootcert=b""))
+
+
+def test_the_windows_folder_comes_from_the_ansi_lookup_that_libpq_uses() -> None:
+    """libpq calls SHGetFolderPathA. A folder name outside the active code page reaches libpq with
+    ``?`` in place of the character, so the function reads the same ANSI bytes and decodes them."""
+    calls: list[str] = []
+
+    def ansi(_owner: None, csidl: int, _token: None, _flags: int, buffer: Any) -> int:
+        calls.append(f"A:{csidl:#x}")
+        buffer.value = "C:\\Users\\J?rg\\AppData\\Roaming".encode("cp1252")
+        return 0
+
+    fake = SimpleNamespace(
+        create_string_buffer=lambda _size: SimpleNamespace(value=b""),
+        windll=SimpleNamespace(shell32=SimpleNamespace(SHGetFolderPathA=ansi)),
+    )
+    assert _cli._ansi_folder(fake, "cp1252") == "C:\\Users\\J?rg\\AppData\\Roaming"
+    assert calls == ["A:0x1a"]
+
+    failing = SimpleNamespace(
+        create_string_buffer=lambda _size: SimpleNamespace(value=b""),
+        windll=SimpleNamespace(
+            shell32=SimpleNamespace(SHGetFolderPathA=lambda *_args: -2147467259)
+        ),
+    )
+    assert _cli._ansi_folder(failing, "cp1252") is None
+
+
+@pytest.mark.parametrize(
+    ("libpq_version", "system_file", "unverified"),
+    [(160000, False, False), (170002, False, False), (150008, False, True), (150008, True, False)],
+)
+def test_sslrootcert_system_verifies_only_with_libpq_16(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    libpq_version: int,
+    system_file: bool,
+    unverified: bool,
+) -> None:
+    """libpq 16 and later read ``sslrootcert=system`` as the root certificates of the system. An
+    earlier libpq reads a file with the name ``system`` in the working directory."""
+    monkeypatch.chdir(tmp_path)
+    if system_file:
+        (tmp_path / "system").write_text("root")
+    monkeypatch.setattr(psycopg.pq, "version", lambda: libpq_version)
+    connection = _tls_connection(sslmode=b"require", sslrootcert=b"system")
+    assert _cli._unverified_tls(connection) == unverified
+
+
+class _UnwritableStream(io.StringIO):
+    """A standard error that fails each write, as /dev/full does."""
+
+    def write(self, text: str) -> int:
+        raise OSError(28, f"No space left on device for {len(text)} characters")
+
+
+def test_a_warning_that_cannot_be_written_does_not_stop_the_command(
+    database_url: str, tmp_path: Path
+) -> None:
+    certificate, key = self_signed_certificate(tmp_path)
+    current = PLAN["currentVersion"]
+    no_root = str(tmp_path / "no-root.crt")
+    with tls_proxy(database_url, certificate, key) as port:
+        url = through(database_url, port, sslmode="require", sslrootcert=no_root)
+        stdout = io.StringIO()
+        code = _cli.run(
+            ["migrate", "--database-url", url],
+            environment={},
+            stdout=stdout,
+            stderr=_UnwritableStream(),
+        )
+    assert (code, stdout.getvalue()) == (0, f"Workhorse schema v{current} is already current.\n")
+
+
+@pytest.mark.parametrize("stderr_setting", ["/dev/full", "closed"])
+def test_the_console_command_keeps_its_exit_code_when_the_warning_cannot_be_written(
+    database_url: str, tmp_path: Path, stderr_setting: str
+) -> None:
+    if not Path("/dev/full").exists():
+        pytest.skip("this system has no /dev/full")
+    certificate, key = self_signed_certificate(tmp_path)
+    current = PLAN["currentVersion"]
+    no_root = str(tmp_path / "no-root.crt")
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in {"WORKHORSE_DATABASE_URL", "DATABASE_URL", "PYTHONUNBUFFERED"}
+    }
+    with tls_proxy(database_url, certificate, key) as port:
+        environment["DATABASE_URL"] = through(
+            database_url, port, sslmode="require", sslrootcert=no_root
+        )
+        redirect = "2>/dev/full" if stderr_setting == "/dev/full" else "2>&-"
+        result = subprocess.run(
+            ["sh", "-c", f'exec "$0" -m workhorse.schema migrate {redirect}', sys.executable],
+            check=False,
+            cwd=tmp_path,
+            env=environment,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=60,
+        )
+    assert (result.returncode, result.stdout) == (
+        0,
+        f"Workhorse schema v{current} is already current.\n",
+    )
+
+
+def test_the_console_warning_uses_the_encoding_of_standard_error(
+    database_url: str, tmp_path: Path
+) -> None:
+    certificate, key = self_signed_certificate(tmp_path)
+    no_root = str(tmp_path / "no-root.crt")
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in {"WORKHORSE_DATABASE_URL", "DATABASE_URL", "PYTHONUNBUFFERED"}
+    }
+    environment["PYTHONIOENCODING"] = "utf-16-le"
+    with tls_proxy(database_url, certificate, key) as port:
+        environment["DATABASE_URL"] = through(
+            database_url, port, sslmode="require", sslrootcert=no_root
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "workhorse.schema", "migrate"],
+            check=False,
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            timeout=60,
+        )
+    assert result.returncode == 0
+    assert result.stderr.decode("utf-16-le") == f"{_cli.UNVERIFIED_TLS_WARNING}\n"
+
+
+def _console_stderr(
+    command: list[str], environment: dict[str, str], cwd: Path, target: str
+) -> tuple[int, bytes]:
+    """Run ``command``, and give its exit code and the bytes on standard error.
+
+    ``target`` is ``pipe`` or ``file``: the kind of file that standard error is.
+    """
+    output = cwd / "stderr.bin"
+    with output.open("wb") as file:
+        result = subprocess.run(
+            command,
+            check=False,
+            cwd=cwd,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if target == "pipe" else file,
+            timeout=60,
+        )
+    return result.returncode, result.stderr if target == "pipe" else output.read_bytes()
+
+
+@pytest.mark.parametrize("target", ["pipe", "file"])
+@pytest.mark.parametrize(
+    ("encoding", "mark"), [("utf-16", codecs.BOM_UTF16), ("utf-8-sig", codecs.BOM_UTF8)]
+)
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_console_warning_keeps_the_byte_order_mark_of_the_stream(
+    database_url: str, tmp_path: Path, target: str, encoding: str, mark: bytes, installed: bool
+) -> None:
+    """With an encoding that has a byte order mark, standard error holds the bytes that the stream
+    of Python writes for the same text: one mark at byte 0, or no mark. CPython writes no mark for
+    UTF-16 on a pipe, because it cannot know that the pipe is at its start.
+
+    Without the schema, ``migrate`` fails, so its ``Error:`` lines come after the warning.
+    """
+    certificate, key = self_signed_certificate(tmp_path)
+    no_root = str(tmp_path / "no-root.crt")
+    if not installed:
+        with psycopg.connect(database_url, autocommit=True) as connection:
+            connection.execute("DROP SCHEMA workhorse CASCADE")
+    environment = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in {"WORKHORSE_DATABASE_URL", "DATABASE_URL", "PYTHONUNBUFFERED"}
+    }
+    # The lines after the warning, from the same run without TLS.
+    environment["DATABASE_URL"] = with_options(database_url, sslmode="disable")
+    environment["PYTHONIOENCODING"] = "utf-8"
+    command = [sys.executable, "-m", "workhorse.schema", "migrate"]
+    reference_code, reference = _console_stderr(command, environment, tmp_path, "pipe")
+    expected = f"{_cli.UNVERIFIED_TLS_WARNING}\n{reference.decode('utf-8')}"
+    assert installed == ("Error:" not in expected)
+    environment["PYTHONIOENCODING"] = encoding
+    # The bytes that the stream of Python writes for the expected text.
+    _, stream = _console_stderr(
+        [sys.executable, "-c", "import sys; sys.stderr.write(sys.argv[1])", expected],
+        environment,
+        tmp_path,
+        target,
+    )
+    with tls_proxy(database_url, certificate, key) as port:
+        environment["DATABASE_URL"] = through(
+            database_url, port, sslmode="require", sslrootcert=no_root
+        )
+        code, raw = _console_stderr(command, environment, tmp_path, target)
+    assert code == reference_code
+    assert raw == stream
+    assert raw.count(mark) == (0 if (encoding, target) == ("utf-16", "pipe") else 1)
+    assert raw.find(mark) <= 0
+    # Without a mark, UTF-16 is in the byte order of the machine.
+    decoding = encoding if raw.startswith(mark) else f"utf-16-{sys.byteorder[0]}e"
+    assert io.TextIOWrapper(io.BytesIO(raw), encoding=decoding, newline="").read() == expected
 
 
 def plan_with(**fields: object) -> dict[str, Any]:
@@ -897,7 +1336,7 @@ def test_a_cause_that_can_quote_row_values_is_withheld(
     database_url: str, monkeypatch: pytest.MonkeyPatch, query: str, cause: str
 ) -> None:
     monkeypatch.setattr(_cli, "embedded_schema_plan", lambda: one_step_plan(query))
-    code, stdout, stderr = run_command(["migrate", "--database-url", database_url])
+    code, stdout, stderr = run_command(["migrate", "--database-url", plain_text(database_url)])
     assert SENSITIVE not in stderr
     assert (code, stdout, stderr) == (
         1,
@@ -929,7 +1368,7 @@ def test_the_command_removes_control_characters_from_each_server_text(
     )
     plan = plan_with(install={**PLAN["install"], "script": script})
     monkeypatch.setattr(_cli, "embedded_schema_plan", lambda: plan)
-    assert run_command(["install"], {"DATABASE_URL": database_url}) == (1, "", stderr)
+    assert run_command(["install"], {"DATABASE_URL": plain_text(database_url)}) == (1, "", stderr)
 
 
 # The package
@@ -981,8 +1420,9 @@ def test_the_wheel_holds_the_plan_and_its_command_runs_from_an_installed_wheel(
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute("DROP SCHEMA workhorse CASCADE")
     current = PLAN["currentVersion"]
+    plain_url = plain_text(database_url)
     install = subprocess.run(
-        [str(interpreter.parent / "workhorse-schema"), "install", "--database-url", database_url],
+        [str(interpreter.parent / "workhorse-schema"), "install", "--database-url", plain_url],
         check=False,
         cwd=tmp_path,
         env=environment,
@@ -999,7 +1439,7 @@ def test_the_wheel_holds_the_plan_and_its_command_runs_from_an_installed_wheel(
         [str(interpreter), "-m", "workhorse.schema", "migrate"],
         check=False,
         cwd=tmp_path,
-        env={**environment, "WORKHORSE_DATABASE_URL": database_url},
+        env={**environment, "WORKHORSE_DATABASE_URL": plain_url},
         capture_output=True,
         text=True,
         timeout=120,

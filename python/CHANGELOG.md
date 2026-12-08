@@ -121,6 +121,21 @@ If a function cannot open a connection from a connection string, it raises
 command, without the URL. Its `driver_error` attribute holds the error of Psycopg. That error is
 not the cause or the context of `SchemaConnectionError`, so a traceback does not show its text.
 
+The command reads `sslmode` as libpq does. With `prefer`, the default, and with `require`, libpq
+verifies the certificate chain only if a root certificate file exists: the `sslrootcert` file, or
+`~/.postgresql/root.crt`. With libpq 16 or later, `sslrootcert=system` uses the root certificates
+of the system. The Node.js CLI reads `require` as `verify-full`. Thus if the connection
+uses TLS and libpq did not verify the server certificate, the command writes one line on standard
+error before its other output:
+
+```text
+Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it.
+```
+
+The exit code does not change. A connection without TLS, a connection with `verify-ca` or
+`verify-full`, and a connection that did not open give no warning. The Go and Rust commands write
+the same line. The functions of `workhorse.schema` write no warning.
+
 The runner sends the queries of the schema plan that the package holds, `workhorse/schema-plan.json`
 ([ADR 0128](../docs/decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)).
 It applies no contract step. `workhorse schema status` and `workhorse schema contract` stay in the

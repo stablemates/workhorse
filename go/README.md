@@ -33,6 +33,13 @@ need no Node.js. `go run`
 uses the module version that your `go.mod` requires, so the schema matches the application. The
 command applies the additive migrations and stops before a contract step.
 
+The command reads `sslmode` as pgx does. With `prefer`, the default, it tries TLS first. If the
+server refuses TLS, the command uses plain text. With `prefer`, it does not verify the server
+certificate. With `require`, it verifies the chain only if `sslrootcert`
+names a root certificate file. The Node.js CLI reads `require` as `verify-full`. If the connection
+uses TLS and does not verify the server, the command writes a warning on standard error. To verify
+the server, set `sslmode=verify-full`.
+
 A Go deployment program can call `schema.Install` and `schema.Migrate` of the package
 `github.com/stablemates/workhorse/go/schema` in place of the command. If a function cannot open a
 connection from a database URL, it returns a `*schema.ConnectionError`. Its message is a fixed

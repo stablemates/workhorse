@@ -17,6 +17,9 @@
 //
 // The status and contract commands stay in the Node.js CLI. workhorse-schema refuses them with the
 // usage exit code.
+//
+// If the connection uses TLS and does not verify the certificate of the server, the command writes
+// a warning on standard error. The exit code does not change.
 package main
 
 import (
@@ -28,6 +31,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/stablemates/workhorse/go/internal/schematls"
 	"github.com/stablemates/workhorse/go/schema"
 )
 
@@ -39,6 +43,12 @@ const (
 )
 
 const program = "workhorse-schema"
+
+// unverifiedTLSWarning is the line on standard error for a connection that uses TLS and does not
+// verify the certificate of the server. The Python and Rust workhorse-schema commands write the
+// same line. The Node.js CLI reads sslmode=require as verify-full, and pgx does not, so the line
+// tells an operator who moves a deployment step from the Node.js CLI to this command.
+const unverifiedTLSWarning = "Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it."
 
 // unknownCommand is the usage error for an unknown command word. It does not repeat the word,
 // because the word can be a database URL. The Python workhorse-schema command gives the same text.
@@ -90,6 +100,13 @@ starts with 22 or 23, a field that can quote the values of a row or an input is 
 `
 
 func main() {
+	// By default, the Go runtime stops the program with SIGPIPE when a write to standard output or
+	// standard error finds a closed pipe. The runtime does not do this for an ignored SIGPIPE, and
+	// the write gives EPIPE. Thus a reader that closed standard error does not stop the command at
+	// the TLS warning, before it installs or migrates. If standard output is a closed pipe, the
+	// report fails with EPIPE, and the command exits with code 1 and writes no line, as the Rust
+	// command does.
+	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr)
 	stop()
@@ -98,6 +115,9 @@ func main() {
 
 // run runs one command line and gives its exit code.
 func run(ctx context.Context, args []string, lookup func(string) (string, bool), stdout, stderr io.Writer) int {
+	ctx = schematls.WithNotice(ctx, func() {
+		_, _ = fmt.Fprintln(stderr, unverifiedTLSWarning)
+	})
 	source, err := dispatch(ctx, args, lookup, stdout)
 	if err == nil {
 		return successExitCode
@@ -106,6 +126,10 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 	if errors.As(err, &usage) {
 		_, _ = fmt.Fprintf(stderr, "Error: %s\n", usage.message)
 		return usageExitCode
+	}
+	var output *outputError
+	if errors.As(err, &output) {
+		return failureExitCode
 	}
 	_, _ = io.WriteString(stderr, describeFailure(err, source))
 	return failureExitCode
@@ -127,8 +151,7 @@ func dispatch(ctx context.Context, args []string, lookup func(string) (string, b
 			return "", err
 		}
 		if parsed.flags[helpOption.name] || len(args) == 0 {
-			_, err := io.WriteString(stdout, schemaHelp)
-			return "", err
+			return "", writeOutput(stdout, schemaHelp)
 		}
 	}
 	switch action {
@@ -148,8 +171,7 @@ func dispatch(ctx context.Context, args []string, lookup func(string) (string, b
 		if action == "migrate" {
 			help = schemaMigrateHelp
 		}
-		_, err := io.WriteString(stdout, help)
-		return "", err
+		return "", writeOutput(stdout, help)
 	}
 	databaseURL, source, err := resolveDatabaseURL(parsed, lookup)
 	if err != nil {
@@ -162,14 +184,29 @@ func dispatch(ctx context.Context, args []string, lookup func(string) (string, b
 		if err != nil {
 			return source, err
 		}
-		_, err = fmt.Fprintln(stdout, result.Report)
-		return source, err
+		return source, writeOutput(stdout, result.Report+"\n")
 	}
 	// Installation is clean-database only. It refuses an existing schema that is not current;
 	// migrate owns upgrades.
 	if err := schema.Install(ctx, databaseURL); err != nil {
 		return source, err
 	}
-	_, err = fmt.Fprintf(stdout, "Installed Workhorse schema v%d.\n", schema.CurrentVersion())
-	return source, err
+	return source, writeOutput(stdout, fmt.Sprintf("Installed Workhorse schema v%d.\n", schema.CurrentVersion()))
+}
+
+// outputError is a failed write to standard output, for example to a closed pipe. It is not a
+// database failure, so the command writes no line for it and exits with code 1, as the Rust
+// command does.
+type outputError struct{ err error }
+
+func (e *outputError) Error() string { return e.err.Error() }
+
+func (e *outputError) Unwrap() error { return e.err }
+
+// writeOutput writes text to stdout, and gives an *outputError if the write fails.
+func writeOutput(stdout io.Writer, text string) error {
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return &outputError{err: err}
+	}
+	return nil
 }
