@@ -3210,10 +3210,14 @@ func (worker *Worker) superviseOwnership(
 			resetTimer(watchdog, untilLeaseEnd(leaseEnd))
 			return true
 		}
+		// The handler learns of the loss before the log record, because a log handler can block
+		// on its writer, and the lease must not outlive the expiry PostgreSQL holds meanwhile.
 		loseLease := func() {
-			worker.recordLeaseWatchdog(ctx, task)
 			if handlerRunning {
 				cancelHandler(&LeaseLostError{TaskID: task.ID})
+			}
+			worker.recordLeaseWatchdog(ctx, task)
+			if handlerRunning {
 				done <- ownershipResult{status: workerOwnershipStale}
 			}
 		}

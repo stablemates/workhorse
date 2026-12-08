@@ -412,7 +412,7 @@ def test_a_factory_procedure_that_leaves_a_transaction_fails_its_request(
         return {"taskId": task_ids[-1]}
 
     try:
-        host = _host(factory, enqueue_test=enqueue_test)
+        host = _host(factory, _procedures={"enqueueTest": enqueue_test})
         status, body = _call(host, "enqueueTest", _ENQUEUE_TEST)
         assert (status, body["json"]["code"]) == (500, "INTERNAL_SERVER_ERROR")
         assert len(task_ids) == 1
@@ -438,7 +438,7 @@ def test_a_factory_procedure_error_stays_when_it_leaves_a_transaction(
         raise RuntimeError("procedure marker")
 
     try:
-        host = _host(factory, enqueue_test=enqueue_test)
+        host = _host(factory, _procedures={"enqueueTest": enqueue_test})
         with caplog.at_level("ERROR", logger="workhorse.dashboard"):
             status, body = _call(host, "enqueueTest", _ENQUEUE_TEST)
         assert (status, body["json"]["code"]) == (500, "INTERNAL_SERVER_ERROR")
@@ -465,7 +465,7 @@ def test_a_pool_procedure_that_leaves_a_transaction_fails_its_request(database_u
             task_ids.append(Queue(connection).enqueue("review.post-procedure", {}))
             return {"taskId": task_ids[-1]}
 
-        host = _host(pool, enqueue_test=enqueue_test)
+        host = _host(pool, _procedures={"enqueueTest": enqueue_test})
         status, body = _call(host, "enqueueTest", _ENQUEUE_TEST)
         assert (status, body["json"]["code"]) == (500, "INTERNAL_SERVER_ERROR")
         assert len(task_ids) == 1
@@ -693,3 +693,69 @@ def test_a_factory_host_serves_the_page_and_assets_with_no_connection() -> None:
     asset = re.search(rb"\./assets/[^\"]+\.js", page)
     assert asset is not None
     assert _get(host, "/workhorse" + asset.group().decode()[1:])[0] == 200
+
+
+@pytest.mark.integration
+def test_a_callback_can_borrow_from_the_pool_of_its_own_request(database_url: str) -> None:
+    with ConnectionPool(
+        database_url, min_size=1, max_size=1, timeout=0.5, kwargs={"autocommit": True}, open=True
+    ) as pool:
+
+        def enqueue_test(_value: object, _actor: str) -> object:
+            with pool.connection() as connection:
+                return {"taskId": Queue(connection).enqueue("dashboard.callback-pool", {})}
+
+        host = _host(pool, enqueue_test=enqueue_test)
+        assert _call(host, "taskCounts")[0] == 200
+        status, response = _call(host, "enqueueTest", _ENQUEUE_TEST)
+        assert status == 200, response
+
+
+@pytest.mark.integration
+def test_a_schedule_callback_can_borrow_from_the_pool_of_its_own_request(database_url: str) -> None:
+    with ConnectionPool(
+        database_url, min_size=1, max_size=1, timeout=0.5, kwargs={"autocommit": True}, open=True
+    ) as pool:
+
+        def pause(value: Any, _actor: str) -> object:
+            with pool.connection() as connection:
+                connection.execute("SELECT 1")
+            return {"paused": value["paused"]}
+
+        host = _host(pool, set_schedule_paused=pause)
+        value = {
+            "kind": "user",
+            "namespace": "default",
+            "name": "check",
+            "paused": True,
+            "audit": _AUDIT,
+        }
+        assert _call(host, "setSchedulePaused", value) == (200, {"json": {"paused": True}})
+
+
+@pytest.mark.integration
+def test_factory_callbacks_still_run_one_at_a_time(database_url: str) -> None:
+    first_entered, second_entered, release = Event(), Event(), Event()
+
+    def enqueue(_value: object, _actor: str) -> object:
+        if not first_entered.is_set():
+            first_entered.set()
+            release.wait(3)
+        else:
+            second_entered.set()
+        return {"taskId": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}
+
+    factory = _Factory(database_url)
+    host = _host(factory, enqueue_test=enqueue)
+    try:
+        first, first_results = _in_thread(lambda: _call(host, "enqueueTest", _ENQUEUE_TEST))
+        assert first_entered.wait(3)
+        second, second_results = _in_thread(lambda: _call(host, "enqueueTest", _ENQUEUE_TEST))
+        overlapped = second_entered.wait(0.5)
+    finally:
+        release.set()
+        first.join(4)
+        second.join(4)
+        factory.close()
+    assert first_results[0][0] == second_results[0][0] == 200
+    assert not overlapped

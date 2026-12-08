@@ -377,6 +377,29 @@ function parseAfter(value: string): number {
 }
 
 /**
+ * The other UUID spellings that PostgreSQL's uuid input accepts: upper case, braces around the
+ * digits, no hyphens, or a hyphen after any group of four digits. 1.1.0 passed them to the cast.
+ */
+const POSTGRES_UUID_INPUT =
+  /^(?:\{[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}\}|[0-9a-f]{4}(?:-?[0-9a-f]{4}){7})$/iu;
+
+/**
+ * The canonical lower-case form of a UUID in any spelling that PostgreSQL accepts, or undefined.
+ * The canonical form goes on, so a cursor that a command builds from the id parses again.
+ */
+export function canonicalUuid(id: string): string | undefined {
+  if (!UUID_PATTERN.test(id) && !POSTGRES_UUID_INPUT.test(id)) return undefined;
+  const digits = id.replaceAll(/[{}-]/gu, "").toLowerCase();
+  return [
+    digits.slice(0, 8),
+    digits.slice(8, 12),
+    digits.slice(12, 16),
+    digits.slice(16, 20),
+    digits.slice(20),
+  ].join("-");
+}
+
+/**
  * A malformed group id or task id is a usage error, not a PostgreSQL cast failure. The cast
  * failure quotes the value, and the value can be a database URL by mistake.
  */
@@ -386,10 +409,11 @@ function requireUuid(
   name: "group-id" | "task-id",
 ): string {
   const id = requirePositional(positionals, command, name);
-  if (!UUID_PATTERN.test(id)) {
+  const canonical = canonicalUuid(id);
+  if (canonical === undefined) {
     throw new CliUsageError(`admin ${command} requires a UUID <${name}>`);
   }
-  return id;
+  return canonical;
 }
 
 function requirePositional(positionals: readonly string[], command: string, name: string): string {

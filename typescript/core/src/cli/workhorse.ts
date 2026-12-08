@@ -25,6 +25,8 @@ import type { WorkerProcessDefinition } from "../worker-process.js";
 import {
   CliUsageError,
   parseCommandArgs,
+  redactDatabaseUrl,
+  rememberDatabaseUrl,
   resolveDatabaseUrl,
   resolvedDatabaseUrlSource,
   unexpectedArgument,
@@ -743,6 +745,7 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
   if (workspaceUrls && values["database-url"] !== undefined) {
     throw new CliUsageError("--database-url cannot be combined with workspaces");
   }
+  for (const url of Object.values(workspaceUrls?.workspaces ?? {})) rememberDatabaseUrl(url);
   const databaseUrl = workspaceUrls ? undefined : resolveDatabaseUrl(values);
   const port = values.port === undefined ? 3000 : parsePositiveInteger(values.port, "--port");
   if (port > 65_535) {
@@ -766,7 +769,7 @@ async function runDashboardCommand(args: readonly string[]): Promise<void> {
 
   if (allowMutations) {
     process.stderr.write(
-      `Warning: mutations are enabled and attributed to "${actor}". Attribution is not authorization.\n`,
+      `Warning: mutations are enabled and attributed to ${describeActor(actor)}. Attribution is not authorization.\n`,
     );
   }
 
@@ -1003,9 +1006,19 @@ async function main(args: readonly string[]): Promise<void> {
   throw new Error(`No handler for the declared command: ${command}`);
 }
 
+/**
+ * The actor in quotes when it looks like a name, else a fixed phrase. An operator can pass the
+ * database URL to `--actor` by mistake, and the warning must not repeat it.
+ */
+function describeActor(actor: string): string {
+  return /^[\w.@+-]{1,128}$/u.test(actor) ? `"${actor}"` : "the --actor value";
+}
+
 /** The stack of `error`, or its text, without terminal control characters apart from tab. */
-function printableStack(error: unknown): string {
-  return printableText(error instanceof Error ? (error.stack ?? error.message) : inspect(error));
+function printableStack(error: unknown, redact = false): string {
+  const text = error instanceof Error ? (error.stack ?? error.message) : inspect(error);
+  // The URLs are replaced before the control characters go, because a URL can hold one.
+  return printableText(redact ? redactDatabaseUrl(text) : text);
 }
 
 /** `text` without terminal control characters apart from tab and line feed. */
@@ -1032,17 +1045,19 @@ try {
     const failure = stepFailure
       ? undefined
       : describeDatabaseFailure(error, resolvedDatabaseUrlSource());
-    if (failure) process.stderr.write(`Error: ${failure}\n`);
+    if (failure) process.stderr.write(`Error: ${redactDatabaseUrl(failure)}\n`);
     else {
       // The message of a driver error is server text. A control sequence in it must not change
       // the terminal, so each line of the stack loses its control characters, also the first.
-      process.stderr.write(`${printableStack(error)}\n`);
+      // The stack of a failed step starts with the CLI's own sentence, which scripts match, and
+      // its server text is in the cause. Any other stack can quote server text from line one.
+      process.stderr.write(`${printableStack(error, !stepFailure)}\n`);
       // A failed migration step keeps the PostgreSQL error as its cause. Its lines go after the
       // outer error, so the first line that a script matches does not change.
       const cause = stepFailure
         ? describeStepFailureCause(error, resolvedDatabaseUrlSource())
         : describeDatabaseCause(error);
-      if (cause !== undefined) process.stderr.write(cause);
+      if (cause !== undefined) process.stderr.write(redactDatabaseUrl(cause));
     }
     process.exitCode = 1;
   }

@@ -11,6 +11,13 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### The lease watchdog stops the handler before it writes its log record
+
+When the local lease window ends, the worker now cancels the handler context with
+`ErrLeaseLost` first and writes `workhorse.task.lease_expired` after. Before, a log handler that
+blocked on its writer delayed the cancellation, and a handler could keep running after the expiry
+that PostgreSQL holds.
+
 ### The worker warns about a late heartbeat renewal
 
 A worker container can get too little CPU, for example during a deploy. Then its heartbeat rounds

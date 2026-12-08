@@ -42,7 +42,9 @@ A Python deployment script can call `install_schema` and `migrate_schema` from `
 Each function takes a connection string, or a Psycopg connection in autocommit mode. If a function
 cannot open a connection from a connection string, it raises `SchemaConnectionError`. Its message
 is a fixed sentence without the URL. Its `driver_error` attribute holds the error of Psycopg, whose
-text can quote the password.
+text can quote the password. When an application enables `DEBUG` on the `psycopg` logger, Psycopg
+logs the connection attempt before Workhorse sees the error, and that record can quote the password
+too. Keep that logger above `DEBUG` in a process that runs the schema functions.
 
 Only `workhorse schema status` and `workhorse schema contract` need the Node.js CLI, which needs
 Node.js 22 or newer. The status command reports the schema and PostgreSQL compatibility, and the

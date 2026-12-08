@@ -297,6 +297,35 @@ def test_a_caller_connection_must_be_in_autocommit_mode_and_outside_a_transactio
         assert connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
 
 
+def test_the_runner_uses_utf8_whatever_client_encoding_the_url_sets(database_url: str) -> None:
+    separator = "&" if "?" in database_url else "?"
+    latin1_url = f"{database_url}{separator}client_encoding=LATIN1"
+    with psycopg.connect(latin1_url, autocommit=True) as connection:
+        assert connection.info.encoding != "utf-8"
+        connection.execute("DROP SCHEMA workhorse CASCADE")
+        # A caller connection in another encoding is refused before any step.
+        with pytest.raises(ValueError, match="client encoding"):
+            install_schema(connection)
+        with pytest.raises(ValueError, match="client encoding"):
+            migrate_schema(connection)
+    # With a URL, the runner opens its session in UTF8.
+    install_schema(latin1_url)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT version FROM workhorse.schema_version").fetchall() == [
+            (PLAN["currentVersion"],)
+        ]
+
+
+def test_a_caller_connection_in_another_unicode_encoding_still_works(database_url: str) -> None:
+    with psycopg.connect(database_url, autocommit=True, client_encoding="GB18030") as connection:
+        assert connection.info.encoding != "utf-8"
+        connection.execute("DROP SCHEMA workhorse CASCADE")
+        install_schema(connection)
+        assert connection.execute("SELECT version FROM workhorse.schema_version").fetchall() == [
+            (PLAN["currentVersion"],)
+        ]
+
+
 def test_a_failed_install_leaves_the_connection_of_the_caller_usable(database_url: str) -> None:
     with psycopg.connect(database_url, autocommit=True) as connection:
         connection.execute("DROP SCHEMA workhorse CASCADE")

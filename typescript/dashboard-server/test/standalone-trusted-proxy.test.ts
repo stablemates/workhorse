@@ -68,7 +68,7 @@ describe("standalone dashboard trusted proxies", () => {
     };
     await expect(
       startDashboardServer(database, { ...options, trustedProxies: ["10.0.0.0/33"] }),
-    ).rejects.toThrow(/Invalid dashboard trusted proxy "10\.0\.0\.0\/33"/);
+    ).rejects.toThrow(/Invalid dashboard trusted proxy \(entry 1\): expected a prefix length/);
     await expect(
       startDashboardServer(database, {
         ...options,
