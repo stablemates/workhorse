@@ -1700,6 +1700,9 @@ tier switch and the two history switches. The dashboard calls `Admin.setQueueTie
 a tier switch, the page names the check that refused it, and the queue keeps its tier. If the host
 cannot make these changes, the menu shows them disabled, with the reason.
 
+A queue can also have a default retry policy. The CLI and the dashboard do not change it. Call
+`Admin.setQueueRetryPolicy` of an SDK instead, as [Retries](/docs/retries#set-a-default-policy-for-a-queue) tells.
+
 <details>
 <summary>Reference: tier and history commands</summary>
 

@@ -24,6 +24,7 @@ class Stablemates::Workhorse::Admin
   def cancel_task_group(group_id, audit:)
   def get_checkpoint(task_id, name)
   def get_progress(task_id)
+  def get_queue_retry_policy(queue)
   def get_task(task_id)
   def get_task_group(group_id)
   def get_task_timeline(task_id, limit: 100, cursor: nil)
@@ -45,6 +46,7 @@ class Stablemates::Workhorse::Admin
   def repair_task_group_drift(audit:, limit: 1000)
   def resume_queue(queue, audit:)
   def set_queue_history(queue, record_attempts: nil, record_claims: nil)
+  def set_queue_retry_policy(queue, policy, audit:)
   def set_queue_tier(queue, tier, audit:)
   def set_worker_paused(worker_id, paused, audit:)
 

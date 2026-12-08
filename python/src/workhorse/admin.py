@@ -100,6 +100,8 @@ _SET_QUEUE_PAUSED = _catalogue_statement("set_queue_paused")
 _PURGE_QUEUE = _catalogue_statement("purge_queue")
 _SET_QUEUE_TIER = _catalogue_statement("set_queue_tier")
 _SET_QUEUE_HISTORY = _catalogue_statement("set_queue_history")
+_SET_QUEUE_RETRY_POLICY = _catalogue_statement("set_queue_retry_policy")
+_QUEUE_RETRY_POLICY = _catalogue_statement("queue_retry_policy")
 
 QueueTier = Literal["fast", "full"]
 
@@ -615,6 +617,46 @@ class Admin(_AdminOperations):
         except Exception as error:
             _raise_admin_error(error)
 
+    def set_queue_retry_policy(
+        self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit
+    ) -> RetryPolicy | None:
+        """Set the default retry policy of a queue, or clear it with ``None``.
+
+        An enqueue copies the default into each task of the queue that has no retry policy of its
+        own. It copies the default that it sees when it reads the queue settings, so an enqueue in
+        progress during a change can keep the earlier default. The result is the stored normalized
+        policy. The audit's ``request_id`` is not recorded. An empty queue name is rejected before
+        the statement.
+        """
+        _assert_sync_compatible(self._executor)
+        _validate_queue_name(queue_name)
+        _validate_audit(audit)
+        try:
+            row = _one(
+                self._sync_rows(
+                    _SET_QUEUE_RETRY_POLICY,
+                    (queue_name, _policy_parameter(policy), audit.actor, audit.reason),
+                ),
+                "workhorse.set_queue_retry_policy_v1",
+            )
+            return _optional_policy(row)
+        except Exception as error:
+            _raise_admin_error(error)
+
+    def get_queue_retry_policy(self, queue_name: str) -> RetryPolicy | None:
+        """The default retry policy of a queue, or ``None`` when the queue has none.
+
+        An empty queue name is rejected before the statement.
+        """
+        _assert_sync_compatible(self._executor)
+        _validate_queue_name(queue_name)
+        return _optional_policy(
+            _one(
+                self._sync_rows(_QUEUE_RETRY_POLICY, (queue_name,)),
+                "workhorse.queue_retry_policy_v1",
+            )
+        )
+
     def get_task_group(self, group_id: str) -> TaskGroup | None:
         _assert_sync_compatible(self._executor)
         return _optional_task_group(self._sync_rows(_GET_TASK_GROUP, (group_id,)))
@@ -893,6 +935,46 @@ class AsyncAdmin(_AdminOperations):
         except Exception as error:
             _raise_admin_error(error)
 
+    async def set_queue_retry_policy(
+        self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit
+    ) -> RetryPolicy | None:
+        """Set the default retry policy of a queue, or clear it with ``None``.
+
+        An enqueue copies the default into each task of the queue that has no retry policy of its
+        own. It copies the default that it sees when it reads the queue settings, so an enqueue in
+        progress during a change can keep the earlier default. The result is the stored normalized
+        policy. The audit's ``request_id`` is not recorded. An empty queue name is rejected before
+        the statement.
+        """
+        await _assert_async_compatible(self._executor)
+        _validate_queue_name(queue_name)
+        _validate_audit(audit)
+        try:
+            row = _one(
+                await self._async_rows(
+                    _SET_QUEUE_RETRY_POLICY,
+                    (queue_name, _policy_parameter(policy), audit.actor, audit.reason),
+                ),
+                "workhorse.set_queue_retry_policy_v1",
+            )
+            return _optional_policy(row)
+        except Exception as error:
+            _raise_admin_error(error)
+
+    async def get_queue_retry_policy(self, queue_name: str) -> RetryPolicy | None:
+        """The default retry policy of a queue, or ``None`` when the queue has none.
+
+        An empty queue name is rejected before the statement.
+        """
+        await _assert_async_compatible(self._executor)
+        _validate_queue_name(queue_name)
+        return _optional_policy(
+            _one(
+                await self._async_rows(_QUEUE_RETRY_POLICY, (queue_name,)),
+                "workhorse.queue_retry_policy_v1",
+            )
+        )
+
     async def get_task_group(self, group_id: str) -> TaskGroup | None:
         await _assert_async_compatible(self._executor)
         return _optional_task_group(await self._async_rows(_GET_TASK_GROUP, (group_id,)))
@@ -964,6 +1046,20 @@ class AsyncAdmin(_AdminOperations):
 def _validate_tier(tier: str) -> None:
     if tier not in ("fast", "full"):
         raise ValueError("tier must be 'fast' or 'full'")
+
+
+def _validate_queue_name(queue_name: str) -> None:
+    if not isinstance(queue_name, str) or not queue_name:
+        raise ValueError("queue must be a non-empty string")
+
+
+def _policy_parameter(policy: RetryPolicy | None) -> str | None:
+    return None if policy is None else json.dumps(dict(policy))
+
+
+def _optional_policy(row: _Row) -> RetryPolicy | None:
+    value = row["retry_policy"]
+    return None if value is None else cast(RetryPolicy, _json(value))
 
 
 def _queue_history(row: _Row) -> QueueHistory:

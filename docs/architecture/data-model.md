@@ -1406,11 +1406,18 @@ and expired-lease recovery.
 
 1. An override, including 0: a numeric `Queue.fail` delay, a numeric or callback-derived
    `WorkerOptions.retryDelayMs`, or an explicit `Queue.recoverExpired` delay.
-2. The persisted retry policy.
+2. The persisted retry policy. It is the policy of the enqueue request, or the
+   [queue default](#queue-default-retry-policy) that the enqueue copied into the task.
 3. Without a policy, compatibility remains path-specific:
    - Handler failure uses the legacy random delay
      `(count ** 4) + 15 + floor(random() * 10) * (count + 1)` seconds.
    - Lease recovery and execution timeout use a delay of 0.
+
+The defaults of step 3 do not change in a 1.x release. A retry at once after an execution timeout
+can start while the handler of the timed-out attempt still runs. To delay it, set a policy on the
+task or a default on its queue.
+[ADR 0130](../decisions/0130-add-a-default-retry-policy-for-each-queue.md)
+records why the default stays.
 
 A worker callback can return `undefined` to omit the override, so step 2 or 3 applies. The worker
 validates any other result before `fail_v1`, because `fail_v1` reads `-1` as terminal failure.
@@ -1424,6 +1431,72 @@ Policy bounds:
 
 Decorrelated jitter hashes stable task identity, current attempt, and persisted previous delay.
 Replay and `Queue` recreation therefore select the same value.
+
+#### Queue default retry policy
+
+An operator can set a default retry policy for a queue. An enqueue copies it into each new task of
+the queue whose request has no `retryPolicy`.
+
+- `queue_control.default_retry_policy` holds the normalized default or NULL. A check constraint
+  holds it to the output of `normalize_retry_policy_v1`. Migration 0111 adds the constraint
+  `NOT VALID`, and migration 0112 validates it under `SHARE UPDATE EXCLUSIVE`.
+- `set_queue_retry_policy_v1(p_queue_name, p_retry_policy, p_requested_by, p_reason)` validates
+  the actor and the reason with the limits of queue pause. It normalizes the policy and takes the
+  shared tier lock of the queue. Then it upserts the `queue_control` row with
+  `default_retry_policy_updated_by`, `default_retry_policy_reason`, and
+  `default_retry_policy_updated_at`. It does not change `updated_by`, `reason`, `updated_at`, or the
+  request ID columns of the pause. A NULL policy clears the default. The function returns the
+  stored policy or NULL.
+- The setter takes the tier lock before the row, as `set_queue_tier_v1` and an enqueue do. Without
+  it, a tier change can hold the exclusive tier lock and wait for the row, while the transaction of
+  the setter holds the row and waits for the tier lock in a later enqueue. PostgreSQL then ends one
+  of them with SQLSTATE `40P01`.
+- Each queue administration call, the setter included, must run in its own transaction, as
+  [Operations: Queue administration transactions](operations.md#queue-administration-transactions)
+  states. The tier-lock order of the setter does not prevent a deadlock in a transaction that also
+  pauses the queue, changes its history settings, purges it, or enqueues into it.
+- `queue_retry_policy_v1(p_queue_name)` returns the default, or NULL when the queue has none.
+- `lock_queue_controls_internal_v1` takes the shared tier lock and reads the tier and the default
+  of each queue in one statement. `lock_queue_tiers_v1` reads its fast-tier queues from it. Thus
+  `enqueue_batch_v1` and `enqueue_debounce_v1` read `queue_control` as often as before.
+- `enqueue_batch_v1` copies the default after the idempotency fingerprint. The fingerprint therefore holds
+  the policy of the request, and a change of the default does not make a replay conflict.
+- The replacement path of `enqueue_debounce_v1` copies the default in the same way.
+- A schedule fire enqueues through `enqueue_batch_v1`. A definition without a policy therefore gets
+  the default that is in force when the schedule fires.
+- `redrive_v1` copies the stored policy of the source task. It does not read the default again.
+
+The precedence is: the policy of the request, then the default of the queue, then the defaults of
+step 3. A change of the default does not change a task that already exists. An enqueue copies the
+default of its read in `lock_queue_controls_internal_v1`. If a change commits after that read and
+before the enqueue commits, the task gets the earlier default. A task accepted before a default
+exists keeps no policy, so step 3 applies to it.
+
+Each SDK has a call that sets the default and a call that reads it. The set call takes the audit
+of queue pause and does not record its request ID. Each call rejects an empty queue name before
+its statement.
+
+| SDK        | Set                                                       | Read                                   |
+| ---------- | --------------------------------------------------------- | -------------------------------------- |
+| TypeScript | `Admin.setQueueRetryPolicy(queueName, policy, audit)`     | `Admin.getQueueRetryPolicy(queueName)` |
+| Python     | `Admin.set_queue_retry_policy(queue_name, policy, audit)` | `Admin.get_queue_retry_policy`         |
+| Go         | `Admin.SetQueueRetryPolicy(ctx, queue, policy, audit)`    | `Admin.GetQueueRetryPolicy`            |
+| Rust       | `Admin::set_queue_retry_policy(queue, policy, audit)`     | `Admin::get_queue_retry_policy`        |
+| Ruby       | `Admin#set_queue_retry_policy(queue, policy, audit:)`     | `Admin#get_queue_retry_policy`         |
+| Java       | `Admin.setQueueRetryPolicy(queue, policy, audit)`         | `Admin.getQueueRetryPolicy`            |
+| Kotlin     | `Admin.setQueueRetryPolicySuspend(queue, policy, audit)`  | `Admin.getQueueRetryPolicySuspend`     |
+| C#         | `Admin.SetQueueRetryPolicyAsync(queue, policy, audit)`    | `Admin.GetQueueRetryPolicyAsync`       |
+
+Python `AsyncAdmin` has the same two calls. A null policy clears the default in each SDK. Java
+returns an empty `Optional` and C# returns `null` for no default. C# takes a typed `RetryPolicy`.
+The other SDKs take a JSON object, and PostgreSQL checks it. Ruby and the JVM check the shape of an
+enqueue policy before the statement, but not the policy of the set call.
+[ADR 0130](../decisions/0130-add-a-default-retry-policy-for-each-queue.md)
+records these differences.
+
+A policy has the three types and the keys of earlier releases. Exponential jitter and a new policy
+type wait for 2.0.0, because each changes the `RetryPolicy` type that a 1.x caller holds
+([ADR 0130](../decisions/0130-add-a-default-retry-policy-for-each-queue.md)).
 
 #### Dispatch indexes
 
@@ -3712,6 +3785,14 @@ characters, and the character length.
 
 `set_queue_tier_v1` and `set_queue_history_v1` write the `tier`, `record_attempts`, and
 `record_claims` columns described in [Fast tier](fast-tier.md#fast-tier).
+
+`set_queue_retry_policy_v1` writes `default_retry_policy`, `default_retry_policy_updated_by`,
+`default_retry_policy_reason`, and `default_retry_policy_updated_at`, as
+[Queue default retry policy](#queue-default-retry-policy) describes. It does not change `paused`,
+`updated_by`, `reason`, `updated_at`, or the request ID columns. Thus the setter keeps the shared
+attribution that the last pause, resume, or tier change wrote. The other writers do not keep it:
+`set_queue_tier_v1` writes its own actor, reason, and time to `updated_by`, `reason`, and
+`updated_at`, and `set_queue_history_v1` writes `updated_at`.
 
 #### `queue_purge_request`
 

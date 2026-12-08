@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-01
+- **Amended by:** [ADR 0130](0130-add-a-default-retry-policy-for-each-queue.md)
+  (the default retry policy of a queue)
 
 ## Context
 

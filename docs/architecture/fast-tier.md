@@ -102,7 +102,9 @@ Tier locks prevent the interleaving of a tier change with a write that read the 
 
 `lock_queue_tiers_v1(p_queue_names text[])` takes a shared transaction advisory lock on
 `'workhorse:queue-tier:' || name` for each distinct queue, in `"C"` collation order. It returns the
-names that are fast-tier.
+names that are fast-tier. Since migration 0111, it reads them from
+`lock_queue_controls_internal_v1`, which takes the same locks and also returns the default retry
+policy of each queue ([Queue default retry policy](data-model.md#queue-default-retry-policy)).
 
 - Enqueue, redrive, child creation, and policy synchronization take these shared locks before they
   read the tier.
@@ -280,7 +282,8 @@ decodes `DETAIL`. If a field is missing, it uses `unknown` for that field.
 
 `enqueue_batch_v1` handles fast-tier requests in these steps:
 
-1. It calls `lock_queue_tiers_v1` for the batch's queues.
+1. It takes the tier locks for the batch's queues through `lock_queue_controls_internal_v1`. The
+   same statement reads the default retry policy of each queue.
 2. It applies the rejections above.
 3. It inserts all fast-tier requests in one set-based operation: one `INSERT` into `task` and one
    into `fast_task_runtime`.

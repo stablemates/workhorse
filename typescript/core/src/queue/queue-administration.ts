@@ -3,6 +3,7 @@ import { claimDatabase } from "../heartbeat-connection.js";
 import { expectOneRow } from "../errors.js";
 import { logInfo } from "../telemetry.js";
 import { QueueModule } from "./module-context.js";
+import type { RetryPolicy } from "../types.js";
 
 /** A queue's storage tier. See ADR 0077. */
 export type QueueTier = "fast" | "full";
@@ -85,6 +86,26 @@ export class QueueAdministrationModule extends QueueModule {
       [queueName],
     );
     return result.rows[0]?.tier ?? "full";
+  }
+
+  async setQueueRetryPolicy(
+    queueName: string,
+    policy: RetryPolicy | null,
+    audit: { actor: string; reason: string },
+  ): Promise<RetryPolicy | null> {
+    const result = await this.context.database.query<{ retry_policy: RetryPolicy | null }>(
+      SQL_STATEMENTS["set_queue_retry_policy_v1"],
+      [queueName, policy === null ? null : JSON.stringify(policy), audit.actor, audit.reason],
+    );
+    return expectOneRow(result, "workhorse.set_queue_retry_policy_v1").retry_policy;
+  }
+
+  async queueRetryPolicy(queueName: string): Promise<RetryPolicy | null> {
+    const result = await this.context.database.query<{ retry_policy: RetryPolicy | null }>(
+      SQL_STATEMENTS["queue_retry_policy_v1"],
+      [queueName],
+    );
+    return expectOneRow(result, "workhorse.queue_retry_policy_v1").retry_policy;
   }
 
   async setQueueHistory(

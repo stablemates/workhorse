@@ -454,6 +454,21 @@ body {
   }
 }
 
+/*
+ * A history row shows its summary on one line, and the hover title holds the full text. A narrow
+ * screen usually has no hover, so the summary wraps there and shows the full text, for example the
+ * explanation of a retry after an execution timeout.
+ */
+@media (max-width: 48em) {
+  .mantine-Text-root.boundary-timeline__summary[data-line-clamp] {
+    display: block;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+}
+
 html[data-mantine-color-scheme="dark"] .workhorse-brand__wordmark {
   filter: none;
 }

@@ -220,6 +220,9 @@ const allowedTypeScriptOnlyExamples: Partial<Record<(typeof crossSdkGuidePaths)[
     "rate-limits.mdx": 1,
     // The checkpoint input example is TypeScript only. Its reference table names each SDK call.
     "durable-execution.mdx": 1,
+    // The queue default retry policy example is TypeScript only. Its reference table names each
+    // SDK call.
+    "retries.mdx": 1,
   };
 
 for (const guidePath of crossSdkGuidePaths) {

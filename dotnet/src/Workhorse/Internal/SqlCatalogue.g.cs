@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 109;
-    internal const int MaximumSchemaVersion = 109;
+    internal const int MinimumSchemaVersion = 110;
+    internal const int MaximumSchemaVersion = 111;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -672,6 +672,30 @@ internal static class SqlCatalogue
         "SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)",
         3);
 
+    /// <summary><c>set_queue_retry_policy</c> (admin).</summary>
+    internal static readonly Statement SetQueueRetryPolicy = new(
+        "set_queue_retry_policy",
+        "SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy",
+        4);
+
+    /// <summary><c>set_queue_retry_policy_v1</c> (internal).</summary>
+    internal static readonly Statement SetQueueRetryPolicyV1 = new(
+        "set_queue_retry_policy_v1",
+        "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy",
+        4);
+
+    /// <summary><c>queue_retry_policy</c> (admin).</summary>
+    internal static readonly Statement QueueRetryPolicy = new(
+        "queue_retry_policy",
+        "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
+        1);
+
+    /// <summary><c>queue_retry_policy_v1</c> (internal).</summary>
+    internal static readonly Statement QueueRetryPolicyV1 = new(
+        "queue_retry_policy_v1",
+        "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
+        1);
+
     /// <summary><c>set_queue_paused_v1__queue_administration</c> (internal).</summary>
     internal static readonly Statement SetQueuePausedV1QueueAdministration = new(
         "set_queue_paused_v1__queue_administration",
@@ -1184,6 +1208,10 @@ internal static class SqlCatalogue
         SetQueueTierV1,
         SetQueueHistory,
         SetQueueHistoryV1,
+        SetQueueRetryPolicy,
+        SetQueueRetryPolicyV1,
+        QueueRetryPolicy,
+        QueueRetryPolicyV1,
         SetQueuePausedV1QueueAdministration,
         PrepareHistoryPartitionsV1,
         RollupStatsV1,

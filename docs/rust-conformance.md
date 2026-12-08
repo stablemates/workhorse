@@ -20,7 +20,7 @@ fixture does not pass, and when a listed fixture passes. `pnpm rust:test` runs i
 | `interpreter.json`      |        1 |       1 |                    0 |
 | `requests.json`         |        7 |       7 |                    0 |
 | `runtime.json`          |       54 |      54 |                    0 |
-| `scenarios.json`        |       23 |      23 |                    0 |
+| `scenarios.json`        |       24 |      24 |                    0 |
 | `schedules.json`        |        3 |       3 |                    0 |
 
 ## Expected unsupported fixtures

@@ -12,6 +12,7 @@ class Admin(_AdminOperations)
   default_queue: str  # set by __init__
   def get_checkpoint(self, task_id: str, name: str) -> TaskCheckpoint | None
   def get_progress(self, task_id: str) -> TaskProgress | None
+  def get_queue_retry_policy(self, queue_name: str) -> RetryPolicy | None
   def get_task(self, task_id: str) -> TaskSnapshot | None
   def get_task_group(self, group_id: str) -> TaskGroup | None
   def get_task_timeline(self, task_id: str, *, limit: int = 100, cursor: TaskTimelineCursor | None = None) -> TaskTimelinePage
@@ -33,6 +34,7 @@ class Admin(_AdminOperations)
   def repair_task_group_drift(self, audit: AdminAudit, *, limit: int = 1000) -> tuple[TaskGroupRepair, ...]
   def resume_queue(self, queue_name: str, audit: AdminAudit) -> None
   def set_queue_history(self, queue_name: str, *, record_attempts: bool | None = None, record_claims: bool | None = None) -> QueueHistory
+  def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
 
@@ -50,6 +52,7 @@ class AsyncAdmin(_AdminOperations)
   @classmethod def from_psycopg(cls, connection: _AsyncPsycopgConnectionInput, default_queue: str = 'default') -> AsyncAdmin
   async def get_checkpoint(self, task_id: str, name: str) -> TaskCheckpoint | None
   async def get_progress(self, task_id: str) -> TaskProgress | None
+  async def get_queue_retry_policy(self, queue_name: str) -> RetryPolicy | None
   async def get_task(self, task_id: str) -> TaskSnapshot | None
   async def get_task_group(self, group_id: str) -> TaskGroup | None
   async def get_task_timeline(self, task_id: str, *, limit: int = 100, cursor: TaskTimelineCursor | None = None) -> TaskTimelinePage
@@ -71,6 +74,7 @@ class AsyncAdmin(_AdminOperations)
   async def repair_task_group_drift(self, audit: AdminAudit, *, limit: int = 1000) -> tuple[TaskGroupRepair, ...]
   async def resume_queue(self, queue_name: str, audit: AdminAudit) -> None
   async def set_queue_history(self, queue_name: str, *, record_attempts: bool | None = None, record_claims: bool | None = None) -> QueueHistory
+  async def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   async def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   async def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
 
@@ -1245,6 +1249,7 @@ class Admin(_AdminOperations)
   default_queue: str  # set by __init__
   def get_checkpoint(self, task_id: str, name: str) -> TaskCheckpoint | None
   def get_progress(self, task_id: str) -> TaskProgress | None
+  def get_queue_retry_policy(self, queue_name: str) -> RetryPolicy | None
   def get_task(self, task_id: str) -> TaskSnapshot | None
   def get_task_group(self, group_id: str) -> TaskGroup | None
   def get_task_timeline(self, task_id: str, *, limit: int = 100, cursor: TaskTimelineCursor | None = None) -> TaskTimelinePage
@@ -1266,6 +1271,7 @@ class Admin(_AdminOperations)
   def repair_task_group_drift(self, audit: AdminAudit, *, limit: int = 1000) -> tuple[TaskGroupRepair, ...]
   def resume_queue(self, queue_name: str, audit: AdminAudit) -> None
   def set_queue_history(self, queue_name: str, *, record_attempts: bool | None = None, record_claims: bool | None = None) -> QueueHistory
+  def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
 
@@ -1283,6 +1289,7 @@ class AsyncAdmin(_AdminOperations)
   @classmethod def from_psycopg(cls, connection: _AsyncPsycopgConnectionInput, default_queue: str = 'default') -> AsyncAdmin
   async def get_checkpoint(self, task_id: str, name: str) -> TaskCheckpoint | None
   async def get_progress(self, task_id: str) -> TaskProgress | None
+  async def get_queue_retry_policy(self, queue_name: str) -> RetryPolicy | None
   async def get_task(self, task_id: str) -> TaskSnapshot | None
   async def get_task_group(self, group_id: str) -> TaskGroup | None
   async def get_task_timeline(self, task_id: str, *, limit: int = 100, cursor: TaskTimelineCursor | None = None) -> TaskTimelinePage
@@ -1304,6 +1311,7 @@ class AsyncAdmin(_AdminOperations)
   async def repair_task_group_drift(self, audit: AdminAudit, *, limit: int = 1000) -> tuple[TaskGroupRepair, ...]
   async def resume_queue(self, queue_name: str, audit: AdminAudit) -> None
   async def set_queue_history(self, queue_name: str, *, record_attempts: bool | None = None, record_claims: bool | None = None) -> QueueHistory
+  async def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   async def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   async def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
 

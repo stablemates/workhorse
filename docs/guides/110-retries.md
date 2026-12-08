@@ -1,6 +1,6 @@
 # How does a failed task get another attempt?
 
-<!-- scenario-names: provider.sync -->
+<!-- scenario-names: provider.sync, providers -->
 
 If a handler throws an error, only that attempt fails. The task stays the same task. Workhorse
 records the failure and checks the attempt budget. The attempt budget is the maximum number of
@@ -135,9 +135,10 @@ policy as for the errors. PostgreSQL selects the delay from the policy that the 
 this policy after a thrown error and after an expired lease. Thus, a worker that stops does not
 cause a different delay than a handler that fails.
 
-If a task has no retry policy, the two paths use different delays. After a thrown error, Workhorse
-uses an older random delay. After an expired lease, Workhorse retries the task at once. Set a retry
-policy if the delay must be the same on both paths.
+If a task has no retry policy, the paths use different delays. After a thrown error, Workhorse uses
+an older random delay. After an expired lease or an [execution timeout](140-deadlines-and-timeouts.md), Workhorse retries the
+task at once. Set a retry policy, or a default for the queue, if the delay must be the same on each
+path.
 
 You can also give a delay that has priority over the policy. `Queue.fail` takes a delay.
 `WorkerOptions.retryDelayMs` takes a number or a function of the attempt number and the task. A
@@ -154,7 +155,8 @@ delay before it writes the failure, and it never changes the delay to a value th
 
 1. **Override.** A numeric `Queue.fail` delay, a numeric or callback-derived
    `WorkerOptions.retryDelayMs`, or an explicit `Queue.recoverExpired` delay. Zero counts.
-2. **Policy.** The persisted retry policy of the task.
+2. **Policy.** The persisted retry policy of the task. It is the policy of the enqueue request, or
+   the default of the queue that the enqueue copied into the task.
 3. **No policy.** The source decides:
 
 | Source            | Delay                                                                       |
@@ -162,6 +164,8 @@ delay before it writes the failure, and it never changes the delay to a value th
 | Handler failure   | `(n − 1)^4 + 15 + floor(random() × 10) × n` seconds, for failed attempt `n` |
 | Lease recovery    | 0                                                                           |
 | Execution timeout | 0                                                                           |
+
+The defaults of step 3 do not change in a 1.x release.
 
 `WorkerOptions.retryDelayMs` is a number or `(attempt, task) => number | undefined`. A callback that
 returns `undefined` gives no override, so step 2 or 3 applies.
@@ -175,6 +179,76 @@ and then check the same range.
 attempts left. The worker sends it for a durable replay conflict.
 
 More detail: [Data model: Retry delay selection](../architecture/data-model.md#retry-delay-selection), [Lifecycle: Worker options](../architecture/lifecycle.md#worker-options), and [Schema and SQL protocol: Durable replay conflicts](../architecture/schema-and-protocol.md#durable-replay-conflicts).
+
+</details>
+
+## Set a default policy for a queue
+
+**Example.** The operator of the `providers` queue wants one retry policy for each task of the queue.
+
+1. The operator sets an exponential default for the `providers` queue.
+2. An application enqueues a `provider.sync` task without `retryPolicy`. Workhorse copies the
+   default into the task.
+3. An application enqueues a second task with a fixed policy. That task keeps its own policy.
+4. The operator changes the default to a fixed policy. The first task keeps the exponential
+   policy.
+
+Thus, an enqueue copies the default that it sees when it reads the settings of the queue. The task
+keeps that copy when it fails later. An enqueue that is in progress during a change can keep the
+earlier default. A policy in the enqueue request has priority over the default.
+
+```ts
+await admin.setQueueRetryPolicy(
+  "providers",
+  { type: "exponential", initialDelayMs: 20_000, multiplier: 2, maxDelayMs: 600_000 },
+  {
+    actor: "ops@example.com",
+    reason: "spread the retries of the provider tasks",
+    requestId: crypto.randomUUID(),
+  },
+);
+```
+
+A null policy removes the default. `Admin.getQueueRetryPolicy` reads it. A default also delays the
+retry after an execution timeout. Without a policy, that retry starts at once, and it can run while
+the handler of the timed-out attempt still runs. With the default above, the first retry after a
+timeout waits 20 seconds. Each SDK rejects an empty queue name before the statement.
+
+Call the setter in its own transaction. Do not put it in one transaction with another queue
+administration call or with an enqueue, because such a transaction can end with SQLSTATE `40P01`.
+[Operations: Queue administration transactions](../architecture/operations.md#queue-administration-transactions)
+gives the cases.
+
+<details>
+<summary>Reference: queue default retry policy</summary>
+
+| SDK        | Set                                | Read                               |
+| ---------- | ---------------------------------- | ---------------------------------- |
+| TypeScript | `Admin.setQueueRetryPolicy`        | `Admin.getQueueRetryPolicy`        |
+| Python     | `Admin.set_queue_retry_policy`     | `Admin.get_queue_retry_policy`     |
+| Go         | `Admin.SetQueueRetryPolicy`        | `Admin.GetQueueRetryPolicy`        |
+| Rust       | `Admin::set_queue_retry_policy`    | `Admin::get_queue_retry_policy`    |
+| Ruby       | `Admin#set_queue_retry_policy`     | `Admin#get_queue_retry_policy`     |
+| Java       | `Admin.setQueueRetryPolicy`        | `Admin.getQueueRetryPolicy`        |
+| Kotlin     | `Admin.setQueueRetryPolicySuspend` | `Admin.getQueueRetryPolicySuspend` |
+| C#         | `Admin.SetQueueRetryPolicyAsync`   | `Admin.GetQueueRetryPolicyAsync`   |
+
+- `set_queue_retry_policy_v1(p_queue_name, p_retry_policy, p_requested_by, p_reason)` writes
+  `queue_control.default_retry_policy` and returns the stored policy. A NULL policy clears it. The
+  request ID of the audit is not recorded.
+- The setter records its actor, reason, and time in `default_retry_policy_updated_by`,
+  `default_retry_policy_reason`, and `default_retry_policy_updated_at`. It does not change the
+  audit columns of a queue pause.
+- `queue_retry_policy_v1(p_queue_name)` returns the default, or NULL.
+- The enqueue reads the default in `lock_queue_controls_internal_v1`, in the statement that reads
+  the tier. It copies the default of that read, also when a change commits before the enqueue
+  commits.
+- The enqueue copies the default after the idempotency fingerprint. A replay of the same request
+  after a change of the default returns the first task.
+- A debounce replacement and a schedule fire copy the default that is in force at that time. A
+  redrive copies the stored policy of its source task.
+
+More detail: [Data model: Queue default retry policy](../architecture/data-model.md#queue-default-retry-policy) and [ADR 0130](../decisions/0130-add-a-default-retry-policy-for-each-queue.md).
 
 </details>
 

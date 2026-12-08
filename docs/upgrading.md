@@ -7,6 +7,33 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.1.x to 1.2.0
+
+1.2.0 lets an operator set a default retry policy for a queue. The upgrade is a rolling deployment, and a mixed fleet is
+supported while it runs.
+
+1. Run `workhorse schema migrate` from the deployment pipeline before any 1.2.0 process starts. The
+   command applies migrations 0111 through 0112 and leaves the schema at version 111. The SDK
+   schema floor rises from 109 to 110. A 1.2.0 process refuses every mutation on a schema below
+   version 110, because its admin client calls `set_queue_retry_policy_v1` and
+   `queue_retry_policy_v1`.
+2. Roll out the new processes in any order. A 1.1.x process keeps working on schema 111. A queue
+   default has the policy types and keys of 1.1.x, so a 1.1.x process can read and enqueue each
+   task that got a default.
+
+| Migration                                                        | Schema version | Purpose                                                                                                                                                |
+| ---------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `0111-add-a-default-retry-policy-for-each-queue.sql`             | 110            | The column `queue_control.default_retry_policy` holds a default that enqueue copies into a task. Its check constraint is `NOT VALID`.                  |
+| `0112-validate-the-default-retry-policy-check-of-each-queue.sql` | 111            | Validate the check constraint of `queue_control.default_retry_policy` under `SHARE UPDATE EXCLUSIVE`, so reads and writes of `queue_control` continue. |
+
+After the upgrade, no stored policy and no omitted-policy default changes. A task without a policy,
+on a queue without a default, retries at once after an execution timeout, as before. Set a default
+retry policy for the queue to delay that retry. Run each queue administration call in its own
+transaction
+([Operations: Queue administration transactions](architecture/operations.md#queue-administration-transactions)).
+[ADR 0130](decisions/0130-add-a-default-retry-policy-for-each-queue.md) gives the
+reasons.
+
 ## Upgrade from 1.0.x to 1.1.0
 
 1.1.0 fixes SQL protocol lock orders, admission shard borrowing, child enqueue validation guards,

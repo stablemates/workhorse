@@ -3,9 +3,9 @@ export const PROTOCOL_VERSION = 5;
 export const MINIMUM_PROTOCOL_VERSION = 5;
 export const MAXIMUM_PROTOCOL_VERSION = 5;
 export const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
-export const WORKHORSE_SCHEMA_VERSION = 109;
-export const MINIMUM_SCHEMA_VERSION = 109;
-export const MAXIMUM_SCHEMA_VERSION = 109;
+export const WORKHORSE_SCHEMA_VERSION = 111;
+export const MINIMUM_SCHEMA_VERSION = 110;
+export const MAXIMUM_SCHEMA_VERSION = 111;
 export const DEFAULT_TASK_VALUE_MAX_BYTES = 1048576;
 export const MAX_ENQUEUE_BATCH_SIZE = 1000;
 
@@ -207,6 +207,12 @@ export const SQL_STATEMENTS = {
     "SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text,$2::boolean,$3::boolean)",
   set_queue_history_v1:
     "SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)",
+  set_queue_retry_policy:
+    "SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy",
+  set_queue_retry_policy_v1:
+    "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy",
+  queue_retry_policy: "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
+  queue_retry_policy_v1: "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
   set_queue_paused_v1__queue_administration:
     "SELECT workhorse.set_queue_paused_v1($1::text, false, $2::text, $3::text, $4::text)",
   prepare_history_partitions_v1:

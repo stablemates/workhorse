@@ -754,6 +754,52 @@ func (admin *Admin) SetQueueHistory(ctx context.Context, queue string, recordAtt
 	return QueueHistory{RecordAttempts: boolValue(rows[0]["record_attempts"]), RecordClaims: boolValue(rows[0]["record_claims"])}, nil
 }
 
+// SetQueueRetryPolicy sets the default retry policy of a queue, or clears it with a nil policy. An
+// enqueue copies the default into each task of the queue that has no retry policy of its own. It
+// copies the default that it sees when it reads the queue settings, so an enqueue in progress
+// during a change can keep the earlier default. The result is the stored normalized policy, or nil.
+// The audit's RequestID is not recorded. An empty queue name is rejected before the statement.
+func (admin *Admin) SetQueueRetryPolicy(ctx context.Context, queue string, policy map[string]any, audit AdminAudit) (map[string]any, error) {
+	if queue == "" {
+		return nil, errors.New("queue must be a non-empty string")
+	}
+	if err := validateAdminAudit(audit); err != nil {
+		return nil, err
+	}
+	var parameter any
+	if policy != nil {
+		encoded, err := json.Marshal(policy)
+		if err != nil {
+			return nil, err
+		}
+		parameter = string(encoded)
+	}
+	rows, err := admin.query(ctx, adminStatementRegistry["set_queue_retry_policy"], queue, parameter, audit.Actor, audit.Reason)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("set_queue_retry_policy_v1 returned %d rows", len(rows))
+	}
+	return mapValue(rows[0]["retry_policy"]), nil
+}
+
+// GetQueueRetryPolicy returns the default retry policy of a queue, or nil when the queue has none.
+// An empty queue name is rejected before the statement.
+func (admin *Admin) GetQueueRetryPolicy(ctx context.Context, queue string) (map[string]any, error) {
+	if queue == "" {
+		return nil, errors.New("queue must be a non-empty string")
+	}
+	rows, err := admin.query(ctx, adminStatementRegistry["queue_retry_policy"], queue)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("queue_retry_policy_v1 returned %d rows", len(rows))
+	}
+	return mapValue(rows[0]["retry_policy"]), nil
+}
+
 func (admin *Admin) ListWorkers(ctx context.Context) ([]WorkerRegistryEntry, error) {
 	rows, err := admin.query(ctx, adminStatementRegistry["list_workers"])
 	if err != nil {

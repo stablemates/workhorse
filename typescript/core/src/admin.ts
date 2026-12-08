@@ -27,6 +27,7 @@ import type {
   RetentionPolicy,
   RetentionPolicyDefinition,
   RetentionPolicyImpact,
+  RetryPolicy,
   WorkerPauseResult,
   WorkerRegistryEntry,
 } from "./types.js";
@@ -398,6 +399,32 @@ export class Admin {
     settings: Partial<QueueHistorySettings>,
   ): Promise<QueueHistorySettings> {
     return this.modules.queueAdministration.setQueueHistory(queueName, settings);
+  }
+
+  /**
+   * Set the default retry policy of a queue, or clear it with `null`. An enqueue copies the default
+   * into each task of the queue that has no retry policy of its own. It copies the default that it
+   * sees when it reads the queue settings, so an enqueue in progress during a change can keep the
+   * earlier default. The result is the stored normalized policy. The audit's request ID is not
+   * recorded. An empty queue name is rejected before the statement.
+   */
+  async setQueueRetryPolicy(
+    queueName: string,
+    policy: RetryPolicy | null,
+    audit: AdminAudit,
+  ): Promise<RetryPolicy | null> {
+    if (queueName.length === 0) throw new RangeError("queue must be a non-empty string");
+    validateAdminAudit(audit);
+    return this.modules.queueAdministration.setQueueRetryPolicy(queueName, policy, audit);
+  }
+
+  /**
+   * The default retry policy of a queue, or `null` when the queue has none. An empty queue name is
+   * rejected before the statement.
+   */
+  async getQueueRetryPolicy(queueName: string): Promise<RetryPolicy | null> {
+    if (queueName.length === 0) throw new RangeError("queue must be a non-empty string");
+    return this.modules.queueAdministration.queueRetryPolicy(queueName);
   }
 
   /**

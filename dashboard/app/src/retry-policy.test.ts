@@ -33,6 +33,13 @@ describe("retry policy vocabulary", () => {
     });
   });
 
+  it("names the immediate retry after an execution timeout", () => {
+    expect(describeRetryEventSource("execution-timeout-immediate", null)).toMatchObject({
+      label: "Immediate retry after timeout",
+      exact: "Immediate execution-timeout compatibility default",
+    });
+  });
+
   it("explains a missing policy instead of hiding it", () => {
     const described = describeRetryPolicy(null);
     expect(described).toMatchObject({

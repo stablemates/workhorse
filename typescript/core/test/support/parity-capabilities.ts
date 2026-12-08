@@ -1458,6 +1458,37 @@ export const PARITY_OPERATOR_ROWS: readonly ParityRow[] = [
     },
   },
   {
+    capability: "Queue default retry policy",
+    dotnet: {
+      file: "Workhorse.Tests/AdminDatabaseTests.cs",
+      test: "SetsADefaultRetryPolicyThatAnEnqueueCopiesIntoATaskWithoutAPolicy",
+    },
+    jvm: {
+      file: "run/workhorse/AdminDatabaseTest.java",
+      test: "setsADefaultRetryPolicyThatAnEnqueueCopiesIntoATaskWithoutAPolicy",
+    },
+    ruby: {
+      file: "integration/admin_spec.rb",
+      example: "sets a default retry policy that an enqueue copies into a task without a policy",
+    },
+    rust: {
+      file: "admin_postgres.rs",
+      test: "a_queue_default_retry_policy_is_copied_into_a_task_without_a_policy",
+    },
+    typescript: {
+      file: "integration-retry-policy-defaults.test.ts",
+      patterns: ["admin.setQueueRetryPolicy", "admin.getQueueRetryPolicy"],
+    },
+    python: {
+      file: "test_queue_retry_policy.py",
+      patterns: ["admin.set_queue_retry_policy", "admin.get_queue_retry_policy"],
+    },
+    go: {
+      file: "queue_retry_policy_test.go",
+      patterns: ["admin.SetQueueRetryPolicy", "admin.GetQueueRetryPolicy"],
+    },
+  },
+  {
     capability: "Dead-letter listing and redrive",
     dotnet: {
       file: "Workhorse.Tests/AdminDatabaseTests.cs",

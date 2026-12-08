@@ -214,6 +214,12 @@ RSpec.describe Stablemates::Workhorse::Queue do
     prefix = "enqueue request 1: "
     expect(refusal(retry_policy: {"type" => "linear"}))
       .to eq("#{prefix}retry policy type must be fixed, exponential, or decorrelated-jitter")
+    expect(refusal(retry_policy: {"type" => "quartic"}))
+      .to eq("#{prefix}retry policy type must be fixed, exponential, or decorrelated-jitter")
+    expect(refusal(retry_policy: {"type" => "exponential", "initialDelayMs" => 1, "multiplier" => 2, "maxDelayMs" => 2, "jitter" => true}))
+      .to eq("#{prefix}exponential retry policy requires exactly type, initialDelayMs, multiplier, maxDelayMs")
+    expect(refusal(retry_policy: {"type" => "fixed", "delayMs" => 1, "jitter" => true}))
+      .to eq("#{prefix}fixed retry policy requires exactly type, delayMs")
     expect(refusal(retry_policy: {"type" => "fixed", "delayMs" => 1, "extra" => 1}))
       .to eq("#{prefix}fixed retry policy requires exactly type, delayMs")
     expect(refusal(retry_policy: {"type" => "fixed", "delayMs" => -1}))

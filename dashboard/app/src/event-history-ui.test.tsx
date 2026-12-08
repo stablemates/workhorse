@@ -45,6 +45,28 @@ function taskWithEvents(events: DashboardTaskDetail["events"]): DashboardTaskDet
   } as DashboardTaskDetail;
 }
 
+/**
+ * An `execution_timed_out` event as timeout_owned_v1 writes it when the task gets a next attempt. It
+ * records the retry on the event itself, writes no retry_scheduled event, and does not copy the
+ * policy into the details.
+ */
+function timedOut(id: string, delayMs: number, source: string) {
+  return {
+    id,
+    attempt: 1,
+    type: "execution_timed_out",
+    details: {
+      fence_token: "7",
+      execution_timeout_ms: 30_000,
+      next_state: delayMs === 0 ? "ready" : "scheduled",
+      next_attempt: 2,
+      retry_delay_ms: delayMs,
+      retry_delay_source: source,
+    },
+    occurredAt: "2026-08-15T12:00:00.000Z",
+  };
+}
+
 async function renderExport(
   name: "BoundaryTimeline" | "CoalescingSection",
   task: DashboardTaskDetail,
@@ -370,6 +392,51 @@ describe("dashboard event history", () => {
     expect(html).toContain(
       'title="attempt 2 · by operator@example.com · reason stuck deployment · awaiting handler',
     );
+  });
+
+  it("describes the retry of an execution timeout that schedules a next attempt", async () => {
+    const immediate = await renderExport(
+      "BoundaryTimeline",
+      taskWithEvents([timedOut("timeout-immediate", 0, "execution-timeout-immediate")]),
+    );
+    expect(immediate).toContain("Immediate retry after timeout");
+    expect(immediate).toContain("Immediate execution-timeout compatibility default");
+    // The summary text holds the retry explanation, not only the hover title, and its class lets
+    // it wrap on a narrow screen.
+    expect(immediate).toMatch(
+      /class="[^"]*boundary-timeline__summary[^"]*"[^>]*>[^<]*fence 7[^<]*Immediate retry after timeout/,
+    );
+
+    const exponential = {
+      ...taskWithEvents([timedOut("timeout-policy", 20_000, "policy:exponential")]),
+    };
+    exponential.identity = {
+      ...exponential.identity,
+      retryPolicy: {
+        type: "exponential",
+        initialDelayMs: 20_000,
+        multiplier: 2,
+        maxDelayMs: 600_000,
+      },
+    } as DashboardTaskDetail["identity"];
+    const withPolicy = await renderExport("BoundaryTimeline", exponential);
+    expect(withPolicy).toContain("Exponential · 20s delay");
+    expect(withPolicy).not.toContain("Default backoff");
+
+    const terminal = await renderExport(
+      "BoundaryTimeline",
+      taskWithEvents([
+        {
+          id: "timeout-final",
+          attempt: 3,
+          type: "execution_timed_out",
+          details: { fence_token: "9", execution_timeout_ms: 30_000, next_state: "failed" },
+          occurredAt: "2026-08-15T12:00:00.000Z",
+        },
+      ]),
+    );
+    expect(terminal).not.toContain("retry after timeout");
+    expect(terminal).not.toContain("Default backoff");
   });
 
   it("attributes a finalized cancellation to Workhorse", async () => {

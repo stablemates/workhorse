@@ -35,6 +35,13 @@ import {
   readSeededRows,
   seedReleasedSchema,
 } from "./support/populated-schema.js";
+import {
+  childReplayQueues,
+  createAndCompleteChild,
+  replayChild,
+  storedChildPolicy,
+  type ChildReplayCase,
+} from "./support/child-replay.js";
 
 const cleanDatabase = createDatabaseTestHarness(new URL("?clean-install", import.meta.url).href, {
   schemaProvisioning: "install",
@@ -821,6 +828,74 @@ describe("schema migrations", () => {
     expect(migrated).toEqual(await readShapes());
     // A read that answered nothing on both schemas would pass the comparison holding nothing.
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
+  });
+
+  // A durable child stores the request as the caller sent it, and a replay compares the same
+  // request with it. A child that schema 109 (1.1.0) created must replay to its result after
+  // migrations 0111 and 0112, also when its queue gets a default retry policy (ADR 0130). The
+  // queue default goes into the child task, not into the stored request.
+  it("replays a durable child that schema 109 created after the queue gets a default retry policy", async () => {
+    await releaseDatabase.pool.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    await releaseDatabase.pool.query(
+      await readFile(path.join(repository, "sql", "releases", "0109.sql"), "utf8"),
+    );
+    const exponential = {
+      type: "exponential",
+      initialDelayMs: 1_000,
+      multiplier: 2,
+      maxDelayMs: 60_000,
+    };
+    const cases = (["single", "set"] as const).flatMap((shape) =>
+      [
+        { label: "exponential", policy: exponential },
+        { label: "no-policy", policy: null },
+      ].map(({ label, policy }) => {
+        const queues = childReplayQueues(`release-109-${shape}-${label}`);
+        const replay: ChildReplayCase = {
+          shape,
+          ...queues,
+          request: {
+            queue: queues.childQueue,
+            type: "test",
+            payload: {},
+            ...(policy === null ? {} : { retryPolicy: policy }),
+          },
+        };
+        return { replay, policy };
+      }),
+    );
+    const created = [];
+    for (const { replay } of cases) {
+      created.push(await createAndCompleteChild(releaseDatabase.pool, replay));
+    }
+
+    await migrateThroughContracts(releaseDatabase.pool);
+    const version = await releaseDatabase.pool.query<{ version: number }>(
+      "SELECT max(version) AS version FROM workhorse.schema_version",
+    );
+    expect(version.rows[0]!.version).toBe(WORKHORSE_SCHEMA_VERSION);
+    for (const { replay } of cases) {
+      await releaseDatabase.pool.query(
+        `SELECT workhorse.set_queue_retry_policy_v1(
+           $1, '{"type":"fixed","delayMs":5000}'::jsonb, 'operator', 'slow the retries'
+         )`,
+        [replay.childQueue],
+      );
+    }
+
+    for (const [index, { replay, policy }] of cases.entries()) {
+      const replayed = await replayChild(releaseDatabase.pool, replay, created[index]!);
+      expect(replayed).toEqual({
+        status: "completed",
+        result:
+          replay.shape === "single"
+            ? { answer: "single" }
+            : { status: "succeeded", result: { answer: "set" } },
+      });
+      await expect(
+        storedChildPolicy(releaseDatabase.pool, created[index]!.childId),
+      ).resolves.toEqual(policy);
+    }
   });
 
   // The fleet read is the evidence `workhorse schema contract` gates on, and the columns behind it

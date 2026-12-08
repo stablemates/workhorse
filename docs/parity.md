@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 109. It owns one question: which language can use which capability today. What each
+version 111. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -804,6 +804,7 @@ through its own public SDK.
 | Cancellation requests                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Queue pause, resume, and purge             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Queue tier and history controls            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Queue default retry policy                 | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Dead-letter listing and redrive            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task group cancel                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task group drift listing and repair        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |

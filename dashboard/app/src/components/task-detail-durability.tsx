@@ -363,7 +363,7 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
           const worker = eventDetail(event, "worker_id");
           const requestedBy = eventDetail(event, "requested_by");
           const reason = eventDetail(event, "reason");
-          const retry = retryEventDescription(event);
+          const retry = retryEventDescription(event, task.identity.retryPolicy ?? null);
           const cancel = cancelEventDescription(event);
           const knownParts = [
             name,
@@ -401,9 +401,12 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
               >
                 {eventLabel}
               </Badge>
+              {/* One line on a wide screen. styles.css lets it wrap on a narrow screen, where a
+                  touch has no hover title. */}
               <Text
                 c="dimmed"
                 size="xs"
+                className="boundary-timeline__summary"
                 style={{ flex: 1, minWidth: 0 }}
                 lineClamp={1}
                 title={hoverDetails}

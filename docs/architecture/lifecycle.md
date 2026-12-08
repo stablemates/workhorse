@@ -1102,6 +1102,14 @@ raises SQLSTATE `0A000` with `Workhorse tier changes require read committed isol
 <level>` unless the isolation is read committed or read uncommitted. Otherwise its checks could
 read a snapshot from before the lock.
 
+`set_queue_retry_policy_v1` writes the `queue_control` row of its queue. Since migration 0111
+(schema version 110), it takes the shared tier lock of the queue before that write, in the order of
+`set_queue_tier_v1` and an enqueue. Thus a transaction that sets a default and then enqueues on
+the same queue does not end with `40P01` when a tier change waits between the two calls. Other
+compositions of queue administration calls in one transaction can still end with `40P01`, so each
+such call runs in its own transaction
+([Operations: Queue administration transactions](operations.md#queue-administration-transactions)).
+
 #### Admission policies
 
 `claim_v1` takes shared advisory locks for concurrency and rate-policy deployment. It then reads the

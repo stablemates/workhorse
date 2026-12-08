@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 109
-	maximumSchemaVersion   = 109
+	minimumSchemaVersion   = 110
+	maximumSchemaVersion   = 111
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -321,6 +321,8 @@ var internalStatementRegistry = map[string]string{
 	"set_queue_paused_v1":                       `SELECT workhorse.set_queue_paused_v1($1::text, true, $2::text, $3::text, $4::text)`,
 	"set_queue_tier_v1":                         `SELECT workhorse.set_queue_tier_v1($1::text, $2::text, $3::text, $4::text) AS tier`,
 	"set_queue_history_v1":                      `SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)`,
+	"set_queue_retry_policy_v1":                 `SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy`,
+	"queue_retry_policy_v1":                     `SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy`,
 	"set_queue_paused_v1__queue_administration": `SELECT workhorse.set_queue_paused_v1($1::text, false, $2::text, $3::text, $4::text)`,
 	"prepare_history_partitions_v1":             `SELECT * FROM workhorse.prepare_history_partitions_v1($1::boolean, $2::timestamptz)`,
 	"rollup_stats_v1":                           `SELECT * FROM workhorse.rollup_stats_v1($1::boolean, $2::timestamptz, $3::integer)`,
@@ -987,6 +989,8 @@ var adminStatementRegistry = map[string]string{
          $1::text, $2::boolean, $3::text, $4::text, $5::text)`,
 	"set_queue_tier":                   `SELECT workhorse.set_queue_tier_v1($1::text,$2::text,$3::text,$4::text) AS tier`,
 	"set_queue_history":                `SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text,$2::boolean,$3::boolean)`,
+	"set_queue_retry_policy":           `SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy`,
+	"queue_retry_policy":               `SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy`,
 	"current_database":                 `SELECT current_database() AS database`,
 	"cast_cursor_time":                 `SELECT $1::timestamptz AS time`,
 	"get_task_group_v1":                `SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.get_task_group_v1($1::uuid)`,

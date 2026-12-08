@@ -217,6 +217,37 @@ RSpec.describe "Admin against PostgreSQL" do
       .to raise_error(W::PurgeIdempotencyConflictError)
   end
 
+  it "sets a default retry policy that an enqueue copies into a task without a policy" do
+    stored = lambda do |task_id|
+      W::Values.parse_json(@connection.exec_params("SELECT retry_policy FROM workhorse.task WHERE id = $1",
+        [task_id]).first.fetch("retry_policy"))
+    end
+
+    expect(admin.get_queue_retry_policy(@queue_name)).to be_nil
+    exponential = {"type" => "exponential", "initialDelayMs" => 20_000, "multiplier" => 2, "maxDelayMs" => 600_000}
+    expect(admin.set_queue_retry_policy(@queue_name, exponential, audit: audit)).to eq(exponential)
+    expect(admin.get_queue_retry_policy(@queue_name)).to eq(exponential)
+
+    defaulted = queue.enqueue("t", {}).task_id
+    fixed = {"type" => "fixed", "delayMs" => 2000}
+    explicit = queue.enqueue("t", {}, retry_policy: fixed).task_id
+    expect(stored.call(defaulted)).to eq(exponential)
+    expect(stored.call(explicit)).to eq(fixed)
+
+    expect(admin.set_queue_retry_policy(@queue_name, nil, audit: audit)).to be_nil
+    expect(admin.get_queue_retry_policy(@queue_name)).to be_nil
+    expect(stored.call(defaulted)).to eq(exponential), "a change does not reach an accepted task"
+    expect(stored.call(queue.enqueue("t", {}).task_id)).to be_nil
+    expect { admin.set_queue_retry_policy(@queue_name, {"type" => "fixed", "delayMs" => 1, "multiplier" => 2}, audit: audit) }
+      .to raise_error(W::DatabaseError, /fixed retryPolicy requires exactly type and delayMs/)
+    # Exponential jitter waits for 2.0.0 (ADR 0130), so PostgreSQL rejects the key.
+    expect { admin.set_queue_retry_policy(@queue_name, exponential.merge("jitter" => true), audit: audit) }
+      .to raise_error(W::DatabaseError, /exponential retryPolicy requires exactly type, initialDelayMs, multiplier, and maxDelayMs/)
+    expect { admin.get_queue_retry_policy("") }.to raise_error(ArgumentError, "queue must be a non-empty String")
+    expect { admin.set_queue_retry_policy("", nil, audit: audit) }
+      .to raise_error(ArgumentError, "queue must be a non-empty String")
+  end
+
   it "moves a queue between tiers and sets its history" do
     tier = lambda do
       @connection.exec_params("SELECT tier FROM workhorse.queue_control WHERE queue_name = $1",

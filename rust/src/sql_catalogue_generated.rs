@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 109;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 109;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 110;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 111;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -715,6 +715,20 @@ pub const SET_QUEUE_HISTORY: &str = r#"SELECT record_attempts, record_claims FRO
 
 /// `set_queue_history_v1` (internal)
 pub const SET_QUEUE_HISTORY_V1: &str = r#"SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)"#;
+
+/// `set_queue_retry_policy` (admin)
+pub const SET_QUEUE_RETRY_POLICY: &str = r#"SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy"#;
+
+/// `set_queue_retry_policy_v1` (internal)
+pub const SET_QUEUE_RETRY_POLICY_V1: &str = r#"SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy"#;
+
+/// `queue_retry_policy` (admin)
+pub const QUEUE_RETRY_POLICY: &str =
+    r#"SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy"#;
+
+/// `queue_retry_policy_v1` (internal)
+pub const QUEUE_RETRY_POLICY_V1: &str =
+    r#"SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy"#;
 
 /// `set_queue_paused_v1__queue_administration` (internal)
 pub const SET_QUEUE_PAUSED_V1__QUEUE_ADMINISTRATION: &str =
