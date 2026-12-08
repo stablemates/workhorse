@@ -21,7 +21,6 @@ from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
 
 from .._compatibility import assert_sync_compatible as _assert_sync_compatible
-from .._drivers import PsycopgConnection as _PsycopgConnection, SyncExecutor as _SyncExecutor
 from .._version import WORKHORSE_VERSION as _WORKHORSE_VERSION
 from ..dashboard_v1 import (
     _INPUT_SCHEMAS,
@@ -32,6 +31,11 @@ from ..errors import ProtocolCompatibilityError as _ProtocolCompatibilityError
 from ._backend import (
     DASHBOARD_STATEMENT_TIMEOUT_MS as _DASHBOARD_STATEMENT_TIMEOUT_MS,
     DashboardBackend as _DashboardBackend,
+)
+from ._connections import (
+    FactoryConnections as _FactoryConnections,
+    LentExecutor as _LentExecutor,
+    connection_source as _connection_source,
 )
 from ._errors import DashboardRPCError as _DashboardRPCError
 
@@ -513,8 +517,47 @@ def _allowed_hosts(entries: tuple[str, ...]) -> frozenset[str]:
     return frozenset(allowed)
 
 
+class _CompatibilityRefused(Exception):
+    """The compatibility check refused the connection lent to a procedure."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 class DashboardHost:
     """A WSGI application serving one embedded dashboard and its RPC contract.
+
+    ``connection`` gives the host its database connections. It can be one of three values:
+
+    - A psycopg connection with ``autocommit=True``. The host runs one procedure at a time on it,
+      and no other code may use the connection while a request runs. The host never replaces it,
+      so after the connection is lost, each request fails until the application makes a new host.
+    - A connection factory: a callable with no arguments that returns a new psycopg connection with
+      ``autocommit=True``. The host calls it when a request first needs a connection, and runs one
+      procedure at a time on that connection. If a procedure ends with the connection closed,
+      broken, or inside a transaction, the host closes it, and the next request gets a new one.
+      The host calls the factory while it holds its lock. A procedure request waits for the lock at
+      most ``statement_timeout_ms``, and then fails with the existing 503 or 500 answer and does
+      not send the procedure. The page and its assets do not wait for the factory connection. The
+      request that calls the factory waits until the factory returns, so the factory must bound its
+      connect time, for example
+      ``partial(psycopg.connect, url, autocommit=True, connect_timeout=5)``.
+    - A ``psycopg_pool.ConnectionPool`` whose connections use ``autocommit=True``. The host borrows
+      one connection for each procedure and returns it to the pool on every path. Procedures of
+      different requests can run at the same time. The pool replaces a lost connection. The
+      ``timeout`` of the pool bounds the wait for a connection.
+
+    The host never sends a procedure again after it loses a connection. The request that finds the
+    lost connection fails, and only the next request uses a new connection. A factory or pool
+    connection without autocommit, or one that psycopg does not report idle, fails its request, and
+    the host does not use it. A procedure that returns and leaves its factory or pool connection in
+    that state also fails its request. The host closes that connection, so the open transaction does
+    not commit.
+
+    The host checks schema compatibility one time for a pool or one connection. A factory can give a
+    connection to a different database, so the host checks each new factory connection before a
+    procedure uses it.
 
     ``allowed_hosts`` lists the ``host[:port]`` values the dashboard answers to. When set, a
     request under ``path`` whose ``Host`` is not listed receives 421 Misdirected Request before
@@ -523,12 +566,12 @@ class DashboardHost:
 
     ``statement_timeout_ms`` bounds each dashboard read. The host runs each read in its own
     read-only transaction, and PostgreSQL cancels a read that runs longer. The procedure then
-    answers the ``TIMEOUT`` RPC error with status 408. The default is 15,000 ms. The bound applies
+    answers the ``TIMEOUT`` RPC error with status 408. The default is 15,000 ms. With a connection
+    factory, it also bounds the wait of a request for the factory connection. The bound applies
     only when the host owns the transaction, which is when psycopg reports the connection idle.
     If the connection is inside a transaction of the caller when a read starts, or its state is not
     reported, the read runs directly with no bound, and the host commits nothing and rolls nothing
-    back. The host runs one procedure at a time on the
-    connection, and no other code may use the connection while a request runs.
+    back.
 
     ``redact_error_stacks`` removes the stack of each worker error from task detail, the event
     feed, and event detail, also from ``details.error`` of a ``failed`` or ``retry_scheduled``
@@ -556,14 +599,14 @@ class DashboardHost:
         _procedures: Mapping[str, DashboardProcedure] | None = None,
         _skip_compatibility_check: bool = False,
     ) -> None:
-        if getattr(connection, "autocommit", None) is not True:
-            raise ValueError("dashboard connection must use autocommit=True")
         if (
             isinstance(statement_timeout_ms, bool)
             or not isinstance(statement_timeout_ms, int)
             or statement_timeout_ms < 1
         ):
             raise ValueError("dashboard statement_timeout_ms must be a positive integer")
+        # A request waits for a factory connection at most as long as one dashboard read can run.
+        source = _connection_source(connection, wait_timeout_ms=statement_timeout_ms)
         self.base_path = _normalize_dashboard_path(path)
         self._allowed_hosts = _allowed_hosts(allowed_hosts)
         self._authorize = authorize
@@ -571,7 +614,11 @@ class DashboardHost:
         self._audit_actor = audit_actor
         self._read_only = read_only
         self._browser_modules = browser_modules
-        self._executor = _SyncExecutor(cast(_PsycopgConnection, connection))
+        self._executor = _LentExecutor(source)
+        # A pool or one connection reaches one database, so one passing check holds for the life
+        # of the host. A factory can give a connection to another database, so the host checks
+        # each new factory connection, and it reads the health document again for it.
+        self._factory = source if isinstance(source, _FactoryConnections) else None
         backend = _DashboardBackend(
             self._executor,
             environment=environment,
@@ -580,11 +627,8 @@ class DashboardHost:
             read_only=read_only,
             statement_timeout_ms=statement_timeout_ms,
             redact_error_stacks=redact_error_stacks,
+            connection_generation=None if self._factory is None else self._factory.generation,
         )
-        # A read runs as several statements in one transaction on the shared connection. The
-        # host runs one procedure at a time, so a statement of another request cannot run inside
-        # that transaction.
-        self._connection_lock = Lock()
         extensions = dict(_procedures or {})
         if enqueue_test is not None:
             extensions["enqueueTest"] = enqueue_test
@@ -643,16 +687,15 @@ class DashboardHost:
         else:
             # False, None, or any other value grants nothing, so the request fails closed.
             return self._json(401, {"error": "Unauthorized"})
-        try:
-            self._assert_compatible()
-        except _ProtocolCompatibilityError as error:
-            return self._json(503, {"error": str(error)})
-        except Exception:
-            # A driver error can name the database host, user, or path, so it stays in the log.
-            _LOGGER.exception("Dashboard schema compatibility check failed")
-            return self._json(503, {"error": _UNVERIFIED_COMPATIBILITY})
-
         rpc_prefix = self.base_path + "/rpc/dashboard/"
+        # The page, its assets and the redirect read no database. A factory host checks the
+        # connection of each procedure, so these requests do not wait for the factory connection.
+        if self._factory is None or path.startswith(rpc_prefix):
+            try:
+                self._assert_compatible()
+            except Exception as error:
+                return self._compatibility_refusal(error)
+
         if not path.startswith(rpc_prefix) and self._cross_origin_read(environ):
             return self._json(403, {"error": "A same-origin request is required"})
         mount_root = self.base_path or "/"
@@ -665,14 +708,39 @@ class DashboardHost:
             return self._rpc(environ, path[len(rpc_prefix) :], actor)
         return self._application(actor)
 
+    def _compatibility_refusal(self, error: Exception) -> DashboardResponse:
+        if isinstance(error, _ProtocolCompatibilityError):
+            return self._json(503, {"error": str(error)})
+        # A driver error can name the database host, user, or path, so it stays in the log.
+        _LOGGER.error("Dashboard schema compatibility check failed", exc_info=error)
+        return self._json(503, {"error": _UNVERIFIED_COMPATIBILITY})
+
     def _assert_compatible(self) -> None:
-        if self._skip_compatibility_check or self._compatible:
+        if self._skip_compatibility_check:
+            return
+        if self._factory is not None:
+            with self._executor.lend():
+                self._assert_lent_compatible()
+            return
+        if self._compatible:
             return
         with self._compatibility_lock:
             if not self._compatible:
-                with self._connection_lock:
+                with self._executor.lend():
                     _assert_sync_compatible(self._executor)
                 self._compatible = True
+
+    def _assert_lent_compatible(self) -> None:
+        """Check compatibility on a new factory connection before a procedure uses it.
+
+        Call this only while the executor lends a connection. The check of `handle` usually
+        covers the connection, but the host can replace it before the procedure starts.
+        """
+        if self._skip_compatibility_check or self._factory is None:
+            return
+        if self._factory.unchecked():
+            _assert_sync_compatible(self._executor)
+            self._factory.checked()
 
     def _rpc(self, environ: dict[str, object], procedure: str, actor: str) -> DashboardResponse:
         if str(environ.get("REQUEST_METHOD", "GET")) != "POST":
@@ -749,8 +817,17 @@ class DashboardHost:
                 input_value = dict(input_value)
                 input_value["audit"] = {**input_value["audit"], "actor": actor}
             calling = True
-            with self._connection_lock:
-                result = handler(input_value, actor)
+            try:
+                with self._executor.lend():
+                    try:
+                        self._assert_lent_compatible()
+                    except Exception as error:
+                        # The refusal goes out of the lend as an error, so the lend does not
+                        # examine the connection as after a procedure that completed.
+                        raise _CompatibilityRefused(error) from error
+                    result = handler(input_value, actor)
+            except _CompatibilityRefused as refused:
+                return self._compatibility_refusal(refused.error)
             # A result that JSON cannot hold, such as NaN, fails here and gets the fixed 500 answer.
             response = self._json(200, {} if result is None else {"json": result})
         except DashboardInputValidationError as error:

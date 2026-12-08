@@ -68,6 +68,40 @@ dashboard = DashboardHost(
 )
 ```
 
+The host in this example keeps one connection. If PostgreSQL closes that connection, for example
+after a restart, each later request fails until you make a new host. To let the host recover, give
+it a connection factory instead. A connection factory is a function that opens a new connection.
+
+```python
+from functools import partial
+
+dashboard = DashboardHost(
+    partial(
+        psycopg.connect,
+        os.environ["DATABASE_URL"],
+        autocommit=True,
+        connect_timeout=5,
+    ),
+    path="/workhorse",
+    environment="production",
+    authorize=authorize,
+)
+```
+
+The host calls the factory when a request needs a connection. It checks schema compatibility on
+each new connection, because a factory can connect to a different database. If the host loses the
+connection, it closes it, and the next request gets a new one. You can also give a
+`psycopg_pool.ConnectionPool` with `kwargs={"autocommit": True}`. The host then borrows one
+connection for each procedure and each compatibility check, and returns it to the pool. The request
+that finds a lost connection fails. The host never sends that request again, so a change to queue
+state does not run two times.
+
+The host calls the factory while other dashboard requests wait for it. Each of these requests
+waits for a limited time, and then fails. The page and its assets do not wait for the factory. The
+request that calls the factory waits until the factory returns. Thus the factory must limit the
+time that it waits for PostgreSQL, as `connect_timeout` does in this example. With a pool, the
+`timeout` of the pool limits the wait for a connection.
+
 In Go, `dashboard.NewHandler` returns a standard `net/http` handler over a Workhorse executor that
 you own.
 
@@ -216,10 +250,26 @@ Do not configure the built-in login together with `authorize`. If you configure 
 - The callback runs before the interface, the assets, the compatibility check, and every RPC
   method.
 - After authorization, each host checks schema compatibility before it serves the request. It never
-  installs or migrates the schema.
+  installs or migrates the schema. A Python host with a connection factory checks only before a
+  procedure, so the page and its assets do not wait for the factory.
 - In workspaces mode, TypeScript calls `authorize(request, workspace)` with the resolved workspace
   name. It passes null in single-workspace mode and outside every workspace.
-- The Python host rejects a connection without `autocommit=True`.
+- The Python host takes a Psycopg connection, a connection factory, or a
+  `psycopg_pool.ConnectionPool`. Each connection must use `autocommit=True`. The host rejects a
+  connection without it when it starts. It fails a request whose factory or pool connection does
+  not use it, or is not idle in psycopg. It checks a kept factory connection again on each
+  request. It also fails a request whose procedure returns and leaves its factory or pool
+  connection in that state. It closes that connection, so the open transaction does not commit.
+- The Python host checks schema compatibility one time for a pool or one connection, and one time
+  for each new factory connection.
+- The Python host calls a connection factory while it holds the lock of its connection. Another
+  request waits for that lock at most `statement_timeout_ms` (default 15,000 ms). It then fails
+  with the fixed `503` answer or `500`, and the host does not send its procedure.
+- The request that calls the factory waits until the factory returns. Set `connect_timeout` on the
+  factory connection, for example `connect_timeout=5` for 5 seconds. With a pool, the pool
+  `timeout` (default 30 seconds) limits the wait for a connection, and the request then fails.
+- The Python host never sends a request again after it loses a connection. Only the next request
+  uses a new connection.
 - The Java `deny()` answers `401`. `response(status, headers, body)` sends that response as-is. The
   filter passes each request outside its path to `chain.doFilter`.
 - The .NET `Deny()` answers `401`. `Response(status, headers, body)` sends that response as-is.
@@ -228,6 +278,7 @@ Do not configure the built-in login together with `authorize`. If you configure 
 
 More detail: [Overview: Workspace routing](../architecture/overview.md#workspace-routing),
 [Dashboard: Python backend](../architecture/dashboard.md#python-backend),
+[Dashboard: Python connections](../architecture/dashboard.md#python-connections),
 [Dashboard: JVM backend](../architecture/dashboard.md#jvm-backend),
 [Dashboard: .NET backend](../architecture/dashboard.md#net-backend),
 [Dashboard: Schema compatibility answer](../architecture/dashboard.md#schema-compatibility-answer),
