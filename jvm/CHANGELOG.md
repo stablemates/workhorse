@@ -31,6 +31,35 @@ The worker also counts each late renewal in the new counter
 measures both times on its monotonic clock. Every SDK uses the same names and the same rule. The new
 log event and the new instrument are additions.
 
+### Set a default retry policy for a queue
+
+Before, each task carried its own retry policy, and a task without one used the default of each
+path. Now `Admin.setQueueRetryPolicy(queue, policy, audit)` sets a default retry policy for a queue,
+and `Admin.getQueueRetryPolicy(queue)` reads it. An enqueue copies the default into each task of the
+queue that has no retry policy of its own. A later change of the default does not change a task that
+Workhorse accepted before it. A `null` policy clears the default. Each has an overload that takes a
+`Connection`, and Kotlin adds `setQueueRetryPolicySuspend` and `getQueueRetryPolicySuspend`. The read
+returns an empty `Optional` when the queue has no default.
+
+Run the setter in its own transaction, as each queue administration call. A transaction that
+composes it with another queue administration call or with an enqueue can end with SQLSTATE
+`40P01`.
+
+### The retry after an execution timeout does not change
+
+A task without a retry policy still retries at once after an execution timeout, and the new attempt
+can run while the handler of the timed-out attempt still runs. To delay that retry, give the task a
+retry policy, or set a default retry policy for its queue.
+[ADR 0130](../docs/decisions/0130-add-a-default-retry-policy-for-each-queue.md)
+gives the reasons.
+
+### Migrate the schema to version 111
+
+Run `workhorse schema migrate` before any process of this release starts. Migrations 0111 and 0112
+move the schema from version 109 to version **111**, and the SDK compatibility floor rises from
+**109** to **110**, so `Queue.assertCompatible()` refuses a schema below version 110. A 1.1.x process
+keeps working on schema 111.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

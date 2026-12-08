@@ -12,7 +12,7 @@ use uuid::Uuid;
 use workhorse::{
     Admin, AdminAudit, BulkRedriveOptions, DeadLetterFilter, DeadLetterQuery, EnqueueOptions,
     Error, ExternalWaitQuery, HandlerContext, HumanOutcome, PayloadStatus, Queue, RedriveStatus,
-    SignalOutcome, TaskListQuery, TaskPayloadProjection, TaskState, TaskTimelineEntry,
+    RetryPolicy, SignalOutcome, TaskListQuery, TaskPayloadProjection, TaskState, TaskTimelineEntry,
     TaskTimelineQuery, WaitMode,
 };
 
@@ -597,4 +597,103 @@ async fn admin_control_rolls_back_with_the_callers_transaction() {
     admin.pause_queue("rust-admin", &audit("tx-2")).await.unwrap();
     admin.into_inner().commit().await.unwrap();
     assert_eq!(queue_paused(&observer, "rust-admin").await, Some(true));
+}
+
+fn retry_audit() -> AdminAudit {
+    AdminAudit {
+        actor: "rust-retry-policy-test".into(),
+        reason: "set a queue default".into(),
+        request_id: "retry-default".into(),
+    }
+}
+
+fn policy(value: Value) -> RetryPolicy {
+    match value {
+        Value::Object(policy) => policy,
+        other => panic!("not a policy: {other}"),
+    }
+}
+
+async fn stored_policy(client: &tokio_postgres::Client, task_id: uuid::Uuid) -> Option<Value> {
+    client
+        .query_one("SELECT retry_policy FROM workhorse.task WHERE id = $1", &[&task_id])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test]
+async fn a_queue_default_retry_policy_is_copied_into_a_task_without_a_policy() {
+    let Some(database) = scratch_database("queue_retry_default").await else { return };
+    let queue = Queue::connect(database.url(), "rust-billing").await.unwrap();
+    let admin = Admin::connect(database.url()).await.unwrap();
+    let observer = database.connect().await;
+
+    assert_eq!(admin.get_queue_retry_policy("rust-billing").await.unwrap(), None);
+    let exponential = policy(json!({
+        "type": "exponential",
+        "initialDelayMs": 20000,
+        "multiplier": 2,
+        "maxDelayMs": 600000
+    }));
+    assert_eq!(
+        admin
+            .set_queue_retry_policy("rust-billing", Some(&exponential), &retry_audit())
+            .await
+            .unwrap(),
+        Some(exponential.clone())
+    );
+    assert_eq!(
+        admin.get_queue_retry_policy("rust-billing").await.unwrap(),
+        Some(exponential.clone())
+    );
+
+    let defaulted =
+        queue.enqueue("invoice", &json!({}), EnqueueOptions::default()).await.unwrap().task_id;
+    let fixed = policy(json!({ "type": "fixed", "delayMs": 2000 }));
+    let mut options = EnqueueOptions::default();
+    options.retry_policy = Some(fixed.clone());
+    let explicit = queue.enqueue("invoice", &json!({}), options).await.unwrap().task_id;
+    assert_eq!(stored_policy(&observer, defaulted).await, Some(Value::Object(exponential.clone())));
+    assert_eq!(stored_policy(&observer, explicit).await, Some(Value::Object(fixed)));
+
+    assert_eq!(
+        admin.set_queue_retry_policy("rust-billing", None, &retry_audit()).await.unwrap(),
+        None
+    );
+    assert_eq!(admin.get_queue_retry_policy("rust-billing").await.unwrap(), None);
+    assert_eq!(stored_policy(&observer, defaulted).await, Some(Value::Object(exponential.clone())));
+    let later =
+        queue.enqueue("invoice", &json!({}), EnqueueOptions::default()).await.unwrap().task_id;
+    assert_eq!(stored_policy(&observer, later).await, None);
+    match admin.get_queue_retry_policy("").await {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(message, "queue must be a non-empty string")
+        }
+        other => panic!("an empty queue name returned {other:?}"),
+    }
+    match admin.set_queue_retry_policy("", None, &retry_audit()).await {
+        Err(Error::InvalidArgument(message)) => {
+            assert_eq!(message, "queue must be a non-empty string")
+        }
+        other => panic!("an empty queue name in the setter returned {other:?}"),
+    }
+
+    let invalid = policy(json!({ "type": "fixed", "delayMs": 1, "multiplier": 2 }));
+    let refused =
+        admin.set_queue_retry_policy("rust-billing", Some(&invalid), &retry_audit()).await;
+    assert!(matches!(refused, Err(Error::Postgres(_))), "got {refused:?}");
+    // Exponential jitter waits for 2.0.0 (ADR 0130), so PostgreSQL rejects the key.
+    let mut with_jitter = exponential.clone();
+    with_jitter.insert("jitter".to_owned(), json!(true));
+    let refused =
+        admin.set_queue_retry_policy("rust-billing", Some(&with_jitter), &retry_audit()).await;
+    match &refused {
+        Err(Error::Postgres(error)) => assert!(
+            format!("{error:?}").contains("exponential retryPolicy requires exactly type, initialDelayMs, multiplier, and maxDelayMs"),
+            "got {refused:?}"
+        ),
+        other => panic!("a policy with jitter returned {other:?}"),
+    }
+    assert_eq!(admin.get_queue_retry_policy("rust-billing").await.unwrap(), None);
 }

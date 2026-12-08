@@ -373,6 +373,34 @@ module Stablemates
           record_claims: Values.parse_boolean(row.fetch("record_claims")))
       end
 
+      # Sets the default retry policy of a queue, or clears it with +nil+, and returns the stored
+      # normalized policy. An enqueue copies the default into each task of the queue that has no
+      # retry policy of its own. It copies the default that it sees when it reads the queue
+      # settings, so an enqueue in progress during a change can keep the earlier default.
+      # PostgreSQL checks the policy. The audit's +request_id+ is not recorded.
+      def set_queue_retry_policy(queue, policy, audit:)
+        name(queue, "queue")
+        raise ArgumentError, "retry policy must be a Hash or nil" unless policy.nil? || policy.is_a?(Hash)
+
+        audit(audit)
+        assert_compatible
+        rows = @executor.rows(SqlCatalogue::SET_QUEUE_RETRY_POLICY,
+          [queue, policy && JSON.generate(policy), audit.actor, audit.reason])
+        raise ArgumentError, "workhorse.set_queue_retry_policy_v1 returned #{rows.length} rows; expected one" unless rows.one?
+
+        Values.parse_json(rows.first.fetch("retry_policy"))
+      end
+
+      # The default retry policy of a queue, or +nil+ when the queue has none.
+      def get_queue_retry_policy(queue)
+        name(queue, "queue")
+        assert_compatible
+        rows = @executor.rows(SqlCatalogue::QUEUE_RETRY_POLICY, [queue])
+        raise ArgumentError, "workhorse.queue_retry_policy_v1 returned #{rows.length} rows; expected one" unless rows.one?
+
+        Values.parse_json(rows.first.fetch("retry_policy"))
+      end
+
       # The TaskGroup, or nil when no such group exists.
       def get_task_group(group_id)
         group_id = TaskGroups.group_id(group_id)

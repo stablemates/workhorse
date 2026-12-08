@@ -851,6 +851,41 @@ without a terminal.
 
 If stdin or stdout is not interactive, the TUI refuses to start and exits 1.
 
+## Queue administration transactions
+
+Run each queue administration call in its own transaction. Do not put two of these calls, or one of
+these calls and an enqueue, in one transaction:
+
+- pause and resume (`set_queue_paused_v1`)
+- a change of the history settings (`set_queue_history_v1`)
+- a tier change (`set_queue_tier_v1`)
+- a purge (`purge_queue_v1`)
+- a change of the default retry policy (`set_queue_retry_policy_v1`)
+
+The rule applies when a caller gives an `Admin` call its own connection or transaction, or calls
+the SQL functions directly.
+
+The calls take their locks in different orders: the queue tier lock, the `queue_control` row of the
+queue, the purge lock, and the idempotency key lock of an enqueue. Each call alone takes its locks in
+one order, and the tier lock comes before the row in each call that takes both. A transaction that
+holds the locks of one call and then makes a second call can wait for a second transaction that
+waits for it. PostgreSQL then ends one of the two transactions with SQLSTATE `40P01`. These cases
+occur at read committed, with transactions A and B on the same queue:
+
+| Transaction A, first call                   | Transaction B                                                   | Transaction A, second call   |
+| ------------------------------------------- | --------------------------------------------------------------- | ---------------------------- |
+| Pause, or a change of the history settings  | A tier change, which holds the tier lock and waits for the row  | Set the default retry policy |
+| Set the default retry policy of a new queue | A purge, which holds the purge lock and waits for the new row   | A purge                      |
+| An enqueue with an idempotency key          | Set the default retry policy, then an enqueue with the same key | Set the default retry policy |
+
+A transaction that pauses a queue and then enqueues into it can deadlock with a tier change in the
+same way. That case occurred before the default retry policy too. When each call commits before the next call starts, the
+second transaction waits for the commit and then continues. The tests
+`queue administration calls at read committed` in
+`typescript/core/test/integration-enqueue-lock-order.test.ts` pin each case in both forms.
+[ADR 0130](../decisions/0130-add-a-default-retry-policy-for-each-queue.md) records why the functions
+keep their lock orders.
+
 ## Database roles
 
 Workhorse creates no database role and installs no `GRANT` or `REVOKE`. The operator creates the
@@ -966,10 +1001,10 @@ This section states the limits and defaults that operators must know.
 
 ### Schema and PostgreSQL
 
-- The canonical artifact installs version 109, the whole current schema.
+- The canonical artifact installs version 111, the whole current schema.
 - Version 6 is the migration baseline. Its frozen copy is `sql/releases/0006.sql`.
 - A schema change is an upgrade, not a reinstall. `migrateSchema` applies the ordered steps under
-  `sql/migrations/`, which run from 6 to 109.
+  `sql/migrations/`, which run from 6 to 111.
 - Workhorse does not upgrade a database below 6
   ([ADR 0073](../decisions/0073-prune-the-migration-chain-to-the-0-2-0-baseline.md)).
 - Workhorse requires only plain PostgreSQL 15+. Workhorse installs no extension beyond the default

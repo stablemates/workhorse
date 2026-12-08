@@ -1083,6 +1083,38 @@ impl<E: Executor> Admin<E> {
             record_claims: row.try_get("record_claims")?,
         })
     }
+
+    /// Sets the default retry policy of a queue, or clears it with `None`. An enqueue copies the
+    /// default into each task of the queue that has no retry policy of its own. It copies the
+    /// default that it sees when it reads the queue settings, so an enqueue in progress during a
+    /// change can keep the earlier default. The result is the stored normalized policy. The audit's
+    /// `request_id` is not recorded. An empty queue name is rejected before the statement.
+    pub async fn set_queue_retry_policy(
+        &self,
+        queue: &str,
+        policy: Option<&RetryPolicy>,
+        audit: &AdminAudit,
+    ) -> Result<Option<RetryPolicy>, Error> {
+        if queue.is_empty() {
+            return Err(Error::invalid("queue must be a non-empty string"));
+        }
+        validate_audit(audit)?;
+        let policy = policy.map(|policy| Value::Object(policy.clone()));
+        let rows = self
+            .query(sql::SET_QUEUE_RETRY_POLICY, &[&queue, &policy, &audit.actor, &audit.reason])
+            .await?;
+        retry_policy(exactly_one(&rows, "set_queue_retry_policy_v1")?)
+    }
+
+    /// The default retry policy of a queue, or `None` when the queue has none. An empty queue name
+    /// is rejected before the statement.
+    pub async fn get_queue_retry_policy(&self, queue: &str) -> Result<Option<RetryPolicy>, Error> {
+        if queue.is_empty() {
+            return Err(Error::invalid("queue must be a non-empty string"));
+        }
+        let rows = self.query(sql::QUEUE_RETRY_POLICY, &[&queue]).await?;
+        retry_policy(exactly_one(&rows, "queue_retry_policy_v1")?)
+    }
 }
 
 pub(crate) fn validate_audit(audit: &AdminAudit) -> Result<(), Error> {

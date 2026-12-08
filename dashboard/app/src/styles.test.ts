@@ -24,3 +24,16 @@ describe("task drawer control alignment", () => {
     );
   });
 });
+
+describe("task history rows", () => {
+  it("wraps the summary of a history row on a narrow screen", () => {
+    const durability = readFileSync(
+      new URL("./components/task-detail-durability.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(durability).toMatch(/className="boundary-timeline__summary"[^>]*lineClamp=\{1\}/s);
+    expect(styles).toMatch(
+      /@media \(max-width: 48em\) \{\s*\.mantine-Text-root\.boundary-timeline__summary\[data-line-clamp\] \{[^}]*-webkit-line-clamp:\s*unset;[^}]*overflow:\s*visible;/s,
+    );
+  });
+});

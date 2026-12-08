@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 109;
-  public static final int MAXIMUM_SCHEMA_VERSION = 109;
+  public static final int MINIMUM_SCHEMA_VERSION = 110;
+  public static final int MAXIMUM_SCHEMA_VERSION = 111;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -933,6 +933,38 @@ public final class SqlCatalogue {
           3,
           new int[] {1, 2, 3});
 
+  /** {@code set_queue_retry_policy} (admin). */
+  public static final Statement SET_QUEUE_RETRY_POLICY =
+      new Statement(
+          "set_queue_retry_policy",
+          "SELECT workhorse.set_queue_retry_policy_v1(?::text,?::jsonb,?::text,?::text) AS retry_policy",
+          4,
+          new int[] {1, 2, 3, 4});
+
+  /** {@code set_queue_retry_policy_v1} (internal). */
+  public static final Statement SET_QUEUE_RETRY_POLICY_V1 =
+      new Statement(
+          "set_queue_retry_policy_v1",
+          "SELECT workhorse.set_queue_retry_policy_v1(?::text, ?::jsonb, ?::text, ?::text) AS retry_policy",
+          4,
+          new int[] {1, 2, 3, 4});
+
+  /** {@code queue_retry_policy} (admin). */
+  public static final Statement QUEUE_RETRY_POLICY =
+      new Statement(
+          "queue_retry_policy",
+          "SELECT workhorse.queue_retry_policy_v1(?::text) AS retry_policy",
+          1,
+          new int[] {1});
+
+  /** {@code queue_retry_policy_v1} (internal). */
+  public static final Statement QUEUE_RETRY_POLICY_V1 =
+      new Statement(
+          "queue_retry_policy_v1",
+          "SELECT workhorse.queue_retry_policy_v1(?::text) AS retry_policy",
+          1,
+          new int[] {1});
+
   /** {@code set_queue_paused_v1__queue_administration} (internal). */
   public static final Statement SET_QUEUE_PAUSED_V1__QUEUE_ADMINISTRATION =
       new Statement(
@@ -1579,6 +1611,10 @@ public final class SqlCatalogue {
           SET_QUEUE_TIER_V1,
           SET_QUEUE_HISTORY,
           SET_QUEUE_HISTORY_V1,
+          SET_QUEUE_RETRY_POLICY,
+          SET_QUEUE_RETRY_POLICY_V1,
+          QUEUE_RETRY_POLICY,
+          QUEUE_RETRY_POLICY_V1,
           SET_QUEUE_PAUSED_V1__QUEUE_ADMINISTRATION,
           PREPARE_HISTORY_PARTITIONS_V1,
           ROLLUP_STATS_V1,

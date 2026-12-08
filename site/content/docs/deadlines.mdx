@@ -279,7 +279,9 @@ The timeout is optional. In every SDK, an omitted timeout and an explicit 0 both
 
 - It writes a `timeout` attempt-history row and an `execution_timed_out` event. The event names
   the next state.
-- With attempts left, `retry_delay_v1` selects the delay. With no policy, the delay is 0.
+- With attempts left, `retry_delay_v1` selects the delay. With no policy, the delay is 0. A queue
+  default that the enqueue copied into the task is a policy. The delay of 0 does not change in a
+  1.x release.
 - With no attempts left, it writes a `failed` outcome.
 - A pending cancellation request wins. The function then changes nothing.
 
@@ -366,7 +368,10 @@ the timeout reason, because that answer does not prove a timeout. The task still
 timeout that maintenance committed.
 
 If the handler does not obey the signal, its code can continue. But the fence token of the attempt
-is no longer current, so Workhorse refuses each later write of the handler. Heartbeats and
+is no longer current, so Workhorse refuses each later write of the handler. If the task has no
+retry policy and attempts remain, Workhorse makes the task ready with no delay. A worker can then
+claim the next attempt while the old code still runs. To delay that attempt, give the task a retry policy, or set a
+[default retry policy for its queue](/docs/retries#set-a-default-policy-for-a-queue). Heartbeats and
 maintenance close the attempt if the process or the timer cannot do it. For the signal, see
 [cancellation](/docs/cancellation).
 

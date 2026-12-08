@@ -792,6 +792,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "filter a claim by the task types that the worker has handlers for",
     kind: "additive",
   },
+  {
+    fromVersion: 109,
+    toVersion: 110,
+    file: "0111-add-a-default-retry-policy-for-each-queue.sql",
+    description: "add a default retry policy for each queue",
+    kind: "additive",
+  },
+  {
+    fromVersion: 110,
+    toVersion: 111,
+    file: "0112-validate-the-default-retry-policy-check-of-each-queue.sql",
+    description: "validate the check of the default retry policy of each queue",
+    kind: "additive",
+  },
 ];
 
 /**

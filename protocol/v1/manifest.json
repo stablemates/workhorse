@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 109,
-    "minimumVersion": 109,
-    "maximumVersion": 109,
+    "installedVersion": 111,
+    "minimumVersion": 110,
+    "maximumVersion": 111,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -988,6 +988,30 @@
       "name": "set_queue_history_v1",
       "arity": 3,
       "contract": "SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)",
+      "catalogues": ["internal"]
+    },
+    {
+      "name": "set_queue_retry_policy",
+      "arity": 4,
+      "contract": "SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy",
+      "catalogues": ["admin"]
+    },
+    {
+      "name": "set_queue_retry_policy_v1",
+      "arity": 4,
+      "contract": "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy",
+      "catalogues": ["internal"]
+    },
+    {
+      "name": "queue_retry_policy",
+      "arity": 1,
+      "contract": "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
+      "catalogues": ["admin"]
+    },
+    {
+      "name": "queue_retry_policy_v1",
+      "arity": 1,
+      "contract": "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
       "catalogues": ["internal"]
     },
     {

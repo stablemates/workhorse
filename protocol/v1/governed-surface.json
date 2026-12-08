@@ -1541,6 +1541,11 @@
       },
       "returns": "jsonb"
     },
+    "queue_retry_policy_v1": {
+      "arguments": ["text"],
+      "argumentNames": ["p_queue_name"],
+      "returns": "jsonb"
+    },
     "read_cold_export_rows_v1": {
       "arguments": ["text", "timestamptz", "timestamptz", "timestamptz", "uuid", "integer"],
       "argumentNames": [
@@ -2313,6 +2318,11 @@
       "arguments": ["text", "boolean", "text", "text", "text"],
       "argumentNames": ["p_queue_name", "p_paused", "p_requested_by", "p_reason", "p_request_id"],
       "returns": "boolean"
+    },
+    "set_queue_retry_policy_v1": {
+      "arguments": ["text", "jsonb", "text", "text"],
+      "argumentNames": ["p_queue_name", "p_retry_policy", "p_requested_by", "p_reason"],
+      "returns": "jsonb"
     },
     "set_queue_tier_v1": {
       "arguments": ["text", "text", "text", "text"],
@@ -3667,6 +3677,7 @@
       "keep_terminal_hold_ends_internal_v1",
       "listed_task_group_outcomes_internal_v1",
       "lock_enqueue_prerequisites_internal_v1",
+      "lock_queue_controls_internal_v1",
       "lock_queue_tiers_v1",
       "maintain_task_groups_v1",
       "normalize_retry_policy_v1",

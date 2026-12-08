@@ -1275,6 +1275,7 @@ pub async fn workhorse::Admin<E>::assert_compatible(&self) -> core::result::Resu
 pub fn workhorse::Admin<E>::executor(&self) -> &E
 pub async fn workhorse::Admin<E>::get_checkpoint(&self, task_id: uuid::Uuid, name: &str) -> core::result::Result<core::option::Option<workhorse::TaskCheckpoint>, workhorse::Error>
 pub async fn workhorse::Admin<E>::get_progress(&self, task_id: uuid::Uuid) -> core::result::Result<core::option::Option<workhorse::TaskProgress>, workhorse::Error>
+pub async fn workhorse::Admin<E>::get_queue_retry_policy(&self, queue: &str) -> core::result::Result<core::option::Option<workhorse::RetryPolicy>, workhorse::Error>
 pub async fn workhorse::Admin<E>::get_task(&self, task_id: uuid::Uuid) -> core::result::Result<core::option::Option<workhorse::TaskSnapshot>, workhorse::Error>
 pub async fn workhorse::Admin<E>::get_task_timeline(&self, task_id: uuid::Uuid, query: workhorse::TaskTimelineQuery) -> core::result::Result<workhorse::TaskTimelinePage, workhorse::Error>
 pub async fn workhorse::Admin<E>::get_wait(&self, task_id: uuid::Uuid, name: &str) -> core::result::Result<core::option::Option<workhorse::TaskWait>, workhorse::Error>
@@ -1293,6 +1294,7 @@ pub async fn workhorse::Admin<E>::redrive(&self, source_task_id: uuid::Uuid, aud
 pub async fn workhorse::Admin<E>::redrive_many(&self, filter: workhorse::DeadLetterFilter, audit: &workhorse::AdminAudit, options: workhorse::BulkRedriveOptions) -> core::result::Result<workhorse::BulkRedrivePage, workhorse::Error>
 pub async fn workhorse::Admin<E>::resume_queue(&self, queue: &str, audit: &workhorse::AdminAudit) -> core::result::Result<(), workhorse::Error>
 pub async fn workhorse::Admin<E>::set_queue_history(&self, queue: &str, record_attempts: core::option::Option<bool>, record_claims: core::option::Option<bool>) -> core::result::Result<workhorse::QueueHistory, workhorse::Error>
+pub async fn workhorse::Admin<E>::set_queue_retry_policy(&self, queue: &str, policy: core::option::Option<&workhorse::RetryPolicy>, audit: &workhorse::AdminAudit) -> core::result::Result<core::option::Option<workhorse::RetryPolicy>, workhorse::Error>
 pub async fn workhorse::Admin<E>::set_queue_tier(&self, queue: &str, tier: workhorse::QueueTier, audit: &workhorse::AdminAudit) -> core::result::Result<workhorse::QueueTier, workhorse::Error>
 pub async fn workhorse::Admin<E>::set_worker_paused(&self, worker_id: &str, paused: bool, audit: &workhorse::AdminAudit) -> core::result::Result<core::option::Option<workhorse::WorkerPauseResult>, workhorse::Error>
 impl<E: workhorse::Executor> workhorse::Admin<E>

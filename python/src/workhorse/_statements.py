@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 109
-MAXIMUM_SCHEMA_VERSION = 109
+MINIMUM_SCHEMA_VERSION = 110
+MAXIMUM_SCHEMA_VERSION = 111
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -454,6 +454,22 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "set_queue_history_v1": (
         "SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1(%s::text, %s::boolean, %s::boolean)",
         "SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)",
+    ),
+    "set_queue_retry_policy": (
+        "SELECT workhorse.set_queue_retry_policy_v1(%s::text,%s::jsonb,%s::text,%s::text) AS retry_policy",
+        "SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy",
+    ),
+    "set_queue_retry_policy_v1": (
+        "SELECT workhorse.set_queue_retry_policy_v1(%s::text, %s::jsonb, %s::text, %s::text) AS retry_policy",
+        "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy",
+    ),
+    "queue_retry_policy": (
+        "SELECT workhorse.queue_retry_policy_v1(%s::text) AS retry_policy",
+        "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
+    ),
+    "queue_retry_policy_v1": (
+        "SELECT workhorse.queue_retry_policy_v1(%s::text) AS retry_policy",
+        "SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy",
     ),
     "set_queue_paused_v1__queue_administration": (
         "SELECT workhorse.set_queue_paused_v1(%s::text, false, %s::text, %s::text, %s::text)",

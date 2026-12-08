@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -651,6 +652,47 @@ public sealed class Admin
                     RecordClaims = row.RequiredBoolean("record_claims"),
                 };
             },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Sets the default retry policy of a queue, or clears it with <c>null</c>, and returns the
+    /// stored normalized policy. An enqueue copies the default into each task of the queue that has
+    /// no retry policy of its own. It copies the default that it sees when it reads the queue
+    /// settings, so an enqueue in progress during a change can keep the earlier default. PostgreSQL
+    /// does not record the request ID of the audit.
+    /// </summary>
+    public Task<JsonElement?> SetQueueRetryPolicyAsync(
+        string queue, RetryPolicy? policy, AdminAudit audit, CancellationToken cancellationToken = default)
+    {
+        Name(queue, nameof(queue));
+        var document = Queue.RetryPolicyDocument(policy)?.ToJsonString();
+        Audit(audit);
+        return RunAsync(
+            async (connection, token) => TaskGroups.ExactlyOne(
+                    await Sql.RowsAsync(
+                        connection,
+                        SqlCatalogue.SetQueueRetryPolicy,
+                        [Parameters.Text(queue), Parameters.Json(document), Parameters.Text(audit.Actor), Parameters.Text(audit.Reason)],
+                        token).ConfigureAwait(false),
+                    "set_queue_retry_policy_v1")
+                .Json("retry_policy"),
+            cancellationToken);
+    }
+
+    /// <summary>The default retry policy of a queue, or <c>null</c> when the queue has none.</summary>
+    public Task<JsonElement?> GetQueueRetryPolicyAsync(string queue, CancellationToken cancellationToken = default)
+    {
+        Name(queue, nameof(queue));
+        return RunAsync(
+            async (connection, token) => TaskGroups.ExactlyOne(
+                    await Sql.RowsAsync(
+                        connection,
+                        SqlCatalogue.QueueRetryPolicy,
+                        [Parameters.Text(queue)],
+                        token).ConfigureAwait(false),
+                    "queue_retry_policy_v1")
+                .Json("retry_policy"),
             cancellationToken);
     }
 

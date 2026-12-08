@@ -2795,7 +2795,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 109,
+                "schemaVersion": 111,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -4825,6 +4825,209 @@
               "skipped_at": "2026-09-14T10:05:02.700Z",
               "skipped_count": 240,
               "skipped_through": "2026-09-14T10:04:02Z"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "retry-policy-defaults",
+    "steps": [
+      {
+        "id": "reject-exponential-jitter",
+        "sql": "SELECT workhorse.normalize_retry_policy_v1($1::jsonb) AS value",
+        "parameters": [
+          {
+            "type": "exponential",
+            "initialDelayMs": 1000,
+            "multiplier": 2,
+            "maxDelayMs": 20000,
+            "jitter": true
+          }
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "exponential retryPolicy requires exactly type, initialDelayMs, multiplier, and maxDelayMs"
+        }
+      },
+      {
+        "id": "reject-an-unknown-policy-type",
+        "sql": "SELECT workhorse.normalize_retry_policy_v1($1::jsonb) AS value",
+        "parameters": [
+          {
+            "type": "quartic"
+          }
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "retryPolicy type must be fixed, exponential, or decorrelated-jitter"
+        }
+      },
+      {
+        "id": "exponential-sequence",
+        "covers": ["retry"],
+        "sql": "SELECT jsonb_agg(retry.delay_ms ORDER BY attempt.value) AS value FROM generate_series(1, $3::integer) attempt(value) CROSS JOIN LATERAL workhorse.retry_delay_v1($1::uuid, attempt.value, $2::jsonb, NULL, NULL, 'legacy-handler') retry",
+        "parameters": [
+          "00000000-0000-4000-8000-000000000001",
+          {
+            "type": "exponential",
+            "initialDelayMs": 1000,
+            "multiplier": 2,
+            "maxDelayMs": 20000
+          },
+          6
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": [1000, 2000, 4000, 8000, 16000, 20000]
+            }
+          ]
+        }
+      },
+      {
+        "id": "reject-a-queue-default-with-jitter",
+        "sql": "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS value",
+        "parameters": [
+          "protocol-retry-default",
+          {
+            "type": "exponential",
+            "initialDelayMs": 20000,
+            "multiplier": 2,
+            "maxDelayMs": 600000,
+            "jitter": true
+          },
+          "protocol-operator",
+          "conformance"
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "exponential retryPolicy requires exactly type, initialDelayMs, multiplier, and maxDelayMs"
+        }
+      },
+      {
+        "id": "set-queue-default",
+        "sql": "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS value",
+        "parameters": [
+          "protocol-retry-default",
+          {
+            "type": "exponential",
+            "initialDelayMs": 20000,
+            "multiplier": 2,
+            "maxDelayMs": 600000
+          },
+          "protocol-operator",
+          "conformance"
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "type": "exponential",
+                "initialDelayMs": 20000,
+                "multiplier": 2,
+                "maxDelayMs": 600000
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "enqueue-without-a-policy",
+        "covers": ["enqueue"],
+        "sql": "SELECT jsonb_build_object('taskId', task_id) AS value FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-retry-default",
+              "type": "protocol.retry-default",
+              "payload": {}
+            },
+            {
+              "queue": "protocol-retry-default",
+              "type": "protocol.retry-default",
+              "payload": {},
+              "retryPolicy": {
+                "type": "fixed",
+                "delayMs": 1000
+              }
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "taskId": {
+                  "$type": "uuid"
+                }
+              }
+            },
+            {
+              "value": {
+                "taskId": {
+                  "$type": "uuid"
+                }
+              }
+            }
+          ]
+        },
+        "capture": {
+          "defaultedTask": "0.value.taskId",
+          "explicitTask": "1.value.taskId"
+        }
+      },
+      {
+        "id": "read-the-stored-policies",
+        "sql": "SELECT jsonb_build_array((SELECT retry_policy FROM workhorse.task WHERE id = $1::uuid), (SELECT retry_policy FROM workhorse.task WHERE id = $2::uuid)) AS value",
+        "parameters": [
+          {
+            "$ref": "defaultedTask"
+          },
+          {
+            "$ref": "explicitTask"
+          }
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": [
+                {
+                  "type": "exponential",
+                  "initialDelayMs": 20000,
+                  "multiplier": 2,
+                  "maxDelayMs": 600000
+                },
+                {
+                  "type": "fixed",
+                  "delayMs": 1000
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "clear-queue-default",
+        "sql": "SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS value",
+        "parameters": ["protocol-retry-default", null, "protocol-operator", "conformance"],
+        "expect": {
+          "rows": [
+            {
+              "value": null
+            }
+          ]
+        }
+      },
+      {
+        "id": "read-queue-default",
+        "sql": "SELECT workhorse.queue_retry_policy_v1($1::text) AS value",
+        "parameters": ["protocol-retry-default"],
+        "expect": {
+          "rows": [
+            {
+              "value": null
             }
           ]
         }

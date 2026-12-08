@@ -232,13 +232,20 @@ function IdempotencySection({ task }: { task: DashboardTaskDetail }) {
   );
 }
 /**
- * Retry evidence recorded with one `retry_scheduled` event. The stored policy, chosen delay, and
- * delay source travel together, so an override reads differently from the task's persisted policy.
+ * Retry evidence recorded with one `retry_scheduled` event, or with an `execution_timed_out` event
+ * that schedules a next attempt. The stored policy, chosen delay, and delay source travel together,
+ * so an override reads differently from the task's persisted policy. A timeout event does not copy
+ * the policy into its details, so it uses `taskPolicy`, the policy that the task stores.
  */
-export function retryEventDescription(event: TaskEvent): { text: string; title: string } | null {
-  if (event.type !== "retry_scheduled") return null;
+export function retryEventDescription(
+  event: TaskEvent,
+  taskPolicy: RetryPolicy | null = null,
+): { text: string; title: string } | null {
   const details = (event.details ?? {}) as Record<string, unknown>;
-  const rawPolicy = details.retry_policy;
+  const timeoutRetry =
+    event.type === "execution_timed_out" && typeof details.retry_delay_source === "string";
+  if (event.type !== "retry_scheduled" && !timeoutRetry) return null;
+  const rawPolicy = "retry_policy" in details ? details.retry_policy : taskPolicy;
   const policy = (rawPolicy ?? null) as RetryPolicy | null;
   const source = typeof details.retry_delay_source === "string" ? details.retry_delay_source : null;
   const delayMs = typeof details.retry_delay_ms === "number" ? details.retry_delay_ms : null;

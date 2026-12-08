@@ -247,6 +247,12 @@ export function describeRetryEventSource(
       summary: "Because Workhorse saved no policy, it requeued the task immediately",
       exact: "Immediate lease-recovery compatibility default",
     };
+  if (source === "execution-timeout-immediate")
+    return {
+      label: "Immediate retry after timeout",
+      summary: "Because Workhorse saved no policy, it retried the timed-out task immediately",
+      exact: "Immediate execution-timeout compatibility default",
+    };
   return describeRetryPolicy(policy);
 }
 /** Whole days, whole hours, then minutes. A retention window is never shown as false precision. */

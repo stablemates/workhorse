@@ -465,6 +465,39 @@ public sealed class AdminDatabaseTests : IClassFixture<ScratchDatabase>
     // Queue tier and history controls.
 
     [Fact]
+    public async Task SetsADefaultRetryPolicyThatAnEnqueueCopiesIntoATaskWithoutAPolicy()
+    {
+        const string PolicyType = "SELECT CASE retry_policy->>'type' WHEN 'exponential' THEN 1 WHEN 'fixed' THEN 2 ELSE 0 END FROM workhorse.task WHERE id = $1::uuid";
+        const string Stored = """{"type":"exponential","initialDelayMs":20000,"multiplier":2,"maxDelayMs":600000}""";
+        var exponential = RetryPolicy.Exponential(TimeSpan.FromSeconds(20), 2, TimeSpan.FromMinutes(10));
+        Assert.Null(await _admin.GetQueueRetryPolicyAsync(_queue, Token));
+        AssertJson(Stored, await _admin.SetQueueRetryPolicyAsync(_queue, exponential, Audit(), Token));
+        AssertJson(Stored, await _admin.GetQueueRetryPolicyAsync(_queue, Token));
+
+        var queue = new Queue(_database.DataSource);
+        var defaulted = (await queue.EnqueueAsync("t", "x", new EnqueueOptions { Queue = _queue }, Token)).TaskId;
+        var explicitPolicy = (await queue.EnqueueAsync("t", "x", new EnqueueOptions
+        {
+            Queue = _queue,
+            RetryPolicy = RetryPolicy.Fixed(TimeSpan.FromSeconds(2)),
+        }, Token)).TaskId;
+        Assert.Equal(1, await _seed.ScalarAsync(PolicyType, defaulted.ToString()));
+        Assert.Equal(2, await _seed.ScalarAsync(PolicyType, explicitPolicy.ToString()));
+
+        Assert.Null(await _admin.SetQueueRetryPolicyAsync(_queue, null, Audit(), Token));
+        Assert.Null(await _admin.GetQueueRetryPolicyAsync(_queue, Token));
+        Assert.Equal(1, await _seed.ScalarAsync(PolicyType, defaulted.ToString()));
+        var later = (await queue.EnqueueAsync("t", "x", new EnqueueOptions { Queue = _queue }, Token)).TaskId;
+        Assert.Equal(0, await _seed.ScalarAsync(PolicyType, later.ToString()));
+
+        var refused = Assert.Throws<ArgumentException>(
+            () => Queue.RetryPolicyDocument(RetryPolicy.Fixed(TimeSpan.FromSeconds(1)) with { Multiplier = 2 }));
+        Assert.Equal("fixed retry policy has a field of another kind", refused.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => _admin.GetQueueRetryPolicyAsync("", Token));
+        await Assert.ThrowsAsync<ArgumentException>(() => _admin.SetQueueRetryPolicyAsync("", null, Audit(), Token));
+    }
+
+    [Fact]
     public async Task MovesAQueueBetweenTiersAndSetsItsHistory()
     {
         const string Fast = "SELECT CASE WHEN tier = 'fast' THEN 1 ELSE 0 END FROM workhorse.queue_control WHERE queue_name = $1";

@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 109
-      MAXIMUM_SCHEMA_VERSION = 109
+      MINIMUM_SCHEMA_VERSION = 110
+      MAXIMUM_SCHEMA_VERSION = 111
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -691,6 +691,18 @@ module Stablemates
 
       # `set_queue_history_v1` (internal)
       SET_QUEUE_HISTORY_V1 = 'SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text, $2::boolean, $3::boolean)'
+
+      # `set_queue_retry_policy` (admin)
+      SET_QUEUE_RETRY_POLICY = 'SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy'
+
+      # `set_queue_retry_policy_v1` (internal)
+      SET_QUEUE_RETRY_POLICY_V1 = 'SELECT workhorse.set_queue_retry_policy_v1($1::text, $2::jsonb, $3::text, $4::text) AS retry_policy'
+
+      # `queue_retry_policy` (admin)
+      QUEUE_RETRY_POLICY = 'SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy'
+
+      # `queue_retry_policy_v1` (internal)
+      QUEUE_RETRY_POLICY_V1 = 'SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy'
 
       # `set_queue_paused_v1__queue_administration` (internal)
       SET_QUEUE_PAUSED_V1__QUEUE_ADMINISTRATION = 'SELECT workhorse.set_queue_paused_v1($1::text, false, $2::text, $3::text, $4::text)'

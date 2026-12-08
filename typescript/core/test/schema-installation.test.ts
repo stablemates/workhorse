@@ -814,6 +814,14 @@ describe("schema installation", () => {
         version: 109,
         description: "filter a claim by the task types that the worker has handlers for",
       },
+      {
+        version: 110,
+        description: "add a default retry policy for each queue",
+      },
+      {
+        version: 111,
+        description: "validate the check of the default retry policy of each queue",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

@@ -402,7 +402,21 @@ CREATE TABLE IF NOT EXISTS workhorse.queue_control (
   -- fast_task_outcome. The two history switches only affect fast-tier queues.
   tier text NOT NULL DEFAULT 'full' CHECK (tier IN ('fast', 'full')),
   record_attempts boolean NOT NULL DEFAULT false,
-  record_claims boolean NOT NULL DEFAULT false
+  record_claims boolean NOT NULL DEFAULT false,
+  -- The retry policy that an enqueue copies into a task of the queue that has no policy of its own
+  -- (ADR 0130). NULL keeps the behavior of a task without a policy.
+  default_retry_policy jsonb
+    CONSTRAINT queue_control_default_retry_policy_normalized CHECK (
+      default_retry_policy IS NULL OR (
+        default_retry_policy <> 'null'::jsonb
+        AND default_retry_policy = workhorse.normalize_retry_policy_v1(default_retry_policy)
+      )
+    ),
+  -- The actor, the reason, and the time of the last set_queue_retry_policy_v1 call. The columns
+  -- above belong to the pause and the tier change.
+  default_retry_policy_updated_by text,
+  default_retry_policy_reason text,
+  default_retry_policy_updated_at timestamptz
 );
 
 -- A purge request is both the destructive-operation audit record and its replay barrier. The raw
@@ -8069,10 +8083,11 @@ $$;
 -- above 256 UTF-8 bytes, which an earlier release accepted, cannot get a protected tier read here,
 -- so the function refuses it outside read committed before any write. A redrive of such a task then
 -- fails instead of writing it to a tier that the queue no longer has.
-CREATE OR REPLACE FUNCTION workhorse.lock_queue_tiers_v1(p_queue_names text[])
-RETURNS text[]
+CREATE OR REPLACE FUNCTION workhorse.lock_queue_controls_internal_v1(p_queue_names text[])
+RETURNS TABLE (queue_name text, fast boolean, default_retry_policy jsonb)
 LANGUAGE plpgsql
 AS $$
+#variable_conflict use_column
 DECLARE
   v_queue_name text;
 BEGIN
@@ -8101,11 +8116,26 @@ BEGIN
      ORDER BY control.queue_name COLLATE "C"
      FOR SHARE;
   END IF;
-  RETURN ARRAY(
-    SELECT control.queue_name FROM workhorse.queue_control control
-     WHERE control.queue_name = ANY(p_queue_names) AND control.tier = 'fast'
-  );
+  RETURN QUERY
+    SELECT control.queue_name, control.tier = 'fast', control.default_retry_policy
+      FROM workhorse.queue_control control
+     WHERE control.queue_name = ANY(p_queue_names)
+       AND (control.tier = 'fast' OR control.default_retry_policy IS NOT NULL);
 END;
+$$;
+
+-- The shared tier lock and the fast-tier queues of p_queue_names. lock_queue_controls_internal_v1
+-- takes the lock and reads each queue_control row once, with the default retry policy, so an
+-- enqueue reads the tier and the default in one statement (ADR 0130).
+CREATE OR REPLACE FUNCTION workhorse.lock_queue_tiers_v1(p_queue_names text[])
+RETURNS text[]
+LANGUAGE sql
+AS $$
+  SELECT ARRAY(
+    SELECT control.queue_name
+      FROM workhorse.lock_queue_controls_internal_v1(p_queue_names) control
+     WHERE control.fast
+  );
 $$;
 
 -- Every rejection of a full-tier feature on a fast-tier queue raises the same error, so clients
@@ -8366,6 +8396,7 @@ DECLARE
   v_edge workhorse.task_dependency;
   v_edges workhorse.task_dependency[] := '{}';
   v_full_task_id uuid;
+  v_queue_retry_policies jsonb;
 BEGIN
   IF p_requests IS NULL OR jsonb_typeof(p_requests) <> 'array' THEN
     RAISE EXCEPTION 'requests must be a JSON array';
@@ -8428,11 +8459,20 @@ BEGIN
   -- A queue's tier can change only while it holds no live task. The shared tier lock keeps the
   -- tier read here valid until this batch commits, so set_queue_tier_v1 cannot switch a queue
   -- between that read and the insert of its first task.
-  v_fast_queues := workhorse.lock_queue_tiers_v1(ARRAY(
-    SELECT DISTINCT request->>'queue'
-      FROM jsonb_array_elements(p_requests) input(request)
-     WHERE COALESCE(request->>'queue', '') <> ''
-  ));
+  -- The same read gives the default retry policy of each queue of the batch (ADR 0130). A request
+  -- without a policy takes the default of its queue below.
+  SELECT COALESCE(array_agg(control.queue_name) FILTER (WHERE control.fast), '{}'),
+         COALESCE(
+           jsonb_object_agg(control.queue_name, control.default_retry_policy)
+             FILTER (WHERE control.default_retry_policy IS NOT NULL),
+           '{}'::jsonb
+         )
+    INTO v_fast_queues, v_queue_retry_policies
+    FROM workhorse.lock_queue_controls_internal_v1(ARRAY(
+      SELECT DISTINCT request->>'queue'
+        FROM jsonb_array_elements(p_requests) input(request)
+       WHERE COALESCE(request->>'queue', '') <> ''
+    )) control;
 
   PERFORM workhorse.lock_enqueue_prerequisites_internal_v1(p_requests);
 
@@ -8862,6 +8902,13 @@ BEGIN
       task_id := gen_random_uuid();
     END IF;
 
+    -- A request without a retry policy gets the default of its queue. The idempotency fingerprint
+    -- above holds the policy of the request, so a later change of the default does not make a
+    -- replay of the same request conflict (ADR 0130).
+    IF v_retry_policy IS NULL THEN
+      v_retry_policy := v_queue_retry_policies->v_queue_name;
+    END IF;
+
     IF v_is_new AND v_is_fast THEN
       -- Fast-tier rows are collected here and written after the loop, one statement per table.
       v_fast_task.id := task_id;
@@ -9178,6 +9225,8 @@ DECLARE
   v_payload_redact_keys text[];
   v_result_redact_keys text[];
   v_retry_policy jsonb;
+  v_fast boolean;
+  v_queue_retry_policy jsonb;
   v_fingerprint jsonb;
   v_stored_digest text;
   v_request_digest text;
@@ -9189,7 +9238,11 @@ BEGIN
   IF octet_length(p_request->>'queue') > 256 THEN
     RAISE EXCEPTION 'queue name must contain at most 256 UTF-8 bytes';
   END IF;
-  IF cardinality(workhorse.lock_queue_tiers_v1(ARRAY[p_request->>'queue'])) > 0 THEN
+  -- The tier read also gives the default retry policy of the queue (ADR 0130).
+  SELECT bool_or(control.fast), (array_agg(control.default_retry_policy))[1]
+    INTO v_fast, v_queue_retry_policy
+    FROM workhorse.lock_queue_controls_internal_v1(ARRAY[p_request->>'queue']) control;
+  IF v_fast THEN
     PERFORM workhorse.reject_fast_feature_v1(p_request->>'queue', 'debounce');
   END IF;
   IF p_request IS NULL OR jsonb_typeof(p_request) <> 'object'
@@ -9366,6 +9419,11 @@ BEGIN
          ELSE jsonb_build_object('budget', v_normalized->>'budget') END;
     v_stored_digest := workhorse.sha256_hex_v1(v_existing.request_fingerprint::text);
     v_request_digest := workhorse.sha256_hex_v1(v_fingerprint::text);
+    -- A replacement without a retry policy gets the default of its queue, as a new task does
+    -- (ADR 0130). The fingerprint above holds the policy of the request.
+    IF v_retry_policy IS NULL THEN
+      v_retry_policy := v_queue_retry_policy;
+    END IF;
 
     UPDATE workhorse.task SET
       queue_name = v_normalized->>'queue',
@@ -10462,6 +10520,63 @@ BEGIN
       updated_at = clock_timestamp()
     RETURNING control.record_attempts, control.record_claims;
 END;
+$$;
+
+-- Set or clear the default retry policy of a queue (ADR 0130). An enqueue copies the default into
+-- each task of the queue that has no retry policy of its own. It copies the default that it reads
+-- with the tier, so an enqueue in progress when a change commits can keep the earlier default. A
+-- NULL policy clears the default. The function returns the stored normalized policy, or NULL.
+--
+-- The function records its actor, reason, and time in the default_retry_policy_* columns. It does
+-- not change the columns that a pause or a tier change writes. It takes the shared tier lock of the
+-- queue before it writes the row, in the order of an enqueue and of set_queue_tier_v1. Without
+-- that lock, a tier change can hold the exclusive tier lock and wait for the row, while this
+-- transaction holds the row and waits for the tier lock in its next enqueue.
+CREATE OR REPLACE FUNCTION workhorse.set_queue_retry_policy_v1(
+  p_queue_name text,
+  p_retry_policy jsonb,
+  p_requested_by text,
+  p_reason text
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_policy jsonb;
+BEGIN
+  IF p_queue_name IS NULL OR p_queue_name = '' OR octet_length(p_queue_name) > 256 THEN
+    RAISE EXCEPTION 'queue_name must contain between 1 and 256 UTF-8 bytes';
+  END IF;
+  IF p_requested_by IS NULL OR p_requested_by = '' OR char_length(p_requested_by) > 200 THEN
+    RAISE EXCEPTION 'requested_by must contain between 1 and 200 characters';
+  END IF;
+  IF p_reason IS NULL OR p_reason = '' OR char_length(p_reason) > 2000 THEN
+    RAISE EXCEPTION 'reason must contain between 1 and 2000 characters';
+  END IF;
+  v_policy := workhorse.normalize_retry_policy_v1(p_retry_policy);
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('workhorse:queue-tier:' || p_queue_name, 0));
+  INSERT INTO workhorse.queue_control AS control(
+    queue_name, default_retry_policy, default_retry_policy_updated_by,
+    default_retry_policy_reason, default_retry_policy_updated_at
+  ) VALUES (p_queue_name, v_policy, p_requested_by, p_reason, clock_timestamp())
+  ON CONFLICT (queue_name) DO UPDATE SET
+    default_retry_policy = EXCLUDED.default_retry_policy,
+    default_retry_policy_updated_by = EXCLUDED.default_retry_policy_updated_by,
+    default_retry_policy_reason = EXCLUDED.default_retry_policy_reason,
+    default_retry_policy_updated_at = EXCLUDED.default_retry_policy_updated_at;
+  RETURN v_policy;
+END;
+$$;
+
+-- The default retry policy of a queue, or NULL when the queue has none (ADR 0130).
+CREATE OR REPLACE FUNCTION workhorse.queue_retry_policy_v1(p_queue_name text)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT control.default_retry_policy
+    FROM workhorse.queue_control control
+   WHERE control.queue_name = p_queue_name;
 $$;
 
 -- Announce or refresh one worker registration and read back the operator-requested pause flag.
@@ -27163,10 +27278,12 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (106, 'read each task filter on its own and read the workers of the fast tier once'),
   (107, 'fix SQL protocol lock orders, shard borrowing, validation guards, and scan bounds'),
   (108, 'bound two retention reads and keep each hold end that a window makes irrelevant'),
-  (109, 'filter a claim by the task types that the worker has handlers for')
+  (109, 'filter a claim by the task types that the worker has handlers for'),
+  (110, 'add a default retry policy for each queue'),
+  (111, 'validate the check of the default retry policy of each queue')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (109) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (111) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

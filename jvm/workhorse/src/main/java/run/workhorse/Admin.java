@@ -762,6 +762,64 @@ public final class Admin {
     return new QueueHistory(bool(row, "record_attempts"), bool(row, "record_claims"));
   }
 
+  /**
+   * Sets the default retry policy of a queue, or clears it with {@code null}. An enqueue copies the
+   * default into each task of the queue that has no retry policy of its own. It copies the default
+   * that it sees when it reads the queue settings, so an enqueue in progress during a change can
+   * keep the earlier default. PostgreSQL checks the policy. The audit's request ID is not recorded.
+   *
+   * @return the stored normalized policy, or empty when the queue has no default
+   */
+  public Optional<Map<String, @Nullable Object>> setQueueRetryPolicy(
+      String queue, @Nullable Map<String, ?> policy, AdminAudit audit) {
+    return run(null, call -> setQueueRetryPolicy(call, queue, policy, audit));
+  }
+
+  /** Sets or clears the default retry policy of a queue inside the caller's transaction. */
+  public Optional<Map<String, @Nullable Object>> setQueueRetryPolicy(
+      Connection connection, String queue, @Nullable Map<String, ?> policy, AdminAudit audit) {
+    return run(connection, call -> setQueueRetryPolicy(call, queue, policy, audit));
+  }
+
+  private Optional<Map<String, @Nullable Object>> setQueueRetryPolicy(
+      Call call, String queue, @Nullable Map<String, ?> policy, AdminAudit audit) {
+    name(queue, "queue");
+    audit(audit);
+    assertCompatible(call);
+    Row row =
+        Rows.exactlyOne(
+            Sql.rows(
+                call.connection,
+                SqlCatalogue.SET_QUEUE_RETRY_POLICY,
+                queue,
+                policy == null ? null : Json.write(policy),
+                audit.actor(),
+                audit.reason()),
+            "set_queue_retry_policy_v1");
+    return Optional.ofNullable(Json.object(row.json("retry_policy")));
+  }
+
+  /** The default retry policy of a queue, or empty when the queue has none. */
+  public Optional<Map<String, @Nullable Object>> getQueueRetryPolicy(String queue) {
+    return run(null, call -> getQueueRetryPolicy(call, queue));
+  }
+
+  /** The default retry policy of a queue, read inside the caller's transaction. */
+  public Optional<Map<String, @Nullable Object>> getQueueRetryPolicy(
+      Connection connection, String queue) {
+    return run(connection, call -> getQueueRetryPolicy(call, queue));
+  }
+
+  private Optional<Map<String, @Nullable Object>> getQueueRetryPolicy(Call call, String queue) {
+    name(queue, "queue");
+    assertCompatible(call);
+    Row row =
+        Rows.exactlyOne(
+            Sql.rows(call.connection, SqlCatalogue.QUEUE_RETRY_POLICY, queue),
+            "queue_retry_policy_v1");
+    return Optional.ofNullable(Json.object(row.json("retry_policy")));
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Task groups
 

@@ -254,6 +254,38 @@ public suspend fun Admin.setQueueHistorySuspend(
     }
   }
 
+/**
+ * Sets the default retry policy of the queue [queue], or clears it with `null`, and returns the
+ * stored normalized policy. An enqueue copies the default into each task of the queue that has no
+ * retry policy of its own. It copies the default that it sees when it reads the queue settings, so
+ * an enqueue in progress during a change can keep the earlier default. PostgreSQL checks the
+ * policy. The audit's request ID is not recorded.
+ */
+public suspend fun Admin.setQueueRetryPolicySuspend(
+  queue: String,
+  policy: Map<String, *>?,
+  audit: AdminAudit,
+  connection: Connection? = null,
+): Map<String, Any?>? =
+  client(connection) {
+    (if (connection == null) {
+        setQueueRetryPolicy(queue, policy, audit)
+      } else {
+        setQueueRetryPolicy(connection, queue, policy, audit)
+      })
+      .orElse(null)
+  }
+
+/** The default retry policy of the queue [queue], or `null` when the queue has none. */
+public suspend fun Admin.getQueueRetryPolicySuspend(
+  queue: String,
+  connection: Connection? = null,
+): Map<String, Any?>? =
+  client(connection) {
+    (if (connection == null) getQueueRetryPolicy(queue) else getQueueRetryPolicy(connection, queue))
+      .orElse(null)
+  }
+
 /** The task group [groupId], or `null` when it does not exist. */
 public suspend fun Admin.getTaskGroupSuspend(
   groupId: UUID,

@@ -18,10 +18,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import run.workhorse.internal.Row;
@@ -98,6 +100,17 @@ class AdminDatabaseTest {
       try (ResultSet result = statement.executeQuery()) {
         assertTrue(result.next());
         return result.getLong(1);
+      }
+    }
+  }
+
+  private static @Nullable String text(String query, String parameter) throws SQLException {
+    try (Connection connection = ScratchDatabase.connect();
+        PreparedStatement statement = connection.prepareStatement(query)) {
+      statement.setString(1, parameter);
+      try (ResultSet result = statement.executeQuery()) {
+        assertTrue(result.next());
+        return result.getString(1);
       }
     }
   }
@@ -553,6 +566,94 @@ class AdminDatabaseTest {
     admin.purgeQueue(queueName, audit());
     assertEquals(QueueTier.FULL, admin.setQueueTier(queueName, QueueTier.FULL, audit()));
     assertEquals(0, scalar(fast, queueName));
+  }
+
+  @Test
+  void setsADefaultRetryPolicyThatAnEnqueueCopiesIntoATaskWithoutAPolicy() throws SQLException {
+    Map<String, Object> exponential =
+        Map.of(
+            "type", "exponential", "initialDelayMs", 20000, "multiplier", 2, "maxDelayMs", 600000);
+    assertEquals(Optional.empty(), admin.getQueueRetryPolicy(queueName));
+    Map<String, Object> stored =
+        admin.setQueueRetryPolicy(queueName, exponential, audit()).orElseThrow();
+    assertEquals("exponential", stored.get("type"));
+    assertEquals(false, stored.containsKey("jitter"));
+    assertEquals(stored, admin.getQueueRetryPolicy(queueName).orElseThrow());
+
+    UUID defaulted = enqueue("t", Map.of());
+    UUID explicit =
+        queue
+            .enqueue(
+                "t",
+                Map.of(),
+                options().retryPolicy(Map.of("type", "fixed", "delayMs", 2000)).build())
+            .taskId();
+    String policyType = "SELECT retry_policy->>'type' FROM workhorse.task WHERE id = ?::uuid";
+    assertEquals("exponential", text(policyType, defaulted.toString()));
+    assertEquals("fixed", text(policyType, explicit.toString()));
+
+    assertEquals(Optional.empty(), admin.setQueueRetryPolicy(queueName, null, audit()));
+    assertEquals(Optional.empty(), admin.getQueueRetryPolicy(queueName));
+    assertEquals("exponential", text(policyType, defaulted.toString()));
+    assertEquals(null, text(policyType, enqueue("t", Map.of()).toString()));
+
+    IllegalArgumentException refused =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                queue.enqueue(
+                    "t", Map.of(), options().retryPolicy(Map.of("type", "quartic")).build()));
+    assertEquals(
+        "enqueue request 1: retry policy type must be fixed, exponential, or decorrelated-jitter",
+        refused.getMessage());
+    IllegalArgumentException flag =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                queue.enqueue(
+                    "t",
+                    Map.of(),
+                    options()
+                        .retryPolicy(
+                            Map.of(
+                                "type", "exponential",
+                                "initialDelayMs", 1,
+                                "multiplier", 2,
+                                "maxDelayMs", 2,
+                                "jitter", true))
+                        .build()));
+    assertEquals(
+        "enqueue request 1: exponential retry policy requires exactly type, initialDelayMs,"
+            + " multiplier, maxDelayMs",
+        flag.getMessage());
+    // Exponential jitter waits for 2.0.0 (ADR 0130), so PostgreSQL rejects the key in the setter.
+    DatabaseException setterJitter =
+        assertThrows(
+            DatabaseException.class,
+            () ->
+                admin.setQueueRetryPolicy(
+                    queueName,
+                    Map.of(
+                        "type", "exponential",
+                        "initialDelayMs", 1,
+                        "multiplier", 2,
+                        "maxDelayMs", 2,
+                        "jitter", true),
+                    audit()));
+    assertTrue(
+        String.valueOf(setterJitter.getMessage())
+            .contains(
+                "exponential retryPolicy requires exactly type, initialDelayMs, multiplier, and maxDelayMs"),
+        setterJitter.getMessage());
+    assertEquals(
+        "queue must be a non-empty String",
+        assertThrows(IllegalArgumentException.class, () -> admin.getQueueRetryPolicy(""))
+            .getMessage());
+    assertEquals(
+        "queue must be a non-empty String",
+        assertThrows(
+                IllegalArgumentException.class, () -> admin.setQueueRetryPolicy("", null, audit()))
+            .getMessage());
   }
 
   // Task group reads, cancel, and drift repair.

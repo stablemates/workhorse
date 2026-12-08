@@ -925,7 +925,8 @@ describe("enqueue lock order at read committed", () => {
          FROM pg_proc proc JOIN pg_namespace namespace ON namespace.oid = proc.pronamespace
         WHERE namespace.nspname = 'workhorse'
           AND proc.proname = ANY(ARRAY[
-            'lock_queue_tiers_v1', 'enqueue_batch_v1', 'enqueue_many_v1', 'enqueue_debounce_v1',
+            'lock_queue_tiers_v1', 'lock_queue_controls_internal_v1', 'enqueue_batch_v1',
+            'enqueue_many_v1', 'enqueue_debounce_v1',
             'enqueue_throttle_v1', 'lock_enqueue_prerequisites_internal_v1',
             'add_task_group_members_v1'
           ])`,
@@ -971,6 +972,219 @@ describe("enqueue lock order at read committed", () => {
         await pool.query("DROP FUNCTION workhorse.test_count_key_lock(bigint)");
         await pool.query("DROP FUNCTION workhorse.test_count_tier_lock(bigint)");
         await pool.query("DROP TABLE workhorse.test_lock_call");
+      }
+    },
+  );
+});
+
+// set_queue_retry_policy_v1 writes the queue_control row of its queue. set_queue_tier_v1 takes the
+// exclusive tier lock and then writes the same row, and an enqueue takes the shared tier lock. The
+// setter therefore takes the shared tier lock before the row, in the same order (ADR 0130).
+describe("default retry policy lock order", () => {
+  it("lets a retry default and an enqueue of one transaction finish when a tier change waits between them", async () => {
+    const queueName = `lock-order-retry-default-${randomUUID()}`;
+    await pool.query(
+      "SELECT workhorse.set_queue_retry_policy_v1($1, NULL, 'operator', 'create the row')",
+      [queueName],
+    );
+    const setter = await openSession();
+    const tierChange = await openSession();
+    try {
+      await setter.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await setter.client.query(
+        `SELECT workhorse.set_queue_retry_policy_v1(
+           $1, '{"type":"fixed","delayMs":1000}'::jsonb, 'operator', 'slow the retries'
+         )`,
+        [queueName],
+      );
+      await tierChange.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      const tier = settle(
+        tierChange.client.query(
+          "SELECT workhorse.set_queue_tier_v1($1, 'fast', 'operator', 'move the queue')",
+          [queueName],
+        ),
+      );
+      await waitForDatabaseCondition(async () => {
+        const result = await pool.query<{ waiting: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting",
+          [tierChange.pid],
+        );
+        return result.rows[0]!.waiting;
+      });
+      const enqueue = await settle(
+        enqueueMany(setter, [{ queue: queueName, type: "retry-default", payload: {} }]),
+      );
+      const commit = await settle(setter.client.query("COMMIT"));
+      const tierResult = await tier;
+      expect(enqueue).toMatchObject({ ok: true });
+      expect(commit).toMatchObject({ ok: true });
+      // The tier change runs after the commit and finds the new task, so it refuses the change.
+      expect(tierResult).toEqual({ ok: false, code: "P1007" });
+      const stored = await pool.query<{ retry_policy: unknown }>(
+        `SELECT task.retry_policy FROM workhorse.task task
+          JOIN workhorse.task_runtime runtime ON runtime.task_id = task.id
+         WHERE runtime.queue_name = $1`,
+        [queueName],
+      );
+      expect(stored.rows).toEqual([{ retry_policy: { type: "fixed", delayMs: 1000 } }]);
+    } finally {
+      await closeSessions([setter, tierChange]);
+    }
+  });
+});
+
+// Queue administration calls take the queue tier lock, the queue_control row, the purge lock, and
+// the key locks of an enqueue in different orders. Thus a transaction that composes two of these
+// calls on one queue can deadlock with a second transaction. The documented rule is: run each
+// queue administration call in its own transaction, and do not compose one with an enqueue
+// (ADR 0130, docs/architecture/operations.md). Each case below has a holder transaction A and a
+// waiter B. The composed variant pins the deadlock. The own-transaction variant pins that the same
+// calls finish when A commits each call before its next one.
+interface AdministrationCase {
+  name: string;
+  /** The first call of A. A holds its locks while B starts. */
+  first(session: Session, queueName: string): Promise<unknown>;
+  /** A call of B that finishes at once, before the call that waits. */
+  prepare?(session: Session, queueName: string): Promise<unknown>;
+  /** The call of B that waits for a lock of A. */
+  wait(session: Session, queueName: string): Promise<{ rows: unknown[] }>;
+  /** The second call of A. */
+  second(session: Session, queueName: string): Promise<{ rows: unknown[] }>;
+}
+
+const fixedDefault = '{"type":"fixed","delayMs":1000}';
+
+function setRetryDefault(session: Session, queueName: string) {
+  return session.client.query(
+    "SELECT workhorse.set_queue_retry_policy_v1($1, $2::jsonb, 'operator', 'slow the retries')",
+    [queueName, fixedDefault],
+  );
+}
+
+function enqueueWithKey(session: Session, queueName: string) {
+  return enqueueMany(session, [
+    {
+      queue: queueName,
+      type: "retry-default",
+      payload: {},
+      idempotency: { scope: "lock-order", key: `key-${queueName}`, ttlMs: 60_000 },
+    },
+  ]);
+}
+
+const administrationCases: readonly AdministrationCase[] = [
+  {
+    name: "a pause, a tier change, and a retry default",
+    first: (session, queueName) =>
+      session.client.query(
+        "SELECT workhorse.set_queue_paused_v1($1, true, 'operator', 'stop', $2)",
+        [queueName, `pause-${queueName}`],
+      ),
+    wait: (session, queueName) =>
+      session.client.query("SELECT workhorse.set_queue_tier_v1($1, 'fast', 'operator', 'move')", [
+        queueName,
+      ]),
+    second: setRetryDefault,
+  },
+  {
+    name: "a history change, a tier change, and a retry default",
+    first: (session, queueName) =>
+      session.client.query("SELECT * FROM workhorse.set_queue_history_v1($1, true, NULL)", [
+        queueName,
+      ]),
+    wait: (session, queueName) =>
+      session.client.query("SELECT workhorse.set_queue_tier_v1($1, 'fast', 'operator', 'move')", [
+        queueName,
+      ]),
+    second: setRetryDefault,
+  },
+  {
+    name: "a retry default on a new queue and two purges",
+    first: setRetryDefault,
+    wait: (session, queueName) =>
+      session.client.query("SELECT * FROM workhorse.purge_queue_v1($1, 'operator', 'clear', $2)", [
+        queueName,
+        `purge-b-${queueName}`,
+      ]),
+    second: (session, queueName) =>
+      session.client.query("SELECT * FROM workhorse.purge_queue_v1($1, 'operator', 'clear', $2)", [
+        queueName,
+        `purge-a-${queueName}`,
+      ]),
+  },
+  {
+    name: "an enqueue with an idempotency key and a retry default in each transaction",
+    first: enqueueWithKey,
+    prepare: setRetryDefault,
+    wait: enqueueWithKey,
+    second: setRetryDefault,
+  },
+];
+
+/** Waits until the backend waits for any lock. */
+async function waitForAnyLock(pid: number): Promise<void> {
+  await waitForDatabaseCondition(async () => {
+    const result = await pool.query<{ waiting: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting",
+      [pid],
+    );
+    return result.rows[0]!.waiting;
+  });
+}
+
+describe("queue administration calls at read committed", () => {
+  it.each(administrationCases)(
+    "can deadlock when one transaction composes $name",
+    async (administration) => {
+      const queueName = `lock-order-admin-${randomUUID()}`;
+      const holder = await openSession();
+      const waiter = await openSession();
+      try {
+        await holder.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        await administration.first(holder, queueName);
+        await waiter.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        await administration.prepare?.(waiter, queueName);
+        const waited = settle(administration.wait(waiter, queueName));
+        await waitForAnyLock(waiter.pid);
+        // A now waits for a lock that B holds, while B waits for a lock that A holds. PostgreSQL
+        // ends one of the two transactions after deadlock_timeout.
+        const outcomes = await Promise.all([
+          settle(administration.second(holder, queueName)),
+          waited,
+        ]);
+        expect(outcomes.filter((outcome) => !outcome.ok)).toEqual([{ ok: false, code: "40P01" }]);
+      } finally {
+        await closeSessions([holder, waiter]);
+      }
+    },
+  );
+
+  it.each(administrationCases)(
+    "finishes each call when each call of $name has its own transaction",
+    async (administration) => {
+      const queueName = `lock-order-admin-${randomUUID()}`;
+      const holder = await openSession();
+      const waiter = await openSession();
+      try {
+        await holder.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        await administration.first(holder, queueName);
+        if (administration.prepare) {
+          await waiter.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+          await administration.prepare(waiter, queueName);
+          await waiter.client.query("COMMIT");
+        }
+        await waiter.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        const waited = settle(administration.wait(waiter, queueName));
+        await waitForAnyLock(waiter.pid);
+        // A commits its call before its next call, so B gets the lock and finishes.
+        await holder.client.query("COMMIT");
+        expect(await waited).toMatchObject({ ok: true });
+        await waiter.client.query("COMMIT");
+        await holder.client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+        expect(await settle(administration.second(holder, queueName))).toMatchObject({ ok: true });
+        await holder.client.query("COMMIT");
+      } finally {
+        await closeSessions([holder, waiter]);
       }
     },
   );

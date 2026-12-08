@@ -948,6 +948,19 @@ class Admin {
   */
   setQueueHistory(queueName: string, settings: Partial<QueueHistorySettings>): Promise<QueueHistorySettings>;
   /**
+  * Set the default retry policy of a queue, or clear it with `null`. An enqueue copies the default
+  * into each task of the queue that has no retry policy of its own. It copies the default that it
+  * sees when it reads the queue settings, so an enqueue in progress during a change can keep the
+  * earlier default. The result is the stored normalized policy. The audit's request ID is not
+  * recorded. An empty queue name is rejected before the statement.
+  */
+  setQueueRetryPolicy(queueName: string, policy: RetryPolicy | null, audit: AdminAudit): Promise<RetryPolicy | null>;
+  /**
+  * The default retry policy of a queue, or `null` when the queue has none. An empty queue name is
+  * rejected before the statement.
+  */
+  getQueueRetryPolicy(queueName: string): Promise<RetryPolicy | null>;
+  /**
   * Deletes the blocked, ready, and scheduled tasks of the queue, and returns how many tasks it
   * deleted or canceled. If a task outside the purge waits for a purged task, the purge cancels
   * that task instead of a delete. The rule also applies to a wait through other purged tasks. The
@@ -3830,7 +3843,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 109;
+const MAXIMUM_SCHEMA_VERSION = 111;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -3908,7 +3921,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 109;
+const MINIMUM_SCHEMA_VERSION = 110;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -5629,7 +5642,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 109;
+const WORKHORSE_SCHEMA_VERSION = 111;
 
 const WORKHORSE_VERSION = "1.1.0";
 

@@ -15,6 +15,13 @@ import type { WorkerQueueApi } from "../src/worker.js";
 import { readDashboardTaskDetail } from "../../dashboard-server/src/server/read-model.js";
 import { dashboardDatabase } from "../../dashboard-server/src/server/sql.js";
 import { readDependencyCounterDrift } from "./support/dependency-counter.js";
+import {
+  childReplayQueues,
+  createAndCompleteChild,
+  replayChild,
+  storedChildPolicy,
+  type ChildReplayCase,
+} from "./support/child-replay.js";
 import { createIntegrationTestContext } from "./support/integration.js";
 
 registerOpenTelemetry();
@@ -1678,4 +1685,81 @@ describe("a second child set in one activation", () => {
     await expect(createChildren(2, joined, set("research", 1))).resolves.toBe("completed");
     await expect(createChildren(2, joined, set("calculate", 2))).resolves.toBe("limit_exceeded");
   });
+});
+
+// A durable child stores the request as the caller sent it, and a replay compares the same request
+// with it. The enqueue copies the queue default into the child task, not into the stored request,
+// so a later change of the default does not make a replay conflict (ADR 0130).
+describe("durable child replay with a queue default retry policy", () => {
+  it.each(["single", "set"] as const)(
+    "replays a %s child after its queue default changes and keeps the first default",
+    async (shape) => {
+      const queues = childReplayQueues(`child-default-${shape}`);
+      const replay: ChildReplayCase = {
+        shape,
+        ...queues,
+        request: { queue: queues.childQueue, type: "test", payload: {} },
+      };
+      const first = { type: "fixed", delayMs: 5_000 } as const;
+      await admin.setQueueRetryPolicy(queues.childQueue, first, {
+        actor: "operator",
+        reason: "first default",
+        requestId: `first-${shape}`,
+      });
+      const created = await createAndCompleteChild(pool, replay);
+      await expect(storedChildPolicy(pool, created.childId)).resolves.toEqual(first);
+      const stored = await pool.query<{ request_fingerprint: unknown }>(
+        "SELECT request_fingerprint FROM workhorse.task_child WHERE child_task_id = $1",
+        [created.childId],
+      );
+      expect(stored.rows).toEqual([{ request_fingerprint: replay.request }]);
+
+      await admin.setQueueRetryPolicy(
+        queues.childQueue,
+        { type: "exponential", initialDelayMs: 1_000, multiplier: 2, maxDelayMs: 60_000 },
+        { actor: "operator", reason: "second default", requestId: `second-${shape}` },
+      );
+      await expect(replayChild(pool, replay, created)).resolves.toEqual({
+        status: "completed",
+        result:
+          shape === "single"
+            ? { answer: "single" }
+            : { status: "succeeded", result: { answer: "set" } },
+      });
+      await expect(storedChildPolicy(pool, created.childId)).resolves.toEqual(first);
+    },
+  );
+
+  it.each(["single", "set"] as const)(
+    "rejects a %s child request with exponential jitter and creates no child",
+    async (shape) => {
+      const queues = childReplayQueues(`child-jitter-${shape}`);
+      const replay: ChildReplayCase = {
+        shape,
+        ...queues,
+        request: {
+          queue: queues.childQueue,
+          type: "test",
+          payload: {},
+          retryPolicy: {
+            type: "exponential",
+            initialDelayMs: 1_000,
+            multiplier: 2,
+            maxDelayMs: 60_000,
+            jitter: true,
+          },
+        },
+      };
+      await expect(createAndCompleteChild(pool, replay)).rejects.toThrow(
+        /exponential retryPolicy requires exactly type, initialDelayMs, multiplier, and maxDelayMs$/,
+      );
+      const edges = await pool.query(
+        `SELECT 1 FROM workhorse.task_child edge
+           JOIN workhorse.task_runtime runtime ON runtime.task_id = edge.parent_task_id
+          WHERE runtime.queue_name = $1`,
+        [queues.parentQueue],
+      );
+      expect(edges.rows).toEqual([]);
+    },
+  );
 });

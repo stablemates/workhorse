@@ -1175,7 +1175,7 @@ public sealed partial class Queue
     };
 
     /// <summary>The retry policy, after a check of the shape and bounds that PostgreSQL accepts.</summary>
-    private static JsonObject? RetryPolicyDocument(RetryPolicy? policy)
+    internal static JsonObject? RetryPolicyDocument(RetryPolicy? policy)
     {
         if (policy is null)
         {

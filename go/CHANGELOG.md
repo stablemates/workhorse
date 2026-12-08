@@ -44,6 +44,34 @@ inside the lease window, and the task ended as a lost lease. When the watchdog f
 supervisor first applies a renewal that is still waiting. A renewal whose answer arrived after the
 window ended still does not open it again.
 
+### Set a default retry policy for a queue
+
+Before, each task carried its own retry policy, and a task without one used the default of each
+path. Now `Admin.SetQueueRetryPolicy(ctx, queue, policy, audit)` sets a default retry policy for a
+queue, and `Admin.GetQueueRetryPolicy(ctx, queue)` reads it. An enqueue copies the default into each
+task of the queue that has no retry policy of its own. A later change of the default does not change
+a task that Workhorse accepted before it. A `nil` policy clears the default. An empty queue name is
+rejected before the statement.
+
+Run the setter in its own transaction, as each queue administration call. A transaction that
+composes it with another queue administration call or with an enqueue can end with SQLSTATE
+`40P01`.
+
+### The retry after an execution timeout does not change
+
+A task without a retry policy still retries at once after an execution timeout, and the new attempt
+can run while the handler of the timed-out attempt still runs. To delay that retry, give the task a
+retry policy, or set a default retry policy for its queue.
+[ADR 0130](../docs/decisions/0130-add-a-default-retry-policy-for-each-queue.md)
+gives the reasons.
+
+### Migrate the schema to version 111
+
+Run `workhorse schema migrate` before any process of this release starts. Migrations 0111 and 0112
+move the schema from version 109 to version **111**, and the SDK compatibility floor rises from
+**109** to **110**, so `Queue.AssertCompatible` refuses a schema below version 110. A 1.1.x process
+keeps working on schema 111.
+
 ### Install and migrate the schema with no Node.js
 
 A Go deployment can now install and migrate the schema without Node.js. Before, a deployment step
