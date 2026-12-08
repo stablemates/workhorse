@@ -115,10 +115,13 @@ async function readSupportManifest(): Promise<SupportManifest> {
 /** Display names for the manifest's runtime keys, as both documentation tables spell them. */
 /**
  * The SDKs whose package holds a native schema runner (ADR 0128), keyed as `SDK_READMES`. Their
- * deployment step runs `workhorse-schema install|migrate` and needs no Node.js. The Go and Rust
- * runners each add one entry here.
+ * deployment step runs `workhorse-schema install|migrate` and needs no Node.js. The Rust runner
+ * adds one entry here.
  */
-const SDKS_WITH_A_NATIVE_SCHEMA_RUNNER: ReadonlySet<keyof typeof SDK_READMES> = new Set(["python"]);
+const SDKS_WITH_A_NATIVE_SCHEMA_RUNNER: ReadonlySet<keyof typeof SDK_READMES> = new Set([
+  "python",
+  "go",
+]);
 
 /** The README of each SDK that does not ship the Node.js CLI. */
 const SDK_READMES = {

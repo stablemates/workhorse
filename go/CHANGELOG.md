@@ -9,6 +9,73 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### Install and migrate the schema with no Node.js
+
+A Go deployment can now install and migrate the schema without Node.js. Before, a deployment step
+ran `workhorse schema install` or `workhorse schema migrate` of the Node.js CLI.
+
+The new package `github.com/stablemates/workhorse/go/schema` runs the schema plan that it embeds
+(ADR 0128). `Install` installs the schema into a clean database, and `Migrate` applies the pending
+additive steps. Each one opens one dedicated connection from a database URL. `InstallConn` and
+`MigrateConn` use a `*pgx.Conn` of the caller, and refuse one that is inside a transaction.
+
+`Migrate` stops before a contract step and reports it in `Result.ContractStop`. A refusal or a
+failed step is a `*schema.Error`, with the sentence of the plan as its message. `errors.Is`
+matches it by `Code`, and `Unwrap` gives the pgx error under it.
+
+If `Install` or `Migrate` cannot open a connection, it returns a `*schema.ConnectionError`. Its
+message is a fixed sentence without the URL, for example "Could not connect to PostgreSQL.". The
+text of pgx can quote the URL, and a server can quote the password in its startup error. Thus
+`ConnectionError` has no `Unwrap` method, and no format verb writes the pgx error. This is also
+true for a copy of the value. The `DriverError` method gives the pgx error.
+
+For a refused or unreachable server with one host, the sentence is usually the sentence of
+`SchemaConnectionError` in the Python SDK. The address can be written differently: for
+`host=::ffff:127.0.0.1`, Go writes `127.0.0.1:1` and Python writes `::ffff:127.0.0.1:1`. A refused connection names the numeric address and port,
+for example `::1:5432`, with no zone. If the URL has more than one host and only one host refused
+the connection, the sentence names that host. If two or more hosts refused the connection, Go names
+the first of them and Python names the last. For example, `host=127.0.0.2,127.0.0.3 port=1` gives
+`127.0.0.2:1` in Go and `127.0.0.3:1` in Python. A connect timeout gives
+"Could not reach PostgreSQL (ETIMEDOUT).". Go selects the sentence
+of a startup error of the server by its SQLSTATE. psycopg gives no SQLSTATE for a startup error, so
+the Python SDK selects its sentence by the text of libpq.
+
+`MigrateOptions.LockTimeout` bounds the wait of each step for a table lock. Its zero value gives
+the default of the plan, 5 seconds, and `schema.NoLockTimeout` removes the bound, as
+`lockTimeoutMs: 0` of the TypeScript SDK does. If a step fails or its context is cancelled, the
+runner ends the transaction of the step before it returns. If the installation script fails, the
+runner sends the abort query of the plan and returns the pgx error unchanged. Thus `InstallConn`
+and `MigrateConn` give the caller its connection back outside a transaction.
+
+The new command `github.com/stablemates/workhorse/go/cmd/workhorse-schema` gives `install` and
+`migrate`, the same commands as `workhorse schema install` and `workhorse schema migrate` of the
+Node.js CLI:
+
+```bash
+go run github.com/stablemates/workhorse/go/cmd/workhorse-schema migrate
+```
+
+The command has the options, the exit codes, and the report on stdout of the Node.js commands. It
+has the same `Error:`, `Cause:`, `Detail:`, and `Hint:` lines for a refusal or a failed step. Its
+help and its usage errors are those of the Python `workhorse-schema` command. The command differs from the Node.js CLI in these ways:
+
+- It writes no stack trace.
+- It removes terminal control characters from text that the server sent, also on the `Error:` line.
+  The Node.js CLI removes them only from the `Cause:`, `Detail:`, and `Hint:` lines.
+- If it cannot open a connection, it writes the fixed sentence of `ConnectionError`. It never
+  writes the text of pgx or the message of a startup error of the server.
+- A usage error never repeats the value of an argument or of an option, because the value can be a
+  database URL. It names a positional argument `argument`. An unknown command gives
+  `Unknown schema command. Use "workhorse-schema --help" for the commands.`
+
+If the command cannot open a connection, the `Error:` line names the source of the URL. That line
+holds no text of the URL, of pgx, or of the server, so it cannot hold the password. A refusal does
+not name the source. After the connection opens, the `Error:`, `Cause:`, `Detail:`, and `Hint:`
+lines keep the text of the server, as the Node.js and Python commands do. `workhorse-schema status` and `workhorse-schema contract` exit with code 64 and name the Node.js
+command.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

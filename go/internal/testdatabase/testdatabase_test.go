@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"runtime"
@@ -187,5 +188,175 @@ func TestCreateCommitsWithoutWaitingForTheWalFlush(t *testing.T) {
 	if locked {
 		_, _ = admin.Exec(ctx, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", databaseName)
 		t.Fatalf("the sweep took the lock of %s; want the lease of Create to hold it", databaseName)
+	}
+}
+
+// A dbname in the query string names the database for pgx. The scratch URL must still select the
+// scratch database, and the admin URL the postgres database.
+func TestScratchTargetSelectsTheScratchDatabase(t *testing.T) {
+	for _, source := range []string{
+		"postgres://workhorse:workhorse@localhost:5432/workhorse_test",
+		"postgres://workhorse:workhorse@localhost:5432/workhorse_test?dbname=workhorse_test",
+		"postgres://workhorse:workhorse@localhost:5432/other?dbname=workhorse_test&sslmode=disable",
+		"postgres://workhorse@127.0.0.1?dbname=workhorse_test",
+	} {
+		target, err := newScratchTarget(source, "label", "seed")
+		if err != nil {
+			t.Fatalf("%s: %v", source, err)
+		}
+		if !strings.HasPrefix(target.name, "workhorse_test_label_") {
+			t.Errorf("%s: scratch name %q does not start with the source database", source, target.name)
+		}
+		scratch, err := pgx.ParseConfig(target.databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, selected := range []struct {
+			config *pgx.ConnConfig
+			want   string
+		}{{scratch, target.name}, {target.admin, "postgres"}} {
+			if selected.config.Database != selected.want {
+				t.Errorf("%s: the configuration selects %q, want %q", source, selected.config.Database, selected.want)
+			}
+			if strings.Contains(source, "sslmode=disable") && selected.config.TLSConfig != nil {
+				t.Errorf("%s: the configuration of %s lost sslmode=disable", source, selected.want)
+			}
+		}
+	}
+	for source, want := range map[string]string{
+		"postgres://workhorse@localhost/workhorse_test?host=db.example.com": "not the loopback address",
+		"postgres://workhorse@localhost/workhorse_test?dbname=production":   "must name a test database",
+		"postgres://workhorse:secret@localhost:99999/workhorse_test":        "not a valid PostgreSQL URL",
+	} {
+		if _, err := newScratchTarget(source, "label", "seed"); err == nil || !strings.Contains(err.Error(), want) ||
+			strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: error %v, want one that contains %q", source, err, want)
+		}
+	}
+}
+
+// pgx tries each host of a URL in turn, and keeps each host after the first in Fallbacks. Each
+// host must be the loopback address or a Unix socket, so a test never reaches a remote database.
+func TestScratchTargetRefusesEachRemoteHost(t *testing.T) {
+	for _, source := range []string{
+		"postgres://workhorse@localhost/workhorse_test?host=localhost,127.0.0.1,::1",
+		"postgres://workhorse@localhost,127.0.0.2:5433/workhorse_test",
+		"postgres://workhorse@localhost/workhorse_test?host=/var/run/postgresql",
+		"postgres://workhorse@localhost/workhorse_test?host=/tmp,localhost",
+		"postgres://workhorse@localhost/workhorse_test?hostaddr=127.0.0.1",
+	} {
+		if _, err := newScratchTarget(source, "label", "seed"); err != nil {
+			t.Errorf("%s: %v", source, err)
+		}
+	}
+	for _, source := range []string{
+		"postgres://workhorse@localhost/workhorse_test?host=localhost,db.example.com",
+		"postgres://workhorse@localhost,db.example.com/workhorse_test",
+		"postgres://workhorse@127.0.0.1,10.0.0.5:5433/workhorse_test",
+		"postgres://workhorse@localhost/workhorse_test?host=/tmp,db.example.com",
+		"postgres://workhorse@localhost/workhorse_test?hostaddr=10.0.0.5",
+		"postgres://workhorse@localhost/workhorse_test?hostaddr=127.0.0.1,10.0.0.5",
+	} {
+		if _, err := newScratchTarget(source, "label", "seed"); err == nil || !strings.Contains(err.Error(), "not the loopback address") {
+			t.Errorf("%s: error %v, want a refusal of the remote host", source, err)
+		}
+	}
+}
+
+// errStopDial stops a recorded dial before it reaches the network.
+var errStopDial = errors.New("the test stops the dial")
+
+// A host name such as localhost can resolve to a remote address. The dialer of a scratch connection
+// examines the address that pgx dials, so it refuses a remote result of the lookup. It lets a
+// loopback result and a Unix socket through.
+func TestScratchConnectionDialsOnlyALocalAddress(t *testing.T) {
+	for _, testCase := range []struct {
+		source  string
+		lookup  []string
+		allowed string
+	}{
+		{"postgres://workhorse@localhost:5432/workhorse_test", []string{"192.0.2.19"}, ""},
+		{"postgres://workhorse@localhost:5432/workhorse_test", []string{"127.0.0.1", "192.0.2.19"}, "127.0.0.1:5432"},
+		{"postgres://workhorse@localhost:5432/workhorse_test", []string{"::ffff:192.0.2.19"}, ""},
+		{"postgres://workhorse@localhost:5432/workhorse_test", []string{"::1"}, "[::1]:5432"},
+		{"postgres://workhorse@localhost,db.local:5432/workhorse_test", []string{"10.0.0.5"}, ""},
+		{"postgres://workhorse@/workhorse_test?host=/var/run/postgresql&port=5432", nil, "/var/run/postgresql/.s.PGSQL.5432"},
+	} {
+		config, err := pgx.ParseConfig(testCase.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.LookupFunc = func(context.Context, string) ([]string, error) { return testCase.lookup, nil }
+		var dialled []string
+		config.DialFunc = func(_ context.Context, _, address string) (net.Conn, error) {
+			dialled = append(dialled, address)
+			return nil, errStopDial
+		}
+		dialLocalOnly(config)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err = pgx.ConnectConfig(ctx, config)
+		cancel()
+		if err == nil {
+			t.Fatalf("%s: the connection opened", testCase.source)
+		}
+		for _, address := range dialled {
+			if address != testCase.allowed {
+				t.Errorf("%s with lookup %v: dialled %q", testCase.source, testCase.lookup, address)
+			}
+		}
+		if testCase.allowed == "" && !strings.Contains(err.Error(), "not a loopback address") {
+			t.Errorf("%s with lookup %v: error %v, want a refusal of the address", testCase.source, testCase.lookup, err)
+		}
+		if testCase.allowed != "" && len(dialled) == 0 {
+			t.Errorf("%s with lookup %v: did not dial %s", testCase.source, testCase.lookup, testCase.allowed)
+		}
+	}
+}
+
+// Scratch opens the admin, lease, and cleanup connections from the configuration of its target, so
+// that configuration must refuse a remote result of the lookup.
+func TestScratchTargetRefusesARemoteResultOfTheLookup(t *testing.T) {
+	target, err := newScratchTarget("postgres://workhorse@localhost:5432/workhorse_test?connect_timeout=2", "label", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := target.admin.Copy()
+	config.LookupFunc = func(context.Context, string) ([]string, error) { return []string{"192.0.2.19"}, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := pgx.ConnectConfig(ctx, config); err == nil || !strings.Contains(err.Error(), "not a loopback address") {
+		t.Fatalf("error %v, want a refusal of 192.0.2.19", err)
+	}
+}
+
+// The URL of a wrong password keeps the host and the port of DATABASE_URL_TEST, also when the host
+// is the directory of a Unix socket.
+func TestPasswordURLKeepsTheHostAndThePort(t *testing.T) {
+	for _, testCase := range []struct {
+		source, host string
+		port         uint16
+	}{
+		{"postgres://workhorse:secret@localhost:5433/workhorse_test", "localhost", 5433},
+		{"postgres://workhorse@[::1]:5434/workhorse_test", "::1", 5434},
+		{"postgres://workhorse@/workhorse_test?host=/var/run/postgresql&port=5435", "/var/run/postgresql", 5435},
+		{"host=/tmp port=5436 user=workhorse dbname=workhorse_test", "/tmp", 5436},
+	} {
+		wrong, err := passwordURL(testCase.source, "pw 'marker'")
+		if err != nil {
+			t.Fatalf("%s: %v", testCase.source, err)
+		}
+		config, err := pgx.ParseConfig(wrong)
+		if err != nil {
+			t.Fatalf("%s: %s does not parse: %v", testCase.source, wrong, err)
+		}
+		if config.Host != testCase.host || config.Port != testCase.port || config.User != "workhorse" ||
+			config.Password != "pw 'marker'" || config.Database != "postgres" {
+			t.Errorf("%s: %s gives host %q, port %d, user %q, password %q, database %q", testCase.source, wrong,
+				config.Host, config.Port, config.User, config.Password, config.Database)
+		}
+	}
+	if _, err := passwordURL("postgres://workhorse:secret@localhost:99999/workhorse_test", "marker"); err == nil ||
+		strings.Contains(err.Error(), "secret") {
+		t.Errorf("error %v, want one that does not quote the URL", err)
 	}
 }

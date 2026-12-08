@@ -12,8 +12,11 @@ package testdatabase
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +27,35 @@ import (
 func SourceURL(t testing.TB) string {
 	t.Helper()
 	return sourceURL(t, testing.Short(), os.Getenv)
+}
+
+// PasswordURL gives a URL of the postgres database on the server of DATABASE_URL_TEST, with the
+// user of DATABASE_URL_TEST and password. PasswordURL skips or fails t as SourceURL does.
+func PasswordURL(t testing.TB, password string) string {
+	t.Helper()
+	wrong, err := passwordURL(SourceURL(t), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wrong
+}
+
+// passwordURL gives a URL of the postgres database on the first host of source, with the user of
+// source and password. The host and the port are query parameters, so a Unix socket directory
+// stays a socket and keeps its port.
+func passwordURL(source, password string) (string, error) {
+	config, err := pgx.ParseConfig(source)
+	if err != nil {
+		// The error of pgx can quote the URL, and the URL can hold a password.
+		return "", errors.New("DATABASE_URL_TEST is not a valid PostgreSQL connection string")
+	}
+	selected := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(config.User, password),
+		Path:     "/postgres",
+		RawQuery: url.Values{"host": {config.Host}, "port": {strconv.Itoa(int(config.Port))}}.Encode(),
+	}
+	return selected.String(), nil
 }
 
 // required reports whether CI or WORKHORSE_REQUIRE_DATABASE has a value other than off.
@@ -77,7 +109,13 @@ const LeaseStatement = "SELECT pg_advisory_lock_shared(hashtextextended($1, 0))"
 // such a commit, and no Go test restarts PostgreSQL or reads the WAL.
 func Create(t testing.TB, ctx context.Context, admin Executor, adminURL string, name string) error {
 	t.Helper()
-	lease, err := pgx.Connect(ctx, adminURL)
+	return create(t, ctx, admin, func(ctx context.Context) (*pgx.Conn, error) { return pgx.Connect(ctx, adminURL) }, name)
+}
+
+// create is Create with a function that opens the lease session.
+func create(t testing.TB, ctx context.Context, admin Executor, connect func(context.Context) (*pgx.Conn, error), name string) error {
+	t.Helper()
+	lease, err := connect(ctx)
 	if err != nil {
 		return fmt.Errorf("open the lease session of %s: %w", name, err)
 	}
