@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -24,6 +25,16 @@ import (
 )
 
 const repositoryRoot = "../../.."
+
+// runMainVariable makes the test binary run main, so that a test can run the command as a process.
+const runMainVariable = "WORKHORSE_SCHEMA_TEST_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runMainVariable) == "1" {
+		main()
+	}
+	os.Exit(m.Run())
+}
 
 type outcome struct {
 	code   int
@@ -479,9 +490,167 @@ func readPlanMessages(t *testing.T) map[string]string {
 	return plan.Messages
 }
 
+// withOptions gives databaseURL with each option in its query. A non-empty host replaces the
+// host and the port.
+func withOptions(t *testing.T, databaseURL, host string, options map[string]string) string {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "" {
+		parsed.Host = host
+	}
+	query := parsed.Query()
+	for name, value := range options {
+		query.Set(name, value)
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
+// plainText gives databaseURL with sslmode=disable. A test that compares the standard error
+// exactly uses it, because a local server with TLS gives the TLS warning for the default prefer.
+func plainText(t *testing.T, databaseURL string) string {
+	t.Helper()
+	return withOptions(t, databaseURL, "", map[string]string{"sslmode": "disable"})
+}
+
+// A connection that uses TLS and does not verify the server gives one warning before the report.
+// A verified connection, a connection without TLS, and a failed connection give no warning.
+func TestUnverifiedTLSWarning(t *testing.T) {
+	databaseURL := testdatabase.Scratch(t, "go_schema_cli_tls")
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := refusingserver.StartTLSProxy(t, parsed.Host, true)
+	current := fmt.Sprint(schema.CurrentVersion())
+	report := strings.ReplaceAll(readPlanMessages(t)["alreadyCurrent"], "{currentVersion}", current) + "\n"
+	warning := unverifiedTLSWarning + "\n"
+	if got := runCommand(t, nil, "install", "--database-url", plainText(t, databaseURL)); got.code != successExitCode {
+		t.Fatalf("install: exit %d, stderr %q", got.code, got.stderr)
+	}
+	for _, testCase := range []struct {
+		options map[string]string
+		stderr  string
+	}{
+		{map[string]string{"sslmode": "require"}, warning},
+		{map[string]string{}, warning},
+		// pgx does not verify with prefer, also with a root certificate.
+		{map[string]string{"sslrootcert": proxy.RootCertificate}, warning},
+		{map[string]string{"sslmode": "verify-full", "sslrootcert": proxy.RootCertificate}, ""},
+		{map[string]string{"sslmode": "verify-ca", "sslrootcert": proxy.RootCertificate}, ""},
+		// As libpq does, pgx verifies the chain with require and a root certificate.
+		{map[string]string{"sslmode": "require", "sslrootcert": proxy.RootCertificate}, ""},
+		{map[string]string{"sslmode": "disable"}, ""},
+	} {
+		run := withOptions(t, databaseURL, proxy.Address, testCase.options)
+		got := runCommand(t, nil, "migrate", "--database-url", run)
+		if got != (outcome{stdout: report, stderr: testCase.stderr}) {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q", testCase.options, got.code, got.stdout, got.stderr)
+		}
+	}
+	missing, err := url.Parse(withOptions(t, databaseURL, proxy.Address, map[string]string{"sslmode": "require"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing.Path = "/workhorse_schema_tls_missing"
+	runCommand(t, map[string]string{"DATABASE_URL": missing.String()}, "install").expect(t, outcome{code: failureExitCode,
+		stderr: "Error: PostgreSQL refused the connection: the database does not exist (3D000). The database URL came from $DATABASE_URL.\n"})
+	// A prefer connection to a server that refuses TLS has no TLS, and gives no warning.
+	plain := refusingserver.StartTLSProxy(t, parsed.Host, false)
+	runCommand(t, nil, "migrate", "--database-url", withOptions(t, databaseURL, plain.Address, map[string]string{"sslmode": "prefer"})).
+		expect(t, outcome{stdout: report})
+	if got := runCommand(t, nil, "migrate", "--database-url", withOptions(t, databaseURL, plain.Address, map[string]string{"sslmode": "require"})); got.code != failureExitCode {
+		t.Fatalf("require without TLS: exit %d, stderr %q", got.code, got.stderr)
+	}
+	runCommand(t, nil, "migrate", "--database-url", plainText(t, databaseURL)).expect(t, outcome{stdout: report})
+}
+
+// runProcess runs the command as a process with args and DATABASE_URL, and gives its exit error.
+func runProcess(t *testing.T, databaseURL string, stdout, stderr *os.File, stdoutBuffer, stderrBuffer *bytes.Buffer, args ...string) error {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, executable, args...)
+	command.Env = []string{runMainVariable + "=1", "DATABASE_URL=" + databaseURL, "HOME=" + t.TempDir()}
+	command.Stdout, command.Stderr = stdoutBuffer, stderrBuffer
+	if stdout != nil {
+		command.Stdout = stdout
+	}
+	if stderr != nil {
+		command.Stderr = stderr
+	}
+	return command.Run()
+}
+
+// closedPipe gives the write end of a pipe whose read end is closed. A write to it fails with
+// EPIPE.
+func closedPipe(t *testing.T) *os.File {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	return writer
+}
+
+// A reader that closed standard error does not stop the command at the TLS warning. The Go runtime
+// stops a program with SIGPIPE at a write to a closed pipe on standard error, unless the program
+// ignores SIGPIPE. If standard output is the closed pipe, the command exits with code 1 and writes
+// no line for the failed report, as the Rust command does.
+func TestClosedStandardErrorDoesNotStopTheCommand(t *testing.T) {
+	databaseURL := testdatabase.Scratch(t, "go_schema_cli_sigpipe")
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := refusingserver.StartTLSProxy(t, parsed.Host, true)
+	unverified := withOptions(t, databaseURL, proxy.Address, map[string]string{"sslmode": "require"})
+	installed := strings.ReplaceAll(readPlanMessages(t)["installed"], "{currentVersion}", fmt.Sprint(schema.CurrentVersion()))
+
+	var stdout, stderr bytes.Buffer
+	if err := runProcess(t, unverified, nil, closedPipe(t), &stdout, &stderr, "install"); err != nil {
+		t.Fatalf("install with a closed standard error: %v, stdout %q", err, stdout.String())
+	}
+	if stdout.String() != installed+"\n" {
+		t.Fatalf("stdout %q", stdout.String())
+	}
+	var version int
+	connection, err := pgx.Connect(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close(context.Background()) }()
+	if err := connection.QueryRow(context.Background(), "SELECT version FROM workhorse.schema_version").Scan(&version); err != nil {
+		t.Fatalf("the install did not run: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	err = runProcess(t, unverified, closedPipe(t), nil, &stdout, &stderr, "migrate")
+	var exitError *exec.ExitError
+	if !errors.As(err, &exitError) || exitError.ExitCode() != failureExitCode {
+		t.Fatalf("migrate with a closed standard output: %v, stderr %q", err, stderr.String())
+	}
+	// The failed report is not a database failure, so the command writes no Error: line.
+	if stderr.String() != unverifiedTLSWarning+"\n" {
+		t.Fatalf("stderr %q", stderr.String())
+	}
+}
+
 func TestSchemaCommandsOnADatabase(t *testing.T) {
 	databaseURL := testdatabase.Scratch(t, "go_schema_cli")
-	environment := map[string]string{"DATABASE_URL": databaseURL}
+	environment := map[string]string{"DATABASE_URL": plainText(t, databaseURL)}
 	messages := readPlanMessages(t)
 	current := fmt.Sprint(schema.CurrentVersion())
 	installed := strings.ReplaceAll(messages["installed"], "{currentVersion}", current)

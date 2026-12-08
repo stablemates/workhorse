@@ -38,6 +38,13 @@ package, run `workhorse-schema migrate` from the deployment step before the new 
 The command applies the additive migrations and stops before a contract step. Without `--database-url`, the command reads `WORKHORSE_DATABASE_URL`, then
 `DATABASE_URL`.
 
+The command reads `sslmode` as libpq does. With `prefer`, the default, it tries TLS first. If the
+server refuses TLS, the command uses plain text. With `prefer` or `require`, it does not verify the server
+certificate, unless a root certificate file exists.
+The Node.js CLI reads `require` as `verify-full`. If the connection uses TLS and does not verify the
+server, the command writes a warning on standard error. To verify the server, set
+`sslmode=verify-full` and `sslrootcert`.
+
 A Python deployment script can call `install_schema` and `migrate_schema` from `workhorse.schema`.
 Each function takes a connection string, or a Psycopg connection in autocommit mode. If a function
 cannot open a connection from a connection string, it raises `SchemaConnectionError`. Its message

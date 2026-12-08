@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/stablemates/workhorse/go/internal/schematls"
 )
 
 // ConnectionError is a connection that [Install] or [Migrate] could not open from a database URL.
@@ -317,5 +319,29 @@ func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, newConnectionError(describeConnectionFailure(err), err)
 	}
+	if unverifiedTLS(&config.Config, conn.PgConn().Conn()) {
+		schematls.Unverified(ctx)
+	}
 	return conn, nil
+}
+
+// unverifiedTLS reports a connection that uses TLS and does not verify the certificate of the
+// server. pgx gives each TLS configuration of one URL the same verification, so the first one
+// tells what the connection verified. pgx verifies nothing with sslmode=prefer or allow, also with
+// sslrootcert, and with sslmode=require and no sslrootcert. Then the configuration has
+// InsecureSkipVerify and no VerifyPeerCertificate. With sslmode=require and sslrootcert, and with
+// verify-ca, pgx verifies the chain in VerifyPeerCertificate. With verify-full, crypto/tls verifies
+// the chain and the host name.
+func unverifiedTLS(config *pgconn.Config, conn net.Conn) bool {
+	if _, encrypted := conn.(*tls.Conn); !encrypted {
+		return false
+	}
+	tlsConfig := config.TLSConfig
+	for _, fallback := range config.Fallbacks {
+		if tlsConfig != nil {
+			break
+		}
+		tlsConfig = fallback.TLSConfig
+	}
+	return tlsConfig == nil || (tlsConfig.InsecureSkipVerify && tlsConfig.VerifyPeerCertificate == nil)
 }

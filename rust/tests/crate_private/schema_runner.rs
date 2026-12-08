@@ -505,7 +505,8 @@ async fn a_cancelled_run_on_a_dedicated_connection_leaves_no_session() {
     // With no lock timeout, the step waits for the table lock until the blocker ends.
     let url = database.url().to_owned();
     let run_plan = plan.clone();
-    let run = tokio::spawn(async move { migrate_url_with(&url, &run_plan, Some(0)).await });
+    let run =
+        tokio::spawn(async move { migrate_url_with(&url, &run_plan, Some(0), &mut || {}).await });
     let waiting =
         "SELECT count(*)::integer FROM pg_locks WHERE locktype = 'relation' AND NOT granted \
                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
@@ -534,7 +535,8 @@ async fn a_cancelled_run_on_a_dedicated_connection_leaves_no_session() {
     );
     assert!(blocker_holds >= 1, "the blocker held its lock during the check");
     // The step committed as a whole or not at all, so the next run finishes it.
-    let report = migrate_url_with(database.url(), &plan, Some(0)).await.expect("the rerun");
+    let report =
+        migrate_url_with(database.url(), &plan, Some(0), &mut || {}).await.expect("the rerun");
     assert_eq!(report.finished_version, 110);
     let probe = "SELECT count(*)::integer FROM pg_attribute WHERE attrelid = \
                  'workhorse.protocol_version'::regclass AND attname = 'schema_runner_probe'";

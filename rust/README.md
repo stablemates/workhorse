@@ -108,7 +108,7 @@ RSASSA-PSS signature whose MGF1 hash OpenSSL does not know also gives no channel
 The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. If you used the Node.js
 CLI with one of these modes, set `sslmode=verify-full`. Then the command verifies the certificate
 as the Node.js CLI did. With `require`, the command encrypts the connection, but it does not verify
-the server.
+the server. Then the command writes a warning on standard error, and the exit code does not change.
 
 To run the step from your own deployment binary, call the library. `workhorse::schema::install_url`
 and `workhorse::schema::migrate_url` open their own connection. They read `sslmode` and

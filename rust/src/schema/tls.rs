@@ -11,6 +11,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
@@ -71,7 +72,12 @@ pub(super) fn connector(
     verification: &Verification,
     direct: bool,
 ) -> Result<Connector, SetupError> {
-    Ok(Connector { config: Arc::new(client_config(verification)?), direct })
+    Ok(Connector {
+        config: Arc::new(client_config(verification)?),
+        direct,
+        verifies: *verification != Verification::None,
+        encrypted: Arc::new(AtomicBool::new(false)),
+    })
 }
 
 /// The TLS connector of a dedicated connection. See [`connector`].
@@ -79,6 +85,20 @@ pub(super) fn connector(
 pub(super) struct Connector {
     config: Arc<ClientConfig>,
     direct: bool,
+    /// Whether the connector verifies the certificate of the server.
+    verifies: bool,
+    /// Whether the last connection attempt finished a TLS handshake. The driver makes a
+    /// [`HostConnector`] for each attempt, and that clears the value. With `prefer`, a server that
+    /// refuses TLS gives an attempt with no handshake.
+    encrypted: Arc<AtomicBool>,
+}
+
+impl Connector {
+    /// Whether the last connection attempt uses TLS and does not verify the certificate of the
+    /// server. Read it after the connection opens.
+    pub(super) fn unverified_session(&self) -> bool {
+        !self.verifies && self.encrypted.load(Ordering::Acquire)
+    }
 }
 
 /// The connector of one host.
@@ -86,6 +106,7 @@ pub(super) struct HostConnector {
     connector: TlsConnector,
     host: String,
     direct: bool,
+    encrypted: Arc<AtomicBool>,
 }
 
 /// The error of a direct TLS connection whose server did not select the `postgresql` ALPN
@@ -110,10 +131,12 @@ where
     type Error = io::Error;
 
     fn make_tls_connect(&mut self, host: &str) -> Result<HostConnector, io::Error> {
+        self.encrypted.store(false, Ordering::Release);
         Ok(HostConnector {
             connector: TlsConnector::from(self.config.clone()),
             host: host.to_owned(),
             direct: self.direct,
+            encrypted: self.encrypted.clone(),
         })
     }
 }
@@ -136,6 +159,7 @@ where
             if self.direct && stream.get_ref().1.alpn_protocol() != Some(POSTGRESQL_ALPN) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, NoPostgresqlAlpn));
             }
+            self.encrypted.store(true, Ordering::Release);
             Ok(Stream(stream))
         })
     }

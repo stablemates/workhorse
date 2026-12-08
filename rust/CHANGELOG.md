@@ -44,6 +44,14 @@ Node.js CLI, so its pipeline needed Node.js 22. Now the crate runs the two steps
   `hostaddr` with an IPv6 zone, such as `fe80::1%eth0`, with `SchemaErrorKind::InvalidDatabaseUrl`.
 - The Node.js CLI reads `prefer`, `require`, and `verify-ca` as `verify-full`. To keep that check
   with the Rust runner, set `sslmode=verify-full`.
+- If the connection of the `workhorse-schema` binary uses TLS and does not verify the server
+  certificate, the binary writes one line on standard error before its other output:
+  `Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it.`
+  The exit code does not change. A connection without TLS, a connection that verifies the
+  certificate, and a connection that did not open give no warning. The Python and Go commands write
+  the same line. `install_url` and `migrate_url` write no warning. The binary gets the TLS state
+  from the hidden module `workhorse::schema::cli` of the `cli` feature, which is not for other
+  callers.
 - `connect_timeout` bounds the connection to each address of each host: the TCP connection, the
   TLS handshake, and the startup, as in libpq. tokio-postgres bounds only the TCP connection. If
   the last address does not answer in time, the error is "Could not reach PostgreSQL

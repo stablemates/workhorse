@@ -31,6 +31,17 @@ fn workhorse(args: &[&str], env: &[(&str, &str)]) -> Output {
     command.output().expect("run the workhorse binary")
 }
 
+/// `url` with `sslmode=disable`. A test that compares the standard error exactly uses it, because a
+/// local server with TLS gives the TLS warning for the default `prefer`.
+fn plain_text(url: &str) -> String {
+    if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        let separator = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{separator}sslmode=disable")
+    } else {
+        format!("{url} sslmode=disable")
+    }
+}
+
 fn outcome(output: &Output) -> (Option<i32>, String, String) {
     (
         output.status.code(),
@@ -98,9 +109,9 @@ fn an_unreachable_server_names_the_source_of_the_url() {
 #[tokio::test]
 async fn install_and_migrate_write_the_report_of_the_node_cli() {
     let Some(database) = scratch_database("schema_cli_reports").await else { return };
-    let url = database.url();
+    let url = &plain_text(database.url());
     let version = current_version();
-    let env = [("DATABASE_URL", url)];
+    let env = [("DATABASE_URL", url.as_str())];
     assert_eq!(
         outcome(&workhorse(&["migrate"], &env)),
         (Some(0), format!("Workhorse schema v{version} is already current.\n"), String::new())
@@ -158,7 +169,7 @@ async fn a_failed_step_names_the_step_then_the_cause() {
         assert_eq!(outcome.is_err(), action.get("errorContains").is_some(), "{sql}: {outcome:?}");
     }
     let (code, stdout, stderr) =
-        outcome(&workhorse(&["migrate"], &[("DATABASE_URL", database.url())]));
+        outcome(&workhorse(&["migrate"], &[("DATABASE_URL", &plain_text(database.url()))]));
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     let mut lines = stderr.lines();
     assert_eq!(
@@ -388,4 +399,279 @@ fn a_usage_error_never_prints_a_database_url() {
         outcome(&workhorse(&["migrate", option_value.as_str()], &[])).2,
         "Error: Unknown schema migrate option: --bogus\n"
     );
+}
+
+/// The line on standard error for a connection that uses TLS and does not verify the server.
+const UNVERIFIED_TLS_WARNING: &str = "Warning: The connection to PostgreSQL uses TLS, but the command does not verify the server certificate. Set sslmode=verify-full in the database URL to verify it.\n";
+
+/// A TLS stub in front of the test database, with the root certificate of its certificate.
+struct TlsProxy {
+    port: u16,
+    root: std::path::PathBuf,
+    directory: std::path::PathBuf,
+}
+
+impl Drop for TlsProxy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// Start a TLS stub in front of the server of `upstream`. The stub accepts an SSLRequest, does the
+/// TLS handshake with a certificate for 127.0.0.1 and localhost, and then copies the bytes of the
+/// session to the server without TLS. It refuses a GSSENCRequest. A startup without TLS goes to
+/// the server unchanged. Thus a run through the stub uses TLS whatever the TLS setting of the test
+/// database is. Without `accept_tls`, the stub refuses each SSLRequest, as a server without TLS
+/// does. The stub runs until the test runtime ends.
+async fn tls_proxy(upstream: &tokio_postgres::Config, accept_tls: bool) -> TlsProxy {
+    use std::sync::Arc;
+
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut authority = CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let authority = CertifiedIssuer::self_signed(authority, KeyPair::generate().expect("a key"))
+        .expect("a CA certificate");
+    let key = KeyPair::generate().expect("a server key");
+    let certificate = CertificateParams::new(vec!["127.0.0.1".to_owned(), "localhost".to_owned()])
+        .expect("server parameters")
+        .signed_by(&key, &authority)
+        .expect("a server certificate");
+    let directory = std::env::temp_dir().join(format!(
+        "workhorse-schema-cli-tls-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).expect("a test directory");
+    let root = directory.join("root.pem");
+    std::fs::write(&root, authority.pem()).expect("write the root certificate");
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("TLS versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(certificate.der().to_vec())],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.serialize_der())),
+        )
+        .expect("a server configuration");
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let tokio_postgres::config::Host::Tcp(host) = &upstream.get_hosts()[0] else {
+        panic!("the test database must be reachable over TCP");
+    };
+    let address = (host.clone(), upstream.get_ports().first().copied().unwrap_or(5432));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let (acceptor, address) = (acceptor.clone(), address.clone());
+            tokio::spawn(async move {
+                loop {
+                    let mut header = [0u8; 8];
+                    if client.read_exact(&mut header).await.is_err() {
+                        return;
+                    }
+                    let size = u32::from_be_bytes(header[..4].try_into().expect("4 bytes"));
+                    let code = u32::from_be_bytes(header[4..].try_into().expect("4 bytes"));
+                    if !(8..=1 << 16).contains(&size) {
+                        return;
+                    }
+                    // Refuse GSS encryption, and TLS when the stub does not accept it.
+                    let refuse = code == 80877104 || (code == 80877103 && !accept_tls);
+                    match code {
+                        _ if refuse => {
+                            if client.write_all(b"N").await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        80877103 => {
+                            if client.write_all(b"S").await.is_err() {
+                                return;
+                            }
+                            let Ok(mut encrypted) = acceptor.accept(client).await else { return };
+                            let Ok(mut server) = tokio::net::TcpStream::connect(address).await
+                            else {
+                                return;
+                            };
+                            let _ =
+                                tokio::io::copy_bidirectional(&mut encrypted, &mut server).await;
+                        }
+                        _ => {
+                            let Ok(mut server) = tokio::net::TcpStream::connect(address).await
+                            else {
+                                return;
+                            };
+                            let mut rest = vec![0u8; size as usize - 8];
+                            if client.read_exact(&mut rest).await.is_err()
+                                || server.write_all(&header).await.is_err()
+                                || server.write_all(&rest).await.is_err()
+                            {
+                                return;
+                            }
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                        }
+                    }
+                    return;
+                }
+            });
+        }
+    });
+    TlsProxy { port, root, directory }
+}
+
+/// `text` as a value of a key-value connection string.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Run the binary with `url` as `--database-url`, off the threads of the runtime that runs the
+/// stub.
+async fn run_on(url: String, action: &'static str) -> (Option<i32>, String, String) {
+    tokio::task::spawn_blocking(move || outcome(&workhorse(&[action, "--database-url", &url], &[])))
+        .await
+        .expect("the run")
+}
+
+/// A key-value connection string to the database of `upstream` through the stub at `port`.
+fn through(upstream: &tokio_postgres::Config, database: &str, port: u16) -> String {
+    let mut base = format!(
+        "host=127.0.0.1 port={port} user={} dbname={}",
+        quoted(upstream.get_user().expect("a user")),
+        quoted(database)
+    );
+    if let Some(password) = upstream.get_password() {
+        base.push_str(&format!(" password={}", quoted(&String::from_utf8_lossy(password))));
+    }
+    base
+}
+
+/// A connection that uses TLS and does not verify the server gives one warning before the report.
+/// A verified connection, a connection without TLS, and a failed connection give no warning.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tls_connection_that_does_not_verify_the_server_gives_one_warning() {
+    let Some(database) = scratch_database("schema_cli_tls").await else { return };
+    let upstream: tokio_postgres::Config = database.url().parse().expect("the scratch URL");
+    let proxy = tls_proxy(&upstream, true).await;
+    let report = format!("Workhorse schema v{} is already current.\n", current_version());
+    let base = through(&upstream, database.name(), proxy.port);
+    let root = quoted(&proxy.root.display().to_string());
+    for (options, stderr) in [
+        ("sslmode=require".to_owned(), UNVERIFIED_TLS_WARNING),
+        (String::new(), UNVERIFIED_TLS_WARNING),
+        (format!("sslmode=verify-full sslrootcert={root}"), ""),
+        (format!("sslmode=verify-ca sslrootcert={root}"), ""),
+        // As libpq does, a root certificate file makes require verify the chain.
+        (format!("sslmode=require sslrootcert={root}"), ""),
+        ("sslmode=disable".to_owned(), ""),
+    ] {
+        let got = run_on(format!("{base} {options}"), "migrate").await;
+        assert_eq!(got, (Some(0), report.clone(), stderr.to_owned()), "{options}");
+    }
+    // A connection that failed gives no warning.
+    let got =
+        run_on(format!("{base} sslmode=require dbname=workhorse_schema_tls_missing"), "install")
+            .await;
+    assert_eq!(
+        got,
+        (
+            Some(1),
+            String::new(),
+            "Error: PostgreSQL refused the connection: the database does not exist (3D000). The database URL came from the --database-url option.\n"
+                .to_owned()
+        )
+    );
+    // A prefer connection to a server that refuses TLS has no TLS, and gives no warning.
+    let plain = tls_proxy(&upstream, false).await;
+    let base = through(&upstream, database.name(), plain.port);
+    let got = run_on(format!("{base} sslmode=prefer"), "migrate").await;
+    assert_eq!(got, (Some(0), report.clone(), String::new()));
+    let got = run_on(format!("{base} sslmode=require"), "migrate").await;
+    assert_eq!(got.0, Some(1), "{got:?}");
+}
+
+/// The command writes the TLS warning when the connection opens, before the first step, as the
+/// Python and Go commands do. Thus a long run shows the warning while it runs, and a run that a
+/// signal stops also showed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tls_warning_comes_before_a_run_that_waits() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let Some(database) = scratch_database("schema_cli_tls_wait").await else { return };
+    let upstream: tokio_postgres::Config = database.url().parse().expect("the scratch URL");
+    let proxy = tls_proxy(&upstream, true).await;
+    let admin = database.connect().await;
+    let blocker = database.connect().await;
+    blocker
+        .batch_execute("BEGIN; LOCK TABLE workhorse.schema_version IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("hold a lock on schema_version");
+    let url = format!("{} sslmode=require", through(&upstream, database.name(), proxy.port));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_workhorse-schema"))
+        .args(["migrate", "--database-url", &url])
+        .env_remove("WORKHORSE_DATABASE_URL")
+        .env_remove("DATABASE_URL")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the workhorse binary");
+    let stderr = child.stderr.take().expect("standard error");
+    let (lines, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines() {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    // The run reads the schema version, so it waits for the lock of the blocker.
+    let waiting =
+        "SELECT count(*)::integer FROM pg_locks WHERE locktype = 'relation' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut waiters = 0;
+    while waiters == 0 && Instant::now() < deadline {
+        waiters = admin.query_one(waiting, &[]).await.expect("poll").get::<_, i32>(0);
+        if waiters == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    let first = tokio::task::spawn_blocking(move || received.recv_timeout(Duration::from_secs(5)))
+        .await
+        .expect("the reader");
+    let running = child.try_wait().expect("the state of the run").is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    blocker.batch_execute("ROLLBACK").await.expect("end the blocker");
+    assert_eq!(waiters, 1, "the run waits for the lock");
+    assert!(running, "the run waits when the test reads standard error");
+    let first = first.expect("a line on standard error while the run waits").expect("a line");
+    assert_eq!(format!("{first}\n"), UNVERIFIED_TLS_WARNING);
+}
+
+/// The warning reads the connection that the run uses. A first host that finishes the TLS
+/// handshake and then fails gives no warning when the next host connects without TLS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tls_warning_reads_the_host_that_connects() {
+    let Some(database) = scratch_database("schema_cli_tls_failover").await else { return };
+    let upstream: tokio_postgres::Config = database.url().parse().expect("the scratch URL");
+    // A stub whose server is a closed port: the TLS handshake succeeds, then the session ends.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let mut nowhere = tokio_postgres::Config::new();
+    nowhere.host("127.0.0.1").port(closed.local_addr().expect("an address").port());
+    drop(closed);
+    let broken = tls_proxy(&nowhere, true).await;
+    let plain = tls_proxy(&upstream, false).await;
+    let report = format!("Workhorse schema v{} is already current.\n", current_version());
+    let base = through(&upstream, database.name(), plain.port).replace(
+        &format!("host=127.0.0.1 port={}", plain.port),
+        &format!("host=127.0.0.1,127.0.0.1 port={},{}", broken.port, plain.port),
+    );
+    let got = run_on(format!("{base} sslmode=prefer"), "migrate").await;
+    assert_eq!(got, (Some(0), report, String::new()));
 }

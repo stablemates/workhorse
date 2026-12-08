@@ -420,10 +420,21 @@ pub async fn install(client: &Client) -> Result<InstallReport, SchemaError> {
 /// With the `tls` feature the connection reads `sslmode` of the URL. You can cancel the run: see
 /// [the module documentation](self).
 pub async fn install_url(database_url: &str) -> Result<InstallReport, SchemaError> {
+    install_url_noting_tls(database_url, &mut || {}).await
+}
+
+/// [`install_url`]. The run calls `on_unverified_tls` one time, after the connection opens and
+/// before the first schema query, if the connection uses TLS and does not verify the certificate
+/// of the server.
+async fn install_url_noting_tls(
+    database_url: &str,
+    on_unverified_tls: &mut (dyn FnMut() + Send),
+) -> Result<InstallReport, SchemaError> {
     let plan = embedded_plan();
     // The format check comes before the connection, and so before each query.
     PlanOfRun::read(&plan)?;
     let connection = Dedicated::connect(database_url).await?;
+    connection.note_unverified_tls(on_unverified_tls);
     let outcome = install_with(connection.client(), &plan).await;
     connection.close().await;
     outcome
@@ -452,14 +463,17 @@ pub async fn migrate_url(
     options: MigrateOptions,
 ) -> Result<MigrateReport, SchemaError> {
     let lock_timeout_ms = lock_timeout_ms(options.lock_timeout)?;
-    migrate_url_with(database_url, &embedded_plan(), lock_timeout_ms).await
+    migrate_url_with(database_url, &embedded_plan(), lock_timeout_ms, &mut || {}).await
 }
 
-/// Migrate with a plan as JSON on a dedicated connection. A test gives a fixture plan.
+/// Migrate with a plan as JSON on a dedicated connection. A test gives a fixture plan. The run
+/// calls `on_unverified_tls` one time, after the connection opens and before the first schema
+/// query, if the connection uses TLS and does not verify the certificate of the server.
 pub(crate) async fn migrate_url_with(
     database_url: &str,
     plan: &Value,
     lock_timeout_ms: Option<u64>,
+    on_unverified_tls: &mut (dyn FnMut() + Send),
 ) -> Result<MigrateReport, SchemaError> {
     // The format check and the lock timeout check come before the connection.
     PlanOfRun::read(plan)?;
@@ -467,9 +481,43 @@ pub(crate) async fn migrate_url_with(
         return Err(invalid_lock_timeout(&format!("{ms}ms")));
     }
     let connection = Dedicated::connect(database_url).await?;
+    connection.note_unverified_tls(on_unverified_tls);
     let outcome = migrate_with(connection.client(), plan, lock_timeout_ms).await;
     connection.close().await;
     outcome
+}
+
+/// The runs of the `workhorse-schema` binary. The module is not a part of the documented API, and
+/// only the binary uses it.
+///
+/// Each function is the function of the same name in [`schema`](self). It also tells the binary
+/// when the connection opens without a certificate check, so the binary can write a warning on
+/// standard error before the first step.
+#[cfg(feature = "cli")]
+#[doc(hidden)]
+pub mod cli {
+    use super::{InstallReport, MigrateReport, SchemaError};
+
+    /// [`install_url`](super::install_url). The run calls `on_unverified_tls` one time, after the
+    /// connection opens and before the first schema query, if the connection uses TLS and does not
+    /// verify the certificate of the server.
+    pub async fn install_url(
+        database_url: &str,
+        on_unverified_tls: &mut (dyn FnMut() + Send),
+    ) -> Result<InstallReport, SchemaError> {
+        super::install_url_noting_tls(database_url, on_unverified_tls).await
+    }
+
+    /// [`migrate_url`](super::migrate_url) with the default options. The run calls
+    /// `on_unverified_tls` one time, after the connection opens and before the first schema
+    /// query, if the connection uses TLS and does not verify the certificate of the server.
+    pub async fn migrate_url(
+        database_url: &str,
+        on_unverified_tls: &mut (dyn FnMut() + Send),
+    ) -> Result<MigrateReport, SchemaError> {
+        let plan = super::embedded_plan();
+        super::migrate_url_with(database_url, &plan, None, on_unverified_tls).await
+    }
 }
 
 /// The TLS connector of a dedicated connection. The runner reads `sslmode` and `sslrootcert` of
@@ -575,6 +623,16 @@ impl Tls {
             Self::Plain => open(config, NoTls).await,
             #[cfg(feature = "tls")]
             Self::Rustls(connector) => open(config, connector.clone()).await,
+        }
+    }
+
+    /// Whether the connection that opened last uses TLS and does not verify the certificate of the
+    /// server.
+    fn unverified_session(&self) -> bool {
+        match self {
+            Self::Plain => false,
+            #[cfg(feature = "tls")]
+            Self::Rustls(connector) => connector.unverified_session(),
         }
     }
 
@@ -790,6 +848,15 @@ impl Dedicated {
 
     fn client(&self) -> &Client {
         self.client.as_ref().expect("the client of an open connection")
+    }
+
+    /// Call `on_unverified_tls` if this connection uses TLS and does not verify the certificate of
+    /// the server. The connector records the attempt that opened this connection last, so a failed
+    /// attempt on an earlier host or address does not count.
+    fn note_unverified_tls(&self, on_unverified_tls: &mut (dyn FnMut() + Send)) {
+        if self.tls.unverified_session() {
+            on_unverified_tls();
+        }
     }
 
     /// End the connection after a run. The task sends the terminate message and ends.
