@@ -11,8 +11,10 @@ does it.
 
 ## Check the requirements
 
-Each SDK runs on standard PostgreSQL and needs no extension. The schema CLI runs on Node.js during
-deployment. This is also true when the application uses Python, Go, Rust, Ruby, Java, Kotlin, or C#.
+Each SDK runs on standard PostgreSQL and needs no extension. From Workhorse 1.2.0, a Python, Go, or
+Rust deployment installs the schema with the `workhorse-schema` command of its SDK. That command
+needs no Node.js. The other SDKs, and Python, Go, and Rust 1.1.0 and earlier, use the schema CLI of
+the TypeScript package. That CLI runs on Node.js during deployment.
 [Compatibility](/docs/compatibility) gives each supported version. No other page gives them.
 
 Choose the runtime of your application:
@@ -62,8 +64,9 @@ Python tab tells you what to install when the host has no libpq.
 
     If your application uses asyncpg and not Psycopg, use the `asyncpg` extra.
 
-    Your application never installs the schema. A deployment step installs it once, and that step
-    runs on Node.js.
+    Your application never installs the schema. A deployment step installs it once. From
+    Workhorse 1.2.0, that step uses the `workhorse-schema` command of the package and needs no
+    Node.js. With 1.1.0 and earlier, that step runs on Node.js.
 
   </Tab>
   <Tab value="Go">
@@ -72,8 +75,9 @@ Python tab tells you what to install when the host has no libpq.
     go get github.com/stablemates/workhorse/go
     ```
 
-    Your application never installs the schema. A deployment step installs it once, and that step
-    runs on Node.js.
+    Your application never installs the schema. A deployment step installs it once. From
+    Workhorse 1.2.0, that step uses the `workhorse-schema` command of the module and needs no
+    Node.js. With 1.1.0 and earlier, that step runs on Node.js.
 
   </Tab>
   <Tab value="Rust">
@@ -92,8 +96,9 @@ Python tab tells you what to install when the host has no libpq.
     cargo add workhorse --features dashboard,opentelemetry
     ```
 
-    Your application never installs the schema. A deployment step installs it once, and that step
-    runs on Node.js.
+    Your application never installs the schema. A deployment step installs it once. From
+    Workhorse 1.2.0, that step uses the `workhorse-schema` command of the crate and needs no
+    Node.js. With 1.1.0 and earlier, that step runs on Node.js.
 
   </Tab>
   <Tab value="Ruby">
@@ -229,9 +234,30 @@ that uses `DATABASE_URL`. The CLI reads `--database-url` first, then `WORKHORSE_
 
 ## Run the schema tool at the version of the application
 
-Only the TypeScript package contains the schema tool. The tool changes the database that your
-application reads. Thus, the version of the tool is a part of the deployment. If the tool is older
-than the application, the application refuses the schema, and the deployment fails.
+The schema tool changes the database that your application reads. Thus, the version of the tool is
+a part of the deployment. A tool that is older than the application can leave the schema below the
+minimum schema version of the new application. Then the application refuses the schema, and the
+deployment fails.
+
+From Workhorse 1.2.0, a Python, Go, or Rust project uses the `workhorse-schema` command of its SDK.
+It needs no Node.js. Workhorse 1.1.0 and earlier have no such command. The command has its own
+version, and that version can become different from the SDK of the application. For example, a Rust
+binary that you installed separately, or a Go binary that you copied, stays at its version after an
+SDK update. Thus, pin the version of the command to the SDK version of the application.
+
+Put the database URL in `WORKHORSE_DATABASE_URL` or `DATABASE_URL`, not in `--database-url`. Other
+users of the machine can read a command line.
+
+- Python: install `stablemates-workhorse` at the version of your application, in the environment
+  of the deployment step. Run `workhorse-schema install`.
+- Go: run `go run github.com/stablemates/workhorse/go/cmd/workhorse-schema install` from the
+  directory of your application module. This form uses the version in `go.mod`.
+- Rust: install the command with the `cli` feature of the `workhorse` crate. Use the version in
+  `Cargo.lock`. Then run `workhorse-schema install`.
+
+Use `migrate` in place of `install` to migrate an installed schema. These commands do not have
+`schema status` and `schema contract`. For those two commands, and for each other SDK, use the
+TypeScript package, which contains the full schema CLI.
 
 A TypeScript project does not need a pinned version, because the binary is its own dependency:
 
@@ -244,8 +270,10 @@ The `--no` option makes this command safe. The command runs the `workhorse` bina
 `pnpm exec workhorse …`. If it is Yarn, use `yarn workhorse …`. The project has only one version of
 the tool, so the versions cannot become different.
 
-A Python, Go, Rust, Ruby, Java, Kotlin, or .NET project has no `node_modules` that holds the binary.
-Thus, the command gives the package and the version:
+A Ruby, Java, Kotlin, or .NET project has no `node_modules` that holds the binary. A Python, Go, or
+Rust project has none either. Such a project uses this command for `schema status` and `schema
+contract`, and with 1.1.0 and earlier for each schema command. Thus, the command gives the package
+and the version. Put the schema command that you need in place of `install`:
 
 ```bash
 npx --package @stablemates/workhorse@1.1.0 workhorse schema install
@@ -366,9 +394,11 @@ because inside a major line a migration only adds.
 
 ## Create a development database without Node.js
 
-The schema tool is available only on npm. Thus, a Python, Go, Rust, Ruby, Java, Kotlin, or .NET
-developer has no local command that creates the database. In its place, each `vX.Y.Z` tag attaches
-the clean-install file `schema.sql` to its GitHub release. Do these steps:
+From Workhorse 1.2.0, a Python, Go, or Rust developer runs `workhorse-schema install` on a
+development database too. The full schema tool is available only on npm. Thus, a Ruby, Java,
+Kotlin, or .NET developer has no local command that creates the database. A Python, Go, or Rust
+developer with 1.1.0 or earlier has none either. In its place, each `vX.Y.Z` tag attaches the
+clean-install file `schema.sql` to its GitHub release. Do these steps:
 
 1. Download the file from the release of the version that your application uses.
 2. Apply the file with `psql`.

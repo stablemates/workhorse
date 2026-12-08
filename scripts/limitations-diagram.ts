@@ -3,26 +3,29 @@ import { Diagram, MONO, SANS, type Theme } from "./diagram-svg.js";
 /**
  * The diagram of `site/content/docs/limitations.mdx`. It uses the names of that page.
  *
- * "Run the schema tools from the TypeScript package": Python, Go, Rust, Ruby, and the JVM SDK have
- * transactional queue clients, complete worker runtimes, and `Admin` operator clients. The JVM SDK
- * serves Java and Kotlin. Schema installation and migration, the `workhorse` admin CLI, and the TUI
- * are only in the TypeScript package. This limit stays at 1.0.0. The workaround runs the CLI as a
- * deployment step.
+ * "Run the schema tools from the TypeScript package": Python, Go, Rust, Ruby, the JVM SDK, and .NET
+ * have transactional queue clients, complete worker runtimes, and `Admin` operator clients. The JVM
+ * SDK serves Java and Kotlin. The full schema CLI, the `workhorse` admin CLI, and the TUI are only in
+ * the TypeScript package. Python, Go, and Rust also install and migrate the schema with their own
+ * `workhorse-schema` command (ADR 0128). The workaround runs the schema command as a deployment step.
  *
  * Check each fact against its source before you change a label.
  */
 
 type Kind = "focal" | "backend" | "store" | "external";
 
-const title = "Each language runs the queue; only TypeScript changes the schema";
+const title =
+  "Each language runs the queue; Python, Go, and Rust also install and migrate the schema";
 const description =
-  "TypeScript, Python, Go, Rust, Ruby, and the JVM SDK for Java and Kotlin each have a " +
-  "transactional queue client, a complete worker runtime, and an Admin operator client. Schema " +
-  "installation and migration, the workhorse admin CLI, and the TUI are only in the TypeScript " +
-  "package. A deployment with many languages runs the CLI as a deployment step.";
+  "TypeScript, Python, Go, Rust, Ruby, the JVM SDK for Java and Kotlin, and .NET each have a " +
+  "transactional queue client, a complete worker runtime, and an Admin operator client. The full " +
+  "schema CLI, the workhorse admin CLI, and the TUI are only in the TypeScript package. Python, " +
+  "Go, and Rust also install and migrate the schema with their own workhorse-schema command.";
 
-const languages = ["TypeScript", "Python", "Go", "Rust", "Ruby", "JVM"] as const;
+const languages = ["TypeScript", "Python", "Go", "Rust", "Ruby", "JVM", ".NET"] as const;
 const parts = ["queue client", "worker runtime", "Admin client", "schema tools · CLI · TUI"];
+/** The languages whose SDK installs and migrates the schema without Node.js (ADR 0128). */
+const nativeSchemaRunners: ReadonlySet<string> = new Set(["Python", "Go", "Rust"]);
 
 const COL = 176;
 const WIDTH = 176;
@@ -47,6 +50,8 @@ export const languageParts = {
       }
       if (row === 0) {
         d.box(x(3), y, WIDTH, 36, "focal", "yes", undefined, 11);
+      } else if (nativeSchemaRunners.has(language)) {
+        d.box(x(3), y, WIDTH, 36, "backend", "install · migrate", undefined, 11);
       } else {
         d.rows(x(3) + WIDTH / 2, y + 22, [["not in this SDK", 9, "soft", MONO, 400]]);
       }
@@ -57,7 +62,7 @@ export const languageParts = {
       footerY,
       [
         [
-          "Run the TypeScript CLI as a deployment step. Pin it to the SDK version of your application.",
+          "Run the schema command as a deployment step. Pin it to the SDK version of your application.",
           9,
           "muted",
           MONO,
@@ -72,11 +77,12 @@ export const languageParts = {
 
 const events: readonly (readonly [label: string, kind: Kind, name: string, sub: string])[] = [
   ["TypeScript", "focal", "queue · worker · Admin", "and the schema tools, CLI, TUI"],
-  ["Python", "backend", "queue · worker · Admin", "no schema tools"],
-  ["Go", "backend", "queue · worker · Admin", "no schema tools"],
-  ["Rust", "backend", "queue · worker · Admin", "no schema tools"],
+  ["Python", "backend", "queue · worker · Admin", "and schema install · migrate"],
+  ["Go", "backend", "queue · worker · Admin", "and schema install · migrate"],
+  ["Rust", "backend", "queue · worker · Admin", "and schema install · migrate"],
   ["Ruby", "backend", "queue · worker · Admin", "no schema tools"],
   ["JVM", "backend", "queue · worker · Admin", "no schema tools"],
+  [".NET", "backend", "queue · worker · Admin", "no schema tools"],
 ];
 
 /** The language diagram for screens up to 600 px wide: one language on each line. */
@@ -96,7 +102,7 @@ export const languagePartsNarrow = {
       24,
       footerY,
       [
-        ["Run the TypeScript CLI as a", 9, "muted", MONO, 400],
+        ["Run the schema command as a", 9, "muted", MONO, 400],
         ["deployment step.", 9, "muted", MONO, 400],
       ],
       "start",

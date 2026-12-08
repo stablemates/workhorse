@@ -92,6 +92,41 @@ kubectl logs job/workhorse-schema-migrate-1-2-3
 If the Job fails, stop the release. Do not migrate in the init container of each worker. That
 change makes one deliberate deployment step into concurrent migration attempts.
 
+### Run the schema Job without Node.js
+
+The worker and dashboard Deployments below run the `workhorse` CLI, so the application image needs
+Node.js. From Workhorse 1.2.0, a Python, Go, or Rust application can run the schema Job from a
+separate image without Node.js. That image holds the `workhorse-schema` command of the SDK. With
+1.1.0 and earlier, use the Job above as it is. Keep the Job above, and make two changes to its
+`schema` container:
+
+1. Set `image` to the separate image, with the same version as the application image.
+2. Replace `command` and `args` with this command. It needs no shell in the image.
+
+```yaml
+command: ["workhorse-schema", "migrate"]
+```
+
+The command reads the database URL from `WORKHORSE_DATABASE_URL`, then `DATABASE_URL`. Thus the
+`DATABASE_URL` entry of the Job supplies it from the Secret. Do not give the URL with
+`--database-url`, because other processes on the node can read a command line.
+
+Put the command into the separate image. Pin it to the SDK version of the application:
+
+- Python: install the locked requirements of the application, for example with
+  `pip install -r requirements.txt`. The `stablemates-workhorse` package in them installs the
+  `workhorse-schema` command.
+- Go: in the build stage, run
+  `go build -o /usr/local/bin/workhorse-schema github.com/stablemates/workhorse/go/cmd/workhorse-schema`
+  from the directory of the application module. The module version comes from `go.mod`.
+- Rust: in the build stage, run
+  `cargo install workhorse --locked --features cli --version <version>`. Use the version of the
+  `workhorse` crate in `Cargo.lock`. Then copy the binary into the image.
+
+`workhorse schema status --json` is only in the Node.js CLI, so this schema Job does not run it.
+The startup check of each worker and dashboard process refuses a schema that its release cannot
+use. The Python command also needs libpq, or the `psycopg[binary]` package, in the image.
+
 ## Deploy the worker tier
 
 This Deployment runs two worker replicas, so one Pod is not the only worker process. Each replica

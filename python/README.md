@@ -28,15 +28,17 @@ pip install stablemates-workhorse "psycopg[binary]"
 Install the schema once, as a deployment step. The application never installs or migrates it.
 
 ```bash
-workhorse-schema install --database-url "$DATABASE_URL"
+workhorse-schema install
 ```
 
-The package installs the `workhorse-schema` command. `python -m workhorse.schema install` runs the
-same command. The command reads the schema plan that the package holds.
-`workhorse-schema install` and `workhorse-schema migrate` need no Node.js. When you upgrade the
-package, run `workhorse-schema migrate` from the deployment step before the new processes start.
-The command applies the additive migrations and stops before a contract step. Without `--database-url`, the command reads `WORKHORSE_DATABASE_URL`, then
-`DATABASE_URL`.
+The package installs the `workhorse-schema` command from version 1.2.0. Version 1.1.0 and earlier
+use the Node.js CLI. `python -m workhorse.schema install` runs the same command. The command reads
+the schema plan that the package holds. `workhorse-schema install` and `workhorse-schema migrate`
+need no Node.js. When you upgrade the package, run `workhorse-schema migrate` from the deployment
+step before the new processes start. The command applies the additive migrations and stops before a
+contract step. Without `--database-url`, the command reads `WORKHORSE_DATABASE_URL`, then
+`DATABASE_URL`. Prefer the environment variables, because other users of the machine can read a
+`--database-url` value in the process list.
 
 A Python deployment script can call `install_schema` and `migrate_schema` from `workhorse.schema`.
 Each function takes a connection string, or a Psycopg connection in autocommit mode. If a function

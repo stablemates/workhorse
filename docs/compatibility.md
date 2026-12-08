@@ -428,29 +428,29 @@ optional TypeScript packages. `stablemates-workhorse` names both the Python dist
 and the Ruby gem on RubyGems. The Go module, the Rust crate, the three JVM artifacts, and the four
 .NET packages ship alongside them from the same source commit.
 
-| Package                                       | Purpose                                           | Peer requirements                                                                                             |
-| --------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `@stablemates/workhorse`                      | Queue, worker, schema, CLI                        | None; includes `pg` >= 8.16.3 and < 9                                                                         |
-| `@stablemates/workhorse-drizzle`              | Drizzle ORM provider                              | `@stablemates/workhorse`, `drizzle-orm` >= 0.45, `pg`                                                         |
-| `@stablemates/workhorse-prisma`               | Prisma ORM provider                               | `@stablemates/workhorse`, `@prisma/client` >= 6 and < 8                                                       |
-| `@stablemates/workhorse-typeorm`              | TypeORM provider                                  | `@stablemates/workhorse`, `typeorm` >= 0.3 and < 2                                                            |
-| `@stablemates/workhorse-kysely`               | Kysely provider                                   | `@stablemates/workhorse`, `kysely` >= 0.29 and < 0.30                                                         |
-| `@stablemates/workhorse-knex`                 | PostgreSQL Knex provider                          | `@stablemates/workhorse` >= 1.0 and < 2, `knex` 3.3.0, `pg` 8.23.1                                            |
-| `@stablemates/workhorse-otel`                 | OpenTelemetry adapter                             | `@stablemates/workhorse`, `@opentelemetry/api` >= 1.9 and < 2, `@opentelemetry/api-logs` >= 0.200 and < 0.300 |
-| `@stablemates/workhorse-dashboard`            | Operator dashboard and its framework-neutral host | `@stablemates/workhorse` >= 1.0.0 and < 2, React 19                                                           |
-| `@stablemates/workhorse-dashboard-server`     | Authenticated standalone dashboard server         | `@stablemates/workhorse-dashboard-contract`                                                                   |
-| `@stablemates/workhorse-dashboard-contract`   | Type-only dashboard server boundary               | None                                                                                                          |
-| `stablemates-workhorse`                       | Python clients, workers, and WSGI dashboard       | None; includes Psycopg >= 3.3 and < 4; `asyncpg` extra supports >= 0.31 and < 1                               |
-| `stablemates-workhorse` (gem)                 | Ruby clients, workers, and Rack dashboard         | None; includes `pg` >= 1.6 and < 2, `connection_pool` >= 2.5 and < 4; Active Job adapter supports >= 8.1      |
-| `github.com/stablemates/workhorse/go`         | Go clients, workers, and HTTP dashboard           | None; includes `pgx/v5`                                                                                       |
-| `workhorse` (crate)                           | Rust clients, workers, and Axum dashboard         | None; optional `sqlx`, `opentelemetry`, and `dashboard` features                                              |
-| `run.workhorse:workhorse`                     | Java clients, workers, and Servlet dashboard      | None; includes PgJDBC >= 42.7.12                                                                              |
-| `run.workhorse:workhorse-kotlin`              | Kotlin coroutine extensions                       | `run.workhorse:workhorse`, Kotlin >= 2.2                                                                      |
-| `run.workhorse:workhorse-spring-boot-starter` | Spring Boot auto-configuration and dashboard      | `run.workhorse:workhorse`, Spring Boot >= 4.0                                                                 |
-| `Workhorse`                                   | .NET clients and workers                          | None; includes Npgsql >= 10.0.3                                                                               |
-| `Workhorse.Hosting`                           | Generic Host worker integration                   | `Workhorse`, `Microsoft.Extensions.Hosting.Abstractions` >= 10.0.0                                            |
-| `Workhorse.EntityFrameworkCore`               | EF Core DbContext transaction provider            | `Workhorse`, `Microsoft.EntityFrameworkCore.Relational` >= 10.0.0                                             |
-| `Workhorse.AspNetCore`                        | ASP.NET Core operator dashboard                   | `Workhorse`, ASP.NET Core >= 10.0                                                                             |
+| Package                                       | Purpose                                                     | Peer requirements                                                                                             |
+| --------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `@stablemates/workhorse`                      | Queue, worker, schema, CLI                                  | None; includes `pg` >= 8.16.3 and < 9                                                                         |
+| `@stablemates/workhorse-drizzle`              | Drizzle ORM provider                                        | `@stablemates/workhorse`, `drizzle-orm` >= 0.45, `pg`                                                         |
+| `@stablemates/workhorse-prisma`               | Prisma ORM provider                                         | `@stablemates/workhorse`, `@prisma/client` >= 6 and < 8                                                       |
+| `@stablemates/workhorse-typeorm`              | TypeORM provider                                            | `@stablemates/workhorse`, `typeorm` >= 0.3 and < 2                                                            |
+| `@stablemates/workhorse-kysely`               | Kysely provider                                             | `@stablemates/workhorse`, `kysely` >= 0.29 and < 0.30                                                         |
+| `@stablemates/workhorse-knex`                 | PostgreSQL Knex provider                                    | `@stablemates/workhorse` >= 1.0 and < 2, `knex` 3.3.0, `pg` 8.23.1                                            |
+| `@stablemates/workhorse-otel`                 | OpenTelemetry adapter                                       | `@stablemates/workhorse`, `@opentelemetry/api` >= 1.9 and < 2, `@opentelemetry/api-logs` >= 0.200 and < 0.300 |
+| `@stablemates/workhorse-dashboard`            | Operator dashboard and its framework-neutral host           | `@stablemates/workhorse` >= 1.0.0 and < 2, React 19                                                           |
+| `@stablemates/workhorse-dashboard-server`     | Authenticated standalone dashboard server                   | `@stablemates/workhorse-dashboard-contract`                                                                   |
+| `@stablemates/workhorse-dashboard-contract`   | Type-only dashboard server boundary                         | None                                                                                                          |
+| `stablemates-workhorse`                       | Python clients, workers, schema command, and WSGI dashboard | None; includes Psycopg >= 3.3 and < 4; `asyncpg` extra supports >= 0.31 and < 1                               |
+| `stablemates-workhorse` (gem)                 | Ruby clients, workers, and Rack dashboard                   | None; includes `pg` >= 1.6 and < 2, `connection_pool` >= 2.5 and < 4; Active Job adapter supports >= 8.1      |
+| `github.com/stablemates/workhorse/go`         | Go clients, workers, schema command, and HTTP dashboard     | None; includes `pgx/v5`                                                                                       |
+| `workhorse` (crate)                           | Rust clients, workers, schema command, and Axum dashboard   | None; optional `sqlx`, `opentelemetry`, and `dashboard` features                                              |
+| `run.workhorse:workhorse`                     | Java clients, workers, and Servlet dashboard                | None; includes PgJDBC >= 42.7.12                                                                              |
+| `run.workhorse:workhorse-kotlin`              | Kotlin coroutine extensions                                 | `run.workhorse:workhorse`, Kotlin >= 2.2                                                                      |
+| `run.workhorse:workhorse-spring-boot-starter` | Spring Boot auto-configuration and dashboard                | `run.workhorse:workhorse`, Spring Boot >= 4.0                                                                 |
+| `Workhorse`                                   | .NET clients and workers                                    | None; includes Npgsql >= 10.0.3                                                                               |
+| `Workhorse.Hosting`                           | Generic Host worker integration                             | `Workhorse`, `Microsoft.Extensions.Hosting.Abstractions` >= 10.0.0                                            |
+| `Workhorse.EntityFrameworkCore`               | EF Core DbContext transaction provider                      | `Workhorse`, `Microsoft.EntityFrameworkCore.Relational` >= 10.0.0                                             |
+| `Workhorse.AspNetCore`                        | ASP.NET Core operator dashboard                             | `Workhorse`, ASP.NET Core >= 10.0                                                                             |
 
 The ten TypeScript packages are versioned in lockstep and released from a single `vX.Y.Z` tag. An
 optional TypeScript package always declares the core version it was released with as a peer range.
@@ -494,9 +494,10 @@ An installation that runs cold export also stops its exporters across migration 
 [the current schema policy](schema-lifecycle.md#current-policy) describes.
 
 The GitHub release of each `vX.Y.Z` tag attaches `sql/schema.sql`. That artifact is the
-clean-install schema for the version, provided so a Python or Go developer with no Node.js toolchain
-can create a development database with `psql -f schema.sql`. It applies none of the CLI's guards, so
-deployments run `workhorse schema install` or `workhorse schema migrate` instead.
+clean-install schema for the version. With it, a Ruby, Java, Kotlin, or .NET developer with no
+Node.js toolchain can create a development database with `psql -f schema.sql`. It applies none of
+the guards of the schema commands, so deployments run a schema command instead. [Schema commands in
+each SDK](#schema-commands-in-each-sdk) names them.
 
 The asset is reachable at
 `https://github.com/stablemates/workhorse/releases/download/vX.Y.Z/schema.sql`. `support.json`
@@ -507,6 +508,96 @@ the first release that carries one is `v0.1.0`.
 
 [Release process](releasing.md) states how each line publishes its version, and which tag each line
 uses.
+
+## Schema commands in each SDK
+
+A deployment installs and migrates the schema in a separate step, before the processes of a new
+release start. The tool of that step must have the version of the SDK that the application uses.
+This table tells you which tool to put in the image or the pipeline of the step. The
+`workhorse-schema` commands need Workhorse 1.2.0 or later. With 1.1.0 and earlier, Python, Go, and
+Rust use the Node.js CLI.
+
+| SDK                 | Install and migrate                                                                | Status and contract                                    | Node.js on the deployment machine |
+| ------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------- |
+| TypeScript          | `workhorse schema install`, `workhorse schema migrate`                             | `workhorse schema status`, `workhorse schema contract` | Yes                               |
+| Python              | `workhorse-schema install`, `workhorse-schema migrate`                             | The Node.js CLI                                        | Only for status and contract      |
+| Go                  | `workhorse-schema install`, `workhorse-schema migrate` (`go/cmd/workhorse-schema`) | The Node.js CLI                                        | Only for status and contract      |
+| Rust                | `workhorse-schema install`, `workhorse-schema migrate` (`cli` feature)             | The Node.js CLI                                        | Only for status and contract      |
+| Ruby, JVM, and .NET | The Node.js CLI                                                                    | The Node.js CLI                                        | Yes                               |
+
+The Python, Go, and Rust commands send the queries of the schema plan that their package holds
+([ADR 0128](decisions/0128-drive-sdk-schema-runners-from-a-pre-rendered-schema-plan.md)). Thus they
+give the same result as the Node.js CLI, and they need no Node.js. Each command reads the database
+URL from `--database-url`, then `WORKHORSE_DATABASE_URL`, then `DATABASE_URL`. Put the URL in an
+environment variable. Other users of the machine can read a `--database-url` value in the process
+list.
+
+The Node.js CLI runs with `npx --package @stablemates/workhorse@<version> workhorse schema
+<command>` in a project that has no `node_modules`. [Schema tooling](parity.md#schema-tooling)
+states the boundary for each SDK. [The connection failure output of the schema
+commands](../protocol/README.md#connection-failure-output-of-the-schema-commands) states what each
+command prints when it cannot connect.
+
+## TLS of the schema commands
+
+Each schema command uses the PostgreSQL driver of its language, and each driver reads the TLS
+options of the database URL in its own way. The same URL can thus give a different check of the
+server in two commands. If the step must verify the server, set `sslmode=verify-full`. Only that
+mode has the same meaning in each command.
+
+| `sslmode`     | Python (libpq)                                                                                | Go (pgx)                                                                 | Rust                                                                     | Node.js CLI (`pg`)                                                                                            |
+| ------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Not set       | `prefer`. With `sslrootcert=system`, `verify-full`.                                           | `prefer`. With `sslrootcert=system`, `verify-full`.                      | `prefer`. With `sslrootcert=system`, `verify-full`.                      | No TLS, unless another setting turns on TLS. `sslnegotiation=direct` or `sslrootcert` does, as `verify-full`. |
+| `disable`     | No TLS                                                                                        | No TLS                                                                   | No TLS                                                                   | No TLS                                                                                                        |
+| `allow`       | No TLS first. TLS only if the server refuses the connection without TLS.                      | No TLS first. TLS only if the server refuses the connection without TLS. | The command refuses the URL.                                             | TLS, or no connection. The chain and the host name, as `verify-full`.                                         |
+| `prefer`      | TLS when the server accepts it. With a root certificate file, the chain. See the notes below. | TLS when the server accepts it. No check, also with a root certificate.  | TLS when the server accepts it. No check. With `sslrootcert`, the chain. | TLS, or no connection. The chain and the host name, as `verify-full`.                                         |
+| `require`     | TLS. No check. With a root certificate file, as `verify-ca`.                                  | TLS. No check. With a root certificate file, as `verify-ca`.             | TLS. No check. With `sslrootcert`, the chain.                            | As `verify-full`.                                                                                             |
+| `verify-ca`   | TLS. The chain to a root certificate.                                                         | TLS. The chain to a root certificate.                                    | TLS. The chain to a root certificate.                                    | As `verify-full`.                                                                                             |
+| `verify-full` | TLS. The chain, and the host name.                                                            | TLS. The chain, and the host name.                                       | TLS. The chain, and the host name.                                       | TLS. The chain, and the host name.                                                                            |
+
+The root certificates are different too:
+
+| Item                        | Python (libpq)                                                         | Go (pgx)                                                                                                                  | Rust                                                                                                                                    | Node.js CLI (`pg`)                                          |
+| --------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Roots without `sslrootcert` | `~/.postgresql/root.crt`. On Windows, `%APPDATA%\postgresql\root.crt`. | `~/.postgresql/root.crt` if the file exists. On Windows, `%APPDATA%\postgresql\root.crt`. Else the roots of the platform. | The roots of the platform. It does not read `~/.postgresql/root.crt`.                                                                   | The roots of Node.js                                        |
+| `sslrootcert=<file>`        | Yes                                                                    | Yes                                                                                                                       | Yes                                                                                                                                     | Yes. The file replaces the roots of Node.js.                |
+| `sslrootcert=system`        | Yes. It makes `verify-full` the default and refuses a weaker mode.     | Yes. It sets `verify-full`.                                                                                               | Yes. It makes `verify-full` the default and refuses a weaker mode.                                                                      | No                                                          |
+| `sslnegotiation=direct`     | Yes, with `require` or a stronger mode                                 | Yes. pgx changes `prefer` to `require`. The command refuses a URL that still has a TCP attempt without TLS.               | Yes, with `require` or a stronger mode. With a TCP host or a `hostaddr`, the command refuses `disable` and `prefer` before it connects. | Yes. `pg` refuses `disable` with it.                        |
+| ALPN check on direct TLS    | Yes                                                                    | Yes. The command adds the check that pgx does not make.                                                                   | Yes                                                                                                                                     | No. `pg` offers the protocol and does not check the answer. |
+| Channel binding             | `channel_binding`, default `prefer`                                    | `channel_binding`, default `prefer`                                                                                       | `channel_binding`, default `prefer`                                                                                                     | Never. The CLI does not turn it on.                         |
+
+Some facts of this comparison need more words:
+
+- The Python command uses the libpq that Psycopg loads. The rows above are the rules of libpq. The
+  `psycopg[binary]` package includes its own libpq. A libpq from the host must be new enough for
+  `sslrootcert=system` and `sslnegotiation=direct`.
+- A root certificate file is `sslrootcert`, or `~/.postgresql/root.crt` when the URL does not set
+  `sslrootcert`. The Rust command reads only `sslrootcert`.
+- With `prefer` and a root certificate file, libpq checks the chain. If the check fails, libpq can
+  try again without TLS. Thus `prefer` never makes TLS a requirement. With `prefer` and
+  `sslrootcert`, the Rust command stops when the check fails. It does not try again without TLS.
+- With direct TLS, the client sends TLS first, without the PostgreSQL TLS request. The server must
+  then select the `postgresql` ALPN protocol, or the client can talk to a TLS server of another
+  protocol. If the server does not select it, libpq, the Go command, and the Rust command stop. They
+  stop before they send the PostgreSQL startup packet.
+- A direct TLS URL with a mode that can connect without TLS sends the startup packet in plain text.
+  Thus libpq refuses such a URL. The Go and Rust commands refuse it when the URL has a TCP host,
+  and Rust also when it has a `hostaddr`. They give the sentence
+  `With sslnegotiation=direct, sslmode must be require, verify-ca or verify-full.` For a URL with
+  only Unix sockets, the behaviour differs between the commands.
+- `pg` reads `prefer`, `require`, and `verify-ca` as `verify-full`, and it warns about it. It reads
+  `allow` as `verify-full` too, without a warning. It also reads `no-verify`, which the native
+  commands refuse.
+- With `uselibpqcompat=true` in the URL, `pg` changes the certificate check of these modes. It does
+  not give the full behaviour of libpq. With `prefer`, `pg` still needs TLS, and it does not check
+  the certificate, also with `sslrootcert`. With `require`, it checks the chain only with
+  `sslrootcert`. With `verify-ca`, it needs `sslrootcert`, because it does not read
+  `~/.postgresql/root.crt`.
+- A migration from the Node.js CLI to a native command with `prefer`, `require`, or `verify-ca`
+  can thus give a weaker check of the server. Set `sslmode=verify-full` to keep the check of the
+  Node.js CLI.
+- The Rust command refuses `sslmode=allow`, a client certificate, and a revocation list.
+  `rust/README.md` gives the other options that it reads.
 
 ## What SemVer governs
 
