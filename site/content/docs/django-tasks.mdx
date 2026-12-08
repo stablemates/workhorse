@@ -182,6 +182,13 @@ a registered task. The envelope is the JSON payload that names the backend, the 
 path, and the arguments. The worker does not import the path from the payload. If the path is
 unknown, if the backend or queue does not match, or if the envelope is invalid, the attempt fails.
 
+Each task runs on its own thread, and the thread ends with the task. Thus `CONN_MAX_AGE` cannot keep
+a connection for the next task. After each task, also after a failure, the worker closes the Django
+connections of that thread. With a Django connection pool, the connection goes back to the pool.
+If the close of one alias fails, the worker closes the other aliases and writes a
+`workhorse.django.connection_close_failed` warning. The outcome and the error of the task do not
+change.
+
 Never start this worker from a request, from a Django startup hook, or from a thread of the web
 process. [Worker processes](/docs/worker-processes) explains the runtime.
 

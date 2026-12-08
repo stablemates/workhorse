@@ -4,9 +4,10 @@ import importlib
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import psycopg
 import pytest
@@ -218,6 +219,144 @@ def test_worker_retry_and_final_failure(
     ):
         with pytest.raises(NotImplementedError):
             operation()
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_worker_closes_django_connections_of_each_task(
+    backend: WorkhorseTaskBackend,
+    database_url: str,
+    worker_pool: ConnectionPool,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    # A handler thread ends with its task, so a persistent connection that the task opened is
+    # never reused. The worker must close it, not leave it to the garbage collector.
+    monkeypatch.setitem(connections[backend.database_alias].settings_dict, "CONN_MAX_AGE", None)
+    with transaction.atomic(using=backend.database_alias):
+        decorated().enqueue(outcome)
+    backend_pids: list[int] = []
+
+    def queries(name: str) -> Any:
+        with connections[backend.database_alias].cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            backend_pids.append(cursor.fetchone()[0])
+        if name == "failure":
+            raise RuntimeError("handler failed")
+        return None
+
+    queries.__module__ = "django_tasks"
+    queries.__qualname__ = "greet"
+    monkeypatch.setattr(importlib.import_module("django_tasks"), "greet", Task(func=queries))
+    worker = Worker(worker_pool, retry_delay_ms=0)
+    backend.bind_worker(worker)
+    assert worker.run_once()
+    # The failing task runs both of its attempts, each on its own thread.
+    assert len(backend_pids) == (1 if outcome == "success" else 2)
+    with psycopg.connect(database_url, autocommit=True) as observer:
+        row = observer.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE pid = ANY(%s)", (backend_pids,)
+        ).fetchone()
+    assert row == (0,)
+
+
+@pytest.fixture
+def second_alias(backend: WorkhorseTaskBackend) -> Iterator[str]:
+    alias = f"{backend.database_alias}_second"
+    configuration = dict(connections.databases[backend.database_alias])
+    connections.databases[alias] = connections.configure_settings(
+        {"default": {}, alias: configuration}
+    )[alias]
+    try:
+        yield alias
+    finally:
+        connections[alias].close()
+        del connections[alias]
+        del connections.databases[alias]
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_a_failed_connection_close_keeps_the_task_outcome(
+    backend: WorkhorseTaskBackend,
+    second_alias: str,
+    database_url: str,
+    worker_pool: ConnectionPool,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    # The first close after each task raises. The outcome of the task must not change, the other
+    # alias must still close, and the worker must log the failure.
+    aliases = (backend.database_alias, second_alias)
+    for alias in aliases:
+        monkeypatch.setitem(connections[alias].settings_dict, "CONN_MAX_AGE", None)
+    with transaction.atomic(using=backend.database_alias):
+        result = decorated().enqueue(outcome)
+    backend_pids: list[int] = []
+    task_threads: set[threading.Thread] = set()
+    failed_threads: set[threading.Thread] = set()
+    failed_aliases: list[str] = []
+    wrapper = type(connections[backend.database_alias])
+    close = wrapper.close
+
+    def failing_close(self: Any) -> None:
+        close(self)
+        thread = threading.current_thread()
+        if thread in task_threads and thread not in failed_threads:
+            failed_threads.add(thread)
+            failed_aliases.append(self.alias)
+            raise ConnectionError("close failed")
+
+    def queries(name: str) -> Any:
+        task_threads.add(threading.current_thread())
+        for alias in aliases:
+            with connections[alias].cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                backend_pids.append(cursor.fetchone()[0])
+        if name == "failure":
+            raise RuntimeError("handler failed")
+        return None
+
+    records: list[tuple[str, str, str, dict[str, Any]]] = []
+    monkeypatch.setattr(seam, "_emit_log", lambda *record: records.append(cast(Any, record)))
+    monkeypatch.setattr(wrapper, "close", failing_close)
+    queries.__module__ = "django_tasks"
+    queries.__qualname__ = "greet"
+    monkeypatch.setattr(importlib.import_module("django_tasks"), "greet", Task(func=queries))
+    worker = Worker(worker_pool, retry_delay_ms=0)
+    backend.bind_worker(worker)
+    assert worker.run_once()
+    attempts = 1 if outcome == "success" else 2
+    assert len(backend_pids) == 2 * attempts
+    with psycopg.connect(database_url, autocommit=True) as observer:
+        open_connections = observer.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE pid = ANY(%s)", (backend_pids,)
+        ).fetchone()
+        row = observer.execute(
+            "SELECT state, current_attempt, error->>'message' "
+            "FROM workhorse.task_outcome WHERE task_id = %s",
+            (result.id,),
+        ).fetchone()
+    assert open_connections == (0,)
+    if outcome == "success":
+        assert row == ("succeeded", 1, None)
+    else:
+        assert row == ("failed", 2, "handler failed")
+    assert len(failed_aliases) == attempts
+    assert [record[:3] for record in records] == [
+        (
+            "WARN",
+            "workhorse.django.connection_close_failed",
+            "Django connection could not be closed after a task",
+        )
+    ] * attempts
+    for record, alias, attempt in zip(records, failed_aliases, range(1, attempts + 1), strict=True):
+        assert record[3] == {
+            "workhorse.task.id": result.id,
+            "workhorse.task.type": backend.task_type,
+            "workhorse.task.attempt": attempt,
+            "workhorse.worker.id": worker.worker_id,
+            "workhorse.django.database_alias": alias,
+            "error.type": "ConnectionError",
+        }
 
 
 def test_cross_process_worker_and_results(

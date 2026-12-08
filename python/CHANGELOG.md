@@ -43,6 +43,16 @@ The runner sends the queries of the schema plan that the package holds, `workhor
 It applies no contract step. `workhorse schema status` and `workhorse schema contract` stay in the
 Node.js CLI.
 
+### Close the Django connections of each Django Tasks task
+
+The worker of `WorkhorseTaskBackend` runs each task on a thread that ends with the task. Before, the
+Django connections that a task opened stayed open after the task. With `CONN_MAX_AGE` above 0 or
+`None`, each such connection stayed open until garbage collection, and it was never used again.
+Now the worker closes the Django connections of the thread after each task, also when the task
+fails. A connection from a Django connection pool goes back to the pool. If the close of one
+database alias raises an error, the worker writes a `workhorse.django.connection_close_failed`
+warning and closes the other aliases. The outcome and the error of the task do not change.
+
 ## 1.1.0 — 2026-12-05
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
