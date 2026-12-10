@@ -503,56 +503,29 @@ with a run time 10 minutes later. A worker in another process runs the task.
 In your backend, one trace shows the HTTP request, the enqueue, and the handler run. The handler ran
 10 minutes later in another process.
 
-The TypeScript, Java, and .NET queues make an enqueue span and store its context. Python, Go, Rust, and
-Ruby queues store the active context of the caller. Each worker can restore the two forms, and all
-workers use the same span names. Thus, one trace can include workers in different languages. The Go
-host installs its own providers, and the library adds no SDK or exporter.
+For a single task or a batch, the TypeScript, Java, and .NET queues make an enqueue span and store
+its context. Python, Go, Rust, and Ruby queues store the active context of the caller. Each worker
+can restore the two forms, and all workers use the same span names. Thus, one trace can include
+workers in different languages. The Go host installs its own providers, and the library adds no SDK
+or exporter.
+
+Not every runtime emits every span. For example, the Go and Rust workers emit only the handler span
+and the retry span. No worker emits a span for its heartbeat round. Thus a trace query can find
+fewer spans for the workers of one runtime than for the workers of another runtime.
 
 The web request can also carry baggage, for example the email address of the customer. Baggage is a
 set of values that OpenTelemetry sends with a request. Workhorse does not store baggage. Baggage
 often holds sensitive values or values that a user controls. In durable storage, these values are
 difficult to limit and to remove.
 
-<details>
-<summary>Reference: trace context and spans</summary>
-
-**Stored context.** `task.trace_context` holds `traceparent` and an optional `tracestate`.
-
-- Each language enforces 1,024 bytes before enqueue: TypeScript `MAX_TRACE_CONTEXT_BYTES`, Python
-  `_telemetry.MAX_TRACE_CONTEXT_BYTES`, Go `maxTraceContextBytes`, Ruby
-  `Telemetry::MAX_TRACE_CONTEXT_BYTES`, Java `Telemetry.MAX_TRACE_CONTEXT_BYTES`, and .NET
-  `MaxTraceContextBytes`. Rust checks
-  the same limit inline.
-- The column is separate from `task.payload` and excluded from operator projections.
-- An idempotent replay keeps the first accepted context.
-- Workhorse never persists baggage.
-- A child task prefers its parent task's stored context over the ambient handler context.
-
-**TypeScript spans:** `workhorse.enqueue`, `workhorse.claim`, `workhorse.handler`,
-`workhorse.heartbeat`, `workhorse.retry`, `workhorse.complete`, `workhorse.recovery`,
-`workhorse.maintenance`, and `workhorse.schedule.synchronize`.
-
-`workhorse.handler` is a consumer span. Span attributes can include `workhorse.task.id`,
-`workhorse.task.type`, `workhorse.task.attempt`, and `workhorse.queue.name`. Workhorse emits at most
-eight attributes on one span and exports `TRACE_ATTRIBUTE_COUNT_LIMIT = 8`.
-
-**Spans in other runtimes.** The other runtimes emit a subset of the TypeScript spans with the same
-names:
-
-- Python and Ruby workers: `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
-  `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`.
-- The Java queue and worker: the same six spans and `workhorse.enqueue`.
-- The .NET queue and worker: the same six spans and `workhorse.enqueue`.
-- The Go and Rust workers: `workhorse.handler` and `workhorse.retry`.
-
-More detail: [Telemetry: Trace context propagation](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#trace-context-propagation), [Telemetry: TypeScript spans](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#typescript-spans), [Telemetry: Python spans](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#python-spans), [Telemetry: Go spans](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#go-spans), [Telemetry: Rust spans](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#rust-spans), [Telemetry: Ruby spans](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#ruby-spans), [Telemetry: JVM spans](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#jvm-spans), [Schema and SQL protocol: JVM telemetry](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#jvm-telemetry), and [Schema and SQL protocol: .NET telemetry](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#net-telemetry).
-
-</details>
+The reference block of [Production telemetry: Follow a task from enqueue to execution](https://github.com/stablemates/workhorse/blob/main/docs/guides/350-production-telemetry.md#follow-a-task-from-enqueue-to-execution)
+gives the limits of the stored context and the spans of each runtime.
 
 ### Read lifecycle logs without task data
 
-Workhorse logs tell you what changed in a task, a queue, or a worker. The logs do not contain the
-data of your application.
+Workhorse logs tell you what changed in a task, a queue, or a worker. The structured lifecycle
+records do not contain the data of your application. A few error records are different, and this
+section names them.
 
 **Example.** An `invoice.send` task fails on its last attempt.
 
@@ -570,9 +543,23 @@ frequent details, such as claims, heartbeats, handler boundaries, checkpoints, a
 If a routine finds nothing to change, Workhorse records it only in metrics. This includes an
 expected lock conflict between workers. Thus, a routine log shows changed rows or a failed phase.
 
-Logs carry stable event names and the identifiers of the task, queue, worker, and schedule. Logs do
-not carry payloads, results, error messages, idempotency keys, or durable values that a handler
-saved. Thus, a shared backend does not get a copy of your application data with each record.
+The lifecycle records carry stable event names and the identifiers of the task, queue, worker, and
+schedule. They do not carry payloads, results, error messages, idempotency keys, or durable values
+that a handler saved. Thus, a shared backend does not get a copy of your application data with each
+lifecycle record.
+
+Other records can keep the text of an error. An error can hold a value of a task, or a driver
+error can name the database host, user, or path. These records include:
+
+- the errors that a dashboard host logs, for example a failed compatibility check
+- the failures that a worker host or a process helper logs or writes to standard error
+- the Go worker warning of a failed `tick_v1` phase
+
+If you export logs, treat each record of a dashboard host or a worker host as sensitive. Treat each
+warning or error record without a lifecycle event name as sensitive too. Also treat the standard
+error of a worker process as sensitive.
+
+[Log content limits](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#log-content-limits) states the records that keep error text.
 
 Go applications give an `*slog.Logger` in `WorkerOptions.Logger`. The Go worker then uses the same
 event names and attributes as the JavaScript worker. This applies to handler boundaries, claims,
@@ -596,7 +583,8 @@ Successful no-ops and skipped advisory locks emit no log. Maintenance counters a
 histograms still record them.
 
 **Never logged:** payloads, results, error messages, cancellation reasons, idempotency keys, and
-progress and checkpoint values.
+progress and checkpoint values in a lifecycle record. The other records that this section names can
+keep error text.
 
 **Go.** A nil `WorkerOptions.Logger` selects `slog.Default()`. `Queue.WithLogger` and
 `Admin.WithLogger` set the logger of the queue and the operator client. Without one, they write no
@@ -606,7 +594,7 @@ record.
 A null `QueueOptions.LoggerFactory` or `AdminOptions.LoggerFactory` does the same for the queue and
 `Admin`.
 
-More detail: [Telemetry: Structured logs](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#structured-logs) and [Schema and SQL protocol: .NET telemetry](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#net-telemetry).
+More detail: [Telemetry: Structured logs](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#structured-logs), [Telemetry: Log content limits](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#log-content-limits), and [Schema and SQL protocol: .NET telemetry](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#net-telemetry).
 
 </details>
 

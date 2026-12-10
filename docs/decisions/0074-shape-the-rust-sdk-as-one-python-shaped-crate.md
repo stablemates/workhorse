@@ -20,6 +20,9 @@
 - **Amended:** 2026-11-12 (SM-2038): Each public record with public fields and each public enum is
   `#[non_exhaustive]`, apart from eight that stay closed. A caller builds a record from `Default` or
   its `new`, and then sets fields. The worker and dashboard sections record the change.
+- **Amended:** 2026-12-10 (SM-2093): The Rust worker emits only the `workhorse.handler` and
+  `workhorse.retry` spans, and the queue emits no span. The amendment at the end records the
+  change.
 
 ## Context
 
@@ -649,3 +652,37 @@ This amendment states that bar for Rust `Admin`:
 
 The method block above does not change. The rejected alternative "Omitting `Admin`" still holds:
 every language has an `Admin` client.
+
+## Amendment: the Rust worker emits only the handler and retry spans (2026-12-10)
+
+The Telemetry section says that the Rust worker and queue emit `workhorse.claim`,
+`workhorse.handler`, `workhorse.heartbeat`, `workhorse.retry`, `workhorse.complete`,
+`workhorse.recovery`, and `workhorse.maintenance`. The code does not emit that set. SM-2093 compared
+the spans and the instruments of the seven SDKs and found these facts:
+
+1. The Rust worker emits only the `workhorse.handler` consumer span and its child `workhorse.retry`
+   span (`handler_span` and `retry_span` in `rust/src/telemetry.rs`). The queue emits no span. It
+   stores the active OpenTelemetry context of the caller at enqueue.
+2. No worker of any SDK emits `workhorse.heartbeat` for a heartbeat round. One round renews each
+   lease of the worker in one request ([ADR
+   0071](0071-give-every-worker-a-pool-and-a-dedicated-heartbeat-connection.md)). A TypeScript
+   worker on a custom queue without `heartbeatMany` and without the shared heartbeat connection
+   calls the `heartbeatStatus` of that queue. A span then comes only from the custom queue
+   ([TypeScript spans](../architecture/telemetry.md#typescript-spans)).
+3. The handler span gets only the error status. It gets no `exception` event and no
+   `workhorse.handler.outcome` attribute.
+4. The worker records 14 instruments of the shared set, and the queue and `Admin` record the
+   cancellation and redrive counters. The worker records no maintenance, schedule, or enqueue
+   instrument.
+
+The maintainer decided that the missing `workhorse.claim`, `workhorse.complete`,
+`workhorse.recovery`, and `workhorse.maintenance` spans and the missing `exception` event stay. Two
+of these decisions have a condition. The missing `workhorse.complete` span stays only if SM-2109
+adds the outcome attribute to the handler span. The missing recovery and maintenance spans stay only
+if SM-2107 adds the maintenance metrics. The missing `workhorse.claim` span has no condition.
+
+[Span and instrument differences](../parity.md#span-and-instrument-differences) states these
+conditions and their scope once. It also records each other difference and its issue. For example,
+SM-2113 adds the error status to a failed retry write in four SDKs. The Rust `workhorse.retry` span
+keeps its error status and status description without an `exception` event.
+[Telemetry](../architecture/telemetry.md) states the current spans and instruments.

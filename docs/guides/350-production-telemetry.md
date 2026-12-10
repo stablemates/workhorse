@@ -116,10 +116,15 @@ with a run time 10 minutes later. A worker in another process runs the task.
 In your backend, one trace shows the HTTP request, the enqueue, and the handler run. The handler ran
 10 minutes later in another process.
 
-The TypeScript, Java, and .NET queues make an enqueue span and store its context. Python, Go, Rust, and
-Ruby queues store the active context of the caller. Each worker can restore the two forms, and all
-workers use the same span names. Thus, one trace can include workers in different languages. The Go
-host installs its own providers, and the library adds no SDK or exporter.
+For a single task or a batch, the TypeScript, Java, and .NET queues make an enqueue span and store
+its context. Python, Go, Rust, and Ruby queues store the active context of the caller. Each worker
+can restore the two forms, and all workers use the same span names. Thus, one trace can include
+workers in different languages. The Go host installs its own providers, and the library adds no SDK
+or exporter.
+
+Not every runtime emits every span. For example, the Go and Rust workers emit only the handler span
+and the retry span. No worker emits a span for its heartbeat round. Thus a trace query can find
+fewer spans for the workers of one runtime than for the workers of another runtime.
 
 The web request can also carry baggage, for example the email address of the customer. Baggage is a
 set of values that OpenTelemetry sends with a request. Workhorse does not store baggage. Baggage
@@ -140,10 +145,18 @@ difficult to limit and to remove.
 - An idempotent replay keeps the first accepted context.
 - Workhorse never persists baggage.
 - A child task prefers its parent task's stored context over the ambient handler context.
+- The TypeScript task group calls `createTaskGroup`, `taskGroup`, `addToTaskGroup`, and
+  `addToTaskGroupAsMember` also make an enqueue span. The Java and .NET task group methods store the
+  active context of the caller.
 
 **TypeScript spans:** `workhorse.enqueue`, `workhorse.claim`, `workhorse.handler`,
 `workhorse.heartbeat`, `workhorse.retry`, `workhorse.complete`, `workhorse.recovery`,
-`workhorse.maintenance`, and `workhorse.schedule.synchronize`.
+`workhorse.maintenance`, and `workhorse.schedule.synchronize`. Only the single-lease methods
+`Queue.heartbeat`, `Queue.heartbeatStatus`, and `Queue.tryHeartbeat` emit `workhorse.heartbeat`. The
+span gets `workhorse.heartbeat.status` only after PostgreSQL returns a status. A worker heartbeat
+round emits no span in any runtime. A TypeScript worker on a custom queue without `heartbeatMany`
+and without the shared heartbeat connection calls the `heartbeatStatus` of that queue for each
+lease. That call emits a span only if the custom queue emits one.
 
 `workhorse.handler` is a consumer span. Span attributes can include `workhorse.task.id`,
 `workhorse.task.type`, `workhorse.task.attempt`, and `workhorse.queue.name`. Workhorse emits at most
@@ -154,7 +167,8 @@ names:
 
 - Python and Ruby workers: `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
   `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`.
-- The Java queue and worker: the same six spans and `workhorse.enqueue`.
+- The Java queue and worker: the same six spans, `workhorse.enqueue`, and
+  `workhorse.schedule.synchronize`.
 - The .NET queue and worker: the same six spans and `workhorse.enqueue`.
 - The Go and Rust workers: `workhorse.handler` and `workhorse.retry`.
 
@@ -164,8 +178,9 @@ More detail: [Telemetry: Trace context propagation](../architecture/telemetry.md
 
 ## Read lifecycle logs without task data
 
-Workhorse logs tell you what changed in a task, a queue, or a worker. The logs do not contain the
-data of your application.
+Workhorse logs tell you what changed in a task, a queue, or a worker. The structured lifecycle
+records do not contain the data of your application. A few error records are different, and this
+section names them.
 
 **Example.** An `invoice.send` task fails on its last attempt.
 
@@ -183,9 +198,21 @@ frequent details, such as claims, heartbeats, handler boundaries, checkpoints, a
 If a routine finds nothing to change, Workhorse records it only in metrics. This includes an
 expected lock conflict between workers. Thus, a routine log shows changed rows or a failed phase.
 
-Logs carry stable event names and the identifiers of the task, queue, worker, and schedule. Logs do
-not carry payloads, results, error messages, idempotency keys, or durable values that a handler
-saved. Thus, a shared backend does not get a copy of your application data with each record.
+The lifecycle records carry stable event names and the identifiers of the task, queue, worker, and
+schedule. They do not carry payloads, results, error messages, idempotency keys, or durable values
+that a handler saved. Thus, a shared backend does not get a copy of your application data with each
+lifecycle record.
+
+Other records can keep the text of an error. An error can hold a value of a task, or a driver
+error can name the database host, user, or path. These records include:
+
+- the errors that a dashboard host logs, for example a failed compatibility check
+- the failures that a worker host or a process helper logs or writes to standard error
+- the Go worker warning of a failed `tick_v1` phase
+
+If you export logs, treat each record of a dashboard host or a worker host as sensitive. Treat each
+warning or error record without a lifecycle event name as sensitive too. Also treat the standard
+error of a worker process as sensitive.
 
 Go applications give an `*slog.Logger` in `WorkerOptions.Logger`. The Go worker then uses the same
 event names and attributes as the JavaScript worker. This applies to handler boundaries, claims,
@@ -209,7 +236,8 @@ Successful no-ops and skipped advisory locks emit no log. Maintenance counters a
 histograms still record them.
 
 **Never logged:** payloads, results, error messages, cancellation reasons, idempotency keys, and
-progress and checkpoint values.
+progress and checkpoint values in a lifecycle record. The other records that this section names can
+keep error text.
 
 **Go.** A nil `WorkerOptions.Logger` selects `slog.Default()`. `Queue.WithLogger` and
 `Admin.WithLogger` set the logger of the queue and the operator client. Without one, they write no
@@ -219,7 +247,7 @@ record.
 A null `QueueOptions.LoggerFactory` or `AdminOptions.LoggerFactory` does the same for the queue and
 `Admin`.
 
-More detail: [Telemetry: Structured logs](../architecture/telemetry.md#structured-logs) and [Schema and SQL protocol: .NET telemetry](../architecture/schema-and-protocol.md#net-telemetry).
+More detail: [Telemetry: Structured logs](../architecture/telemetry.md#structured-logs), [Telemetry: Log content limits](../architecture/telemetry.md#log-content-limits), and [Schema and SQL protocol: .NET telemetry](../architecture/schema-and-protocol.md#net-telemetry).
 
 </details>
 
