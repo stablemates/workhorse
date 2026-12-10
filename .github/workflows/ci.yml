@@ -267,8 +267,14 @@ jobs:
       # fails every restore of the solution on an advisory.
       - if: fromJSON(needs.plan.outputs.lanes)['dotnet']
         run: pnpm dotnet:vuln
-      # The build and publication tooling, in its own lane under ADR 0058.
-      - run: pnpm tooling:vuln
+      # The build and publication tooling, in its own lane under ADR 0058. One run of the script
+      # runs each scan, also after one fails, and reports each failure. The JVM scan asks OSV about
+      # each component of the Gradle verification metadata. It needs Gradle and Java when it has a
+      # finding to compare with `jvm:vuln`, so only the jvm lane selects it.
+      - if: fromJSON(needs.plan.outputs.lanes)['jvm']
+        run: pnpm tooling:vuln
+      - if: ${{ !fromJSON(needs.plan.outputs.lanes)['jvm'] }}
+        run: pnpm tooling:vuln --scan npm --scan python
       - run: pnpm typecheck
 
   unit:

@@ -2,6 +2,19 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { parseArgs } from "node:util";
+import { SaxesParser } from "saxes";
+import {
+  type Acceptance as JvmAcceptance,
+  type AdvisoryFinding as JvmFinding,
+  type ResolvedModule,
+  acceptanceFileName as jvmAcceptanceFileName,
+  findProblems as findJvmProblems,
+  findAdvisories,
+  moduleKey,
+  parseAcceptances as parseJvmAcceptances,
+  scanCallerClassPaths,
+} from "./audit-jvm-dependencies.js";
 import {
   type Acceptance,
   type AdvisoryFinding,
@@ -11,6 +24,7 @@ import {
   findProblems,
   readAuditReport,
 } from "./audit-npm-dependencies.js";
+import { releaseConsumers } from "./jvm-verification-metadata.js";
 
 /**
  * Dependency advisory scanning for the build and publication tooling.
@@ -20,16 +34,29 @@ import {
  * credentials that publish. [ADR 0058](../docs/decisions/0058-fix-the-current-line-and-gate-floors-on-upstream-end-of-life.md)
  * puts that tooling inside the advisory gate, in its own lane, and this file is that lane.
  *
- * The lane reads two trees. The npm half runs `pnpm audit` over the whole workspace, development
- * dependencies included. The Python half runs `pip-audit` over the uv export with every dependency
+ * The lane has three scans. The npm scan runs `pnpm audit` over the whole workspace, development
+ * dependencies included. The Python scan runs `pip-audit` over the uv export with every dependency
  * group, plus `python/build-constraints.txt`, which pins the build backend that uv.lock does not
- * cover.
+ * cover. The JVM scan asks the OSV database about each component of the Gradle verification
+ * metadata: the JVM build, which signs the release, and the three release consumers. That metadata
+ * holds each artifact that those builds resolve: the plugin class path, each configuration, and the
+ * detached configurations (`scripts/jvm-verification-metadata.ts`).
  *
- * The lane judges only what the production gate does not. It also reads each production tree, and
- * an advisory the production gate reports belongs to that gate and its acceptance list. So a
- * tooling acceptance can never let a production finding pass: an entry naming an advisory that the
- * production scan reports fails this lane outright. The production gate still fails on that advisory
- * until its own list answers it.
+ * The tooling list judges only the findings that do not belong to a production gate. The lane also
+ * reads each production tree. For npm and Python, an advisory that the production gate reports
+ * belongs to that gate and its acceptance list. So a tooling acceptance can never let a production
+ * finding pass: an entry naming an advisory that the production scan reports fails this lane
+ * outright. The production gate still fails on that advisory until its own list answers it.
+ *
+ * For the JVM scan, the production gate is `pnpm jvm:vuln`, which reads the runtime class paths that
+ * a caller resolves. The JVM scan runs that same resolution only when it has a finding or an entry
+ * to judge, because the resolution builds and publishes the three artifacts with Gradle. That
+ * resolution asks OSV again, and OSV can publish an advisory after `pnpm jvm:vuln` ran. Thus the
+ * JVM scan judges each finding by its advisory and module. A pair that its own caller report has,
+ * or that `scripts/jvm-advisory-acceptances.json` names, belongs to the production list, and the
+ * JVM scan judges that pair against that list with the rules of `pnpm jvm:vuln`. The tooling list
+ * judges every other pair. If OSV publishes an advisory between the two scans of one run, the run
+ * fails closed, and a second run passes once the production list accepts it.
  */
 
 /** A written decision to let one Python advisory pass in the development or build tooling. */
@@ -48,6 +75,8 @@ export interface PythonAcceptance {
 export interface ToolingAcceptances {
   readonly npm: readonly Acceptance[];
   readonly python: readonly PythonAcceptance[];
+  /** One entry per OSV advisory and `group:name` module, as in `pnpm jvm:vuln`. */
+  readonly jvm: readonly JvmAcceptance[];
 }
 
 /** One Python advisory reaching one installed distribution. */
@@ -87,6 +116,98 @@ export const toolingAcceptanceFileName = "scripts/tooling-advisory-acceptances.j
 const buildConstraints = "python/build-constraints.txt";
 
 const heading = "Build and publication tooling advisories need a decision:";
+
+/**
+ * The Gradle verification metadata that the JVM scan reads: the JVM build, then each release
+ * consumer that `pnpm jvm:package-check` and `pnpm release:verify maven` run.
+ */
+export const jvmMetadataFiles: readonly string[] = [
+  "jvm/gradle/verification-metadata.xml",
+  ...releaseConsumers.map(
+    (consumer) => `jvm/release-consumer/${consumer}/gradle/verification-metadata.xml`,
+  ),
+];
+
+/** One verification metadata file and its text. */
+export interface MetadataFile {
+  /** Path from the repository root, which a finding names. */
+  readonly file: string;
+  readonly contents: string;
+}
+
+/** The namespace of the root element that Gradle writes in a verification metadata file. */
+const gradleVerificationNamespace = "https://schema.gradle.org/dependency-verification";
+
+/** A refusal of the content of a well-formed file, which the parse error handler passes through. */
+class MetadataRefusal extends Error {}
+
+/**
+ * The `<component>` entries of one Gradle verification metadata file.
+ *
+ * An XML parser reads the file. It decodes entity and character references in attribute values,
+ * ignores comments, and refuses a file that is not well-formed XML, for example a truncated file.
+ * Only a `component` element directly in `<verification-metadata><components>` is a component.
+ *
+ * A file with no component is refused, because a file that the scan cannot read would otherwise
+ * read as a build with no advisory. A release consumer trusts the `run.workhorse` group with no
+ * component entry, so the scan never asks about it.
+ */
+export function parseVerificationMetadata(
+  file: string,
+  contents: string,
+): readonly ResolvedModule[] {
+  const modules: ResolvedModule[] = [];
+  const open: string[] = [];
+  const parser = new SaxesParser({ xmlns: true });
+  parser.on("opentag", (tag) => {
+    const name = tag.uri === gradleVerificationNamespace ? tag.local : `{${tag.uri}}${tag.local}`;
+    if (open.length === 0 && name !== "verification-metadata") {
+      throw new MetadataRefusal(
+        `${file} is not Gradle verification metadata: its root element is <${tag.name}>`,
+      );
+    }
+    if (name === "component" && open.join("/") === "verification-metadata/components") {
+      const group = tag.attributes.group?.value;
+      const componentName = tag.attributes.name?.value;
+      const version = tag.attributes.version?.value;
+      if (!group || !componentName || !version) {
+        throw new MetadataRefusal(`${file} has a component without a group, a name, or a version`);
+      }
+      if (group !== "run.workhorse") modules.push({ group, name: componentName, version });
+    }
+    open.push(name);
+  });
+  parser.on("closetag", () => open.pop());
+  try {
+    parser.write(contents).close();
+  } catch (error) {
+    if (error instanceof MetadataRefusal) throw error;
+    throw new Error(
+      `${file} is not well-formed XML: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  if (modules.length === 0) {
+    throw new Error(`${file} has no component. The JVM scan cannot read the build that it scans.`);
+  }
+  return modules;
+}
+
+/** Each distinct module version in the metadata files, with each file that lists it. */
+export function metadataModules(
+  files: readonly MetadataFile[],
+): ReadonlyMap<string, { readonly module: ResolvedModule; readonly reachedBy: string[] }> {
+  const modules = new Map<string, { module: ResolvedModule; reachedBy: string[] }>();
+  for (const { file, contents } of files) {
+    for (const module of parseVerificationMetadata(file, contents)) {
+      const key = `${moduleKey(module)}:${module.version}`;
+      const entry = modules.get(key) ?? { module, reachedBy: [] };
+      if (!entry.reachedBy.includes(file)) entry.reachedBy.push(file);
+      modules.set(key, entry);
+    }
+  }
+  return new Map([...modules].toSorted(([left], [right]) => left.localeCompare(right)));
+}
 
 /**
  * Flatten one or more `pip-audit` reports into one entry per advisory and distribution.
@@ -131,6 +252,7 @@ function findMalformedAcceptances(acceptances: ToolingAcceptances): readonly Aud
   const entries = [
     ...acceptances.npm.map((entry) => ({ label: `npm advisory ${String(entry.advisory)}`, entry })),
     ...acceptances.python.map((entry) => ({ label: `Python advisory ${entry.id}`, entry })),
+    ...acceptances.jvm.map((entry) => ({ label: `JVM advisory ${entry.advisory}`, entry })),
   ];
   for (const { label, entry } of entries) {
     const date = new Date(`${entry.reviewBy}T00:00:00Z`);
@@ -141,6 +263,14 @@ function findMalformedAcceptances(acceptances: ToolingAcceptances): readonly Aud
     if (entry.reason.trim() === "" || !realDate) {
       problems.push({
         headline: `Acceptance of ${label} needs a reason and a reviewBy calendar date`,
+        detail: [`Write both in ${toolingAcceptanceFileName}.`],
+      });
+    }
+  }
+  for (const entry of acceptances.jvm) {
+    if (entry.advisory.trim() === "" || !/^[^:\s]+:[^:\s]+$/.test(entry.module)) {
+      problems.push({
+        headline: `Acceptance of JVM advisory "${entry.advisory}" needs an advisory and a group:name module`,
         detail: [`Write both in ${toolingAcceptanceFileName}.`],
       });
     }
@@ -253,12 +383,80 @@ export function findPythonToolingProblems(
   return problems;
 }
 
-/** The four reports the lane compares, already flattened. */
+/** The advisory and module of a finding or an entry, as one key. */
+function jvmPair(entry: { readonly advisory: string; readonly module: string }): string {
+  return `${entry.advisory}\0${entry.module}`;
+}
+
+/**
+ * Judge the JVM build tooling.
+ *
+ * `all` holds the findings for the components of the verification metadata, and `production` the
+ * findings that `pnpm jvm:vuln` reports for the class paths of a caller. `productionAcceptances` is
+ * the list of `pnpm jvm:vuln`.
+ *
+ * Each finding is judged by its advisory and module. The list of `pnpm jvm:vuln` judges a pair when
+ * `production` has the pair, or when that list has an entry for the pair. An entry after its review
+ * date still makes the pair a production pair, so the pair fails. The tooling list judges each
+ * other pair. A tooling entry for a production pair fails.
+ *
+ * `production` comes from a second OSV answer, not from the answer that `pnpm jvm:vuln` judged.
+ * Thus this scan judges each build finding of a production pair against `productionAcceptances`.
+ * A finding that neither list accepts fails this scan, also when `pnpm jvm:vuln` passed on an older
+ * answer. An entry of that list that answers no build finding is for `pnpm jvm:vuln` to judge, on
+ * its own report.
+ */
+export function findJvmToolingProblems(
+  all: readonly JvmFinding[],
+  production: readonly JvmFinding[],
+  acceptances: readonly JvmAcceptance[],
+  productionAcceptances: readonly JvmAcceptance[],
+  today: string,
+): readonly AuditProblem[] {
+  const productionPairs = new Set([...production, ...productionAcceptances].map(jvmPair));
+  const problems: AuditProblem[] = [];
+  const toolingAcceptances = acceptances.filter((acceptance) => {
+    if (!productionPairs.has(jvmPair(acceptance))) return true;
+    problems.push({
+      headline: `${toolingAcceptanceFileName} accepts JVM advisory ${acceptance.advisory} in ${acceptance.module}, which the list of pnpm jvm:vuln judges`,
+      detail: [
+        "A tooling acceptance cannot let a finding of the production list pass.",
+        `Delete the entry, and fix the advisory or answer it in ${jvmAcceptanceFileName}.`,
+      ],
+    });
+    return false;
+  });
+  const toolingFindings = all.filter((finding) => !productionPairs.has(jvmPair(finding)));
+  problems.push(
+    ...findJvmProblems(toolingFindings, toolingAcceptances, today, toolingAcceptanceFileName),
+  );
+  const productionFindings = all.filter((finding) => productionPairs.has(jvmPair(finding)));
+  const findingPairs = new Set(productionFindings.map(jvmPair));
+  const answering = productionAcceptances.filter((entry) => findingPairs.has(jvmPair(entry)));
+  problems.push(
+    ...findJvmProblems(productionFindings, answering, today, jvmAcceptanceFileName).map(
+      (problem) => ({
+        headline: problem.headline,
+        detail: [
+          ...problem.detail,
+          "The list of pnpm jvm:vuln judges this advisory and module, and it does not accept them.",
+        ],
+      }),
+    ),
+  );
+  return problems;
+}
+
+/** The six reports the lane compares, already flattened, and the list of `pnpm jvm:vuln`. */
 export interface ToolingScan {
   readonly npmAll: readonly AdvisoryFinding[];
   readonly npmProduction: readonly AdvisoryFinding[];
   readonly pythonAll: readonly PythonFinding[];
   readonly pythonProduction: readonly PythonFinding[];
+  readonly jvmAll: readonly JvmFinding[];
+  readonly jvmProduction: readonly JvmFinding[];
+  /** The entries of `scripts/jvm-advisory-acceptances.json`, which judge `jvmProduction`. */
+  readonly jvmProductionAcceptances: readonly JvmAcceptance[];
 }
 
 /** Every reason the tooling lane fails, given the scan and the acceptance list. */
@@ -272,7 +470,32 @@ export function findToolingProblems(
   return [
     ...findNpmToolingProblems(scan.npmAll, scan.npmProduction, acceptances.npm, today),
     ...findPythonToolingProblems(scan.pythonAll, scan.pythonProduction, acceptances.python, today),
+    ...findJvmToolingProblems(
+      scan.jvmAll,
+      scan.jvmProduction,
+      acceptances.jvm,
+      scan.jvmProductionAcceptances,
+      today,
+    ),
   ];
+}
+
+/**
+ * Scan the JVM build tooling: ask OSV about each component of the metadata files.
+ *
+ * `scanProduction` returns the findings of `pnpm jvm:vuln`. It builds the three artifacts with
+ * Gradle, so the scan calls it only when there is a finding or an entry to judge. With neither,
+ * the production findings cannot change the result.
+ */
+export async function scanJvmTooling(
+  metadata: readonly MetadataFile[],
+  acceptances: readonly JvmAcceptance[],
+  scanProduction: () => Promise<readonly JvmFinding[]>,
+): Promise<Pick<ToolingScan, "jvmAll" | "jvmProduction">> {
+  const jvmAll = await findAdvisories(metadataModules(metadata));
+  const jvmProduction =
+    jvmAll.length === 0 && acceptances.length === 0 ? [] : await scanProduction();
+  return { jvmAll, jvmProduction };
 }
 
 interface ProcessResult {
@@ -397,54 +620,179 @@ async function readToolingAcceptances(): Promise<ToolingAcceptances> {
   ) as ToolingAcceptances;
 }
 
-// The npm release build installs no Python toolchain and builds nothing with one, so it judges only
-// the npm half. Every other caller judges both.
-type ToolingLanes = "all" | "npm";
+/** One scan of the lane: the tooling of one ecosystem. */
+export type ToolingScanName = "npm" | "python" | "jvm";
 
-export async function auditToolingDependencies(lanes: ToolingLanes = "all"): Promise<void> {
+const toolingScanNames: readonly ToolingScanName[] = ["npm", "python", "jvm"];
+
+/**
+ * The scans that `--scan` selects, or all three when it is not given.
+ *
+ * A release build judges only the tooling that it runs. The npm release build installs no Python
+ * toolchain, and the PyPI release build runs no Gradle. The JVM scan needs Gradle and Java, so the
+ * CI `static` task selects it only in the `jvm` lane. Each job gives all its scans to one run, so
+ * a finding of one scan does not stop the others.
+ */
+export function selectedScans(values: readonly string[] | undefined): ReadonlySet<ToolingScanName> {
+  if (values === undefined || values.length === 0) return new Set(toolingScanNames);
+  const unknown = values.filter((value) => !toolingScanNames.includes(value as ToolingScanName));
+  if (unknown.length > 0) {
+    throw new Error(`--scan takes ${toolingScanNames.join(", ")}, received ${unknown.join(", ")}`);
+  }
+  return new Set(values as ToolingScanName[]);
+}
+
+const scanDescriptions: Record<ToolingScanName, string> = {
+  npm: "pnpm audit over the development tree",
+  python: "pip-audit over the development and build tooling",
+  jvm: "OSV over the Gradle verification metadata",
+};
+
+/** One function per scan, each returning its part of the reports. */
+export type ToolingScanners = Record<ToolingScanName, () => Promise<Partial<ToolingScan>>>;
+
+/** What the selected scans read, and the error of each scan that did not finish. */
+export interface ToolingScanRun {
+  readonly scan: ToolingScan;
+  readonly completed: ReadonlySet<ToolingScanName>;
+  readonly failures: readonly string[];
+}
+
+/**
+ * Run each selected scan, also after another scan fails.
+ *
+ * A scan that fails gives no reports, and the lane judges no entry of its section. Thus one run
+ * shows each scan that could not finish and each finding of the scans that did.
+ */
+export async function runToolingScans(
+  selected: ReadonlySet<ToolingScanName>,
+  scanners: ToolingScanners,
+): Promise<ToolingScanRun> {
+  const scan: { -readonly [K in keyof ToolingScan]: ToolingScan[K] } = {
+    npmAll: [],
+    npmProduction: [],
+    pythonAll: [],
+    pythonProduction: [],
+    jvmAll: [],
+    jvmProduction: [],
+    jvmProductionAcceptances: [],
+  };
+  const completed = new Set<ToolingScanName>();
+  const failures: string[] = [];
+  for (const name of toolingScanNames) {
+    if (!selected.has(name)) continue;
+    try {
+      Object.assign(scan, await scanners[name]());
+      completed.add(name);
+    } catch (error) {
+      failures.push(
+        `The ${name} scan did not finish: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return { scan, completed, failures };
+}
+
+/**
+ * The failure message of the lane, or `undefined` when it passes.
+ *
+ * Only the entries of the scans that finished are judged, so a scan that could not finish does not
+ * make its entries read as stale.
+ */
+export function judgeToolingScans(
+  run: ToolingScanRun,
+  acceptances: ToolingAcceptances,
+  today: string,
+): string | undefined {
+  const judged: ToolingAcceptances = {
+    npm: run.completed.has("npm") ? acceptances.npm : [],
+    python: run.completed.has("python") ? acceptances.python : [],
+    jvm: run.completed.has("jvm") ? acceptances.jvm : [],
+  };
+  const problems = findToolingProblems(run.scan, judged, today);
+  const messages = [
+    ...run.failures,
+    ...(problems.length > 0 ? [describeProblems(problems, heading)] : []),
+  ];
+  return messages.length > 0 ? messages.join("\n\n") : undefined;
+}
+
+function toolingScanners(directory: string, jvm: readonly JvmAcceptance[]): ToolingScanners {
+  return {
+    npm: async () => ({
+      npmAll: collectFindings(
+        await readAuditReport(repositoryRoot, "all", toolingAcceptanceFileName),
+      ),
+      npmProduction: collectFindings(
+        await readAuditReport(repositoryRoot, "prod", toolingAcceptanceFileName),
+      ),
+    }),
+    // The build backend runs in an isolated environment, so it may pin a distribution the
+    // development export also pins at another version. One pip-audit run refuses that.
+    python: async () => ({
+      pythonAll: collectPythonFindings(
+        await auditPython(directory, "tooling"),
+        await runPipAudit(buildConstraints),
+      ),
+      pythonProduction: collectPythonFindings(await auditPython(directory, "production")),
+    }),
+    jvm: async () => {
+      const metadata = await Promise.all(
+        jvmMetadataFiles.map(async (file) => ({
+          file,
+          contents: await readFile(path.join(repositoryRoot, file), "utf8"),
+        })),
+      );
+      // A list that `pnpm jvm:vuln` cannot judge stops the scan, so no advisory is left out.
+      const jvmProductionAcceptances = parseJvmAcceptances(
+        await readFile(path.join(repositoryRoot, jvmAcceptanceFileName), "utf8"),
+      );
+      return {
+        ...(await scanJvmTooling(
+          metadata,
+          jvm,
+          async () => (await scanCallerClassPaths()).findings,
+        )),
+        jvmProductionAcceptances,
+      };
+    },
+  };
+}
+
+export async function auditToolingDependencies(
+  selected: ReadonlySet<ToolingScanName>,
+): Promise<void> {
+  const acceptances = await readToolingAcceptances();
+  // A scan that does not run judges no entry, so its entries cannot read as stale.
+  const judged: ToolingAcceptances = {
+    npm: selected.has("npm") ? acceptances.npm : [],
+    python: selected.has("python") ? acceptances.python : [],
+    jvm: selected.has("jvm") ? acceptances.jvm : [],
+  };
+  // A malformed entry fails before the scans, so the run reads no tree for a list it cannot judge.
+  const malformed = findMalformedAcceptances(judged);
+  if (malformed.length > 0) throw new Error(describeProblems(malformed, heading));
   const directory = await mkdtemp(path.join(tmpdir(), "workhorse-tooling-audit-"));
-  let scan: ToolingScan;
+  let run: ToolingScanRun;
   try {
-    const npmAll = collectFindings(
-      await readAuditReport(repositoryRoot, "all", toolingAcceptanceFileName),
-    );
-    const npmProduction = collectFindings(
-      await readAuditReport(repositoryRoot, "prod", toolingAcceptanceFileName),
-    );
-    scan =
-      lanes === "npm"
-        ? { npmAll, npmProduction, pythonAll: [], pythonProduction: [] }
-        : {
-            npmAll,
-            npmProduction,
-            // The build backend runs in an isolated environment, so it may pin a distribution the
-            // development export also pins at another version. One pip-audit run refuses that.
-            pythonAll: collectPythonFindings(
-              await auditPython(directory, "tooling"),
-              await runPipAudit(buildConstraints),
-            ),
-            pythonProduction: collectPythonFindings(await auditPython(directory, "production")),
-          };
+    run = await runToolingScans(selected, toolingScanners(directory, judged.jvm));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const acceptances = await readToolingAcceptances();
-  const judged = lanes === "npm" ? { npm: acceptances.npm, python: [] } : acceptances;
-  const problems = findToolingProblems(scan, judged, today);
-  if (problems.length > 0) throw new Error(describeProblems(problems, heading));
+  const failure = judgeToolingScans(run, judged, new Date().toISOString().slice(0, 10));
+  if (failure !== undefined) throw new Error(failure);
+  const described = toolingScanNames
+    .filter((name) => selected.has(name))
+    .map((name) => scanDescriptions[name]);
   process.stdout.write(
-    lanes === "npm"
-      ? "pnpm audit over the development tree reports no advisory outside the production gate " +
-          "that is not accepted.\n"
-      : "pnpm audit over the development tree and pip-audit over the development and build " +
-          "tooling report no advisory outside the production gates that is not accepted.\n",
+    `${described.join(", ")}: no advisory outside the production gates that is not accepted.\n`,
   );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   try {
-    await auditToolingDependencies(process.argv.includes("--npm-only") ? "npm" : "all");
+    const { values } = parseArgs({ options: { scan: { type: "string", multiple: true } } });
+    await auditToolingDependencies(selectedScans(values.scan));
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

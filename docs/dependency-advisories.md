@@ -111,25 +111,96 @@ the listing reports. It also refuses a listing that did not read the advisories 
 
 `pnpm tooling:vuln` audits the build and publication tooling, in a lane separate from the seven
 production gates. [ADR 0058](decisions/0058-fix-the-current-line-and-gate-floors-on-upstream-end-of-life.md)
-records why. The lane runs `pnpm audit` over the whole workspace, development dependencies included.
-It runs `pip-audit` over the uv export with every dependency group, and separately over
-`python/build-constraints.txt`, which pins the Python build backend. The `static` task in
-`.github/workflows/ci.yml` runs it, and so does `pnpm check`. The build job of `release-python.yml`
-runs it before anything is built for publication. The build job of `release.yml` installs no Python
-toolchain, so it runs only the npm half, `pnpm tooling:vuln:npm`, at the same point.
+records why. `pnpm tooling:vuln` runs three scans:
 
-`scripts/audit-tooling-dependencies.ts` judges only advisories the production scans do not report.
-An advisory the production scan reports belongs to the production gate and its acceptance list. A
-remaining advisory passes only when `scripts/tooling-advisory-acceptances.json` states a reason and
-a review date for it. That file has an `npm` and a `python` section. The check fails once a date
-passes, and when an entry stops matching anything. It also fails on an entry that names an advisory
-the production scan reports, so a tooling acceptance can never let a production finding pass. An
-entry without a reason, or whose review date is not a real calendar date, fails the check before any
-advisory is judged. pip-audit exits non-zero both on an advisory and on a scan it could not finish.
-The script refuses a run whose report lists no dependencies, and names no acceptance entry as stale.
-It also refuses a report in which pip-audit skipped a dependency, because a skipped dependency has
-no advisories and would otherwise read as clean. The development export and the build backend are
-separate environments, so each gets its own pip-audit run, and they may pin different versions.
+- The npm scan runs `pnpm audit` over the whole workspace, development dependencies included.
+- The Python scan runs `pip-audit` over the uv export with every dependency group. It runs
+  `pip-audit` again over `python/build-constraints.txt`, which pins the Python build backend.
+- The JVM scan asks the OSV database about each component of
+  `jvm/gradle/verification-metadata.xml`. It also asks about each component of the verification
+  metadata of the three release consumers, in `jvm/release-consumer/`. These files hold each
+  artifact that the Gradle builds resolve: the plugin classpath, each configuration, and the
+  detached configurations. Thus the JVM scan reads the libraries that the Gradle plugins load into
+  the build that signs the release.
+
+`pnpm tooling:vuln` runs all three scans. `--scan npm`, `--scan python`, and `--scan jvm` select
+scans, for example `pnpm tooling:vuln --scan npm --scan python`. The command runs each selected scan,
+also when one of them fails. Then it reports each failure together and exits non-zero. Thus each
+workflow runs its selected scans in one step, and a finding of one scan does not stop another scan.
+
+`pnpm check` runs `pnpm tooling:vuln`. In the `jvm` CI lane, the `static` task in
+`.github/workflows/ci.yml` runs `pnpm tooling:vuln`. In a CI run without the `jvm` CI lane, it runs
+the npm and Python scans only, because the JVM scan needs Gradle and Java.
+
+Each release build runs the scans for the tooling that it runs, before anything is built for
+publication. The build job of `release.yml` runs `pnpm jvm:vuln`, then the npm and JVM scans. The
+build job of `release-python.yml` runs the npm and Python scans. Neither release build runs
+`pnpm npm:vuln`. SM-2114 records that gap.
+
+`scripts/audit-tooling-dependencies.ts` leaves each advisory that the production scan reports to the
+production gate and its acceptance list. The JVM scan uses a different rule, which the JVM paragraphs
+below tell. A remaining advisory passes only when `scripts/tooling-advisory-acceptances.json` states
+a reason and a review date for it. That file has an `npm`, a `python`, and a `jvm` section. A `jvm`
+entry names the OSV advisory and the `group:name` module, as an entry for `pnpm jvm:vuln` does.
+
+An entry fails the check on the day after its review date, and when it stops matching anything. An
+entry also fails when the production list judges the finding that it names. Thus a tooling
+acceptance never lets a production finding pass. An entry without a reason, or whose review date is
+not a real calendar date, fails the check before any advisory is judged. A `jvm` entry also fails it
+when its module is not `group:name`. A scan that does not finish judges no entry of its section, so
+its entries do not read as stale.
+
+pip-audit exits non-zero both on an advisory and on a scan it could not finish. The script refuses a
+run whose report lists no dependencies, and names no acceptance entry as stale. It also refuses a
+report in which pip-audit skipped a dependency. A skipped dependency has no advisories, and would
+otherwise read as clean. The development export and the build backend are separate environments.
+Thus each gets its own pip-audit run, and they may pin different versions.
+
+For the JVM scan, the production scan is `pnpm jvm:vuln`, and the production list is
+`scripts/jvm-advisory-acceptances.json`. The JVM scan judges each finding by its advisory and module.
+The production list judges an advisory and module when the caller report of `pnpm jvm:vuln` has
+them. It also judges an advisory and module when it has an entry for them. The tooling list judges
+each other advisory and module. A tooling entry for an advisory and module that the production list
+judges fails the JVM scan.
+
+The production list accepts a finding when an entry names the same advisory and module. The version
+of the module is not part of the match. The entry stops accepting the finding on the day after its
+review date. The finding then stays with the production list, and it fails. A module that only the
+build loads needs a tooling entry. `pnpm jvm:vuln` refuses a production entry that matches nothing
+on its caller report.
+
+To get the caller report, the JVM scan resolves the caller classpaths as `pnpm jvm:vuln` does. That
+resolution builds the three artifacts with Gradle. Thus the JVM scan does it only when it has a
+finding or an entry to judge.
+
+That resolution asks OSV again, so its answer can differ from the answer that `pnpm jvm:vuln`
+judged. If OSV publishes an advisory between the two scans, the caller report of the JVM scan has
+it. The production list then judges the build findings of that advisory and module. If the
+production list does not accept them, the JVM scan fails.
+
+In that case, one run can fail with each placement of the acceptance. `pnpm jvm:vuln` did not see
+the advisory, so it refuses a new production entry as stale. The JVM scan saw it, so it refuses a
+tooling entry as a duplicate. The run fails closed, so no advisory passes without a decision. To
+recover:
+
+1. Add the entry to `scripts/jvm-advisory-acceptances.json`.
+2. Run `pnpm jvm:vuln` and the JVM scan again.
+
+Then both reports have the advisory, and both gates pass.
+
+If OSV removes an advisory between the two scans, the caller report of the JVM scan does not have
+it. An entry of the production list still keeps the advisory and module with that list. Thus no
+tooling entry is necessary. A finding that neither list accepts fails the JVM scan, so the order of
+the two gates in a workflow is not important.
+
+The JVM scan checks the tooling list for stale entries against the findings that the tooling list
+judges. It does not check the production list for stale entries. `pnpm jvm:vuln` does that, on its
+own caller report.
+
+The JVM scan asks OSV about the canary module in each query batch, as `pnpm jvm:vuln` does. Both
+scans refuse an OSV answer with a page token that is not a string. The JVM scan reads each metadata
+file with an XML parser. It refuses a file that is not well-formed XML, and a file that has no
+component.
 
 uv.lock does not pin the build backend, and `python/pyproject.toml` accepts a range of hatchling
 versions. `ci.yml` and `release-python.yml` set `UV_BUILD_CONSTRAINT` to

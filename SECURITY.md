@@ -59,7 +59,8 @@ runtime class paths of the three JVM artifacts, and `pnpm dotnet:vuln` for the g
 of the four .NET packages resolves at their floors. An advisory the scan reports fails the build
 until it is fixed or accepted in writing with a review date. The .NET scan has no acceptance list,
 so an advisory in the .NET graph fails the build until it is fixed. `pnpm tooling:vuln` scans the npm
-development tree and the Python development and build tooling in a separate lane. That lane runs in
+development tree, the Python development and build tooling, and the libraries of the JVM Gradle
+build in a separate lane. That lane runs in
 CI and again before each release is built for publication, and its acceptances cannot answer an
 advisory in a published tree.
 [`docs/dependency-advisories.md`](docs/dependency-advisories.md) states that policy.
