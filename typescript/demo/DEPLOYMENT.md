@@ -363,15 +363,17 @@ queue and one task on `demo-jvm` and on `demo-dotnet`. It then syncs all seven f
 The `workhorse-demo` namespace gains the schedules `language-worker.jvm` and `language-worker.dotnet`
 at the next start.
 
-A step marked `task-groups-dashboard-v1` creates five task groups for the task groups page: one that
+A step marked `task-groups-dashboard-v2` creates five task groups for the task groups page: one that
 finishes with the result `succeeded`, one that finishes with the result `failed`, one that stays
 sealed with a pending member, one that stays open, and one that the step cancels. Their member tasks
 run on `demo-python`, `demo-go`, `demo-rust`, and `demo-ruby`, and their callbacks run on
 `demo-shared`. A primary database that already carries every earlier marker runs this step once,
-with no migration and no reset. The sealed group keeps one member task whose run time never
+with no migration and no reset. Four of the groups have a name, and the open group has none.
+Version 1 of the step created the same groups with no names, so a demo that ran version 1 runs
+version 2 once and keeps both sets. The sealed group keeps one member task whose run time never
 arrives. The open group has two member tasks that finish normally. Thus neither group keeps a worker
 busy. The `task-group` schedule in the `workhorse-demo` namespace then creates one group twice an
-hour. Each group adds about seven tasks, so the schedule adds about 340 tasks a day. Existing
+hour, named `scheduled import` with the UTC date and minute of its run. Each group adds about seven tasks, so the schedule adds about 340 tasks a day. Existing
 staging history is retained, and admission policies also govern tasks left by the previous seed.
 Fresh production history includes task-specific customer, email, order, and report context.
 Each URL must resolve from inside the deployed container, so a loopback address on the build machine

@@ -255,8 +255,17 @@ function shortId(id: string): string {
 }
 
 /**
- * The name of a listed group with its short ID, or only the short ID when the group has no name.
- * The link carries the full ID as its title.
+ * The short form of a group ID. A group ID is a UUIDv7, so its first eight characters are a time,
+ * and groups that one transaction creates share them. The last eight characters are random.
+ */
+function shortGroupId(id: string): string {
+  return id.slice(-8);
+}
+
+/**
+ * The name of a listed group, or a dimmed dash when the group has no name. A name can have 200
+ * characters, so the cell has a width range and shows two lines at most. The link carries the full
+ * name as its title.
  */
 function TaskGroupListName({
   group,
@@ -268,22 +277,20 @@ function TaskGroupListName({
   onClick: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const name = group.name ?? null;
-  if (name === null) {
-    return (
-      <Anchor href={href} onClick={onClick} ff="monospace" size="sm" title={group.id}>
-        {shortId(group.id)}
-      </Anchor>
-    );
-  }
+  if (name === null) return <Text c="dimmed">—</Text>;
   return (
-    <Stack gap={0} miw={160} maw={320}>
-      <Anchor href={href} onClick={onClick} size="sm" title={group.id} lineClamp={2}>
-        {name}
-      </Anchor>
-      <Text ff="monospace" size="xs" c="dimmed">
-        {shortId(group.id)}
-      </Text>
-    </Stack>
+    <Anchor
+      href={href}
+      onClick={onClick}
+      size="sm"
+      title={name}
+      lineClamp={2}
+      miw={180}
+      maw={320}
+      style={{ overflowWrap: "anywhere" }}
+    >
+      {name}
+    </Anchor>
   );
 }
 
@@ -428,6 +435,7 @@ export function TaskGroupsList({
                     <VisuallyHidden>Actions</VisuallyHidden>
                   </Table.Th>
                   <Table.Th>Group</Table.Th>
+                  <Table.Th>Name</Table.Th>
                   <Table.Th>State</Table.Th>
                   <Table.Th>Progress</Table.Th>
                   <Table.Th>Failed</Table.Th>
@@ -447,6 +455,17 @@ export function TaskGroupsList({
                         onOpen={() => navigate(groupPath(group.id))}
                         onCancel={() => setCancelingGroup(group)}
                       />
+                    </Table.Td>
+                    <Table.Td>
+                      <Anchor
+                        href={navigation.href(groupPath(group.id))}
+                        onClick={(event) => navigation.followLink(event, groupPath(group.id))}
+                        ff="monospace"
+                        size="sm"
+                        title={group.id}
+                      >
+                        {shortGroupId(group.id)}
+                      </Anchor>
                     </Table.Td>
                     <Table.Td>
                       <TaskGroupListName
@@ -713,8 +732,8 @@ function CancelTaskGroupModal({
         title: canceled.state === "finished" ? "Task group finished" : "Task group canceled",
         message:
           canceled.state === "finished"
-            ? `Group ${shortId(groupId)} is finished with the result ${canceled.result ?? "unknown"}.`
-            : `Workhorse canceled the member tasks of group ${shortId(groupId)}. Active member tasks stop when their handlers observe the cancellation.`,
+            ? `Group ${shortGroupId(groupId)} is finished with the result ${canceled.result ?? "unknown"}.`
+            : `Workhorse canceled the member tasks of group ${shortGroupId(groupId)}. Active member tasks stop when their handlers observe the cancellation.`,
         tone: "success",
       });
       onClose();
@@ -873,16 +892,27 @@ export function TaskGroupDetailView({
         ← All task groups
       </Anchor>
       <Group justify="space-between" align="flex-start">
-        <Stack gap={4}>
-          {/* A name can have 200 characters, so it takes a smaller size than the page title. */}
-          <Title
-            order={1}
-            size={(group.name ?? null) === null ? undefined : "h2"}
-            style={{ overflowWrap: "anywhere" }}
-          >
-            {group.name ?? "Task group"}
-          </Title>
-          <Code>{group.id}</Code>
+        <Stack gap={4} miw={0} style={{ flex: "1 1 20rem" }}>
+          {(group.name ?? null) === null ? (
+            <Title order={1}>Task group</Title>
+          ) : (
+            <>
+              <Text size="sm" c="dimmed">
+                Task group
+              </Text>
+              {/* A name can have 200 characters, so it takes a smaller size and three lines at most. */}
+              <Title
+                order={1}
+                size="h3"
+                lineClamp={3}
+                title={group.name ?? undefined}
+                style={{ overflowWrap: "anywhere" }}
+              >
+                {group.name}
+              </Title>
+            </>
+          )}
+          <Code style={{ alignSelf: "flex-start" }}>{group.id}</Code>
         </Stack>
         <Group gap="sm">
           <TaskGroupStateBadges group={group} />

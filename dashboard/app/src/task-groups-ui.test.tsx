@@ -230,6 +230,11 @@ describe("task group progress", () => {
   });
 });
 
+/** The inner markup of each cell of one rendered table row. */
+function cells(row: string): string[] {
+  return [...row.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((match) => match[1]!);
+}
+
 describe("task group pages", () => {
   it("lists each group with its progress and links to its detail", () => {
     const markup = render(
@@ -254,7 +259,7 @@ describe("task group pages", () => {
     expect(markup).toContain("1 pending");
   });
 
-  it("shows the name of a named group above its short ID, and only the short ID otherwise", () => {
+  it("shows the name in a Name column, and a dash for a group without a name", () => {
     const named = "019a0000-0000-7000-8000-0000000000aa";
     const markup = render(
       createElement(TaskGroupsList, {
@@ -273,10 +278,22 @@ describe("task group pages", () => {
         reload: async () => undefined,
       }),
     );
-    expect(markup).toContain("Nightly &lt;import&gt;");
-    expect(markup).toContain(`title="${named}"`);
-    expect(markup).toContain(named.slice(0, 8));
-    expect(markup).toContain(groupId.slice(0, 8));
+    const headers = [...markup.matchAll(/<th[^>]*>(.*?)<\/th>/gs)].map((match) =>
+      match[1]!.replace(/<[^>]+>/g, ""),
+    );
+    expect(headers.slice(1, 4)).toEqual(["Group", "Name", "State"]);
+    const rows = markup.split("<tr").slice(2);
+    const [namedRow, unnamedRow] = rows.map(cells);
+    expect(namedRow![1]).toContain(`title="${named}"`);
+    // A group ID is a UUIDv7, so the two IDs share their first characters. The short ID is the
+    // random end.
+    expect(namedRow![1]).toContain(`>${named.slice(-8)}<`);
+    expect(namedRow![2]).toContain('title="Nightly &lt;import&gt;"');
+    expect(namedRow![2]).toContain(`/workhorse/groups?group=${named}`);
+    expect(namedRow![2]).toContain(">Nightly &lt;import&gt;<");
+    expect(unnamedRow![1]).toContain(`>${groupId.slice(-8)}<`);
+    expect(unnamedRow![2]).toContain("—");
+    expect(unnamedRow![2]).not.toContain("<a");
     expect(markup).toContain('aria-label="Search task groups"');
   });
 
@@ -433,6 +450,39 @@ describe("task group pages", () => {
     expect(markup).toContain("onFailure");
     expect(markup).toContain("sealed");
     expect(markup).toContain("Cancel group");
+  });
+
+  it("labels a named group as a task group and shows its name and full ID", () => {
+    const markup = render(
+      createElement(TaskGroupDetailView, {
+        data: detail({ group: group({ name: "Nightly <import>" }) }),
+        location: { ...defaultTaskGroupsLocation, groupId },
+        navigation,
+        navigate: () => undefined,
+        auditActor: "operator",
+        reload: async () => undefined,
+      }),
+    );
+    expect(markup).toMatch(/<p[^>]*>Task group<\/p>/);
+    expect(markup).toMatch(
+      /<h1[^>]*title="Nightly &lt;import&gt;"[^>]*>Nightly &lt;import&gt;<\/h1>/,
+    );
+    expect(markup).toContain(groupId);
+  });
+
+  it("titles a group without a name as a task group", () => {
+    const markup = render(
+      createElement(TaskGroupDetailView, {
+        data: detail(),
+        location: { ...defaultTaskGroupsLocation, groupId },
+        navigation,
+        navigate: () => undefined,
+        auditActor: "operator",
+        reload: async () => undefined,
+      }),
+    );
+    expect(markup).toMatch(/<h1[^>]*>Task group<\/h1>/);
+    expect(markup).not.toMatch(/<p[^>]*>Task group<\/p>/);
   });
 
   it("offers no cancel where the dashboard cannot cancel", () => {

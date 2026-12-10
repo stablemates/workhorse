@@ -313,8 +313,19 @@ export type DemoTrafficTier = (typeof DEMO_TRAFFIC_TIERS)[number]["tier"];
 export const TASK_GROUP_DRIVER_TASK_TYPE = "demo.task-group-driver";
 export const TASK_GROUP_SCHEDULE_NAME = "task-group";
 export const TASK_GROUP_SCHEDULE = "17,47 * * * *";
-/** The task groups seed marker. It creates one group in each state that the dashboard shows. */
-export const TASK_GROUP_SEED_NAME = "task-groups-dashboard-v1";
+/**
+ * The task groups seed marker. It creates one group in each state that the dashboard shows. Version
+ * 2 gives the groups names, so a demo that ran version 1 gets a second set of groups with names.
+ */
+export const TASK_GROUP_SEED_NAME = "task-groups-dashboard-v2";
+/** The names of the seeded task groups. The open group has no name. */
+export const DEMO_TASK_GROUP_SEED_NAMES = {
+  succeeded: "nightly customer import",
+  failed: "nightly invoice import",
+  pending:
+    "Rebuild the search index for each workspace in the EU and US regions after the schema change, then send a summary to the owner of each workspace",
+  canceled: "weekly report export",
+} as const;
 /** The full-tier language queues that hold the member tasks, in member order. */
 export const DEMO_TASK_GROUP_LANGUAGES = [
   { language: "python", queue: DEMO_PYTHON_QUEUE },

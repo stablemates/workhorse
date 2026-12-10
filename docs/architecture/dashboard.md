@@ -1442,16 +1442,19 @@ or a copied link shows the same page:
 - A default value stays out of the URL. A value out of range falls back to its default.
 
 The list has a search box, a state filter (All, Open, Sealed, and Finished), and a table with the
-columns Group, State, Progress, Failed, Canceled, Created, and Finished. The search box shows "Search
+columns Group, Name, State, Progress, Failed, Canceled, Created, and Finished. The search box shows "Search
 by name or ID. Use * as a wildcard." It changes the address 300 ms after the last key, as the task
-search does, and it moves the list to page 1. The Group column shows the name of a group above its
-short ID, or only the short ID when the group has no name. The link carries the full ID as its
-title. The progress bar draws the succeeded,
+search does, and it moves the list to page 1. The Group column shows the last eight characters of
+the group ID, and its link carries the full ID as its title. A group ID is a UUIDv7, so its first
+characters are a time that groups created together share. The Name column shows the name in at most two lines, at
+180 to 320 pixels wide, and its link carries the full name as its title. It shows a dash when the
+group has no name. The progress bar draws the succeeded,
 failed, and canceled member tasks of the counts. Previous page and Next page move between pages.
 On page 100 with more groups, the page says that it is the last page that the list reads.
 
-The title of the detail is the name of the group, or "Task group" when the group has no name. The
-full group ID shows under the title. The detail shows these parts:
+The title of the detail is "Task group" when the group has no name. A named group shows "Task
+group" in small text, and under it the name as the title, in at most three lines. The title carries
+the full name. The full group ID shows under the title. The detail shows these parts:
 
 1. The state, the progress bar, the five counts, and the four times. A canceled group also shows
    who canceled it and why. An open group shows that it cannot finish until the application seals

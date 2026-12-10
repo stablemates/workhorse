@@ -8,6 +8,7 @@ import {
 } from "./constants.js";
 import {
   demoTaskGroupCallbacks,
+  demoTaskGroupDriverName,
   demoTaskGroupDriverResult,
   demoTaskGroupMembers,
 } from "./handlers.js";
@@ -55,6 +56,12 @@ describe("demo task groups", () => {
         options: { queue: DEMO_SHARED_QUEUE, maxAttempts: 1 },
       });
     }
+  });
+
+  it("names a driver group with the UTC minute of its run", () => {
+    expect(demoTaskGroupDriverName(new Date("2026-12-10T14:17:42.123Z"))).toBe(
+      "scheduled import 2026-12-10 14:17 UTC",
+    );
   });
 
   it("picks a stable result per driver and fails about one group in three", () => {

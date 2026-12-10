@@ -130,7 +130,7 @@ it.
 2. Workhorse removes the space characters at the start and at the end of the name. It stores the
    name with the group.
 3. The operator types `imp-7` in the search box of the Task groups page.
-4. The list shows each group whose name or ID contains `imp-7`, with the name above the short ID.
+4. The list shows each group whose name or ID contains `imp-7`, with the short ID and the name in two columns.
    The operator opens the group.
 
 ```ts
@@ -398,9 +398,9 @@ More detail: [Task groups: Cancel](../architecture/task-groups.md#cancel), [Task
 ## Follow a group in the dashboard
 
 An operator can follow a group without code. The Task groups page of the dashboard lists the
-groups, newest first, and filters them by state. Each row shows the name of the group above its
-short ID, and a progress bar of the succeeded, failed, and canceled member tasks. The detail of a
-group shows its name as the title.
+groups, newest first, and filters them by state. Each row shows the short ID of the group, its name,
+and a progress bar of the succeeded, failed, and canceled member tasks. The detail of a group shows
+its name as the title.
 
 The search box finds each group whose name or ID contains the text, without regard to case. A `*`
 in the search matches any text. The search and the state filter apply together. The

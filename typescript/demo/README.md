@@ -161,10 +161,11 @@ of these late steps syncs the schedules of its own language and every earlier on
 A later language's schedule could otherwise fire into its fast-tier queue before that queue's tier
 changes. The ordinary schedule sync gives `demo-ruby` its own recurring task.
 
-A seed step marked `task-groups-dashboard-v1` fills the task groups page. A task group is a set of
+A seed step marked `task-groups-dashboard-v2` fills the task groups page. A task group is a set of
 member tasks that Workhorse tracks as one unit, with callbacks that run when every member is finished
-(ADR 0095). The step creates five groups. Each group has member tasks on `demo-python`, `demo-go`,
-`demo-rust`, and `demo-ruby`, so four SDKs run them. Each group requests its `onFinish`, `onSuccess`,
+(ADR 0095). The step creates five groups. The open group has member tasks on `demo-python` and
+`demo-go`. Each other group has member tasks on `demo-python`, `demo-go`, `demo-rust`, and
+`demo-ruby`, so four SDKs run them. Each group requests its `onFinish`, `onSuccess`,
 and `onFailure` callbacks on `demo-shared`.
 
 1. A sealed group whose members all succeed. It finishes with the result `succeeded`.
@@ -174,6 +175,12 @@ and `onFailure` callbacks on `demo-shared`.
 4. An open group with two members. Nothing seals it, so it stays open.
 5. A group that the step cancels at once. Its members become canceled, and the group finishes with
    the result `failed`.
+
+Each group except the open group has a name: `nightly customer import`, `nightly invoice import`,
+a long name of 144 characters, and `weekly report export`. A search for `nightly` thus finds two
+groups, and the open group shows a group without a name. Version 1 of the step created the same
+five groups with no names, so a demo that ran version 1 runs version 2 once and adds five groups.
+Retention can already have deleted the finished groups of version 1.
 
 The step does not change the earlier markers, and a second run does nothing.
 
@@ -260,7 +267,8 @@ of `demo.shared-worker` tasks on `demo-shared`, so all seven workers drain it. A
 runs every minute, spikes of 40 to 120 tasks land three times an hour, and surges of 200 to 400 tasks
 land six times a day. Twice an hour, the `task-group` schedule runs a `demo.task-group-driver`. The
 driver creates one sealed task group with one member on each of `demo-python`, `demo-go`,
-`demo-rust`, and `demo-ruby`. One group in three has a misrouted Ruby member, so that group finishes
+`demo-rust`, and `demo-ruby`. It names the group `scheduled import` with the UTC date and minute of
+its run, for example `scheduled import 2026-12-10 14:17 UTC`. One group in three has a misrouted Ruby member, so that group finishes
 with the result `failed`. Each group finishes when its members finish, and it enqueues two of its
 three callbacks on `demo-shared`. The driver adds about 340 tasks a day.
 All seven workers evaluate due schedules in-process with advisory-lock coordination and SQL-level
