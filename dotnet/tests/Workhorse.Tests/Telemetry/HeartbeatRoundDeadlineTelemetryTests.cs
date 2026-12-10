@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Npgsql;
 using Workhorse.Internal.Database;
 using Workhorse.Internal.Runtime;
@@ -8,7 +9,7 @@ namespace Workhorse.Tests.Telemetry;
 
 /// <summary>
 /// A dedicated heartbeat round that reaches its deadline before a batch goes out (SM-1704). The
-/// test shares the collection of <see cref="HeartbeatRoundFailureTelemetryTests"/>, so it runs
+/// tests share the collection of <see cref="HeartbeatRoundFailureTelemetryTests"/>, so they run
 /// alone: the counter has no queue attribute, and the listener sees the whole process.
 /// </summary>
 [Collection(nameof(HeartbeatRoundFailureTelemetryTests))]
@@ -24,6 +25,45 @@ public sealed class HeartbeatRoundDeadlineTelemetryTests
     /// the next round proves that the measured round has ended. While that statement is held, the
     /// measured round has added exactly one <c>timeout</c>.
     /// </summary>
+    [Fact]
+    public void ARoundThatReachesItsDeadlineBeforeABatchCountsOnceAsATimeout()
+    {
+        using var recorder = new TelemetryRecorder();
+        var baseline = -1;
+        IReadOnlyList<TelemetryRecorder.Measurement> points = [];
+        RunMeasuredRound(
+            measuredBatchStarted: () => Volatile.Write(ref baseline, recorder.Of(RoundFailure).Count),
+            nextRoundHeld: () => points = [.. recorder.Of(RoundFailure).Skip(Volatile.Read(ref baseline))]);
+
+        var point = Assert.Single(points);
+        Assert.Equal(1, point.Value);
+        var tag = Assert.Single(point.Tags);
+        Assert.Equal(Names.HeartbeatFailureReason, tag.Key);
+        Assert.Equal("timeout", tag.Value);
+        Assert.Empty(recorder.Of("workhorse.worker.heartbeat.failure"));
+    }
+
+    /// <summary>
+    /// The same round as in <see cref="ARoundThatReachesItsDeadlineBeforeABatchCountsOnceAsATimeout"/>,
+    /// with a meter listener that throws on the round-failure counter (SM-2104). The listener does
+    /// not make the round throw, so no round fails before the next round starts.
+    /// </summary>
+    [Fact]
+    public void AThrowingListenerDoesNotFailARoundThatReachesItsDeadlineBeforeABatch()
+    {
+        using var listener = ThrowingMeterListener.On(RoundFailure);
+        var failures = RunMeasuredRound(measuredBatchStarted: () => { }, nextRoundHeld: () => { });
+
+        Assert.Empty(failures);
+    }
+
+    /// <summary>
+    /// Runs rounds of two batches until the measured round has ended, and returns each exception
+    /// that left a round before the next round sent its first statement.
+    /// <paramref name="measuredBatchStarted"/> runs when the first batch of the measured round
+    /// starts, and <paramref name="nextRoundHeld"/> runs while the first statement of the next
+    /// round is held.
+    /// </summary>
     /// <remarks>
     /// A round counts itself after it selects its members, so the round after the registrations can
     /// still hold one member. Each round after it selected both, so the test measures the first round
@@ -32,10 +72,8 @@ public sealed class HeartbeatRoundDeadlineTelemetryTests
     /// interval of 1 s gives a round bound of 750 ms, so the next round sends its first batch long
     /// before its own deadline. No sleep length decides the result.
     /// </remarks>
-    [Fact]
-    public void ARoundThatReachesItsDeadlineBeforeABatchCountsOnceAsATimeout()
+    private static List<Exception> RunMeasuredRound(Action measuredBatchStarted, Action nextRoundHeld)
     {
-        using var recorder = new TelemetryRecorder();
         using var nextRoundStarted = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var first = new Member("worker-a");
@@ -44,7 +82,7 @@ public sealed class HeartbeatRoundDeadlineTelemetryTests
         var armedAfter = long.MaxValue;
         var measuredRound = 0L;
         var nextRound = 0L;
-        var baseline = -1;
+        var failures = new ConcurrentQueue<Exception>();
         Heartbeat? heartbeat = null;
         using var dataSource = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1");
         heartbeat = new Heartbeat(
@@ -59,7 +97,7 @@ public sealed class HeartbeatRoundDeadlineTelemetryTests
                         // The first batch of the measured round. The round started before this call,
                         // so its deadline is at most one bound after the call. The batch returns only
                         // after that time, however long the host pauses the thread.
-                        Volatile.Write(ref baseline, recorder.Of(RoundFailure).Count);
+                        measuredBatchStarted();
                         var entered = Monotonic.Now();
                         while (Monotonic.Now() - entered <= bound)
                         {
@@ -75,15 +113,17 @@ public sealed class HeartbeatRoundDeadlineTelemetryTests
 
                 var member = workerId == first.WorkerId ? first : second;
                 return [new Row(new Dictionary<string, object?> { ["task_id"] = member.TaskId.ToString(), ["status"] = "accepted" })];
-            });
+            },
+            failures.Enqueue);
         var leaveFirst = heartbeat.Register(first);
         var leaveSecond = heartbeat.Register(second);
         Interlocked.Exchange(ref armedAfter, heartbeat.RoundsStarted + 1);
-        IReadOnlyList<TelemetryRecorder.Measurement> points;
+        List<Exception> failed;
         try
         {
             Assert.True(nextRoundStarted.Wait(Patience, TestContext.Current.CancellationToken), "the round after the measured round never sent a statement");
-            points = [.. recorder.Of(RoundFailure).Skip(Volatile.Read(ref baseline))];
+            nextRoundHeld();
+            failed = [.. failures];
         }
         finally
         {
@@ -95,12 +135,7 @@ public sealed class HeartbeatRoundDeadlineTelemetryTests
         // The statement that the next round holds is its first, so the measured round sent only
         // its first batch.
         Assert.Equal(Interlocked.Read(ref measuredRound) + 1, Interlocked.Read(ref nextRound));
-        var point = Assert.Single(points);
-        Assert.Equal(1, point.Value);
-        var tag = Assert.Single(point.Tags);
-        Assert.Equal(Names.HeartbeatFailureReason, tag.Key);
-        Assert.Equal("timeout", tag.Value);
-        Assert.Empty(recorder.Of("workhorse.worker.heartbeat.failure"));
+        return failed;
     }
 
     private sealed class Member(string workerId) : Heartbeat.IMember

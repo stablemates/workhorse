@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -16,6 +17,32 @@ namespace Workhorse.Internal.Telemetry;
 /// </summary>
 internal static class WorkerTelemetry
 {
+    /// <summary>
+    /// Holds <c>workhorse.worker.heartbeat.failure</c> in its own static class, as
+    /// <see cref="AdminTelemetry.RedriveCounter"/> does. A listener can throw when the meter
+    /// publishes the counter. Then only this class stays broken, and the count is lost. The spans
+    /// and the other instruments of <see cref="Instrumentation"/> stay usable (SM-2104).
+    /// </summary>
+    internal static class HeartbeatFailureCounter
+    {
+        internal static readonly Counter<long> Instance =
+            Instrumentation.Meter.CreateCounter<long>("workhorse.worker.heartbeat.failure", "{heartbeat}", "Worker heartbeats rejected by PostgreSQL ownership or timing checks");
+    }
+
+    /// <summary>Holds <c>workhorse.worker.heartbeat.round_failure</c>, as <see cref="HeartbeatFailureCounter"/> does.</summary>
+    internal static class HeartbeatRoundFailureCounter
+    {
+        internal static readonly Counter<long> Instance =
+            Instrumentation.Meter.CreateCounter<long>("workhorse.worker.heartbeat.round_failure", "{round}", "Worker heartbeat rounds that failed before PostgreSQL gave a verdict");
+    }
+
+    /// <summary>Holds <c>workhorse.worker.heartbeat.late_renewal</c>, as <see cref="HeartbeatFailureCounter"/> does.</summary>
+    internal static class HeartbeatLateRenewalCounter
+    {
+        internal static readonly Counter<long> Instance =
+            Instrumentation.Meter.CreateCounter<long>("workhorse.worker.heartbeat.late_renewal", "{renewal}", "Accepted lease renewals that found less than one heartbeat interval left");
+    }
+
     /// <summary>The error type of a task that redacts its error details, as the JVM names it.</summary>
     internal const string RedactedErrorType = "RedactedTaskError";
 
@@ -253,12 +280,26 @@ internal static class WorkerTelemetry
         }
     }
 
-    /// <summary>Records one heartbeat that PostgreSQL rejected with <paramref name="status"/>.</summary>
+    /// <summary>
+    /// Records one heartbeat that PostgreSQL rejected with <paramref name="status"/>. A meter
+    /// listener that throws does not stop the settlement of the attempt, and the count is lost
+    /// (SM-2104).
+    /// </summary>
     internal static void HeartbeatRejected(string? status)
     {
-        if (HeartbeatFailure.Enabled)
+        // The first access to the counter class publishes the counter, and a listener can throw
+        // there too, so the check is inside the guard. The same applies to each heartbeat counter.
+        try
         {
-            HeartbeatFailure.Add(1, new KeyValuePair<string, object?>(Names.HeartbeatStatus, status));
+            var counter = HeartbeatFailureCounter.Instance;
+            if (counter.Enabled)
+            {
+                counter.Add(1, new KeyValuePair<string, object?>(Names.HeartbeatStatus, status));
+            }
+        }
+        catch (Exception)
+        {
+            // A meter listener can throw. The status still settles the attempt.
         }
     }
 
@@ -271,13 +312,22 @@ internal static class WorkerTelemetry
     /// </summary>
     /// <remarks>
     /// <paramref name="deadlineReached"/> is <c>true</c> when the round failed at or after its own
-    /// deadline. Only then is a driver <see cref="TimeoutException"/> the round deadline.
+    /// deadline. Only then is a driver <see cref="TimeoutException"/> the round deadline. A meter
+    /// listener that throws does not replace <paramref name="error"/> (SM-2104).
     /// </remarks>
     internal static void HeartbeatRoundFailed(Exception error, bool deadlineReached)
     {
-        if (HeartbeatRoundFailure.Enabled)
+        try
         {
-            RecordHeartbeatRoundFailure(HeartbeatRoundFailureReason(error, deadlineReached));
+            var counter = HeartbeatRoundFailureCounter.Instance;
+            if (counter.Enabled)
+            {
+                RecordHeartbeatRoundFailure(counter, HeartbeatRoundFailureReason(error, deadlineReached));
+            }
+        }
+        catch (Exception)
+        {
+            // A meter listener can throw. The round keeps its own result.
         }
     }
 
@@ -287,26 +337,43 @@ internal static class WorkerTelemetry
     /// </summary>
     internal static void HeartbeatRoundReachedDeadline()
     {
-        if (HeartbeatRoundFailure.Enabled)
+        try
         {
-            RecordHeartbeatRoundFailure("timeout");
+            var counter = HeartbeatRoundFailureCounter.Instance;
+            if (counter.Enabled)
+            {
+                RecordHeartbeatRoundFailure(counter, "timeout");
+            }
+        }
+        catch (Exception)
+        {
+            // A meter listener can throw. The round keeps its own result (SM-2104).
         }
     }
 
     /// <summary>
     /// Counts <paramref name="count"/> accepted renewals of one round that found less than one
-    /// heartbeat interval left in their lease window (SM-2103). The counter has no attributes.
+    /// heartbeat interval left in their lease window (SM-2103). The counter has no attributes. A
+    /// meter listener that throws does not stop the warning, and the count is lost.
     /// </summary>
     internal static void HeartbeatLateRenewals(int count)
     {
-        if (HeartbeatLateRenewal.Enabled)
+        try
         {
-            HeartbeatLateRenewal.Add(count);
+            var counter = HeartbeatLateRenewalCounter.Instance;
+            if (counter.Enabled)
+            {
+                counter.Add(count);
+            }
+        }
+        catch (Exception)
+        {
+            // A meter listener can throw. The worker still writes the warning.
         }
     }
 
-    private static void RecordHeartbeatRoundFailure(string reason) =>
-        HeartbeatRoundFailure.Add(1, new KeyValuePair<string, object?>(Names.HeartbeatFailureReason, reason));
+    private static void RecordHeartbeatRoundFailure(Counter<long> counter, string reason) =>
+        counter.Add(1, new KeyValuePair<string, object?>(Names.HeartbeatFailureReason, reason));
 
     /// <summary>
     /// The bounded <c>workhorse.heartbeat.failure_reason</c> of a failed heartbeat round, with the

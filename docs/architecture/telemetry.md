@@ -81,9 +81,9 @@ still aborts it when its last accepted renewal is one full lease old.
 Every worker counts each failed round once in `workhorse.worker.heartbeat.round_failure`. A round
 is the unit that the heartbeat scheduler of the SDK sends:
 
-- The TypeScript, Go, Python, and Rust workers each send their own round. In Go, Python, and Rust,
-  the rounds of several workers can go out in one statement on the shared heartbeat connection. Then
-  each worker counts its own round, with the same reason.
+- The TypeScript, Go, Python, and Rust workers each send their own round. In these SDKs, the rounds
+  of several workers can go out in one transaction on the shared heartbeat connection. Then each
+  worker counts its own round, with the same reason.
 - The Ruby, JVM, and .NET workers on one pool share one dedicated heartbeat. Its round carries the
   leases of every worker on the pool, so the round counts once. The JVM counts it once for each
   distinct `WorkhorseTelemetry` among the workers of the round.
@@ -349,15 +349,28 @@ runtime supplies that type, so the core has no OpenTelemetry package dependency.
 an instrument records nothing. An application that uses OpenTelemetry adds the meter with
 `AddMeter("workhorse")`.
 
-The .NET SDK emits the 22 instruments of the Ruby SDK and `workhorse.maintenance.drift`. `Workhorse.Internal.Telemetry.Instrumentation`
-declares 22 of them, and `AdminTelemetry` declares the redrive counter. They have the same units and
-descriptions, and `WorkerTelemetry` records the same attribute keys. `Queue.CancelAsync` records `workhorse.tasks.cancellation` through
+The .NET SDK emits the 22 instruments of the Ruby SDK and `workhorse.maintenance.drift`.
+`Workhorse.Internal.Telemetry.Instrumentation` declares 19 of them, and `AdminTelemetry` declares
+the redrive counter. `WorkerTelemetry` declares the three heartbeat counters:
+`workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
+`workhorse.worker.heartbeat.late_renewal`. All of them use the `workhorse` meter of
+`Instrumentation`. They have the same units and descriptions, and `WorkerTelemetry` records the
+same attribute keys.
+
+`Queue.CancelAsync` records `workhorse.tasks.cancellation` through
 `QueueTelemetry.Cancellation`. The dashboard calls the queue, so a dashboard cancel counts once.
 `Admin.RedriveAsync` and `Admin.RedriveManyAsync` record `workhorse.tasks.redrive` through
 `AdminTelemetry.Redrive`. The dashboard calls the admin, so a dashboard redrive counts once.
+
 `AdminTelemetry` declares the redrive counter apart from `Instrumentation`. If a listener throws
 when the meter publishes that counter, the redrive count is lost, and the spans and the other
-instruments stay usable.
+instruments stay usable. `WorkerTelemetry` declares each heartbeat counter apart from
+`Instrumentation` for the same reason. The meter publishes a heartbeat counter when the worker
+first records on it. If a listener throws at that publication, the counts of that counter are lost
+for the life of the process. If a listener throws at a heartbeat measurement, the worker catches
+the exception and the heartbeat continues (SM-2104). A listener that comes after the throwing
+listener can miss that measurement.
+
 Recovery uses `unknown` for the queue and the task type of a retry that its result does not
 attribute. The worker records `workhorse.maintenance.drift` with the `tick` loop and the
 `background_routines` loop. The first pass of a loop records no drift. The .NET worker does not
