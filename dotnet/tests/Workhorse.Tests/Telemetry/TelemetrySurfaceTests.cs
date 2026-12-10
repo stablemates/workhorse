@@ -234,6 +234,9 @@ public sealed class TelemetrySurfaceTests
     {
         RuntimeHelpers.RunClassConstructor(typeof(Instrumentation).TypeHandle);
         RuntimeHelpers.RunClassConstructor(typeof(AdminTelemetry.RedriveCounter).TypeHandle);
+        RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatFailureCounter).TypeHandle);
+        RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatRoundFailureCounter).TypeHandle);
+        RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatLateRenewalCounter).TypeHandle);
         var instruments = new List<Instrument>();
         using var listener = new MeterListener
         {

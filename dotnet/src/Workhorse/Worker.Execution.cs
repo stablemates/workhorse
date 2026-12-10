@@ -941,15 +941,7 @@ public sealed partial class Worker
 
         public void LateRenewals(int count, long marginNanos)
         {
-            try
-            {
-                WorkerTelemetry.HeartbeatLateRenewals(count);
-            }
-            catch (Exception)
-            {
-                // A meter listener that throws must not stop the warning.
-            }
-
+            WorkerTelemetry.HeartbeatLateRenewals(count);
             WorkerLog.HeartbeatLate(worker._logger, worker.WorkerId, count, Math.Max(0, marginNanos / Monotonic.Millis(1)), worker._heartbeatMs);
         }
     }

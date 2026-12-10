@@ -23,6 +23,27 @@ name in at most two lines, or a dash when the group has no name. The detail page
 shows "Task group" above the name, and shows the name in at most three lines. The full name and the
 full ID show when the pointer is on them.
 
+### A meter listener that throws does not change a heartbeat
+
+A `MeterListener` can throw when the worker counts a heartbeat, or when the meter publishes a
+heartbeat counter. Before this change, that exception could reach the heartbeat or the worker
+(SM-2104). If the listener threw on `workhorse.worker.heartbeat.failure`, the attempt failed with
+the exception of the listener. Then the status that PostgreSQL returned, for example a cancel
+request, did not settle the attempt. If the listener threw on
+`workhorse.worker.heartbeat.round_failure`, the exception of the listener replaced the exception of
+the round. A round that reached its deadline then also ended with that exception.
+
+The SDK created the three heartbeat counters in one static class with the spans and the other
+instruments. If the listener threw when the meter published a heartbeat counter, that class stayed
+broken. Each later span or metric of the SDK then threw a `TypeInitializationException`.
+
+Now the worker catches the exception when a listener throws on a heartbeat measurement. A listener
+that comes after the throwing listener can miss that measurement. The worker still
+handles the status that PostgreSQL returned, so a cancel request settles the attempt. A failed
+round keeps its own exception or result. If the listener throws when the meter publishes a
+heartbeat counter, the worker loses only the counts of that counter. The spans and the other
+instruments stay usable. `workhorse.worker.heartbeat.late_renewal` uses the same rules.
+
 ## 1.3.0 — 2026-12-10
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

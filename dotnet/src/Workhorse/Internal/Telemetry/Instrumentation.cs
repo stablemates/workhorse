@@ -14,6 +14,11 @@ namespace Workhorse.Internal.Telemetry;
 /// Both use the instrumentation name <c>workhorse</c> and the SDK version. Without a listener, the
 /// source starts no activity and an instrument is not enabled. So each caller builds its tags only
 /// after it has an activity, or after <see cref="Instrument.Enabled"/> is true.
+/// <para>
+/// The redrive counter and the three heartbeat counters are each in a static class of their own,
+/// in <see cref="AdminTelemetry"/> and <see cref="WorkerTelemetry"/>. A listener can throw when the
+/// meter publishes one of them. Then only that class stays broken (SM-2104).
+/// </para>
 /// </remarks>
 internal static class Instrumentation
 {
@@ -50,15 +55,6 @@ internal static class Instrumentation
 
     internal static readonly Counter<long> HandlerExecutions =
         Meter.CreateCounter<long>("workhorse.handler.executions", "{execution}", "Worker handler activations by outcome");
-
-    internal static readonly Counter<long> HeartbeatFailure =
-        Meter.CreateCounter<long>("workhorse.worker.heartbeat.failure", "{heartbeat}", "Worker heartbeats rejected by PostgreSQL ownership or timing checks");
-
-    internal static readonly Counter<long> HeartbeatRoundFailure =
-        Meter.CreateCounter<long>("workhorse.worker.heartbeat.round_failure", "{round}", "Worker heartbeat rounds that failed before PostgreSQL gave a verdict");
-
-    internal static readonly Counter<long> HeartbeatLateRenewal =
-        Meter.CreateCounter<long>("workhorse.worker.heartbeat.late_renewal", "{renewal}", "Accepted lease renewals that found less than one heartbeat interval left");
 
     internal static readonly Counter<long> TasksCancellation =
         Meter.CreateCounter<long>("workhorse.tasks.cancellation", "{request}", "Task cancellation requests by durable result");

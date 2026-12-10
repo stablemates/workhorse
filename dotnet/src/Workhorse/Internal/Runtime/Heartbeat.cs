@@ -58,6 +58,9 @@ internal sealed class Heartbeat
     private readonly NpgsqlDataSource _dataSource;
     private readonly Func<string, string, IReadOnlyList<Row>>? _fixedRound;
 
+    /// <summary>The observer of a test for each exception that leaves a round, or <c>null</c>.</summary>
+    private readonly Action<Exception>? _roundFailed;
+
     // Monitor.Wait needs a monitor lock, so this is an object and not a System.Threading.Lock.
     private readonly object _lock = new();
     private readonly OrderedDictionary<(string WorkerId, Guid TaskId), IMember> _members = [];
@@ -95,9 +98,14 @@ internal sealed class Heartbeat
     /// A heartbeat whose statements go to <paramref name="fixedRound"/>, with the worker ID and the
     /// lease payload, instead of PostgreSQL. A test uses it to control what each batch sees. The
     /// rounds follow the rules of the dedicated connection, but the heartbeat opens no connection.
+    /// <paramref name="roundFailed"/> gets each exception that leaves a round. It must not throw.
     /// </summary>
-    internal Heartbeat(NpgsqlDataSource dataSource, Func<string, string, IReadOnlyList<Row>> fixedRound)
-        : this(dataSource) => _fixedRound = fixedRound;
+    internal Heartbeat(NpgsqlDataSource dataSource, Func<string, string, IReadOnlyList<Row>> fixedRound, Action<Exception>? roundFailed = null)
+        : this(dataSource)
+    {
+        _fixedRound = fixedRound;
+        _roundFailed = roundFailed;
+    }
 
     /// <summary>
     /// The bound of a regular round in nanoseconds, in place of <see cref="RoundBoundNanos"/>, or 0
@@ -578,10 +586,11 @@ internal sealed class Heartbeat
             {
                 idle = Rounds();
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 // An exception never leaves this thread, because that would end the process. The next
                 // round waits for its slot, and runs on a replacement connection.
+                _roundFailed?.Invoke(error);
                 Discard();
             }
         }

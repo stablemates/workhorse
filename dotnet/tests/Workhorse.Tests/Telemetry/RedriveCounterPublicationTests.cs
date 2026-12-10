@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
-using System.Reflection;
-using System.Runtime.Loader;
-using Workhorse.Internal.Telemetry;
 
 namespace Workhorse.Tests.Telemetry;
 
@@ -20,43 +17,21 @@ public sealed class RedriveCounterPublicationTests
     [Fact]
     public void AFailedPublicationOfTheRedriveCounterKeepsTheSpansUsable()
     {
-        var context = new AssemblyLoadContext("redrive-counter-publication", isCollectible: true);
-        try
+        Meter freshMeter;
+        using (var fresh = new FreshSdkCopy("redrive-counter-publication"))
         {
-            var fresh = context.LoadFromAssemblyPath(typeof(Admin).Assembly.Location);
-            using var listener = new MeterListener
-            {
-                InstrumentPublished = (instrument, _) =>
-                {
-                    if (instrument.Name == "workhorse.tasks.redrive" && !ReferenceEquals(instrument.Meter, Instrumentation.Meter))
-                    {
-                        throw new InvalidOperationException("counter publication failed");
-                    }
-                },
-            };
-            listener.Start();
-            // The test samples the spans of the fresh copy itself, so the span starts also when no
-            // listener of another test is active.
-            using var spans = new ActivityListener
-            {
-                ShouldListenTo = source => source.Name == Instrumentation.Name && !ReferenceEquals(source, Instrumentation.Source),
-                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            };
-            ActivitySource.AddActivityListener(spans);
+            fresh.FailPublicationOf("workhorse.tasks.redrive");
+            fresh.SampleSpans();
 
-            Invoke(fresh, "Workhorse.Internal.Telemetry.AdminTelemetry", "Redrive", "not_found", 1L);
-            using var span = Assert.IsType<Activity>(Invoke(fresh, "Workhorse.Internal.Telemetry.Instrumentation", "StartSpan", "workhorse.enqueue"));
+            fresh.Invoke("Workhorse.Internal.Telemetry.AdminTelemetry", "Redrive", "not_found", 1L);
+            using var span = Assert.IsType<Activity>(fresh.Invoke("Workhorse.Internal.Telemetry.Instrumentation", "StartSpan", "workhorse.enqueue"));
 
             Assert.Equal("workhorse.enqueue", span.OperationName);
+            Assert.Equal(1, fresh.FailedPublications);
+            freshMeter = Assert.IsType<Meter>(fresh.FailedMeter);
         }
-        finally
-        {
-            context.Unload();
-        }
-    }
 
-    private static object? Invoke(Assembly assembly, string type, string method, params object[] arguments) =>
-        assembly.GetType(type, throwOnError: true)!
-            .GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, arguments);
+        // A listener that starts later does not see the instruments of the copy.
+        Assert.Empty(FreshSdkCopy.PublishedInstrumentsOf(freshMeter));
+    }
 }
