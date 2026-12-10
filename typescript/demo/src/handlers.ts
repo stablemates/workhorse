@@ -217,6 +217,11 @@ export function demoTaskGroupCallbacks(source: DemoTaskGroupSource): TaskGroupCa
   };
 }
 
+/** The name of a group that the driver creates: `scheduled import`, the UTC date, and the minute. */
+export function demoTaskGroupDriverName(now: Date): string {
+  return `scheduled import ${now.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
 /** Pick a stable result per driver task: one group in three fails. */
 export function demoTaskGroupDriverResult(driverTaskId: string): DemoTaskGroupResult {
   let hash = 0;
@@ -422,7 +427,7 @@ export function registerDemoHandlers(worker: Worker, deps: DemoHandlerDependenci
   worker.handle(TASK_GROUP_DRIVER_TASK_TYPE, async (_payload, { task }) => {
     const result = demoTaskGroupDriverResult(task.id);
     const { group, tasks } = await queue.taskGroup(
-      demoTaskGroupCallbacks("task-group-driver"),
+      { ...demoTaskGroupCallbacks("task-group-driver"), name: demoTaskGroupDriverName(new Date()) },
       (builder) => builder.add(demoTaskGroupMembers("task-group-driver", result)),
     );
     return { groupId: group.id, expectedResult: result, members: tasks.length };

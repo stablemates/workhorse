@@ -136,6 +136,7 @@ import {
   TASK_GROUP_SCHEDULE,
   TASK_GROUP_SCHEDULE_NAME,
   TASK_GROUP_SEED_NAME,
+  DEMO_TASK_GROUP_SEED_NAMES,
   DEMO_TASK_GROUP_LANGUAGES,
   type DemoTaskGroupResult,
   TIMING_TASK_TYPE,
@@ -1344,6 +1345,7 @@ async function enqueueTaskGroupExample(
       onFinish: callback("Task group finished"),
       onSuccess: callback("Every member task of the group succeeded"),
       onFailure: callback("A member task of the group did not succeed"),
+      name: "feature menu task group",
     },
     (builder) =>
       builder.add(DEMO_TASK_GROUP_MEMBERS.map(([family, example]) => request(family, example))),
@@ -2238,9 +2240,14 @@ const DEMO_TASK_GROUP_HELD_RUN_AT = new Date("9999-12-31T23:59:59.999Z");
  * 1. A sealed group whose members all succeed. It finishes with the result `succeeded`.
  * 2. A sealed group with a misrouted member. It finishes with the result `failed`.
  * 3. A sealed group whose Ruby member waits for a run time that never arrives, so it stays sealed.
- * 4. An open group with members that succeed. Nothing seals it, so it stays open.
+ * 4. An open group with members that succeed. Nothing seals it, so it stays open. It is the one
+ *    group without a name, so the dashboard also shows a group that has only an ID.
  * 5. A group that the seed cancels at once. Its held members become `canceled`, and the group
  *    finishes with the result `failed`.
+ *
+ * Each other group has a name from `DEMO_TASK_GROUP_SEED_NAMES`. Two names start with `nightly`, so a
+ * search of the group list has more than one match, and the third name is near the length that the
+ * list cell clamps.
  *
  * The workers finish the first two groups after the seed commits. Only the third and the fourth
  * group stay unfinished.
@@ -2261,16 +2268,21 @@ async function seedTaskGroupDemoData(database: DemoDatabase): Promise<string[]> 
     });
     const source = "task-group-seed";
     const callbacks = demoTaskGroupCallbacks(source);
-    const sealed = async (result: DemoTaskGroupResult, runAt?: ReadonlyMap<number, Date>) => {
-      const { group, tasks } = await workhorse.queue.taskGroup(callbacks, (builder) =>
+    const sealed = async (
+      name: string,
+      result: DemoTaskGroupResult,
+      runAt?: ReadonlyMap<number, Date>,
+    ) => {
+      const { group, tasks } = await workhorse.queue.taskGroup({ ...callbacks, name }, (builder) =>
         builder.add(demoTaskGroupMembers(source, result, runAt)),
       );
       return { groupId: group.id, taskIds: tasks.map((task) => task.taskId) };
     };
 
-    const succeeded = await sealed("succeeded");
-    const failed = await sealed("failed");
+    const succeeded = await sealed(DEMO_TASK_GROUP_SEED_NAMES.succeeded, "succeeded");
+    const failed = await sealed(DEMO_TASK_GROUP_SEED_NAMES.failed, "failed");
     const pending = await sealed(
+      DEMO_TASK_GROUP_SEED_NAMES.pending,
       "succeeded",
       new Map([[DEMO_TASK_GROUP_LANGUAGES.length - 1, DEMO_TASK_GROUP_HELD_RUN_AT]]),
     );
@@ -2282,6 +2294,7 @@ async function seedTaskGroupDemoData(database: DemoDatabase): Promise<string[]> 
     );
 
     const canceled = await sealed(
+      DEMO_TASK_GROUP_SEED_NAMES.canceled,
       "succeeded",
       new Map(DEMO_TASK_GROUP_LANGUAGES.map((_, index) => [index, DEMO_TASK_GROUP_HELD_RUN_AT])),
     );

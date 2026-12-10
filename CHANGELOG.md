@@ -22,6 +22,19 @@ public beta, and any 0.x minor release could change behaviour. From `0.1.0` the 
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
+## Unreleased
+
+### The dashboard shows the task group name in its own column
+
+Before, the Task groups page of the dashboard showed the name of a group above the short ID, in the
+Group column. Now the list has a Name column after the
+Group column, and the Group column shows only the short ID. The short ID is now the last eight
+characters of the group ID. A group ID is a UUIDv7, so its first eight characters are a time, and
+groups that were created at almost the same time had the same short ID. The Name column shows the
+name in at most two lines, or a dash when the group has no name. The detail page of a named group
+shows "Task group" above the name, and shows the name in at most three lines. The full name and the
+full ID show when the pointer is on them.
+
 ## 1.3.0 — 2026-12-10
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

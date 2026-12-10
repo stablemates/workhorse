@@ -12,6 +12,7 @@ import {
   DEMO_RATE_LIMIT_SEED_NAME,
   DEMO_SHARED_QUEUE,
   DEMO_TASK_GROUP_LANGUAGES,
+  DEMO_TASK_GROUP_SEED_NAMES,
   FAST_TIER_SEED_NAME,
   HISTORICAL_SEED_NAME,
   LANGUAGE_WORKER_TASK_TYPE,
@@ -145,6 +146,27 @@ describe("Workhorse demo task group seed", () => {
 
     const seededGroups = await groups();
     expect(seededGroups.size).toBe(5);
+    // Each seeded group has a name except the open group, so the list shows both kinds.
+    expect(
+      [succeededId!, failedId!, pendingId!, openId!, canceledId!].map(
+        (id) => seededGroups.get(id)?.name,
+      ),
+    ).toEqual([
+      DEMO_TASK_GROUP_SEED_NAMES.succeeded,
+      DEMO_TASK_GROUP_SEED_NAMES.failed,
+      DEMO_TASK_GROUP_SEED_NAMES.pending,
+      null,
+      DEMO_TASK_GROUP_SEED_NAMES.canceled,
+    ]);
+    const nightly = await client.dashboard.taskGroups({
+      state: "all",
+      search: "nightly",
+      page: 1,
+      pageSize: 50,
+    });
+    expect(nightly.groups.map((group) => group.id).toSorted()).toEqual(
+      [succeededId!, failedId!].toSorted(),
+    );
     for (const id of [succeededId!, failedId!, pendingId!]) {
       expect(seededGroups.get(id)).toMatchObject({
         state: "sealed",
@@ -237,6 +259,7 @@ describe("Workhorse demo task group seed", () => {
       const { groupId, expectedResult, members } = driver!.result!;
       expect(members).toBe(DEMO_TASK_GROUP_LANGUAGES.length);
       expect(await workhorse.queue.getTaskGroup(groupId)).toMatchObject({
+        name: expect.stringMatching(/^scheduled import \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/),
         state: "sealed",
         counts: { total: 4, pending: 4 },
       });
