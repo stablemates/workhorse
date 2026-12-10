@@ -1147,15 +1147,24 @@ describe("continuous integration", () => {
     const ci = await read(".github/workflows/ci.yml");
     const staticLane = /\n  static:\n[\s\S]*?(?=\n\n  \S)/.exec(ci)?.[0] ?? "";
     // pnpm check builds through `build:verified`, which also verifies the dashboard bundle.
-    const coveredByVerifiedBuild = new Set(["build:runtime:dev", "dashboard-bundle:check"]);
+    const coveredIndirectly = new Set(["build:runtime:dev", "dashboard-bundle:check"]);
     expect(reached).toContain("build:verified");
     expect(await read("scripts/full-build.ts")).toContain('"--check-dashboard-bundle"');
+    // With no `--scan`, `tooling:vuln` runs every scan. Thus pnpm check covers each selection of
+    // scans that CI makes.
+    expect(reached).toContain("tooling:vuln");
 
-    const commands = [...staticLane.matchAll(/- run: pnpm ([\w:-]+)$/gm)].map((match) => match[1]!);
+    const runs = [...staticLane.matchAll(/run: pnpm ([\w:-]+)((?: --scan \w+)*)$/gm)];
+    // Only `tooling:vuln` takes `--scan`.
+    expect(runs.filter((match) => match[2] !== "").map((match) => match[1])).toEqual([
+      "tooling:vuln",
+    ]);
+    const commands = runs.map((match) => match[1]!);
     expect(commands).toContain("go:sqlc:check");
+    expect(commands).toContain("tooling:vuln");
     const missing = commands.filter(
       (command) =>
-        command !== "install" && !coveredByVerifiedBuild.has(command) && !reached.has(command),
+        command !== "install" && !coveredIndirectly.has(command) && !reached.has(command),
     );
     expect(missing).toEqual([]);
   });
@@ -1208,12 +1217,22 @@ describe("continuous integration", () => {
     expect(workflow).not.toContain("astral-sh/setup-uv");
     // The tooling that builds the tarballs runs beside the publishing credentials, so its
     // advisories are judged before the release check builds anything. Without a Python toolchain
-    // here, this job judges the npm half; release-python.yml and main CI judge both.
-    expect(workflow.indexOf("pnpm tooling:vuln:npm")).toBeGreaterThan(-1);
-    expect(workflow.indexOf("pnpm tooling:vuln:npm")).toBeLessThan(
+    // here, this job runs the npm and JVM scans; release-python.yml and main CI run Python. One
+    // step runs both scans, so a finding of the npm scan does not stop the JVM scan.
+    const toolingStep = "- run: pnpm tooling:vuln --scan npm --scan jvm\n";
+    expect(workflow).toContain(toolingStep);
+    expect(workflow.match(/run: pnpm tooling:vuln/g)).toHaveLength(1);
+    expect(workflow.indexOf(toolingStep)).toBeLessThan(workflow.indexOf("pnpm npm:release-check"));
+    // The main CI run can be older than an advisory, so the release job runs `jvm:vuln` again.
+    expect(workflow).toContain("- run: pnpm jvm:vuln\n");
+    expect(workflow.indexOf("pnpm jvm:vuln")).toBeLessThan(
       workflow.indexOf("pnpm npm:release-check"),
     );
-    expect(scripts["tooling:vuln:npm"]).toContain("--npm-only");
+    // One run of the script runs each selected scan, so it reports every failure.
+    expect(scripts["tooling:vuln"]).toBe(
+      "tsx scripts/with-env.ts tsx scripts/audit-tooling-dependencies.ts",
+    );
+    expect(scripts.check).toContain("pnpm tooling:vuln &&");
     expect(releaseCheck).toContain('checkRelease("npm", releaseTag(version))');
     expect(releaseCheck).toContain('["sql-catalogues:check:typescript"]');
     expect(scripts["sql-catalogues:check:typescript"]).toContain("--typescript-only");
@@ -1658,11 +1677,23 @@ describe("continuous integration", () => {
     const pythonRelease = await read(".github/workflows/release-python.yml");
     expect(pythonRelease).toMatch(/astral-sh\/setup-uv@[0-9a-f]{40}/);
     expect(pythonRelease).not.toContain("actions/setup-go");
-    expect(pythonRelease).toContain("- run: pnpm tooling:vuln\n");
-    expect(pythonRelease.indexOf("pnpm tooling:vuln")).toBeLessThan(
+    // The PyPI build runs no Gradle, so it runs the npm and Python scans of the tooling lane, in one
+    // step. Thus a finding of the npm scan does not stop the Python scan.
+    const pythonTooling = "- run: pnpm tooling:vuln --scan npm --scan python\n";
+    expect(pythonRelease).toContain(pythonTooling);
+    expect(pythonRelease.match(/run: pnpm tooling:vuln/g)).toHaveLength(1);
+    expect(pythonRelease.indexOf(pythonTooling)).toBeLessThan(
       pythonRelease.indexOf("pnpm python:release-check"),
     );
-    expect(ci).toContain("- run: pnpm tooling:vuln\n");
+    expect(pythonRelease).not.toContain("pnpm jvm:vuln");
+    // The JVM scan needs Gradle and Java, which the static task sets up only in the jvm lane. With
+    // the jvm lane, one step runs all three scans. Without it, one step runs the npm and Python scans.
+    const lane = "fromJSON(needs.plan.outputs.lanes)['jvm']";
+    expect(ci).toContain(`- if: ${lane}\n        run: pnpm tooling:vuln\n`);
+    expect(ci).toContain(
+      `- if: \${{ !${lane} }}\n        run: pnpm tooling:vuln --scan npm --scan python\n`,
+    );
+    expect(ci.match(/run: pnpm tooling:vuln/g)).toHaveLength(2);
     // uv.lock does not pin the build backend, so an editable build would pick the newest hatchling
     // rather than the one the tooling lane audits, unless every job that runs uv names the pin.
     const constraint = "UV_BUILD_CONSTRAINT: ${{ github.workspace }}/python/build-constraints.txt";

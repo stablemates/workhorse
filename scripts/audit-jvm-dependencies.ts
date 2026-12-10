@@ -130,12 +130,15 @@ export const canary = {
   advisory: "GHSA-jfh8-c2jp-5v3q",
 } as const;
 
-/** A refusal that says no decision was made, so nobody edits the acceptance list during an outage. */
+/**
+ * A refusal that says no decision was made, so nobody edits an acceptance list during an outage.
+ * `pnpm tooling:vuln` asks OSV through the same functions, so the message names no single list.
+ */
 function unavailable(reason: string): Error {
   return new Error(
-    `The OSV database could not check the JVM class paths: ${reason}\n` +
-      `No decision was made about any dependency, and no acceptance in ${acceptanceFileName} is ` +
-      "stale. Re-run when the database answers.",
+    `The OSV database could not check the JVM modules: ${reason}\n` +
+      "No decision was made about any dependency, and no acceptance entry is stale. Re-run when " +
+      "the database answers.",
   );
 }
 
@@ -301,13 +304,13 @@ export function parseBatchAnswer(answer: unknown, queries: number): readonly Bat
     if (ids.some((id) => typeof id !== "string" || id === "")) {
       throw unavailable(`querybatch answered an advisory without an identifier`);
     }
-    return {
-      ids: ids as string[],
-      nextPageToken:
-        typeof result.next_page_token === "string" && result.next_page_token !== ""
-          ? result.next_page_token
-          : undefined,
-    };
+    // Only an absent or empty token ends the pages. A token of another type is a malformed answer:
+    // read as the last page, it would drop each advisory on the pages after it.
+    const token = result.next_page_token;
+    if (token !== undefined && typeof token !== "string") {
+      throw unavailable(`querybatch answered a next_page_token that is not a string`);
+    }
+    return { ids: ids as string[], nextPageToken: token === "" ? undefined : token };
   });
 }
 
@@ -443,11 +446,13 @@ function isCalendarDate(value: string): boolean {
  *
  * Three things fail, as in the npm scan: an advisory nobody has written about, an acceptance whose
  * review date has passed, and an acceptance that no longer matches anything on any class path.
+ * `pnpm tooling:vuln` judges the JVM build tooling with the same rules, against its own list.
  */
 export function findProblems(
   findings: readonly AdvisoryFinding[],
   acceptances: readonly Acceptance[],
   today: string,
+  fileName: string = acceptanceFileName,
 ): readonly AuditProblem[] {
   const problems: AuditProblem[] = [];
   const matched = new Set<Acceptance>();
@@ -460,7 +465,7 @@ export function findProblems(
       continue;
     }
     problems.push({
-      headline: `Advisory ${finding.advisory} in ${finding.module} is not accepted in ${acceptanceFileName}`,
+      headline: `Advisory ${finding.advisory} in ${finding.module} is not accepted in ${fileName}`,
       detail: [
         `${finding.module}:${finding.version} on ${finding.reachedBy.join(", ")} · ${finding.title}`,
         `fix:  ${finding.fixedVersions.length > 0 ? `upgrade to ${finding.fixedVersions.join(", ")}` : "no fixed version published"}`,
@@ -474,7 +479,7 @@ export function findProblems(
         headline: `Acceptance of advisory ${acceptance.advisory} was due for review on ${acceptance.reviewBy}`,
         detail: [
           `${acceptance.module} · reason: ${acceptance.reason}`,
-          `Take the fix, or restate the reason and move reviewBy forward in ${acceptanceFileName}.`,
+          `Take the fix, or restate the reason and move reviewBy forward in ${fileName}.`,
         ],
       });
       continue;
@@ -484,7 +489,7 @@ export function findProblems(
         headline: `Acceptance of advisory ${acceptance.advisory} matches nothing OSV reports`,
         detail: [
           acceptance.module,
-          `Delete the entry from ${acceptanceFileName}; the advisory is gone from every class path.`,
+          `Delete the entry from ${fileName}; no scanned module has the advisory now.`,
         ],
       });
     }
@@ -553,32 +558,60 @@ async function osv(pathname: string, body?: unknown): Promise<unknown> {
   }
 }
 
+// OSV accepts at most 1000 queries in one querybatch request. Each batch also holds the canary.
+const batchSize = 999;
+
 /** Every advisory identifier for each module, following OSV's pages. */
 async function queryAdvisories(
   modules: readonly ResolvedModule[],
 ): Promise<ReadonlyMap<string, readonly string[]>> {
-  const queried = [...modules, canary.module];
-  const query = batchQuery(queried) as {
-    queries: readonly { package: unknown; version: string }[];
-  };
-  const results = parseBatchAnswer(await osv("/querybatch", query), queried.length);
-  checkCanary(results.at(-1));
   const advisories = new Map<string, readonly string[]>();
-  for (const [index, module] of modules.entries()) {
-    const result = results[index]!;
-    const ids = [...result.ids];
-    let pageToken = result.nextPageToken;
-    while (pageToken !== undefined) {
-      const [page] = parseBatchAnswer(
-        { results: [await osv("/query", { ...query.queries[index], page_token: pageToken })] },
-        1,
-      );
-      ids.push(...page!.ids);
-      pageToken = page!.nextPageToken;
+  for (let start = 0; start < modules.length; start += batchSize) {
+    const batch = modules.slice(start, start + batchSize);
+    const queried = [...batch, canary.module];
+    const query = batchQuery(queried) as {
+      queries: readonly { package: unknown; version: string }[];
+    };
+    const results = parseBatchAnswer(await osv("/querybatch", query), queried.length);
+    checkCanary(results.at(-1));
+    for (const [index, module] of batch.entries()) {
+      const result = results[index]!;
+      const ids = [...result.ids];
+      let pageToken = result.nextPageToken;
+      while (pageToken !== undefined) {
+        const [page] = parseBatchAnswer(
+          { results: [await osv("/query", { ...query.queries[index], page_token: pageToken })] },
+          1,
+        );
+        ids.push(...page!.ids);
+        pageToken = page!.nextPageToken;
+      }
+      advisories.set(`${moduleKey(module)}:${module.version}`, [...new Set(ids)]);
     }
-    advisories.set(`${moduleKey(module)}:${module.version}`, [...new Set(ids)]);
   }
   return advisories;
+}
+
+/**
+ * Ask OSV about each module, and return one finding per advisory and module version.
+ *
+ * `pnpm tooling:vuln` calls this for the modules of the JVM build tooling, so both lanes read the
+ * same database through the same canary check.
+ */
+export async function findAdvisories(
+  modules: ReadonlyMap<
+    string,
+    { readonly module: ResolvedModule; readonly reachedBy: readonly string[] }
+  >,
+): Promise<readonly AdvisoryFinding[]> {
+  const advisoriesByModule = await queryAdvisories(
+    [...modules.values()].map((entry) => entry.module),
+  );
+  const records = new Map<string, AdvisoryRecord>();
+  for (const advisory of new Set([...advisoriesByModule.values()].flat())) {
+    records.set(advisory, parseAdvisoryRecord(await osv(`/vulns/${encodeURIComponent(advisory)}`)));
+  }
+  return collectFindings(modules, advisoriesByModule, records);
 }
 
 /**
@@ -632,6 +665,40 @@ async function resolveClassPaths(workDirectory: string): Promise<readonly Resolv
   return parseClassPathReport(await readFile(reportFile, "utf8"), plan);
 }
 
+/** What `pnpm jvm:vuln` reads and reports, before the acceptance list judges it. */
+export interface CallerScan {
+  readonly findings: readonly AdvisoryFinding[];
+  readonly moduleCount: number;
+  readonly classPathCount: number;
+}
+
+/**
+ * Resolve the runtime class paths of the three JVM artifacts as a caller does, and ask OSV about
+ * each module on them. `extras` adds modules to the scan.
+ *
+ * `pnpm tooling:vuln` calls this to find the advisories that `pnpm jvm:vuln` reports. It leaves
+ * them out of its own list, and judges them against the list of `pnpm jvm:vuln`.
+ */
+export async function scanCallerClassPaths(
+  extras: readonly ResolvedModule[] = [],
+): Promise<CallerScan> {
+  const workDirectory = await mkdtemp(path.join(tmpdir(), "workhorse-jvm-vuln-"));
+  try {
+    const classPaths = [
+      ...(await resolveClassPaths(workDirectory)),
+      ...extras.map((module) => ({ artifact: "--extra", features: [], modules: [module] })),
+    ];
+    const modules = distinctModules(classPaths);
+    return {
+      findings: await findAdvisories(modules),
+      moduleCount: modules.size,
+      classPathCount: classPaths.length,
+    };
+  } finally {
+    await rm(workDirectory, { recursive: true, force: true });
+  }
+}
+
 /**
  * Audit the runtime class paths of the three JVM artifacts.
  *
@@ -645,36 +712,16 @@ async function auditJvmDependencies(commandArguments: readonly string[]): Promis
   });
   const extras = (values.extra ?? []).map(parseExtra);
   const acceptances = parseAcceptances(await readFile(acceptanceFile, "utf8"));
-  const workDirectory = await mkdtemp(path.join(tmpdir(), "workhorse-jvm-vuln-"));
-  try {
-    const classPaths = [
-      ...(await resolveClassPaths(workDirectory)),
-      ...extras.map((module) => ({ artifact: "--extra", features: [], modules: [module] })),
-    ];
-    const modules = distinctModules(classPaths);
-    const advisoriesByModule = await queryAdvisories(
-      [...modules.values()].map((entry) => entry.module),
-    );
-    const records = new Map<string, AdvisoryRecord>();
-    for (const advisory of new Set([...advisoriesByModule.values()].flat())) {
-      records.set(
-        advisory,
-        parseAdvisoryRecord(await osv(`/vulns/${encodeURIComponent(advisory)}`)),
-      );
-    }
-    const findings = collectFindings(modules, advisoriesByModule, records);
-    const today = new Date().toISOString().slice(0, 10);
-    const problems = findProblems(findings, acceptances, today);
-    if (problems.length > 0) throw new Error(describeProblems(problems));
-    const checked = `${String(modules.size)} modules on ${String(classPaths.length)} runtime class paths of ${publishedArtifacts.join(", ")}`;
-    process.stdout.write(
-      findings.length === 0
-        ? `OSV reports no advisory for ${checked}.\n`
-        : `OSV reports ${String(findings.length)} finding${findings.length === 1 ? "" : "s"} for ${checked}, each accepted in ${acceptanceFileName}.\n`,
-    );
-  } finally {
-    await rm(workDirectory, { recursive: true, force: true });
-  }
+  const { findings, moduleCount, classPathCount } = await scanCallerClassPaths(extras);
+  const today = new Date().toISOString().slice(0, 10);
+  const problems = findProblems(findings, acceptances, today);
+  if (problems.length > 0) throw new Error(describeProblems(problems));
+  const checked = `${String(moduleCount)} modules on ${String(classPathCount)} runtime class paths of ${publishedArtifacts.join(", ")}`;
+  process.stdout.write(
+    findings.length === 0
+      ? `OSV reports no advisory for ${checked}.\n`
+      : `OSV reports ${String(findings.length)} finding${findings.length === 1 ? "" : "s"} for ${checked}, each accepted in ${acceptanceFileName}.\n`,
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {

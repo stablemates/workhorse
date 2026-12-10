@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Acceptance,
   type PlanEntry,
@@ -12,6 +12,7 @@ import {
   collectFindings,
   describeProblems,
   distinctModules,
+  findAdvisories,
   findProblems,
   parseAcceptances,
   parseAdvisoryRecord,
@@ -195,6 +196,24 @@ describe("the OSV answers", () => {
     ]);
   });
 
+  it("ends the pages on an empty token, and refuses a token that is not a string", () => {
+    expect(parseBatchAnswer({ results: [{ next_page_token: "" }] }, 1)).toEqual([
+      { ids: [], nextPageToken: undefined },
+    ]);
+    // With the canary present, a malformed token must not read as the last page.
+    for (const token of [42, null, {}, ["next"]]) {
+      const answer = {
+        results: [
+          { vulns: [{ id: "GHSA-1" }], next_page_token: token },
+          { vulns: [{ id: canary.advisory }] },
+        ],
+      };
+      expect(refusal(() => parseBatchAnswer(answer, 2))).toContain(
+        "a next_page_token that is not a string",
+      );
+    }
+  });
+
   it("refuses an answer with the wrong number of results, and says no decision was made", () => {
     const message = refusal(() => parseBatchAnswer({ results: [{}] }, 2));
     expect(message).toContain("1 results for 2 queries");
@@ -306,5 +325,69 @@ describe("the gate", () => {
     for (const acceptance of acceptances) {
       expect(acceptance.module).toMatch(/^[^:]+:[^:]+$/);
     }
+  });
+});
+
+describe("the OSV query batches", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // OSV takes at most 1000 queries in one request, so 1500 modules need two batches. The module
+  // with the advisory is in the second batch.
+  const filler = Array.from({ length: 1499 }, (_, index) => ({
+    group: "example.filler",
+    name: `module-${String(index)}`,
+    version: "1.0.0",
+  }));
+  const modules = distinctModules([
+    {
+      artifact: "--extra",
+      features: [],
+      modules: [...filler.slice(0, 1200), commonsText, ...filler.slice(1200)],
+    },
+  ]);
+  const canaryName = `${canary.module.group}:${canary.module.name}`;
+
+  function stubBatches(options: { readonly canaryInBatch: (batch: number) => boolean }): number[] {
+    const sizes: number[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
+      const pathname = new URL(url).pathname;
+      if (pathname === "/v1/querybatch") {
+        const { queries } = JSON.parse(init?.body ?? "{}") as {
+          queries: readonly { package: { name: string }; version: string }[];
+        };
+        const batch = sizes.length;
+        sizes.push(queries.length);
+        const results = queries.map(({ package: { name }, version }) => {
+          if (name === "org.apache.commons:commons-text" && version === "1.9") {
+            return { vulns: [{ id: commonsTextRecord.id }] };
+          }
+          if (name === canaryName && options.canaryInBatch(batch)) {
+            return { vulns: [{ id: canary.advisory }] };
+          }
+          return {};
+        });
+        return Response.json({ results });
+      }
+      return pathname === `/v1/vulns/${commonsTextRecord.id}`
+        ? Response.json(commonsTextRecord)
+        : new Response("not found", { status: 404 });
+    });
+    return sizes;
+  }
+
+  it("asks about every module in batches of at most 1000 queries, each with the canary", async () => {
+    const sizes = stubBatches({ canaryInBatch: () => true });
+    const findings = await findAdvisories(modules);
+    expect(sizes).toEqual([1000, 502]);
+    expect(findings.map((finding) => `${finding.advisory} ${finding.module}`)).toEqual([
+      `${commonsTextRecord.id} org.apache.commons:commons-text`,
+    ]);
+  });
+
+  it("refuses a later batch that does not report the canary advisory", async () => {
+    stubBatches({ canaryInBatch: (batch) => batch === 0 });
+    await expect(findAdvisories(modules)).rejects.toThrow(`OSV did not report ${canary.advisory}`);
   });
 });

@@ -84,7 +84,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --silent exec tsx scripts/check-main-ci-plan.ts "$GITHUB_REPOSITORY" "$GITHUB_SHA"
       # The tooling that builds these distributions is judged before they are built for publication.
-      - run: pnpm tooling:vuln
+      # This job runs no Gradle, so it does not run the JVM scan. One run of the script reports a
+      # failure of each scan.
+      - run: pnpm tooling:vuln --scan npm --scan python
       - run: pnpm python:release-check
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

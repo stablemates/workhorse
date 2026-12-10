@@ -6,7 +6,8 @@
 - **Amended by:** [ADR 0106](0106-keep-the-release-lines-in-lockstep-after-1-0-0.md) (a fix in one SDK
   releases every line, and each other line publishes a version-only release); the 2026-11-09
   amendment below (Active Job 8.0 left without a changelog notice); the 2026-11-17 amendment below
-  (Go 1.25 left without a changelog notice)
+  (Go 1.25 left without a changelog notice); the 2026-12-10 amendment below (the JVM build tooling
+  joins the tooling lane)
 - **Related:** [ADR 0054](0054-define-what-1-0-0-promises.md),
   [ADR 0056](0056-set-the-1-0-0-exit-criteria.md),
   [ADR 0057](0057-retain-superseded-functions-and-contract-on-the-operators-schedule.md),
@@ -243,6 +244,43 @@ states the exception.
 The notice rule itself stands. Go has no date for the support-matrix test to check, so the next Go
 floor raise needs its changelog notice when a new Go release makes the floor older than the two
 releases that the Go project supports.
+
+## Amendment: the JVM build tooling joins the tooling lane (2026-12-10)
+
+The tooling lane read only the npm and Python tooling. `pnpm jvm:vuln` reads only the runtime
+classpaths of the three published JVM artifacts. Thus no gate read the libraries that the Gradle
+plugins load into the JVM build, and that build signs the release. In SM-2096, OpenSSF Scorecard
+found 10 advisories in these libraries, and no repository check had found them. SM-2101 adds a JVM
+scan to the lane, so the lane has three scans.
+
+- **JVM:** OSV over each component of `jvm/gradle/verification-metadata.xml` and of the
+  verification metadata of the three release consumers. These files hold each artifact that the
+  Gradle builds resolve, so the scan reads the plugin classpath too.
+
+The JVM scan judges each finding by its advisory and module. The list of `pnpm jvm:vuln`,
+`scripts/jvm-advisory-acceptances.json`, judges an advisory and module when the caller report has
+them. It also judges them when it has an entry for them, also an entry after its review date. The
+tooling list judges each other finding, in a `jvm` section of
+`scripts/tooling-advisory-acceptances.json`, under the rules above. A tooling entry for an advisory
+and module that the list of `pnpm jvm:vuln` judges fails the scan.
+
+The JVM scan gets the caller report from a second OSV answer. That answer can differ from the answer
+that `pnpm jvm:vuln` judged. Thus the JVM scan judges each build finding that the list of
+`pnpm jvm:vuln` judges, against that list. When OSV publishes an advisory between the two answers,
+an unaccepted overlap of the build and the caller classpaths fails the JVM scan. When OSV removes an
+advisory between the two answers, an entry of that list still accepts its build findings. A finding
+that neither list accepts fails the JVM scan, whatever the order of the two gates.
+
+`pnpm tooling:vuln` runs all three scans. `--scan` selects scans, and one run reports each failure,
+also when an earlier scan fails. Each workflow runs its scans in one step. The JVM scan needs Gradle
+and Java. Thus the CI `static` task runs all three scans in the `jvm` CI lane. In a run without
+that lane, it runs the npm and Python scans.
+
+The build job of `release.yml` runs `pnpm jvm:vuln` again, because an advisory can be published
+after the main CI run. Then it runs the npm and JVM scans. The PyPI build runs no Gradle, so it runs
+the npm and Python scans. This amendment replaces `pnpm tooling:vuln:npm` with
+`pnpm tooling:vuln --scan npm`. The release builds do not run `pnpm npm:vuln`, and SM-2114 records
+that gap.
 
 ## Consequences
 

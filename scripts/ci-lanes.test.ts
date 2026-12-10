@@ -648,6 +648,7 @@ const staticLanguageSteps: Record<string, readonly string[]> = {
     "pnpm jvm:format:check",
     "pnpm jvm:lint",
     "pnpm jvm:vuln",
+    "pnpm tooling:vuln",
   ],
   dotnet: ["actions/setup-dotnet", "pnpm dotnet-api:check", "pnpm dotnet:lint", "pnpm dotnet:vuln"],
   ruby: ["ruby/setup-ruby", "pnpm ruby-api:check", "pnpm ruby:lint", "pnpm ruby:vuln"],
@@ -661,6 +662,13 @@ const staticLanguageSteps: Record<string, readonly string[]> = {
   go: ["pnpm go-api:check", "pnpm go:vuln"],
 };
 
+// The steps of the static job that run only when the plan does not select the lane. With the jvm
+// lane, `pnpm tooling:vuln` runs all three scans of the tooling lane in one step. Without it, this
+// step runs the two scans that need no Gradle.
+const staticComplementSteps: Record<string, readonly string[]> = {
+  jvm: ["pnpm tooling:vuln --scan npm --scan python"],
+};
+
 /** The action of a step without its version, or the first line of its command. */
 function stepKey(step: Step): string {
   return step.uses?.split("@")[0] ?? step.run?.trim().split("\n")[0] ?? "";
@@ -669,6 +677,13 @@ function stepKey(step: Step): string {
 function laneOfStaticStep(step: Step): string | undefined {
   const key = stepKey(step);
   return Object.keys(staticLanguageSteps).find((lane) => staticLanguageSteps[lane]?.includes(key));
+}
+
+function complementLaneOfStaticStep(step: Step): string | undefined {
+  const key = stepKey(step);
+  return Object.keys(staticComplementSteps).find((lane) =>
+    staticComplementSteps[lane]?.includes(key),
+  );
 }
 
 function laneCondition(lane: string): string {
@@ -683,6 +698,8 @@ function staticStepsThatRun(files: readonly string[]): string[] {
   return staticSteps
     .filter((step) => {
       const lane = laneOfStaticStep(step);
+      const complement = complementLaneOfStaticStep(step);
+      if (complement !== undefined) return !plan[complement as FilteredLaneName];
       return lane === undefined || plan[lane as FilteredLaneName];
     })
     .map(stepKey);
@@ -693,8 +710,12 @@ describe("the static job", () => {
     const problems: string[] = [];
     for (const step of staticSteps) {
       const lane = laneOfStaticStep(step);
+      const complement = complementLaneOfStaticStep(step);
       const condition = step.if ?? "";
-      if (lane !== undefined) {
+      if (complement !== undefined) {
+        if (condition !== `\${{ !${laneCondition(complement)} }}`)
+          problems.push(`${stepKey(step)} runs with the ${complement} lane`);
+      } else if (lane !== undefined) {
         const gate = laneCondition(lane);
         if (condition !== gate && !condition.startsWith(`${gate} && `))
           problems.push(`${stepKey(step)} runs without the ${lane} lane`);
@@ -706,7 +727,7 @@ describe("the static job", () => {
 
   it("has each language step that this test names", () => {
     const keys = new Set(staticSteps.map(stepKey));
-    const missing = Object.values(staticLanguageSteps)
+    const missing = [...Object.values(staticLanguageSteps), ...Object.values(staticComplementSteps)]
       .flat()
       .filter((key) => !keys.has(key));
     expect(missing).toEqual([]);
@@ -751,14 +772,28 @@ describe("the static job", () => {
     );
     expect(runs.filter((key) => other.has(key))).toEqual([]);
     expect(runs).toContain("pnpm python:lint");
+    // The tooling lane still runs its npm and Python scans, without the JVM scan.
+    expect(runs).toContain("pnpm tooling:vuln --scan npm --scan python");
   });
 
   it.each([".github/workflows/ci.yml", "pnpm-lock.yaml", "sql/schema/current.sql", "Dockerfile"])(
     "runs every step for a change to %s",
     (file) => {
-      expect(staticStepsThatRun([file])).toEqual(staticSteps.map(stepKey));
+      const complements = new Set(Object.values(staticComplementSteps).flat());
+      expect(staticStepsThatRun([file])).toEqual(
+        staticSteps.map(stepKey).filter((key) => !complements.has(key)),
+      );
     },
   );
+
+  // Each scan of the tooling lane runs in one step, so a finding of one scan does not stop another.
+  it.each([
+    ["python/uv.lock", "pnpm tooling:vuln --scan npm --scan python"],
+    ["jvm/build.gradle.kts", "pnpm tooling:vuln"],
+  ])("runs the tooling scans in one step for a change to %s", (file, step) => {
+    const tooling = staticStepsThatRun([file]).filter((key) => key.startsWith("pnpm tooling:vuln"));
+    expect(tooling).toEqual([step]);
+  });
 
   // A file that a language step reads must select the lane of the step.
   it.each([
