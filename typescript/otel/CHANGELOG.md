@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.0 — 2026-12-10
+
+- No changes. This is a version-only release of the adapter. The npm packages, Python distribution,
+  Go module, Rust crate, Ruby gem, JVM artifacts, and .NET packages release from one source commit.
+  The core requires **schema v112**. The peer range on `@stablemates/workhorse` stays
+  `>=1.0.0 <2.0.0`.
+
+### Upgrade from 1.2.x to 1.3.0
+
+The adapter has no code changes, so an upgrade of the adapter alone needs no migration. If the
+deployment also upgrades `@stablemates/workhorse` to 1.3.0, run `workhorse schema migrate` from the
+deployment pipeline before any process with the 1.3.0 core starts. Migration 0113 moves the schema
+from version 111 to version **112**, and the SDK compatibility floor rises from **110** to **112**.
+A process with the 1.2.x core keeps working on schema 112, because the schema still serves SQL
+protocol 5. Thus the upgrade is a rolling deployment.
+
+[The 1.3.0 entry of `CHANGELOG.md`](../../CHANGELOG.md) and
+[the upgrade notes](../../docs/upgrading.md#upgrade-from-12x-to-130) give each change.
+
 ## 1.2.0 — 2026-12-08
 
 - No changes. This is a version-only release of the adapter. The npm packages, Python distribution,

@@ -95,9 +95,9 @@ supported PostgreSQL major.
 [ADR 0103](decisions/0103-shape-the-jvm-sdk-as-a-java-core-with-kotlin-and-spring-boot-modules.md)
 records these floors.
 
-A Gradle build adds the core with `implementation("run.workhorse:workhorse:1.2.0")`. A Maven
+A Gradle build adds the core with `implementation("run.workhorse:workhorse:1.3.0")`. A Maven
 build adds
-`<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.2.0</version></dependency>`.
+`<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.3.0</version></dependency>`.
 For the Kotlin module or the starter, replace the artifact ID with `workhorse-kotlin` or
 `workhorse-spring-boot-starter`. `support.json` states the two commands as `install.gradle` and
 `install.maven`.
@@ -459,7 +459,7 @@ TypeScript peer range. SQL protocol 5 and schema version 112 are their compatibi
 still match the npm packages, because every line releases from one commit.
 
 Every release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
-Central, and nuget.org from one source commit. The current release is `1.2.0`. 1.0.0 was the first
+Central, and nuget.org from one source commit. The current release is `1.3.0`. 1.0.0 was the first
 stable release. At 1.0.0 the “public beta” label of the 0.x releases retired, and “stable” replaced
 it. From 1.0.0, a minor or patch release does not break a governed surface; see
 [What SemVer governs](versioning.md).

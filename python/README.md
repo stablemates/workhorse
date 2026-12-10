@@ -61,7 +61,7 @@ contract command applies a contract step. That CLI also gives `schema install` a
 `schema migrate`, with the same result. Pin it to the version of `stablemates-workhorse`:
 
 ```bash
-npx --package @stablemates/workhorse@1.2.0 workhorse schema install
+npx --package @stablemates/workhorse@1.3.0 workhorse schema install
 ```
 
 The two packages are released together from one commit, so the numbers match. The application

@@ -9,7 +9,27 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.3.0 — 2026-12-10
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v112** and Go **1.26** or newer.
+
+### Upgrade from 1.2.x to 1.3.0
+
+**Migrate the schema before any 1.3.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.3.0 module. Migration 0113 moves the schema from version
+111 to version **112**, and the SDK compatibility floor rises from **110** to **112**, so
+`workhorse.AssertSchemaCompatible` refuses a schema below version 112. A 1.2.x process keeps working
+on schema 112, so the upgrade is a rolling deployment.
+The `workhorse-schema migrate` command of this release applies the same steps without Node.js.
+
+A struct literal that sets the fields of `TaskGroupCallbacks` or `TaskGroup` by position no longer
+compiles, because each struct has a new `Name` field. Name each field of such a literal, as
+[A task group can have a name](#a-task-group-can-have-a-name) shows.
+
+[The upgrade notes](../docs/upgrading.md#upgrade-from-12x-to-130) give each migration and step.
 
 ### A task group can have a name
 
@@ -33,11 +53,18 @@ callbacks := workhorse.TaskGroupCallbacks{OnFinish: &report}
 name, and each group that was created before this change, has a nil `Name`.
 
 The SDK now calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
-`cancel_task_group_v2`, and `task_group_for_task_v2`. The `_v1` functions stay in the schema and do
-not change.
+`cancel_task_group_v2`, and `task_group_for_task_v2`. The `_v1` functions stay in the schema, and
+their arguments and result columns do not change. Migration 0113 changes the bodies of
+`create_task_group_v1` and `get_task_group_v1`, so that each calls its `_v2` successor.
 
-**This version needs schema 112.** Run `workhorse schema migrate` before the upgrade. The
-compatibility check refuses a schema below version 112.
+### The embedded dashboard searches the task group list
+
+The dashboard that this SDK serves has a search box on its Task groups page, and the `q` address
+parameter holds the search. The search matches the name or the ID of a group. Each row of the list
+shows the name of the group above its short ID, and the detail page of a group shows the name as
+its title.
+[The 1.3.0 entry of `CHANGELOG.md`](../CHANGELOG.md#search-the-task-group-list-in-the-dashboard-and-the-cli)
+gives the rules of the search.
 
 ## 1.2.0 — 2026-12-08
 
