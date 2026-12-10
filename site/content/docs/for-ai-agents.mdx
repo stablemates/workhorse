@@ -151,7 +151,7 @@ with 1.1.0 or earlier has none either, and it has no `workhorse-schema` command.
 version in the command. This version must be equal to the SDK version of the application:
 
 ```bash
-npx --package @stablemates/workhorse@1.2.0 workhorse schema install
+npx --package @stablemates/workhorse@1.3.0 workhorse schema install
 ```
 
 The machine that runs the deployment needs Node.js for this command. [Compatibility](/docs/compatibility.md)
@@ -179,13 +179,13 @@ The Ruby SDK also needs the `connection_pool` gem.
 Maven Central serves the three JVM artifacts from `0.9.0`. A Gradle build adds the Java core:
 
 ```groovy
-implementation("run.workhorse:workhorse:1.2.0")
+implementation("run.workhorse:workhorse:1.3.0")
 ```
 
 A Maven build adds the Java core:
 
 ```xml
-<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.2.0</version></dependency>
+<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.3.0</version></dependency>
 ```
 
 For Kotlin, use the artifact ID `workhorse-kotlin`. For Spring Boot, add

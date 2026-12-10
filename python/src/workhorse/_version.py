@@ -2,4 +2,4 @@
 
 from __future__ import annotations
 
-WORKHORSE_VERSION = "1.2.0"
+WORKHORSE_VERSION = "1.3.0"

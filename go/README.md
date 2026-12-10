@@ -62,7 +62,7 @@ code 64. That CLI also gives `schema install` and `schema migrate`, with the sam
 the `github.com/stablemates/workhorse/go` version that the application depends on:
 
 ```bash
-npx --package @stablemates/workhorse@1.2.0 workhorse schema install
+npx --package @stablemates/workhorse@1.3.0 workhorse schema install
 ```
 
 The two are released together from one commit, so the numbers match. The application refuses a

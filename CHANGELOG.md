@@ -22,18 +22,26 @@ public beta, and any 0.x minor release could change behaviour. From `0.1.0` the 
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
-## Unreleased
+## 1.3.0 — 2026-12-10
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
 
 Requires **schema v112**, Node.js **22** or newer, and PostgreSQL **15** or newer.
 
-### Upgrade from 1.2.x
+### Upgrade from 1.2.x to 1.3.0
 
-**Migrate the schema before any process of this release starts.** Run `workhorse schema migrate`
-from the deployment pipeline, then roll out the new packages. Migration 0113 moves the schema from
-version 111 to version **112**, and the SDK compatibility floor rises from **110** to **112**, so
+**Migrate the schema before any 1.3.0 process starts.** Run `workhorse schema migrate` from the
+deployment pipeline, then roll out the 1.3.0 packages. Migration 0113 moves the schema from version
+111 to version **112**, and the SDK compatibility floor rises from **110** to **112**, so
 `assertSchemaCompatible` refuses a schema below version 112. Migration 0113 adds a nullable column
 with no default, so PostgreSQL scans no row. A 1.2.x process keeps working on schema 112, so the
-upgrade is a rolling deployment.
+upgrade is a rolling deployment. A clean installation of 1.3.0 installs schema version **112**, from
+`sql/releases/0112.sql`.
+
+In Go, a struct literal that sets the fields of `TaskGroupCallbacks` or `TaskGroup` by position no
+longer compiles, because each struct has a new `Name` field. Name each field of such a literal.
+[The Go upgrade notes](go/CHANGELOG.md#upgrade-from-12x-to-130) give an example.
 
 [The upgrade notes](docs/upgrading.md#upgrade-from-12x-to-130) give each migration and step.
 
@@ -52,9 +60,9 @@ and the end. The trimmed name must have 1 to 200 characters, or the create call 
 The SDKs do not trim or check the length of the name, so each SDK rejects the same names.
 
 `TaskGroup.name` holds the name, or `null` for a group that has no name. Each read of a group gives
-the name: `getTaskGroup`, `sealTaskGroup`, the two create calls, `Admin.getTaskGroup`,
-`Admin.cancelTaskGroup`, and `ctx.taskGroup.get()` in a handler. The other six SDKs give the same
-name in the form of each language. Their changelogs give each call.
+the name: `getTaskGroup`, `sealTaskGroup`, `findTaskGroup`, the two create calls,
+`Admin.getTaskGroup`, `Admin.cancelTaskGroup`, and `ctx.taskGroup.get()` in a handler. The other six
+SDKs give the same name in the form of each language. Their changelogs give each call.
 [ADR 0095](./docs/decisions/0095-add-task-groups-with-completion-callbacks.md) gives the reasons.
 
 The SDKs now call `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
@@ -70,7 +78,11 @@ A search has at most 200 characters, counted before the trim. Each row of the li
 short ID, and the detail page of a group shows the name as its title.
 
 `workhorse admin task-groups --search <text>` reads the same search. The table has a `NAME` column,
-and `workhorse admin task-group` shows the `name` of the group.
+and `workhorse admin task-group` shows the `name` of the group. With `--json`, the page of
+`workhorse admin task-groups` has a `search` field, which is `null` without a search, and each group
+has a `name` field. The human output writes each line break, tab, and terminal control character of
+a name as a visible escape, for example `\n`. Thus a name stays on one row and cannot send a control
+sequence to the terminal. The JSON output keeps the name as it is stored.
 
 The `dashboard/v1` contract adds the `search` input of `taskGroups`, the `search` field of
 `DashboardTaskGroupsPage`, and the `name` field of `DashboardTaskGroup`.

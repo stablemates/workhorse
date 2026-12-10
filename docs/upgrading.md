@@ -31,6 +31,11 @@ or the ID of a group, so a group with no name stays findable by its ID.
 [ADR 0095](decisions/0095-add-task-groups-with-completion-callbacks.md#amendment-a-task-group-can-have-a-name-and-the-group-list-has-a-search-2026-12-10)
 gives the reasons.
 
+The Go structs `TaskGroupCallbacks` and `TaskGroup` each have a new `Name` field. A struct literal
+that sets their fields by position no longer compiles. Name each field of such a literal, for
+example `workhorse.TaskGroupCallbacks{OnFinish: &report}`. A keyed literal and each call compile
+without a change.
+
 ## Upgrade from 1.1.x to 1.2.0
 
 1.2.0 lets an operator set a default retry policy for a queue. Python, Go, and Rust also get a

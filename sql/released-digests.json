@@ -104,6 +104,7 @@
   "sql/migrations/0110-filter-a-claim-by-the-handled-task-types.sql": "759d2379b11b367ec5caa00fe879bd85e92b299d20da8fee48ec39b0e0f8d11d",
   "sql/migrations/0111-add-a-default-retry-policy-for-each-queue.sql": "5aa5da78428893aa6b7034db19fa89dfd122c1cbf11b2f04cfc6a7617544a929",
   "sql/migrations/0112-validate-the-default-retry-policy-check-of-each-queue.sql": "7dca466cda4b200f826b4fbda59a41049242c5b7958ae0e5319de0dfb71dec09",
+  "sql/migrations/0113-name-a-task-group-and-search-the-group-list.sql": "0551aaedf541d2ff8e1db61fa2ea7f46b05f54f1c52d0c8dbe186f3bda31f7ea",
   "sql/releases/0006.sql": "5f96a8e70b44c13dc74e8716c849da2bad4cea03510ebfb18181deaf7d6db91b",
   "sql/releases/0009.sql": "41de08c9a7126d243da21f93d2ad844098c515b643f809cf45f7a54099e4e5e4",
   "sql/releases/0023.sql": "338125155cba473f7bbc7638926fb93dfd53467e684a6495a7b0c6ef702ab229",
@@ -120,5 +121,6 @@
   "sql/releases/0105.sql": "d9eae06c220fb9fa025474d4ee1d7aa144c154b84bf56223bb04f7d65ebf8c68",
   "sql/releases/0106.sql": "40a0e7ebb78bb29b3be46b7ed75e57b08f70c029276a2de53950e553b1187830",
   "sql/releases/0109.sql": "9ca4411fa1c9b4d7aaf4750fdd631119aa9e69fb93aba94081dc83eb93978980",
-  "sql/releases/0111.sql": "d65b3e67d8e59e3c5487c3763122bdc3c30ec4228d9e21900db071a5a9471de4"
+  "sql/releases/0111.sql": "d65b3e67d8e59e3c5487c3763122bdc3c30ec4228d9e21900db071a5a9471de4",
+  "sql/releases/0112.sql": "7293200382b207bebc4690109a29332cc898f31d69e2377a68db71c8d938d499"
 }
