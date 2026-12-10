@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 110;
-    internal const int MaximumSchemaVersion = 111;
+    internal const int MinimumSchemaVersion = 112;
+    internal const int MaximumSchemaVersion = 112;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -1026,11 +1026,11 @@ internal static class SqlCatalogue
         "SELECT $1::timestamptz AS time",
         1);
 
-    /// <summary><c>create_task_group_v1</c> (internal).</summary>
-    internal static readonly Statement CreateTaskGroupV1 = new(
-        "create_task_group_v1",
-        "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)",
-        3);
+    /// <summary><c>create_task_group_v2</c> (internal).</summary>
+    internal static readonly Statement CreateTaskGroupV2 = new(
+        "create_task_group_v2",
+        "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v2($1::jsonb, $2::jsonb, $3::boolean, $4::text)",
+        4);
 
     /// <summary><c>add_task_group_members_v1</c> (internal).</summary>
     internal static readonly Statement AddTaskGroupMembersV1 = new(
@@ -1038,22 +1038,22 @@ internal static class SqlCatalogue
         "SELECT ordinal, task_id, outcome, reason FROM workhorse.add_task_group_members_v1($1::uuid, $2::jsonb, $3::uuid, $4::text, $5::bigint) ORDER BY ordinal",
         5);
 
-    /// <summary><c>seal_task_group_v1</c> (internal).</summary>
-    internal static readonly Statement SealTaskGroupV1 = new(
-        "seal_task_group_v1",
-        "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.seal_task_group_v1($1::uuid)",
+    /// <summary><c>seal_task_group_v2</c> (internal).</summary>
+    internal static readonly Statement SealTaskGroupV2 = new(
+        "seal_task_group_v2",
+        "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.seal_task_group_v2($1::uuid)",
         1);
 
-    /// <summary><c>get_task_group_v1</c> (internal, admin).</summary>
-    internal static readonly Statement GetTaskGroupV1 = new(
-        "get_task_group_v1",
-        "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.get_task_group_v1($1::uuid)",
+    /// <summary><c>get_task_group_v2</c> (internal, admin).</summary>
+    internal static readonly Statement GetTaskGroupV2 = new(
+        "get_task_group_v2",
+        "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.get_task_group_v2($1::uuid)",
         1);
 
-    /// <summary><c>task_group_for_task_v1</c> (internal).</summary>
-    internal static readonly Statement TaskGroupForTaskV1 = new(
-        "task_group_for_task_v1",
-        "SELECT role, callback_kind, group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.task_group_for_task_v1($1::uuid)",
+    /// <summary><c>task_group_for_task_v2</c> (internal).</summary>
+    internal static readonly Statement TaskGroupForTaskV2 = new(
+        "task_group_for_task_v2",
+        "SELECT role, callback_kind, group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.task_group_for_task_v2($1::uuid)",
         1);
 
     /// <summary><c>list_task_group_members_v1</c> (internal, admin).</summary>
@@ -1080,10 +1080,10 @@ internal static class SqlCatalogue
         "SELECT workhorse.dashboard_task_groups_v1($1::jsonb) AS result",
         1);
 
-    /// <summary><c>cancel_task_group_v1</c> (admin).</summary>
-    internal static readonly Statement CancelTaskGroupV1 = new(
-        "cancel_task_group_v1",
-        "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.cancel_task_group_v1($1::uuid, $2::text, $3::text, $4::text)",
+    /// <summary><c>cancel_task_group_v2</c> (admin).</summary>
+    internal static readonly Statement CancelTaskGroupV2 = new(
+        "cancel_task_group_v2",
+        "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.cancel_task_group_v2($1::uuid, $2::text, $3::text, $4::text)",
         4);
 
     /// <summary><c>list_task_group_drift_v1</c> (admin).</summary>
@@ -1267,16 +1267,16 @@ internal static class SqlCatalogue
         DatabaseTime,
         CurrentDatabase,
         CastCursorTime,
-        CreateTaskGroupV1,
+        CreateTaskGroupV2,
         AddTaskGroupMembersV1,
-        SealTaskGroupV1,
-        GetTaskGroupV1,
-        TaskGroupForTaskV1,
+        SealTaskGroupV2,
+        GetTaskGroupV2,
+        TaskGroupForTaskV2,
         ListTaskGroupMembersV1,
         ListTaskGroupEventsV1,
         ListNewestTaskGroupEventsV1,
         DashboardTaskGroupsV1,
-        CancelTaskGroupV1,
+        CancelTaskGroupV2,
         ListTaskGroupDriftV1,
         RepairTaskGroupDriftV1,
     ];

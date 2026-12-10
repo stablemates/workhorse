@@ -9,6 +9,32 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### Give a task group a name
+
+Before, a task group had only an ID. Now `Queue.create_task_group(name=...)` and
+`Queue.task_group(name=...)` give the new group a name. `AsyncQueue` has the same keyword. The name
+is a label for a person, for example `nightly import 2026-12-09`. It is not unique, and no call
+changes it. Workhorse trims space characters from the name. The trimmed name must have 1 to 200
+characters, or the create call fails and creates no group. A name that is not a string raises
+`TypeError` before the statement. The SDK does not trim or check the length of the name, so each
+SDK rejects the same names.
+
+`TaskGroup.name` holds the name, or `None` for a group that has no name. Each call that returns a
+group gives the name: `get_task_group`, `seal_task_group`, `find_task_group`, the create calls,
+`Admin.get_task_group`, `Admin.cancel_task_group`, and `ctx.task_group.get()` in a handler.
+[ADR 0095](../docs/decisions/0095-add-task-groups-with-completion-callbacks.md) gives the reasons.
+
+The SDK now calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+`cancel_task_group_v2`, and `task_group_for_task_v2`. The `_v1` functions stay in the schema.
+
+### Migrate the schema to version 112
+
+Run `workhorse schema migrate` before any process of this release starts. Migration 0113 moves the
+schema from version 111 to version **112**, and the SDK compatibility floor rises from **110** to
+**112**, so the compatibility check refuses a schema below version 112.
+
 ## 1.2.0 — 2026-12-08
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

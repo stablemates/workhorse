@@ -361,11 +361,11 @@ RSpec.describe Stablemates::Workhorse::Queue do
     snapshot = {"group_id" => group, "state" => "sealed", "result" => nil, "total" => "1", "succeeded" => "0",
                 "failed" => "0", "canceled" => "0", "pending" => "1", "created_at" => nil, "sealed_at" => nil,
                 "finished_at" => nil, "canceled_at" => nil, "canceled_by" => nil, "cancel_reason" => nil,
-                "callbacks" => '{"on_finish": {"taskId": null}}'}
+                "callbacks" => '{"on_finish": {"taskId": null}}', "name" => "nightly import"}
     creates = 0
     executor = FakeExecutor.new do |sql, _params|
       case sql
-      when W::SqlCatalogue::CREATE_TASK_GROUP_V1
+      when W::SqlCatalogue::CREATE_TASK_GROUP_V2
         creates += 1
         if creates == 1
           [{"group_id" => nil, "ordinal" => "0", "task_id" => nil, "outcome" => "contract_mismatch",
@@ -373,24 +373,29 @@ RSpec.describe Stablemates::Workhorse::Queue do
         else
           [{"group_id" => group, "ordinal" => "1", "task_id" => task, "outcome" => "accepted", "reason" => nil}]
         end
-      when W::SqlCatalogue::GET_TASK_GROUP_V1 then [snapshot]
+      when W::SqlCatalogue::GET_TASK_GROUP_V2 then [snapshot]
       else []
       end
     end
     report = W::EnqueueRequest.new(task_type: "report", payload: {})
 
-    result = described_class.new(executor).task_group(on_finish: report) { |builder| builder.enqueue("member", {}) }
+    result = described_class.new(executor).task_group(on_finish: report, name: " nightly import ") do |builder|
+      builder.enqueue("member", {})
+    end
 
     expect(creates).to eq(2)
     expect([result.group.id, result.group.state, result.tasks.map(&:task_id)]).to eq([group, :sealed, [task]])
     expect(result.group.callbacks).to eq([W::TaskGroupCallback.new(kind: :on_finish, task_id: nil)])
-    sql, params = executor.statements.find { |statement, _| statement == W::SqlCatalogue::CREATE_TASK_GROUP_V1 }
-    expect(sql).to eq(W::SqlCatalogue::CREATE_TASK_GROUP_V1)
+    sql, params = executor.statements.find { |statement, _| statement == W::SqlCatalogue::CREATE_TASK_GROUP_V2 }
+    expect(sql).to eq(W::SqlCatalogue::CREATE_TASK_GROUP_V2)
     callbacks = JSON.parse(params[0])
     expect(callbacks.keys).to eq(["onFinish"])
     expect(callbacks["onFinish"]).not_to have_key("runAt")
     expect(JSON.parse(params[1]).first).to have_key("runAt")
     expect(params[2]).to eq("true")
+    # PostgreSQL trims the name, so the SDK sends it unchanged.
+    expect(params[3]).to eq(" nightly import ")
+    expect(result.group.name).to eq("nightly import")
   end
 
   it "refuses a group request before any statement" do
@@ -402,6 +407,8 @@ RSpec.describe Stablemates::Workhorse::Queue do
     expect { queue.list_task_group_members(task, after: -1) }.to raise_error(ArgumentError, /non-negative/)
     expect { queue.task_group { |builder| builder.add([{}]) } }
       .to raise_error(ArgumentError, "requests must be an Array of EnqueueRequest")
+    expect { queue.create_task_group(name: :nightly) }.to raise_error(ArgumentError, "task group name must be a String")
+    expect { queue.task_group(name: 7) { nil } }.to raise_error(ArgumentError, "task group name must be a String")
     expect(executor.statements).to be_empty
   end
 end

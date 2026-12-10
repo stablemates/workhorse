@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 111. It owns one question: which language can use which capability today. What each
+version 112. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -57,6 +57,7 @@ Supported. Two known differences do not change a cell:
 | Transactional enqueue in a caller-owned tx | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Atomic batch enqueue                       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task groups with completion callbacks      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Task group names                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Delayed enqueue (`runAt` / `run_at`)       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Priority                                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Tags and max attempts                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |

@@ -157,6 +157,62 @@ def test_block_form_creates_adds_and_seals_then_enqueues_on_finish_and_on_succes
         assert admin.get_task_group(group.id) == finished
 
 
+NAME_REFUSAL = "task group name must contain between 1 and 200 characters after the trim"
+
+
+def test_a_group_name_is_trimmed_and_each_snapshot_reads_it(database_url: str) -> None:
+    with clients(database_url) as (_connection, queue, admin):
+        unnamed = queue.create_task_group()
+        assert unnamed.name is None
+        assert queue.seal_task_group(unnamed.id).name is None
+
+        opened = queue.create_task_group(name=" \t nightly import 2026-12-09 \r\n\f\v")
+        assert opened.name == "nightly import 2026-12-09"
+        [added] = queue.add_to_task_group(opened.id, [member("named-members", 1)])
+        fetched = queue.get_task_group(opened.id)
+        assert fetched is not None and fetched.name == "nightly import 2026-12-09"
+        admin_fetched = admin.get_task_group(opened.id)
+        assert admin_fetched is not None and admin_fetched.name == "nightly import 2026-12-09"
+        link = queue.find_task_group(added.task_id)
+        assert link is not None and link.group.name == "nightly import 2026-12-09"
+        canceled = admin.cancel_task_group(opened.id, audit("named"))
+        assert canceled is not None and canceled.name == "nightly import 2026-12-09"
+
+        sealed = queue.seal_task_group(queue.create_task_group(name="sealed group").id)
+        assert sealed.name == "sealed group"
+
+        # The name is not unique.
+        with queue.task_group(name="sealed group") as builder:
+            builder.add([member("named-members", 2)])
+        assert builder.result.group.name == "sealed group"
+        assert builder.result.group.id != sealed.id
+        with queue.task_group() as unnamed_builder:
+            pass
+        assert unnamed_builder.result.group.name is None
+
+
+def test_a_group_name_outside_the_limits_fails_the_create_and_creates_no_group(
+    database_url: str,
+) -> None:
+    with clients(database_url) as (connection, queue, _admin):
+        for name in (" \t\n\r\f\v", "", "x" * 201, " " + "x" * 201 + " "):
+            with pytest.raises(psycopg.errors.RaiseException, match=NAME_REFUSAL):
+                queue.create_task_group(name=name)
+            with pytest.raises(psycopg.errors.RaiseException, match=NAME_REFUSAL):
+                with queue.task_group(name=name) as builder:
+                    builder.add([member("refused-members", 1)])
+        with pytest.raises(TypeError, match="must be a string"):
+            queue.create_task_group(name=42)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="must be a string"):
+            with queue.task_group(name=b"bytes"):  # type: ignore[arg-type]
+                pass
+        assert connection.execute("SELECT count(*) FROM workhorse.task_group").fetchone() == (0,)
+        assert connection.execute("SELECT count(*) FROM workhorse.task").fetchone() == (0,)
+
+        longest = queue.create_task_group(name=" " + "x" * 200 + " ")
+        assert longest.name == "x" * 200
+
+
 def test_block_form_creates_nothing_when_the_block_raises(database_url: str) -> None:
     with clients(database_url) as (connection, queue, _admin):
         with pytest.raises(RuntimeError, match="stop"):
@@ -171,7 +227,7 @@ def test_block_form_creates_nothing_when_the_block_raises(database_url: str) -> 
 def test_a_callback_handler_reads_the_group_through_the_context(database_url: str) -> None:
     with clients(database_url) as (connection, queue, _admin):
         report = EnqueueRequest("report", {"report": True}, EnqueueOptions(queue="ctx-cb"))
-        with queue.task_group(on_finish=report) as builder:
+        with queue.task_group(on_finish=report, name="context group") as builder:
             builder.add([member("ctx-members", 1)])
         group = builder.result.group
         [(task_id, fence)] = claim(connection, "ctx-members")
@@ -192,7 +248,7 @@ def test_a_callback_handler_reads_the_group_through_the_context(database_url: st
     link = seen[0]
     assert link is not None and seen[1] is link
     assert (link.role, link.callback) == ("callback", "on_finish")
-    assert link.group.id == group.id
+    assert (link.group.id, link.group.name) == (group.id, "context group")
     assert (link.group.result, link.group.counts.total, link.group.counts.failed) == (
         "failed",
         1,
@@ -664,10 +720,10 @@ async def test_async_clients_and_worker_use_task_groups(database_url: str, async
         queue = AsyncQueue.from_asyncpg(connection)
         admin = AsyncAdmin.from_asyncpg(connection)
         report = EnqueueRequest("report", {"report": True}, EnqueueOptions(queue="async-cb"))
-        async with queue.task_group(on_success=report) as builder:
+        async with queue.task_group(on_success=report, name=" async group ") as builder:
             builder.add([member("async-members", 1)])
         group = builder.result.group
-        assert (group.state, group.counts.total) == ("sealed", 1)
+        assert (group.state, group.counts.total, group.name) == ("sealed", 1, "async group")
         assert [callback.kind for callback in group.callbacks] == ["on_success"]
 
         seen: list[TaskGroupLink | None] = []
@@ -694,6 +750,7 @@ async def test_async_clients_and_worker_use_task_groups(database_url: str, async
         assert await reports.run_once() is True
 
         assert [link.role if link else None for link in seen] == ["member", "member", "callback"]
+        assert [link.group.name if link else None for link in seen] == ["async group"] * 3
         finished = await queue.get_task_group(group.id)
         assert finished is not None
         assert (finished.state, finished.result, finished.counts.total) == (
@@ -713,7 +770,13 @@ async def test_async_clients_and_worker_use_task_groups(database_url: str, async
         assert await admin.cancel_task_group(group.id, audit("done")) == finished
 
         empty = await queue.create_task_group()
+        assert empty.name is None
         assert (await queue.seal_task_group(empty.id)).state == "finished"
+        named = await queue.create_task_group(name="async open group")
+        assert named.name == "async open group"
+        assert (await admin.cancel_task_group(named.id, audit("named"))).name == "async open group"
+        with pytest.raises(asyncpg.exceptions.RaiseError, match=NAME_REFUSAL):
+            await queue.create_task_group(name=" ")
         with pytest.raises(TaskGroupClosedError):
             await queue.add_to_task_group(empty.id, [member("async-members", 3)])
         link = await queue.find_task_group(page.members[0].task_id)

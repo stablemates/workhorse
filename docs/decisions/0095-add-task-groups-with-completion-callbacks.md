@@ -255,3 +255,66 @@ for. The function reads the event, so the change adds no column. Each released r
 `taskId` from a callback object, so the function keeps its suffix under ADR 0109. The event lives as
 long as the group row, so maintenance deletes the record with the group after the outcome cutoff.
 The `dashboard/v1` group documents do not show the failure yet.
+
+## Amendment: a task group can have a name, and the group list has a search (2026-12-10)
+
+A task group has only a UUID. The dashboard group list shows each group as an ID and a progress
+bar, and an operator cannot find a group by what it does. The list filters only by state. The task
+list has a search, but the group list does not. This ADR did not reject a name or a search. Its
+scope did not include them.
+
+### The name
+
+- A task group can have a name. The name is a label for a person, for example
+  `nightly import 2026-12-09`.
+- The name is optional. PostgreSQL trims space, tab, line feed, carriage return, form feed, and
+  vertical tab from the start and the end. After the trim, the name must have 1 to 200 characters,
+  or the create call fails. Workhorse does not store an empty name as null. The SDKs do not trim
+  or check the name, so all seven SDKs reject the same names.
+- The name is not unique. Two groups can have the same name. A name does not make the create call
+  idempotent.
+- The caller gives the name in the create call. The name cannot change after the create call. No
+  rename call exists.
+- `workhorse.task_group` gets a nullable `name` column. A group that was created before this
+  change has no name. Migration 0113 adds the column with no default and no check, so it scans no
+  row. Only `create_task_group_v2` writes the column, and it checks each value.
+
+### Successor functions
+
+ADR 0109 fixes the arguments and the result columns of a released `_vN` function. Five functions
+thus need a successor:
+
+- `create_task_group_v2` adds `p_name text DEFAULT NULL` after the arguments of
+  `create_task_group_v1`.
+- `get_task_group_v2`, `seal_task_group_v2`, `cancel_task_group_v2`, and `task_group_for_task_v2`
+  add a `name` result column after the columns of their `v1` functions.
+
+Each `v1` function stays. `create_task_group_v1` calls `create_task_group_v2` with no name, and
+`get_task_group_v1` reads `get_task_group_v2` without the name. `cancel_task_group_v2` runs
+`cancel_task_group_v1` and then reads the group, so the two take the same locks in the same order.
+
+All seven SDKs move to the successors, and the SDK schema floor rises to 112. Both create forms get
+an optional name in the form that each language uses. Each read of a group returns the name: get,
+seal, cancel, both create forms, and the group link of the handler context.
+
+### The search
+
+`dashboard_task_groups_v1` accepts an optional `search` key, and each group in its result gets a
+`name` field. The input and the result are jsonb, so the function keeps its suffix under ADR 0109.
+
+- The search uses the rules of the task list search. It is a case-insensitive `ILIKE` match on the
+  name or on the group ID as text. `*` is a wildcard. Workhorse escapes `%`, `_`, and `!`.
+- The search and the state filter can apply together.
+- The search has no index. Retention deletes finished groups, so the table stays small.
+- The dashboard group list gets a search box and a `q` address parameter, like the task list.
+- The TypeScript CLI `admin task-groups` command gets a search option. It reads the same function.
+- The `dashboard/v1` contract adds the `search` input and the `name` field.
+
+### Not in this change
+
+- No SDK gets a call that lists groups. No caller asked for one, and it is new 1.x API surface.
+- The task list search does not match the name of the group of a task. That match needs a join in
+  the task list query.
+- A group has no tags or metadata. A key and value filter is a larger contract than a name.
+- A name is not an idempotency key. An idempotent group create is a separate feature, with its own
+  lock and retention questions.

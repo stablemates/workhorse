@@ -97,6 +97,7 @@ export const CLI_OPTIONS = {
     state: { type: "string", multiple: true },
     limit: { type: "string" },
     page: { type: "string" },
+    search: { type: "string" },
     after: { type: "string" },
     namespace: { type: "string", multiple: true },
     name: { type: "string" },

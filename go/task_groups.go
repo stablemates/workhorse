@@ -62,9 +62,9 @@ const (
 	TaskGroupMemberCanceled  TaskGroupMemberOutcome = taskCanceledValue
 )
 
-// TaskGroupCallbacks holds the callbacks of a task group. Each one is an ordinary enqueue request
-// without enqueue idempotency, debounce, or throttle. A callback can be on any queue, the fast tier
-// included. A nil callback is not requested.
+// TaskGroupCallbacks holds the callbacks and the name of a new task group. Each callback is an
+// ordinary enqueue request without enqueue idempotency, debounce, or throttle. A callback can be on
+// any queue, the fast tier included. A nil callback is not requested.
 type TaskGroupCallbacks struct {
 	// OnFinish runs when every member task is finished.
 	OnFinish *EnqueueRequest
@@ -73,6 +73,10 @@ type TaskGroupCallbacks struct {
 	// OnFailure runs when every member task is finished and one or more member tasks did not
 	// succeed.
 	OnFailure *EnqueueRequest
+	// Name is a label for a person, for example "nightly import 2026-12-09", or nil for no name.
+	// The name is not unique, and no call changes it. Workhorse trims space characters from it.
+	// The trimmed name must have 1 to 200 characters, or the create call fails.
+	Name *string
 }
 
 // TaskGroupCounts counts the member tasks of a group by outcome.
@@ -105,9 +109,11 @@ type TaskGroupCallback struct {
 	Failure *TaskGroupCallbackFailure
 }
 
-// TaskGroup is the state, counts, and callbacks of one task group.
+// TaskGroup is the name, state, counts, and callbacks of one task group.
 type TaskGroup struct {
-	ID           string
+	ID string
+	// Name is the name that the create call gave, or nil.
+	Name         *string
 	State        TaskGroupState
 	Result       *TaskGroupResult
 	Counts       TaskGroupCounts
@@ -405,16 +411,18 @@ func taskGroupLimit(value, fallback, maximum int) (int, error) {
 
 // CreateTaskGroup creates an open task group (ADR 0095). Add tasks with AddToTaskGroup, then seal
 // the group with SealTaskGroup. When the group is sealed and every member task is finished,
-// Workhorse enqueues the callbacks that the result selects. Use a queue over a transaction executor
-// to create the group in the caller's transaction.
+// Workhorse enqueues the callbacks that the result selects. callbacks.Name gives the group an
+// optional name. Use a queue over a transaction executor to create the group in the caller's
+// transaction.
 func (queue *Queue) CreateTaskGroup(ctx context.Context, callbacks TaskGroupCallbacks) (TaskGroup, error) {
 	result, err := queue.createTaskGroup(ctx, callbacks, nil, false)
 	return result.Group, err
 }
 
 // TaskGroup creates a task group, adds the tasks that build collects, and seals the group, in one
-// statement and so in one transaction. A group with no tasks finishes at the seal. If build returns
-// an error, TaskGroup creates nothing and returns that error.
+// statement and so in one transaction. A group with no tasks finishes at the seal. callbacks.Name
+// gives the group an optional name. If build returns an error, TaskGroup creates nothing and
+// returns that error.
 func (queue *Queue) TaskGroup(
 	ctx context.Context,
 	callbacks TaskGroupCallbacks,
@@ -446,6 +454,7 @@ func (queue *Queue) createTaskGroup(
 		}
 		rows, err := queue.executor.Query(
 			ctx, internalStatementRegistry[createTaskGroupStatementName], serializedCallbacks, input, seal,
+			optionalStringArgument(callbacks.Name),
 		)
 		if err != nil {
 			return nil, err
@@ -496,7 +505,7 @@ func validateTaskGroupCallbacks(callbacks TaskGroupCallbacks) error {
 	return nil
 }
 
-// serializeTaskGroupCallbacks renders the callbacks as the JSON object create_task_group_v1 reads.
+// serializeTaskGroupCallbacks renders the callbacks as the JSON object create_task_group_v2 reads.
 // A callback is enqueued later, so it carries no run time unless the caller set one.
 func (queue *Queue) serializeTaskGroupCallbacks(ctx context.Context, callbacks TaskGroupCallbacks) ([]byte, error) {
 	kinds := []TaskGroupCallbackKind{TaskGroupOnFinish, TaskGroupOnSuccess, TaskGroupOnFailure}
@@ -730,7 +739,7 @@ func taskGroupCallbackKind(column string) (TaskGroupCallbackKind, bool) {
 	}
 }
 
-// taskGroupFromRow reads the columns that get_task_group_v1 and the statements built on it return.
+// taskGroupFromRow reads the columns that get_task_group_v2 and the statements built on it return.
 func taskGroupFromRow(row Row, statement string) (TaskGroup, error) {
 	invalid := fmt.Errorf(invalidTaskGroupResultFormat, statement)
 	groupID, idOK := uuidString(row[rowGroupIDField])
@@ -746,8 +755,9 @@ func taskGroupFromRow(row Row, statement string) (TaskGroup, error) {
 	canceledAt, canceledAtOK := optionalTime(row[rowCanceledAtField])
 	canceledBy, canceledByOK := optionalString(row[rowCanceledByField])
 	cancelReason, reasonOK := optionalString(row[rowCancelReasonField])
+	name, nameOK := optionalString(row[rowNameField])
 	if !idOK || !stateOK || !totalOK || !succeededOK || !failedOK || !canceledOK || !pendingOK ||
-		!createdOK || !sealedOK || !finishedOK || !canceledAtOK || !canceledByOK || !reasonOK {
+		!createdOK || !sealedOK || !finishedOK || !canceledAtOK || !canceledByOK || !reasonOK || !nameOK {
 		return TaskGroup{}, invalid
 	}
 	switch TaskGroupState(state) {
@@ -756,7 +766,7 @@ func taskGroupFromRow(row Row, statement string) (TaskGroup, error) {
 		return TaskGroup{}, invalid
 	}
 	group := TaskGroup{
-		ID: groupID, State: TaskGroupState(state),
+		ID: groupID, Name: name, State: TaskGroupState(state),
 		Counts: TaskGroupCounts{
 			Total: total, Succeeded: succeeded, Failed: failed, Canceled: canceled, Pending: pending,
 		},

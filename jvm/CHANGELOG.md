@@ -10,6 +10,36 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### Give a task group a name
+
+Before, a task group had only an ID. Now new overloads of `Queue.createTaskGroup` and
+`Queue.taskGroup` take a `String name` after the callbacks, with or without a caller's
+`Connection`. The Kotlin module has the same overloads of `createTaskGroupSuspend` and
+`taskGroupSuspend`, with a `name: String` parameter after the callbacks. Each overload from before
+stays, so code that compiles against 1.2.0 compiles and runs without a change. The name is a label
+for a person, for example `nightly import 2026-12-09`. It is not unique, and no call changes it.
+Workhorse trims space characters from the name. The trimmed name must have 1 to 200 characters, or
+the create call fails with a `DatabaseException` (SQLSTATE `P0001`) and creates no group. The SDK
+does not trim or check the length of the name, so each SDK rejects the same names. In Java, a
+`null` name gives a group with no name.
+
+The `TaskGroup` record gets a last component, `name`. It holds the name, or `null` for a group
+that has no name. The constructor from before stays and gives a group with no name. Each call that
+returns a group gives the name: `getTaskGroup`, `sealTaskGroup`, `findTaskGroup`, the create calls,
+`Admin.getTaskGroup`, `Admin.cancelTaskGroup`, and `ctx.taskGroup().get()` in a handler.
+[ADR 0095](../docs/decisions/0095-add-task-groups-with-completion-callbacks.md) gives the reasons.
+
+The SDK now calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+`cancel_task_group_v2`, and `task_group_for_task_v2`. The `_v1` functions stay in the schema.
+
+### Migrate the schema to version 112
+
+Run `workhorse schema migrate` before any process of this release starts. Migration 0113 moves the
+schema from version 111 to version **112**, and the SDK compatibility floor rises from **110** to
+**112**, so `Queue.assertCompatible()` refuses a schema below version 112.
+
 ## 1.2.0 — 2026-12-08
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

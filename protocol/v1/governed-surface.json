@@ -105,6 +105,47 @@
         "total": "integer"
       }
     },
+    "cancel_task_group_v2": {
+      "arguments": ["uuid", "text", "text", "text"],
+      "argumentNames": ["p_group_id", "p_requested_by", "p_reason", "p_request_id"],
+      "returnsColumnOrder": [
+        "group_id",
+        "state",
+        "result",
+        "total",
+        "succeeded",
+        "failed",
+        "canceled",
+        "pending",
+        "created_at",
+        "sealed_at",
+        "finished_at",
+        "canceled_at",
+        "canceled_by",
+        "cancel_reason",
+        "callbacks",
+        "name"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "callbacks": "jsonb",
+        "cancel_reason": "text",
+        "canceled": "integer",
+        "canceled_at": "timestamptz",
+        "canceled_by": "text",
+        "created_at": "timestamptz",
+        "failed": "integer",
+        "finished_at": "timestamptz",
+        "group_id": "uuid",
+        "name": "text",
+        "pending": "integer",
+        "result": "text",
+        "sealed_at": "timestamptz",
+        "state": "text",
+        "succeeded": "integer",
+        "total": "integer"
+      }
+    },
     "cancel_v1": {
       "arguments": ["uuid", "text?", "text?"],
       "argumentNames": ["p_task_id", "p_requested_by", "p_reason"],
@@ -546,6 +587,25 @@
         "task_id": "uuid"
       }
     },
+    "create_task_group_v2": {
+      "arguments": ["jsonb?", "jsonb?", "boolean?", "text?"],
+      "argumentNames": ["p_callbacks", "p_requests", "p_seal", "p_name"],
+      "defaults": {
+        "1": "'{}'::jsonb",
+        "2": "'[]'::jsonb",
+        "3": "false",
+        "4": "null"
+      },
+      "returnsColumnOrder": ["group_id", "ordinal", "task_id", "outcome", "reason"],
+      "returns": "table",
+      "returnsColumns": {
+        "group_id": "uuid",
+        "ordinal": "integer",
+        "outcome": "text",
+        "reason": "text",
+        "task_id": "uuid"
+      }
+    },
     "dashboard_activity_v1": {
       "arguments": ["jsonb"],
       "argumentNames": ["p_input"],
@@ -908,6 +968,47 @@
         "failed": "integer",
         "finished_at": "timestamptz",
         "group_id": "uuid",
+        "pending": "integer",
+        "result": "text",
+        "sealed_at": "timestamptz",
+        "state": "text",
+        "succeeded": "integer",
+        "total": "integer"
+      }
+    },
+    "get_task_group_v2": {
+      "arguments": ["uuid"],
+      "argumentNames": ["p_group_id"],
+      "returnsColumnOrder": [
+        "group_id",
+        "state",
+        "result",
+        "total",
+        "succeeded",
+        "failed",
+        "canceled",
+        "pending",
+        "created_at",
+        "sealed_at",
+        "finished_at",
+        "canceled_at",
+        "canceled_by",
+        "cancel_reason",
+        "callbacks",
+        "name"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "callbacks": "jsonb",
+        "cancel_reason": "text",
+        "canceled": "integer",
+        "canceled_at": "timestamptz",
+        "canceled_by": "text",
+        "created_at": "timestamptz",
+        "failed": "integer",
+        "finished_at": "timestamptz",
+        "group_id": "uuid",
+        "name": "text",
         "pending": "integer",
         "result": "text",
         "sealed_at": "timestamptz",
@@ -2238,6 +2339,47 @@
         "total": "integer"
       }
     },
+    "seal_task_group_v2": {
+      "arguments": ["uuid"],
+      "argumentNames": ["p_group_id"],
+      "returnsColumnOrder": [
+        "group_id",
+        "state",
+        "result",
+        "total",
+        "succeeded",
+        "failed",
+        "canceled",
+        "pending",
+        "created_at",
+        "sealed_at",
+        "finished_at",
+        "canceled_at",
+        "canceled_by",
+        "cancel_reason",
+        "callbacks",
+        "name"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "callbacks": "jsonb",
+        "cancel_reason": "text",
+        "canceled": "integer",
+        "canceled_at": "timestamptz",
+        "canceled_by": "text",
+        "created_at": "timestamptz",
+        "failed": "integer",
+        "finished_at": "timestamptz",
+        "group_id": "uuid",
+        "name": "text",
+        "pending": "integer",
+        "result": "text",
+        "sealed_at": "timestamptz",
+        "state": "text",
+        "succeeded": "integer",
+        "total": "integer"
+      }
+    },
     "send_signal_v1": {
       "arguments": ["uuid", "text", "jsonb", "text", "text"],
       "argumentNames": [
@@ -2703,6 +2845,51 @@
         "failed": "integer",
         "finished_at": "timestamptz",
         "group_id": "uuid",
+        "pending": "integer",
+        "result": "text",
+        "role": "text",
+        "sealed_at": "timestamptz",
+        "state": "text",
+        "succeeded": "integer",
+        "total": "integer"
+      }
+    },
+    "task_group_for_task_v2": {
+      "arguments": ["uuid"],
+      "argumentNames": ["p_task_id"],
+      "returnsColumnOrder": [
+        "role",
+        "callback_kind",
+        "group_id",
+        "state",
+        "result",
+        "total",
+        "succeeded",
+        "failed",
+        "canceled",
+        "pending",
+        "created_at",
+        "sealed_at",
+        "finished_at",
+        "canceled_at",
+        "canceled_by",
+        "cancel_reason",
+        "callbacks",
+        "name"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "callback_kind": "text",
+        "callbacks": "jsonb",
+        "cancel_reason": "text",
+        "canceled": "integer",
+        "canceled_at": "timestamptz",
+        "canceled_by": "text",
+        "created_at": "timestamptz",
+        "failed": "integer",
+        "finished_at": "timestamptz",
+        "group_id": "uuid",
+        "name": "text",
         "pending": "integer",
         "result": "text",
         "role": "text",

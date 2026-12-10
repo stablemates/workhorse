@@ -22,6 +22,61 @@ public beta, and any 0.x minor release could change behaviour. From `0.1.0` the 
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
+## Unreleased
+
+Requires **schema v112**, Node.js **22** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.2.x
+
+**Migrate the schema before any process of this release starts.** Run `workhorse schema migrate`
+from the deployment pipeline, then roll out the new packages. Migration 0113 moves the schema from
+version 111 to version **112**, and the SDK compatibility floor rises from **110** to **112**, so
+`assertSchemaCompatible` refuses a schema below version 112. Migration 0113 adds a nullable column
+with no default, so PostgreSQL scans no row. A 1.2.x process keeps working on schema 112, so the
+upgrade is a rolling deployment.
+
+[The upgrade notes](docs/upgrading.md#upgrade-from-12x-to-130) give each migration and step.
+
+### A task group can have a name
+
+Before, a task group had only a UUID, so an operator could not find a group by what it does. Now
+`Queue.createTaskGroup` and `Queue.taskGroup` take `TaskGroupOptions`, which adds an optional `name`
+to `TaskGroupCallbacks`. For example, `queue.createTaskGroup({ name: "nightly import 2026-12-09" })`
+creates an open group with that name. Code that gives a `TaskGroupCallbacks` value compiles without
+a change.
+
+The name is a label for a person. It is not unique, and no call changes it after the create call.
+PostgreSQL trims space, tab, line feed, carriage return, form feed, and vertical tab from the start
+and the end. The trimmed name must have 1 to 200 characters, or the create call fails with SQLSTATE
+`P0001` and creates no group. A name that is not a string throws `TypeError` before the statement.
+The SDKs do not trim or check the length of the name, so each SDK rejects the same names.
+
+`TaskGroup.name` holds the name, or `null` for a group that has no name. Each read of a group gives
+the name: `getTaskGroup`, `sealTaskGroup`, the two create calls, `Admin.getTaskGroup`,
+`Admin.cancelTaskGroup`, and `ctx.taskGroup.get()` in a handler. The other six SDKs give the same
+name in the form of each language. Their changelogs give each call.
+[ADR 0095](./docs/decisions/0095-add-task-groups-with-completion-callbacks.md) gives the reasons.
+
+The SDKs now call `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+`cancel_task_group_v2`, and `task_group_for_task_v2`. Each new function adds the name. The `_v1`
+functions stay in the schema for earlier SDK versions.
+
+### Search the task group list in the dashboard and the CLI
+
+The Task groups page of the dashboard has a search box, and the `q` address parameter holds the
+search. The search matches the name or the ID of a group without regard to case, and `*` matches
+any text. It uses the rules of the task list search, and it applies together with the state filter.
+A search has at most 200 characters, counted before the trim. Each row of the list shows the name of the group above its
+short ID, and the detail page of a group shows the name as its title.
+
+`workhorse admin task-groups --search <text>` reads the same search. The table has a `NAME` column,
+and `workhorse admin task-group` shows the `name` of the group.
+
+The `dashboard/v1` contract adds the `search` input of `taskGroups`, the `search` field of
+`DashboardTaskGroupsPage`, and the `name` field of `DashboardTaskGroup`.
+`dashboard_task_groups_v1` accepts the optional `search` key and keeps its name, because its input
+and its result are jsonb.
+
 ## 1.2.0 — 2026-12-08
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

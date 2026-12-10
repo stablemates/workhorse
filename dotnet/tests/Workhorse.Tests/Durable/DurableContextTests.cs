@@ -855,7 +855,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
     {
         var queue = new Queue(DataSource);
         var block = await queue.TaskGroupAsync(
-            new TaskGroupCallbacks(), builder => builder.Add("member", null, new EnqueueOptions { Queue = _queue }), Token);
+            new TaskGroupCallbacks { Name = "member group" }, builder => builder.Add("member", null, new EnqueueOptions { Queue = _queue }), Token);
         var memberId = block.Tasks[0].TaskId;
         TaskGroupLink? link = null;
         Guid? added = null;
@@ -874,6 +874,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         Assert.Equal(TaskGroupRole.Member, link.Role);
         Assert.Null(link.Callback);
         Assert.Equal(block.Group.Id, link.Group.Id);
+        Assert.Equal("member group", link.Group.Name);
         Assert.NotNull(added);
         Assert.Equal(_queue, (await TaskAsync(DataSource, added.Value)).Text("queue_name"));
         await DriveAsync(worker, added.Value, "succeeded");

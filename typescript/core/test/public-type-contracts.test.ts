@@ -14,6 +14,7 @@ import type {
   TaskSnapshot,
   Queryable,
   Queue,
+  TaskGroup,
   Worker,
 } from "../src/index.js";
 
@@ -157,4 +158,23 @@ it("lets a handler return no value and adds a void checkpoint signature", () => 
   expectTypeOf<
     Awaited<ReturnType<typeof replayHandler<{ id: string }, { id: string }>>>
   >().toEqualTypeOf<HandlerReplayReport<{ id: string }>>();
+});
+
+it("keeps a task group object of 1.2.0, which has no name, assignable to TaskGroup", () => {
+  // A 1.2.0 caller can build a TaskGroup, for example as a test double. The name that 1.3.0 adds
+  // must not make that object a type error (docs/versioning.md).
+  const earlier: TaskGroup = {
+    id: "019a0000-0000-7000-8000-000000000001",
+    state: "open",
+    result: null,
+    counts: { total: 0, succeeded: 0, failed: 0, canceled: 0, pending: 0 },
+    createdAt: new Date(0),
+    sealedAt: null,
+    finishedAt: null,
+    canceledAt: null,
+    canceledBy: null,
+    cancelReason: null,
+    callbacks: [],
+  };
+  expectTypeOf(earlier.name).toEqualTypeOf<string | null | undefined>();
 });

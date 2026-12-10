@@ -2377,6 +2377,7 @@ pub workhorse::TaskGroup::counts: workhorse::TaskGroupCounts
 pub workhorse::TaskGroup::created_at: chrono::datetime::DateTime<chrono::offset::utc::Utc>
 pub workhorse::TaskGroup::finished_at: core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>
 pub workhorse::TaskGroup::id: uuid::Uuid
+pub workhorse::TaskGroup::name: core::option::Option<alloc::string::String>
 pub workhorse::TaskGroup::result: core::option::Option<workhorse::TaskGroupResult>
 pub workhorse::TaskGroup::sealed_at: core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>
 pub workhorse::TaskGroup::state: workhorse::TaskGroupState
@@ -2446,9 +2447,12 @@ impl core::marker::Unpin for workhorse::TaskGroupCallbackFailure
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskGroupCallbackFailure
 impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskGroupCallbackFailure
 #[non_exhaustive] pub struct workhorse::TaskGroupCallbacks
+pub workhorse::TaskGroupCallbacks::name: core::option::Option<alloc::string::String>
 pub workhorse::TaskGroupCallbacks::on_failure: core::option::Option<workhorse::EnqueueRequest>
 pub workhorse::TaskGroupCallbacks::on_finish: core::option::Option<workhorse::EnqueueRequest>
 pub workhorse::TaskGroupCallbacks::on_success: core::option::Option<workhorse::EnqueueRequest>
+impl workhorse::TaskGroupCallbacks
+pub fn workhorse::TaskGroupCallbacks::with_name(self, name: impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for workhorse::TaskGroupCallbacks
 pub fn workhorse::TaskGroupCallbacks::clone(&self) -> workhorse::TaskGroupCallbacks
 impl core::default::Default for workhorse::TaskGroupCallbacks

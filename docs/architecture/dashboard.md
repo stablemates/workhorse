@@ -1319,21 +1319,22 @@ groups and a detail view for each group. Three `dashboard/v1` procedures serve i
 
 | Procedure         | Kind     | Input                                                        | Response                                   |
 | ----------------- | -------- | ------------------------------------------------------------ | ------------------------------------------ |
-| `taskGroups`      | Read     | `state`, `page`, `pageSize`                                  | `DashboardTaskGroupsPage`                  |
+| `taskGroups`      | Read     | `state`, `search`, `page`, `pageSize`                        | `DashboardTaskGroupsPage`                  |
 | `taskGroupDetail` | Read     | `id`, `after`, `pageSize`                                    | `DashboardTaskGroupDetail`, or `NOT_FOUND` |
 | `cancelTaskGroup` | Mutation | `id`, and an `audit` with `actor`, `reason`, and `requestId` | `DashboardTaskGroup`, or `NOT_FOUND`       |
 
 The input limits are:
 
-| Field       | Values                                                         | Default |
-| ----------- | -------------------------------------------------------------- | ------- |
-| `state`     | `all`, `open`, `sealed`, or `finished`                         | `all`   |
-| `page`      | 1 through `dashboardPageMax`, 100                              | 1       |
-| `pageSize`  | 25, 50, or 100 (`dashboardTaskGroupPageSizes`)                 | 50      |
-| `id`        | A UUID                                                         |         |
-| `after`     | 0 through 100,000, or null; null and 0 start at position 1     | null    |
-| `reason`    | 1 through 2,000 characters; the TypeScript host trims it first |         |
-| `requestId` | 1 through 512 UTF-8 bytes                                      |         |
+| Field       | Values                                                                 | Default |
+| ----------- | ---------------------------------------------------------------------- | ------- |
+| `state`     | `all`, `open`, `sealed`, or `finished`                                 | `all`   |
+| `search`    | At most 200 characters as sent, before the trim; blank means no search | none    |
+| `page`      | 1 through `dashboardPageMax`, 100                                      | 1       |
+| `pageSize`  | 25, 50, or 100 (`dashboardTaskGroupPageSizes`)                         | 50      |
+| `id`        | A UUID                                                                 |         |
+| `after`     | 0 through 100,000, or null; null and 0 start at position 1             | null    |
+| `reason`    | 1 through 2,000 characters; the TypeScript host trims it first         |         |
+| `requestId` | 1 through 512 UTF-8 bytes                                              |         |
 
 `typescript/dashboard-server/src/server/task-group-statements.ts` holds the SQL of the three
 procedures. `typescript/dashboard-server/spec/generate-bindings.ts` copies it into the Go, Python,
@@ -1345,9 +1346,10 @@ read ([Task groups: Reads](task-groups.md#reads)).
 
 #### Task group document
 
-`DashboardTaskGroup` is the snapshot of `get_task_group_v1`. Each procedure returns it in the same
+`DashboardTaskGroup` is the snapshot of `get_task_group_v2`. Each procedure returns it in the same
 form:
 
+- `name`, the label that the caller gave when it created the group, or null. It is not unique.
 - `id`, `state` (`open`, `sealed`, or `finished`), and `result` (`succeeded`, `failed`, or null
   until the group finishes).
 - `counts`, with `total`, `succeeded`, `failed`, `canceled`, and `pending`.
@@ -1363,19 +1365,24 @@ form:
   PostgreSQL error message, and `failedAt` is the time of the newest `callback_failed` event for that
   kind. A callback that the result does not select has no `failure`. The group list has no
   `failure`, because `dashboard_task_groups_v1` builds its callbacks from `kind` and `taskId`
-  only. A schema below version 97 returns no `failure` from `get_task_group_v1`, so the detail has
-  no such key there.
+  only.
 
 #### List
 
-`taskGroups` calls `dashboard_task_groups_v1` and returns `state`, `page`, `pageSize`, `hasMore`,
-and `groups`, newest first. The function reads one group more than the page, so `hasMore` costs
-no count of all groups. The function accepts pages up to 1,000, but the procedure input stops at
-page 100.
+`taskGroups` calls `dashboard_task_groups_v1` and returns `state`, `search`, `page`, `pageSize`,
+`hasMore`, and `groups`, newest first. The function reads one group more than the page, so
+`hasMore` costs no count of all groups. The function accepts pages up to 1,000, but the procedure
+input stops at page 100.
+
+The procedure trims `search`, and it sends no search when the trimmed text is empty. `search` in the
+answer is null when the page has no search. The search keeps each group whose name or ID contains
+the text, without regard to case. `*` matches any text, and `%`, `_`, and `!` match only themselves,
+as in the task list search. The search applies together with `state`
+([Task groups: Reads](task-groups.md#reads)).
 
 #### Detail
 
-`taskGroupDetail` is one statement over `get_task_group_v1`, `list_task_group_members_v1`, and
+`taskGroupDetail` is one statement over `get_task_group_v2`, `list_task_group_members_v1`, and
 `list_newest_task_group_events_v1`. It returns these fields:
 
 | Field             | Value                                                                             |
@@ -1401,7 +1408,7 @@ returns `NOT_FOUND`.
 #### Cancel
 
 `cancelTaskGroup` is a mutation. It seals the group and cancels each member task that is not
-terminal, through `cancel_task_group_v1`
+terminal, through `cancel_task_group_v2`
 ([Task groups: Cancel](task-groups.md#cancel)). The canceled members count as not succeeded. The
 group then finishes as usual, and its result selects the callbacks. If every member task already
 succeeded, or the group has no member tasks, the result is `succeeded`. A finished group does not
@@ -1412,11 +1419,11 @@ The backends differ in how they cancel and in when they allow it:
 | Backend                               | Cancel path                                                                                                                 | `canCancel` is true when                                                                     | `FORBIDDEN` when                    |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------- |
 | TypeScript                            | `DashboardTaskController.cancelTaskGroup`. `createDashboardOperatorControllers` implements it with `Admin.cancelTaskGroup`. | The operator mode is `writable` and the host gives `DashboardTaskController.cancelTaskGroup` | The host gives no cancel controller |
-| Go, Python, Rust, Ruby, JVM, and .NET | The shared cancel statement, which calls `cancel_task_group_v1`                                                             | The host is not read-only                                                                    | The host is read-only               |
+| Go, Python, Rust, Ruby, JVM, and .NET | The shared cancel statement, which calls `cancel_task_group_v2`                                                             | The host is not read-only                                                                    | The host is read-only               |
 
 Every backend also returns `FORBIDDEN` for a mutation when its operator mode is read-only. The
 authenticated actor replaces the browser `audit.actor`, as
-[Mutations and attribution](#mutations-and-attribution) describes. `cancel_task_group_v1` requires
+[Mutations and attribution](#mutations-and-attribution) describes. `cancel_task_group_v2` requires
 an actor of 1 through 200 characters. If the group does not exist, the
 procedure returns `NOT_FOUND`.
 
@@ -1425,16 +1432,26 @@ procedure returns `NOT_FOUND`.
 The sidebar entry Task groups opens the route `/groups`. The address bar holds the view, so a reload
 or a copied link shows the same page:
 
-- The list uses the query parameters `state`, `page`, and `pageSize`.
+- The list uses the query parameters `state`, `q`, `page`, and `pageSize`. `q` holds the search. A
+  `q` of more than 200 characters, counted before the trim, gives no search. The dashboard and each
+  backend count Unicode code points. After the count, the browser, the TypeScript router, and the
+  CLI remove space, tab, line feed, carriage return, form feed, and vertical tab from the ends.
+  `dashboard_task_groups_v1` removes the same characters, so a backend that sends the search as it
+  came gets the same match. No part removes another space character, such as a no-break space.
 - The detail uses `group`, the group ID, `after`, the member position, and `pageSize`.
 - A default value stays out of the URL. A value out of range falls back to its default.
 
-The list has a state filter (All, Open, Sealed, and Finished) and a table with the columns Group,
-State, Progress, Failed, Canceled, Created, and Finished. The progress bar draws the succeeded,
+The list has a search box, a state filter (All, Open, Sealed, and Finished), and a table with the
+columns Group, State, Progress, Failed, Canceled, Created, and Finished. The search box shows "Search
+by name or ID. Use * as a wildcard." It changes the address 300 ms after the last key, as the task
+search does, and it moves the list to page 1. The Group column shows the name of a group above its
+short ID, or only the short ID when the group has no name. The link carries the full ID as its
+title. The progress bar draws the succeeded,
 failed, and canceled member tasks of the counts. Previous page and Next page move between pages.
 On page 100 with more groups, the page says that it is the last page that the list reads.
 
-The detail shows these parts:
+The title of the detail is the name of the group, or "Task group" when the group has no name. The
+full group ID shows under the title. The detail shows these parts:
 
 1. The state, the progress bar, the five counts, and the four times. A canceled group also shows
    who canceled it and why. An open group shows that it cannot finish until the application seals
@@ -1733,9 +1750,9 @@ The `mutations/signal-task` conformance exchange holds the first row for each ho
 drawer says that the task or its wait has ended and that Workhorse did not deliver the signal. The
 rule is in `signalDeliveryNotice` in `dashboard/app/src/components/signal-task.tsx`.
 
-Schema version 97 introduced `send_signal_v2`. The dashboard reads already need schema version 98,
-so the floor of the dashboard reads stays at 98. `scripts/sql-schema-floor.test.ts` holds both
-facts.
+Schema version 97 introduced `send_signal_v2`. The dashboard reads already need schema version
+112, because the task group statements call `get_task_group_v2` and `cancel_task_group_v2`. Thus
+the floor of the dashboard reads is 112. `scripts/sql-schema-floor.test.ts` holds both facts.
 
 ### Task detail
 

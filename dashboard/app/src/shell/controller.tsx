@@ -494,6 +494,7 @@ export function useDashboardController(
                         kind: "list",
                         list: await client.taskGroups({
                           state: groups.state,
+                          search: groups.search ?? undefined,
                           page: groups.page,
                           pageSize: groups.pageSize,
                         }),

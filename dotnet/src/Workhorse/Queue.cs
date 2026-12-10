@@ -175,12 +175,13 @@ public sealed partial class Queue
 
     /// <summary>
     /// Creates an open task group (ADR 0095). Add tasks with <see cref="AddToTaskGroupAsync"/>, then
-    /// seal the group with <see cref="SealTaskGroupAsync"/>.
+    /// seal the group with <see cref="SealTaskGroupAsync"/>. <see cref="TaskGroupCallbacks.Name"/>
+    /// gives the group an optional name.
     /// </summary>
     public async Task<TaskGroup> CreateTaskGroupAsync(TaskGroupCallbacks callbacks, CancellationToken cancellationToken = default)
     {
         var entries = CallbackEntries(callbacks);
-        var result = await RunAsync(call => CreateGroupAsync(call, entries, [], false, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(call => CreateGroupAsync(call, entries, callbacks.Name, [], false, cancellationToken), cancellationToken).ConfigureAwait(false);
         return result.Group;
     }
 
@@ -188,6 +189,7 @@ public sealed partial class Queue
     /// Creates a task group, gives <paramref name="build"/> a <see cref="TaskGroupBuilder"/>, adds the
     /// tasks that it collects, and seals the group, in one statement. If <paramref name="build"/>
     /// throws, nothing is enqueued. A group with no tasks finishes at the seal.
+    /// <see cref="TaskGroupCallbacks.Name"/> gives the group an optional name.
     /// </summary>
     public Task<TaskGroupBlockResult> TaskGroupAsync(
         TaskGroupCallbacks callbacks, Action<TaskGroupBuilder> build, CancellationToken cancellationToken = default)
@@ -198,7 +200,7 @@ public sealed partial class Queue
         build(builder);
         var pending = Prepare(builder.Requests, "task group");
         SerializeRequests(pending);
-        return RunAsync(call => CreateGroupAsync(call, entries, pending, true, cancellationToken), cancellationToken);
+        return RunAsync(call => CreateGroupAsync(call, entries, callbacks.Name, pending, true, cancellationToken), cancellationToken);
     }
 
     /// <summary>
@@ -243,8 +245,8 @@ public sealed partial class Queue
             async call =>
             {
                 await AssertCompatibleAsync(call, cancellationToken).ConfigureAwait(false);
-                var rows = await Sql.RowsAsync(call.Connection, SqlCatalogue.SealTaskGroupV1, [Parameters.Uuid(groupId)], cancellationToken).ConfigureAwait(false);
-                return TaskGroups.Group(TaskGroups.ExactlyOne(rows, "seal_task_group_v1"));
+                var rows = await Sql.RowsAsync(call.Connection, SqlCatalogue.SealTaskGroupV2, [Parameters.Uuid(groupId)], cancellationToken).ConfigureAwait(false);
+                return TaskGroups.Group(TaskGroups.ExactlyOne(rows, "seal_task_group_v2"));
             },
             cancellationToken);
 
@@ -291,7 +293,7 @@ public sealed partial class Queue
             async call =>
             {
                 await AssertCompatibleAsync(call, cancellationToken).ConfigureAwait(false);
-                var rows = await Sql.RowsAsync(call.Connection, SqlCatalogue.TaskGroupForTaskV1, [Parameters.Uuid(taskId)], cancellationToken).ConfigureAwait(false);
+                var rows = await Sql.RowsAsync(call.Connection, SqlCatalogue.TaskGroupForTaskV2, [Parameters.Uuid(taskId)], cancellationToken).ConfigureAwait(false);
                 if (rows.Count == 0)
                 {
                     return null;
@@ -310,25 +312,26 @@ public sealed partial class Queue
     private async Task<TaskGroup?> GetTaskGroupAsync(Call call, Guid groupId, CancellationToken cancellationToken)
     {
         await AssertCompatibleAsync(call, cancellationToken).ConfigureAwait(false);
-        var rows = await Sql.RowsAsync(call.Connection, SqlCatalogue.GetTaskGroupV1, [Parameters.Uuid(groupId)], cancellationToken).ConfigureAwait(false);
+        var rows = await Sql.RowsAsync(call.Connection, SqlCatalogue.GetTaskGroupV2, [Parameters.Uuid(groupId)], cancellationToken).ConfigureAwait(false);
         return rows.Count == 0 ? null : TaskGroups.Group(rows[0]);
     }
 
     /// <summary>
     /// Creates a group with <paramref name="requests"/> as its member tasks, and seals it when
     /// <paramref name="seal"/> is true. A contract mismatch creates nothing, and the retry
-    /// serializes the callbacks again.
+    /// serializes the callbacks again. PostgreSQL trims <paramref name="name"/> and checks its
+    /// length, so each SDK refuses the same names.
     /// </summary>
     private async Task<TaskGroupBlockResult> CreateGroupAsync(
-        Call call, IReadOnlyList<(string Key, Pending Request)> callbacks, IReadOnlyList<Pending> requests, bool seal, CancellationToken cancellationToken)
+        Call call, IReadOnlyList<(string Key, Pending Request)> callbacks, string? name, IReadOnlyList<Pending> requests, bool seal, CancellationToken cancellationToken)
     {
         var rows = await SubmitAsync(
             call,
             requests,
             async document => await Sql.RowsAsync(
                 call.Connection,
-                SqlCatalogue.CreateTaskGroupV1,
-                [Parameters.Json(await CallbackDocumentAsync(call, callbacks, cancellationToken).ConfigureAwait(false)), Parameters.Json(document), Parameters.Boolean(seal)],
+                SqlCatalogue.CreateTaskGroupV2,
+                [Parameters.Json(await CallbackDocumentAsync(call, callbacks, cancellationToken).ConfigureAwait(false)), Parameters.Json(document), Parameters.Boolean(seal), Parameters.Text(name)],
                 cancellationToken).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false);
         var groupId = rows.Count == 0 ? null : rows[0].Uuid("group_id");

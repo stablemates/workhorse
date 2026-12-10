@@ -956,6 +956,7 @@ class DurableContextDatabaseTest {
     TaskGroupBlockResult block =
         queue.taskGroup(
             TaskGroupCallbacks.none(),
+            "member group",
             builder ->
                 builder.enqueue("member", null, EnqueueOptions.builder().queue(queueName).build()));
     UUID memberId = block.tasks().get(0).taskId();
@@ -984,6 +985,7 @@ class DurableContextDatabaseTest {
     assertEquals(TaskGroupRole.MEMBER, seen.role());
     assertNull(seen.callback());
     assertEquals(block.group().id(), seen.group().id());
+    assertEquals("member group", seen.group().name());
     UUID addedId = added.get();
     assertNotNull(addedId);
     drive(worker, addedId, "succeeded");

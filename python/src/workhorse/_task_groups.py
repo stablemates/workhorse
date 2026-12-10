@@ -34,18 +34,18 @@ def _statement(name: str) -> DriverStatement:
     return DriverStatement(psycopg=psycopg, asyncpg=asyncpg)
 
 
-CREATE = _statement("create_task_group_v1")
+CREATE = _statement("create_task_group_v2")
 ADD = _statement("add_task_group_members_v1")
-SEAL = _statement("seal_task_group_v1")
-GET = _statement("get_task_group_v1")
-FOR_TASK = _statement("task_group_for_task_v1")
+SEAL = _statement("seal_task_group_v2")
+GET = _statement("get_task_group_v2")
+FOR_TASK = _statement("task_group_for_task_v2")
 LIST_MEMBERS = _statement("list_task_group_members_v1")
 LIST_EVENTS = _statement("list_task_group_events_v1")
-CANCEL = _statement("cancel_task_group_v1")
+CANCEL = _statement("cancel_task_group_v2")
 LIST_DRIFT = _statement("list_task_group_drift_v1")
 REPAIR_DRIFT = _statement("repair_task_group_drift_v1")
 
-# The documented callback order, with the keys that create_task_group_v1 reads.
+# The documented callback order, with the keys that create_task_group_v2 reads.
 CALLBACK_KEYS: tuple[tuple[TaskGroupCallbackKind, str], ...] = (
     ("on_finish", "onFinish"),
     ("on_success", "onSuccess"),
@@ -73,7 +73,7 @@ def callback_requests(
 def encode_callbacks(
     callbacks: Sequence[tuple[str, EnqueueRequest]], values: Sequence[dict[str, Json]]
 ) -> str:
-    """Encode the serialized callback requests as the object create_task_group_v1 reads.
+    """Encode the serialized callback requests as the object create_task_group_v2 reads.
 
     PostgreSQL enqueues a callback when the group finishes, so it carries no run time unless the
     caller set one.
@@ -84,6 +84,16 @@ def encode_callbacks(
             value.pop("runAt", None)
         document[key] = value
     return json.dumps(document, separators=(",", ":"), ensure_ascii=False)
+
+
+def group_name(name: str | None) -> str | None:
+    """The name of a new group, or None.
+
+    PostgreSQL trims the name and checks its length, so each SDK rejects the same names.
+    """
+    if name is not None and not isinstance(name, str):
+        raise TypeError("a task group name must be a string")
+    return name
 
 
 def validate_limit(limit: int, maximum: int) -> int:
@@ -153,6 +163,7 @@ def task_group(row: Row) -> TaskGroup:
             for kind, _key in CALLBACK_KEYS
             if kind in callbacks
         ),
+        name=cast(str | None, row["name"]),
     )
 
 

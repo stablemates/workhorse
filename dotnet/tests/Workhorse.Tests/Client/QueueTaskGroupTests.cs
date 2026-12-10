@@ -138,4 +138,82 @@ public sealed class QueueTaskGroupTests(ScratchDatabase database) : IClassFixtur
         Assert.Equal(TaskGroupClosedReason.Finished, error.Reason);
         Assert.Equal(TaskGroupState.Finished, error.State);
     }
+
+    [Fact]
+    public async Task EachCallThatReturnsAGroupCarriesItsName()
+    {
+        var queue = new Queue(database.DataSource, new QueueOptions { DefaultQueue = UniqueName("named") });
+        var group = await queue.CreateTaskGroupAsync(new TaskGroupCallbacks { Name = "nightly import 2026-12-09" }, Token);
+        Assert.Equal("nightly import 2026-12-09", group.Name);
+        var added = await queue.AddToTaskGroupAsync(group.Id, [new EnqueueRequest { TaskType = "member", Payload = 1 }], Token);
+
+        Assert.Equal("nightly import 2026-12-09", (await queue.GetTaskGroupAsync(group.Id, Token))!.Name);
+        Assert.Equal("nightly import 2026-12-09", (await queue.FindTaskGroupAsync(added[0].TaskId, Token))!.Group.Name);
+        Assert.Equal("nightly import 2026-12-09", (await queue.SealTaskGroupAsync(group.Id, Token)).Name);
+
+        var admin = new Admin(database.DataSource);
+        Assert.Equal("nightly import 2026-12-09", (await admin.GetTaskGroupAsync(group.Id, Token))!.Name);
+        var canceled = await admin.CancelTaskGroupAsync(group.Id, new AdminAudit { Actor = "operator", Reason = "test", RequestId = UniqueName("cancel") }, Token);
+        Assert.Equal("nightly import 2026-12-09", canceled!.Name);
+
+        var block = await queue.TaskGroupAsync(new TaskGroupCallbacks { Name = "block" }, builder => builder.Add("member", 2), Token);
+        Assert.Equal("block", block.Group.Name);
+        Assert.Equal("block", (await queue.GetTaskGroupAsync(block.Group.Id, Token))!.Name);
+    }
+
+    [Fact]
+    public async Task AGroupWithNoNameReadsNull()
+    {
+        var queue = new Queue(database.DataSource, new QueueOptions { DefaultQueue = UniqueName("unnamed") });
+        var group = await queue.CreateTaskGroupAsync(new TaskGroupCallbacks(), Token);
+        Assert.Null(group.Name);
+        Assert.Null((await queue.GetTaskGroupAsync(group.Id, Token))!.Name);
+        var block = await queue.TaskGroupAsync(new TaskGroupCallbacks(), _ => { }, Token);
+        Assert.Null(block.Group.Name);
+    }
+
+    [Fact]
+    public async Task PostgreSqlTrimsTheName()
+    {
+        var queue = new Queue(database.DataSource, new QueueOptions { DefaultQueue = UniqueName("trimmed") });
+        var group = await queue.CreateTaskGroupAsync(new TaskGroupCallbacks { Name = " \t nightly import \n " }, Token);
+        Assert.Equal("nightly import", group.Name);
+        Assert.Equal("nightly import", (await queue.GetTaskGroupAsync(group.Id, Token))!.Name);
+    }
+
+    [Fact]
+    public async Task ANameOf200CharactersIsTheLongestName()
+    {
+        var queue = new Queue(database.DataSource, new QueueOptions { DefaultQueue = UniqueName("long") });
+        var name = new string('n', 200);
+        var group = await queue.CreateTaskGroupAsync(new TaskGroupCallbacks { Name = name }, Token);
+        Assert.Equal(name, group.Name);
+    }
+
+    [Theory]
+    [InlineData(" \t\n ")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task RefusesAnEmptyOrATooLongNameAndCreatesNoGroup(string? text)
+    {
+        // A null text stands for the name of 201 characters, because xUnit data must be constant.
+        var name = text ?? new string('n', 201);
+        var queueName = UniqueName("refused");
+        var queue = new Queue(database.DataSource, new QueueOptions { DefaultQueue = queueName });
+        var before = await GroupCountAsync();
+
+        var created = await Assert.ThrowsAsync<DatabaseException>(() =>
+            queue.CreateTaskGroupAsync(new TaskGroupCallbacks { Name = name }, Token));
+        Assert.Equal("P0001", created.SqlState);
+        Assert.Contains("task group name must contain between 1 and 200 characters after the trim", created.Message, StringComparison.Ordinal);
+
+        var block = await Assert.ThrowsAsync<DatabaseException>(() =>
+            queue.TaskGroupAsync(new TaskGroupCallbacks { Name = name }, builder => builder.Add("member", 1), Token));
+        Assert.Equal("P0001", block.SqlState);
+
+        Assert.Equal(before, await GroupCountAsync());
+        Assert.Equal(0, await CountAsync(database, queueName));
+    }
+
+    private Task<long> GroupCountAsync() => ScalarAsync<long>(database, "SELECT count(*) FROM workhorse.task_group");
 }

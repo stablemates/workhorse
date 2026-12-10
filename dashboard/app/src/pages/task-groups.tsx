@@ -37,7 +37,7 @@ import {
   VisuallyHidden,
 } from "@mantine/core";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { ArrowRight, DotsThreeVertical, Prohibit } from "@phosphor-icons/react";
+import { ArrowRight, DotsThreeVertical, MagnifyingGlass, Prohibit } from "@phosphor-icons/react";
 import { useDashboardClient, type TaskGroupsPageData } from "../core.js";
 import { Menu, Select, useConfirmationActivity } from "../dropdown-activity.js";
 import { EmptyState, PageHeader } from "../components/task-list.js";
@@ -46,6 +46,9 @@ import { formatExact, formatJson, formatRelative } from "../preferences.js";
 import { statusColor } from "../status-colors.js";
 import { formatCount } from "../count-format.js";
 import {
+  maxTaskGroupSearchLength,
+  searchDraftAfterNavigation,
+  taskGroupSearch,
   taskGroupsLocationHref,
   type TaskGroupPageSize,
   type TaskGroupsLocationState,
@@ -251,6 +254,39 @@ function shortId(id: string): string {
   return id.slice(0, 8);
 }
 
+/**
+ * The name of a listed group with its short ID, or only the short ID when the group has no name.
+ * The link carries the full ID as its title.
+ */
+function TaskGroupListName({
+  group,
+  href,
+  onClick,
+}: {
+  group: DashboardTaskGroup;
+  href: string;
+  onClick: (event: MouseEvent<HTMLElement>) => void;
+}) {
+  const name = group.name ?? null;
+  if (name === null) {
+    return (
+      <Anchor href={href} onClick={onClick} ff="monospace" size="sm" title={group.id}>
+        {shortId(group.id)}
+      </Anchor>
+    );
+  }
+  return (
+    <Stack gap={0} miw={160} maw={320}>
+      <Anchor href={href} onClick={onClick} size="sm" title={group.id} lineClamp={2}>
+        {name}
+      </Anchor>
+      <Text ff="monospace" size="xs" c="dimmed">
+        {shortId(group.id)}
+      </Text>
+    </Stack>
+  );
+}
+
 export function TaskGroupsList({
   data,
   location,
@@ -274,6 +310,39 @@ export function TaskGroupsList({
   );
   const [cancelingGroup, setCancelingGroup] = useState<DashboardTaskGroup | null>(null);
   const lastPage = data.hasMore && data.page >= dashboardPageMax;
+  // The search box changes the address 300 ms after the last key, as the task search does.
+  const [searchDraft, setSearchDraft] = useState<string | null>(null);
+  const searchInput = searchDraft ?? location.search ?? "";
+  // The limit counts code points, as each dashboard backend counts it. An input's maxLength counts
+  // UTF-16 code units, so the box shows an error instead.
+  const searchTooLong = [...searchInput].length > maxTaskGroupSearchLength;
+  const latest = useRef({ location, navigate });
+  latest.current = { location, navigate };
+  // The address that the search box itself navigated to, so the next change of the address can tell
+  // that navigation apart from Back, Forward, a state filter, or a link.
+  const navigatedHref = useRef<string | null>(null);
+  useEffect(() => {
+    if (searchDraft === null) return;
+    if ([...searchDraft].length > maxTaskGroupSearchLength) return;
+    const timer = setTimeout(() => {
+      const search = taskGroupSearch(searchDraft);
+      const current = latest.current;
+      // The search is already in the address. The box keeps the text as the user typed it, so a
+      // space at the end stays while the user types the next word.
+      if (search === current.location.search) return;
+      const href = taskGroupsLocationHref({ ...current.location, search, page: 1 });
+      navigatedHref.current = href;
+      current.navigate(href);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchDraft]);
+  // The shell gives a new location object for each navigation, also for Back to an entry with the
+  // same address, so this runs for each one. Dropping the draft also cancels its pending timer.
+  useEffect(() => {
+    const ownHref = navigatedHref.current;
+    navigatedHref.current = null;
+    setSearchDraft((current) => searchDraftAfterNavigation(current, ownHref, location));
+  }, [location]);
   const pager = (label: string) => (
     <Group gap="xs" wrap="nowrap" role="group" aria-label={label}>
       <Button
@@ -320,6 +389,16 @@ export function TaskGroupsList({
             )
           }
         />
+        <TextInput
+          size="xs"
+          value={searchInput}
+          onChange={(event) => setSearchDraft(event.currentTarget.value)}
+          leftSection={<MagnifyingGlass size={14} />}
+          placeholder="Search by name or ID. Use * as a wildcard."
+          aria-label="Search task groups"
+          error={searchTooLong ? `Use at most ${maxTaskGroupSearchLength} characters.` : undefined}
+          style={{ flex: "1 1 220px" }}
+        />
         <Group gap="sm" wrap="wrap">
           {pager("Task group pagination above table")}
           <TaskGroupPageSizeSelect
@@ -331,9 +410,13 @@ export function TaskGroupsList({
       </Group>
       {data.groups.length === 0 ? (
         <EmptyState>
-          {location.state === "all"
-            ? "No task groups exist."
-            : `No ${location.state} task groups exist.`}
+          {location.search !== null
+            ? location.state === "all"
+              ? "No task groups match the search."
+              : `No ${location.state} task groups match the search.`
+            : location.state === "all"
+              ? "No task groups exist."
+              : `No ${location.state} task groups exist.`}
         </EmptyState>
       ) : (
         <Paper withBorder>
@@ -366,15 +449,11 @@ export function TaskGroupsList({
                       />
                     </Table.Td>
                     <Table.Td>
-                      <Anchor
+                      <TaskGroupListName
+                        group={group}
                         href={navigation.href(groupPath(group.id))}
                         onClick={(event) => navigation.followLink(event, groupPath(group.id))}
-                        ff="monospace"
-                        size="sm"
-                        title={group.id}
-                      >
-                        {shortId(group.id)}
-                      </Anchor>
+                      />
                     </Table.Td>
                     <Table.Td>
                       <TaskGroupStateBadges group={group} />
@@ -795,7 +874,14 @@ export function TaskGroupDetailView({
       </Anchor>
       <Group justify="space-between" align="flex-start">
         <Stack gap={4}>
-          <Title order={1}>Task group</Title>
+          {/* A name can have 200 characters, so it takes a smaller size than the page title. */}
+          <Title
+            order={1}
+            size={(group.name ?? null) === null ? undefined : "h2"}
+            style={{ overflowWrap: "anywhere" }}
+          >
+            {group.name ?? "Task group"}
+          </Title>
           <Code>{group.id}</Code>
         </Stack>
         <Group gap="sm">

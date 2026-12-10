@@ -1,12 +1,21 @@
 namespace Workhorse;
 
 /// <summary>
-/// The optional callbacks of a task group. A callback cannot use enqueue idempotency, debounce, or
-/// throttle. When the group is sealed and every member task is finished, Workhorse enqueues
-/// <see cref="OnFinish"/>, and <see cref="OnSuccess"/> or <see cref="OnFailure"/> as the result selects.
+/// The optional callbacks and the optional name of a new task group. A callback cannot use enqueue
+/// idempotency, debounce, or throttle. When the group is sealed and every member task is finished,
+/// Workhorse enqueues <see cref="OnFinish"/>, and <see cref="OnSuccess"/> or <see cref="OnFailure"/>
+/// as the result selects.
 /// </summary>
 public sealed record TaskGroupCallbacks
 {
+    /// <summary>
+    /// The name of the group, or <c>null</c>. The name is a label for a person, for example
+    /// <c>nightly import 2026-12-09</c>. It is not unique, and no call changes it. Workhorse trims
+    /// space characters from it. The trimmed name must have 1 to 200 characters, or the create call
+    /// fails.
+    /// </summary>
+    public string? Name { get; init; }
+
     /// <summary>The callback for every result, or <c>null</c>.</summary>
     public EnqueueRequest? OnFinish { get; init; }
 

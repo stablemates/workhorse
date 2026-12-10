@@ -87,8 +87,10 @@ public sealed class CompatibilityTests(ScratchDatabase database) : IClassFixture
             ["canceled_by"] = null,
             ["cancel_reason"] = null,
             ["callbacks"] = $$$"""{"on_failure":{"taskId":"{{{callback}}}"},"on_finish":{"taskId":null}}""",
+            ["name"] = "nightly import",
         }));
         Assert.Equal(group, mapped.Id);
+        Assert.Equal("nightly import", mapped.Name);
         Assert.Equal(TaskGroupState.Finished, mapped.State);
         Assert.Equal(TaskGroupResult.Failed, mapped.Result);
         Assert.Equal(3, mapped.Counts.Total);

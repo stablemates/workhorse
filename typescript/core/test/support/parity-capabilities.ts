@@ -230,6 +230,34 @@ export const PARITY_CLIENT_ROWS: readonly ParityRow[] = [
     go: { file: "task_groups_test.go", pattern: "\\.TaskGroup\\(" },
   },
   {
+    capability: "Task group names",
+    dotnet: {
+      file: "Workhorse.Tests/Client/QueueTaskGroupTests.cs",
+      test: "EachCallThatReturnsAGroupCarriesItsName",
+    },
+    jvm: {
+      file: "run/workhorse/QueueDatabaseTest.java",
+      test: "aTaskGroupKeepsTheNameThatItsCreateCallGave",
+    },
+    ruby: {
+      file: "integration/task_group_spec.rb",
+      example: "keeps the name that the create call gave on each group snapshot",
+    },
+    rust: {
+      file: "task_groups_postgres.rs",
+      test: "a_group_name_reads_back_through_each_snapshot",
+    },
+    typescript: { file: "integration-task-group-names.test.ts", pattern: 'name: "nightly import"' },
+    python: {
+      file: "test_task_groups.py",
+      pattern: "test_a_group_name_is_trimmed_and_each_snapshot_reads_it",
+    },
+    go: {
+      file: "task_groups_test.go",
+      pattern: "TestTaskGroupNameReadsBackThroughEachGroupSnapshot",
+    },
+  },
+  {
     capability: "Delayed enqueue (`runAt` / `run_at`)",
     dotnet: {
       file: "Workhorse.Tests/Client/QueueEnqueueTests.cs",

@@ -19,6 +19,8 @@ const defaultTaskGroupPageSize: TaskGroupPageSize = 25;
  */
 export interface TaskGroupsLocationState {
   state: DashboardTaskGroupStateFilter;
+  /** The group list search, from the `q` parameter, or null. */
+  search: string | null;
   page: number;
   pageSize: TaskGroupPageSize;
   groupId: string | null;
@@ -28,11 +30,27 @@ export interface TaskGroupsLocationState {
 
 export const defaultTaskGroupsLocation: TaskGroupsLocationState = {
   state: "all",
+  search: null,
   page: 1,
   pageSize: defaultTaskGroupPageSize,
   groupId: null,
   after: null,
 };
+
+/** The longest group list search that the dashboard accepts, in Unicode code points. */
+export const maxTaskGroupSearchLength = 200;
+
+/**
+ * The group list search as the dashboard sends it, or null when it is empty or too long.
+ *
+ * The length counts code points before the trim, as every dashboard backend counts it. The trim
+ * removes space, tab, line feed, carriage return, form feed, and vertical tab, the characters that
+ * `dashboard_task_groups_v1` removes.
+ */
+export function taskGroupSearch(value: string): string | null {
+  if ([...value].length > maxTaskGroupSearchLength) return null;
+  return value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "") || null;
+}
 
 const groupIdentity = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 /** The largest member position, `task_group_member_limit_v1()`. */
@@ -44,6 +62,22 @@ function boundedInteger(value: string | null, minimum: number, maximum: number):
   return number >= minimum && number <= maximum ? number : null;
 }
 
+/**
+ * The search draft after the address changes.
+ *
+ * `ownHref` is the address that the search box itself navigated to, or null. After that
+ * navigation, the box keeps its draft as the user typed it, also a space at the end that the search
+ * does not use. Each other change of the address drops the draft, also Back to an entry with the
+ * same search, so a pending search cannot undo it.
+ */
+export function searchDraftAfterNavigation(
+  draft: string | null,
+  ownHref: string | null,
+  location: TaskGroupsLocationState,
+): string | null {
+  return ownHref !== null && ownHref === taskGroupsLocationHref(location) ? draft : null;
+}
+
 /** Read the task groups state from a query string. A value out of range falls back to its default. */
 export function parseTaskGroupsLocation(search: string | URLSearchParams): TaskGroupsLocationState {
   const parameters = typeof search === "string" ? new URLSearchParams(search) : search;
@@ -52,6 +86,7 @@ export function parseTaskGroupsLocation(search: string | URLSearchParams): TaskG
   const groupId = parameters.get("group")?.trim() ?? "";
   return {
     state: dashboardTaskGroupStateFilters.find((value) => value === state) ?? "all",
+    search: taskGroupSearch(parameters.get("q") ?? ""),
     page: boundedInteger(parameters.get("page"), 1, dashboardPageMax) ?? 1,
     pageSize:
       dashboardTaskGroupPageSizes.find((value) => value === pageSize) ?? defaultTaskGroupPageSize,
@@ -68,6 +103,7 @@ export function taskGroupsLocationHref(state: TaskGroupsLocationState): string {
     if (state.after !== null) parameters.set("after", String(state.after));
   } else {
     if (state.state !== "all") parameters.set("state", state.state);
+    if (state.search !== null) parameters.set("q", state.search);
     if (state.page !== 1) parameters.set("page", String(state.page));
   }
   if (state.pageSize !== defaultTaskGroupPageSize)

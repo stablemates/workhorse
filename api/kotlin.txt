@@ -50,6 +50,7 @@ run.workhorse.kotlin: public suspend fun run.workhorse.Queue.assertCompatibleSus
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.cancelSuspend(taskId: java.util.UUID, requestedBy: String? = null, reason: String? = null, connection: java.sql.Connection? = null): run.workhorse.CancelResult
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.completeHumanWaitSuspend(taskId: java.util.UUID, name: String, result: Any?, idempotencyKey: String, requestedBy: String, connection: java.sql.Connection? = null): run.workhorse.HumanWaitCompletionResult
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.createTaskGroupSuspend(callbacks: run.workhorse.TaskGroupCallbacks, connection: java.sql.Connection? = null): run.workhorse.TaskGroup
+run.workhorse.kotlin: public suspend fun run.workhorse.Queue.createTaskGroupSuspend(callbacks: run.workhorse.TaskGroupCallbacks, name: String, connection: java.sql.Connection? = null): run.workhorse.TaskGroup
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.enqueueManySuspend(requests: List<run.workhorse.EnqueueRequest>, connection: java.sql.Connection? = null): List<run.workhorse.EnqueueResult>
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.enqueueSuspend(taskType: String, payload: Any?, options: run.workhorse.EnqueueOptions = EnqueueOptions.defaults(), connection: java.sql.Connection? = null): run.workhorse.EnqueueResult
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.findTaskGroupSuspend(taskId: java.util.UUID, connection: java.sql.Connection? = null): run.workhorse.TaskGroupLink?
@@ -67,6 +68,7 @@ run.workhorse.kotlin: public suspend fun run.workhorse.Queue.syncContractsSuspen
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.syncRateLimitPoliciesSuspend(namespace: String, definitions: List<run.workhorse.RateLimitPolicyDefinition>, prune: Boolean = true, connection: java.sql.Connection? = null): List<run.workhorse.RateLimitPolicy>
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.syncSchedulesSuspend(namespace: String, schedules: List<run.workhorse.ScheduleDefinition>, prune: Boolean = true, connection: java.sql.Connection? = null): Unit
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.taskGroupSuspend(callbacks: run.workhorse.TaskGroupCallbacks, connection: java.sql.Connection? = null, block: run.workhorse.TaskGroupBuilder.() -> Unit): run.workhorse.TaskGroupBlockResult
+run.workhorse.kotlin: public suspend fun run.workhorse.Queue.taskGroupSuspend(callbacks: run.workhorse.TaskGroupCallbacks, name: String, connection: java.sql.Connection? = null, block: run.workhorse.TaskGroupBuilder.() -> Unit): run.workhorse.TaskGroupBlockResult
 
 jvm file class run.workhorse.kotlin.AdminSuspend
 run.workhorse.kotlin.AdminSuspend: fun run.workhorse.Admin.assertCompatibleSuspend(java.sql.Connection?)
@@ -107,6 +109,7 @@ run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.addToTaskGroupSuspend
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.assertCompatibleSuspend(java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.cancelSuspend(java.util.UUID, String?, String?, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.completeHumanWaitSuspend(java.util.UUID, String, Any?, String, String, java.sql.Connection?)
+run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.createTaskGroupSuspend(run.workhorse.TaskGroupCallbacks, String, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.createTaskGroupSuspend(run.workhorse.TaskGroupCallbacks, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.enqueueManySuspend(List<run.workhorse.EnqueueRequest>, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.enqueueSuspend(String, Any?, run.workhorse.EnqueueOptions, java.sql.Connection?)
@@ -124,6 +127,7 @@ run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.syncConcurrencyPolici
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.syncContractsSuspend(Map<String, run.workhorse.TaskTypeContracts>, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.syncRateLimitPoliciesSuspend(String, List<run.workhorse.RateLimitPolicyDefinition>, Boolean, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.syncSchedulesSuspend(String, List<run.workhorse.ScheduleDefinition>, Boolean, java.sql.Connection?)
+run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.taskGroupSuspend(run.workhorse.TaskGroupCallbacks, String, java.sql.Connection?, run.workhorse.TaskGroupBuilder.() -> Unit)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.taskGroupSuspend(run.workhorse.TaskGroupCallbacks, java.sql.Connection?, run.workhorse.TaskGroupBuilder.() -> Unit)
 
 jvm file class run.workhorse.kotlin.WorkerScopeKt

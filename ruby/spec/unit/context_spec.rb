@@ -169,7 +169,7 @@ RSpec.describe W::HandlerContext do
     executor = FakeExecutor.new { [] }
     ctx = context(executor)
     expect([ctx.task_group.get, ctx.task_group.get]).to eq([nil, nil])
-    expect(executor.statements.map(&:first)).to eq([W::SqlCatalogue::TASK_GROUP_FOR_TASK_V1])
+    expect(executor.statements.map(&:first)).to eq([W::SqlCatalogue::TASK_GROUP_FOR_TASK_V2])
   end
 
   it "raises LeaseLostError when a stale attempt writes" do

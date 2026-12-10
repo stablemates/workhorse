@@ -932,7 +932,7 @@
         },
         {
           "id": "create-task-group",
-          "sql": "SELECT jsonb_build_object('groupId', min(group_id::text), 'members', count(task_id)) AS value FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)",
+          "sql": "SELECT jsonb_build_object('groupId', min(group_id::text), 'members', count(task_id)) AS value FROM workhorse.create_task_group_v2($1::jsonb, $2::jsonb, $3::boolean, $4::text)",
           "parameters": [
             {
               "onFinish": {
@@ -989,7 +989,8 @@
                 ]
               }
             ],
-            true
+            true,
+            "  Conformance import  "
           ],
           "expect": {
             "rows": [
@@ -9402,6 +9403,7 @@
                     "id": {
                       "$ref": "crowdedTaskGroup"
                     },
+                    "name": null,
                     "state": "open",
                     "counts": {
                       "total": 0,
@@ -9425,6 +9427,7 @@
                     "id": {
                       "$ref": "cancelTaskGroup"
                     },
+                    "name": null,
                     "state": "open",
                     "counts": {
                       "total": 1,
@@ -9453,6 +9456,7 @@
                     "id": {
                       "$ref": "taskGroup"
                     },
+                    "name": "Conformance import",
                     "state": "sealed",
                     "counts": {
                       "total": 3,
@@ -9488,6 +9492,7 @@
                     "cancelReason": null
                   }
                 ],
+                "search": null,
                 "hasMore": false,
                 "pageSize": 50
               }
@@ -9514,6 +9519,7 @@
                     "id": {
                       "$ref": "taskGroup"
                     },
+                    "name": "Conformance import",
                     "state": "sealed",
                     "counts": {
                       "total": 3,
@@ -9549,6 +9555,312 @@
                     "cancelReason": null
                   }
                 ],
+                "search": null,
+                "hasMore": false,
+                "pageSize": 25
+              }
+            }
+          }
+        },
+        {
+          "id": "task-groups-search",
+          "procedure": "taskGroups",
+          "request": {
+            "json": {
+              "search": " conformance*IMPORT ",
+              "pageSize": 25
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "state": "all",
+                "groups": [
+                  {
+                    "id": {
+                      "$ref": "taskGroup"
+                    },
+                    "name": "Conformance import",
+                    "state": "sealed",
+                    "counts": {
+                      "total": 3,
+                      "failed": 0,
+                      "pending": 2,
+                      "canceled": 0,
+                      "succeeded": 1
+                    },
+                    "result": null,
+                    "sealedAt": {
+                      "$type": "timestamp"
+                    },
+                    "callbacks": [
+                      {
+                        "kind": "onFinish",
+                        "taskId": null
+                      },
+                      {
+                        "kind": "onSuccess",
+                        "taskId": null
+                      },
+                      {
+                        "kind": "onFailure",
+                        "taskId": null
+                      }
+                    ],
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "canceledAt": null,
+                    "canceledBy": null,
+                    "finishedAt": null,
+                    "cancelReason": null
+                  }
+                ],
+                "search": "conformance*IMPORT",
+                "hasMore": false,
+                "pageSize": 25
+              }
+            }
+          }
+        },
+        {
+          "id": "task-groups-search-code-points",
+          "procedure": "taskGroups",
+          "request": {
+            "json": {
+              "search": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "state": "all",
+                "groups": [],
+                "search": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+                "hasMore": false,
+                "pageSize": 50
+              }
+            }
+          }
+        },
+        {
+          "id": "task-groups-search-too-long",
+          "procedure": "taskGroups",
+          "request": {
+            "json": {
+              "search": "                                                                                                                                                                                                        x"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          }
+        },
+        {
+          "id": "task-groups-search-other-space",
+          "procedure": "taskGroups",
+          "request": {
+            "json": {
+              "search": " conformance*IMPORT"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "state": "all",
+                "groups": [],
+                "search": " conformance*IMPORT",
+                "hasMore": false,
+                "pageSize": 50
+              }
+            }
+          }
+        },
+        {
+          "id": "task-groups-search-vertical-tab",
+          "procedure": "taskGroups",
+          "request": {
+            "json": {
+              "search": "\u000bconformance*IMPORT\u000b\f"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "state": "all",
+                "groups": [
+                  {
+                    "id": {
+                      "$ref": "taskGroup"
+                    },
+                    "name": "Conformance import",
+                    "state": "sealed",
+                    "counts": {
+                      "total": 3,
+                      "failed": 0,
+                      "pending": 2,
+                      "canceled": 0,
+                      "succeeded": 1
+                    },
+                    "result": null,
+                    "sealedAt": {
+                      "$type": "timestamp"
+                    },
+                    "callbacks": [
+                      {
+                        "kind": "onFinish",
+                        "taskId": null
+                      },
+                      {
+                        "kind": "onSuccess",
+                        "taskId": null
+                      },
+                      {
+                        "kind": "onFailure",
+                        "taskId": null
+                      }
+                    ],
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "canceledAt": null,
+                    "canceledBy": null,
+                    "finishedAt": null,
+                    "cancelReason": null
+                  }
+                ],
+                "search": "conformance*IMPORT",
+                "hasMore": false,
+                "pageSize": 50
+              }
+            }
+          }
+        },
+        {
+          "id": "task-groups-search-blank",
+          "procedure": "taskGroups",
+          "request": {
+            "json": {
+              "search": " \t",
+              "pageSize": 25
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "state": "all",
+                "groups": [
+                  {
+                    "id": {
+                      "$ref": "crowdedTaskGroup"
+                    },
+                    "name": null,
+                    "state": "open",
+                    "counts": {
+                      "total": 0,
+                      "failed": 0,
+                      "pending": 0,
+                      "canceled": 0,
+                      "succeeded": 0
+                    },
+                    "result": null,
+                    "sealedAt": null,
+                    "callbacks": [],
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "canceledAt": null,
+                    "canceledBy": null,
+                    "finishedAt": null,
+                    "cancelReason": null
+                  },
+                  {
+                    "id": {
+                      "$ref": "cancelTaskGroup"
+                    },
+                    "name": null,
+                    "state": "open",
+                    "counts": {
+                      "total": 1,
+                      "failed": 0,
+                      "pending": 1,
+                      "canceled": 0,
+                      "succeeded": 0
+                    },
+                    "result": null,
+                    "sealedAt": null,
+                    "callbacks": [
+                      {
+                        "kind": "onFinish",
+                        "taskId": null
+                      }
+                    ],
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "canceledAt": null,
+                    "canceledBy": null,
+                    "finishedAt": null,
+                    "cancelReason": null
+                  },
+                  {
+                    "id": {
+                      "$ref": "taskGroup"
+                    },
+                    "name": "Conformance import",
+                    "state": "sealed",
+                    "counts": {
+                      "total": 3,
+                      "failed": 0,
+                      "pending": 2,
+                      "canceled": 0,
+                      "succeeded": 1
+                    },
+                    "result": null,
+                    "sealedAt": {
+                      "$type": "timestamp"
+                    },
+                    "callbacks": [
+                      {
+                        "kind": "onFinish",
+                        "taskId": null
+                      },
+                      {
+                        "kind": "onSuccess",
+                        "taskId": null
+                      },
+                      {
+                        "kind": "onFailure",
+                        "taskId": null
+                      }
+                    ],
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "canceledAt": null,
+                    "canceledBy": null,
+                    "finishedAt": null,
+                    "cancelReason": null
+                  }
+                ],
+                "search": null,
                 "hasMore": false,
                 "pageSize": 25
               }
@@ -9573,6 +9885,7 @@
                   "id": {
                     "$ref": "taskGroup"
                   },
+                  "name": "Conformance import",
                   "state": "sealed",
                   "counts": {
                     "total": 3,
@@ -9710,6 +10023,7 @@
                   "id": {
                     "$ref": "taskGroup"
                   },
+                  "name": "Conformance import",
                   "state": "sealed",
                   "counts": {
                     "total": 3,
@@ -9815,6 +10129,7 @@
                   "id": {
                     "$ref": "crowdedTaskGroup"
                   },
+                  "name": null,
                   "state": "open",
                   "counts": {
                     "total": 0,
@@ -14372,6 +14687,7 @@
                     "id": {
                       "$ref": "crowdedTaskGroup"
                     },
+                    "name": null,
                     "state": "open",
                     "counts": {
                       "total": 0,
@@ -14395,6 +14711,7 @@
                     "id": {
                       "$ref": "cancelTaskGroup"
                     },
+                    "name": null,
                     "state": "open",
                     "counts": {
                       "total": 1,
@@ -14423,6 +14740,7 @@
                     "id": {
                       "$ref": "taskGroup"
                     },
+                    "name": "Conformance import",
                     "state": "sealed",
                     "counts": {
                       "total": 3,
@@ -14458,6 +14776,7 @@
                     "cancelReason": null
                   }
                 ],
+                "search": null,
                 "hasMore": false,
                 "pageSize": 50
               }
@@ -14483,6 +14802,7 @@
                   "id": {
                     "$ref": "taskGroup"
                   },
+                  "name": "Conformance import",
                   "state": "sealed",
                   "counts": {
                     "total": 3,
@@ -15446,6 +15766,7 @@
                 "id": {
                   "$ref": "cancelTaskGroup"
                 },
+                "name": null,
                 "state": "finished",
                 "result": "failed",
                 "counts": {
@@ -15503,6 +15824,7 @@
                 "id": {
                   "$ref": "cancelTaskGroup"
                 },
+                "name": null,
                 "state": "finished",
                 "result": "failed",
                 "counts": {
@@ -15556,6 +15878,7 @@
                   "id": {
                     "$ref": "cancelTaskGroup"
                   },
+                  "name": null,
                   "state": "finished",
                   "counts": {
                     "total": 1,
@@ -18734,6 +19057,7 @@
                   "id": {
                     "$ref": "lostCallbackGroup"
                   },
+                  "name": null,
                   "state": "finished",
                   "counts": {
                     "total": 1,

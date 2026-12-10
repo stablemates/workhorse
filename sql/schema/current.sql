@@ -1862,6 +1862,8 @@ CREATE TABLE IF NOT EXISTS workhorse.task_group (
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   shard_count smallint NOT NULL,
   pending_shard_count integer NOT NULL DEFAULT 0,
+  -- A label for a person (ADR 0095). Only create_task_group_v2 writes it, and it checks the value.
+  name text,
   CONSTRAINT task_group_counts_check CHECK (
     succeeded_count + failed_count + canceled_count <= total_count
   ),
@@ -21930,12 +21932,13 @@ $$;
 -- statement without a lock. For a finished group, they are the counts on its row. A callback that
 -- failed to enqueue at the finish has a failure object with the code, the message, and the time
 -- of its callback_failed event.
-CREATE OR REPLACE FUNCTION workhorse.get_task_group_v1(p_group_id uuid)
+-- get_task_group_v1 with the name of the group as the last column (ADR 0095).
+CREATE OR REPLACE FUNCTION workhorse.get_task_group_v2(p_group_id uuid)
 RETURNS TABLE (
   group_id uuid, state text, result text, total integer, succeeded integer, failed integer,
   canceled integer, pending integer, created_at timestamptz, sealed_at timestamptz,
   finished_at timestamptz, canceled_at timestamptz, canceled_by text, cancel_reason text,
-  callbacks jsonb
+  callbacks jsonb, name text
 )
 LANGUAGE sql
 STABLE
@@ -21974,7 +21977,8 @@ AS $$
                 LIMIT 1
              ) failure ON true
             WHERE requested.request IS NOT NULL
-         )
+         ),
+         task_group.name
     FROM workhorse.task_group task_group
     CROSS JOIN LATERAL (
       SELECT COALESCE(sum(shard.total_count), 0)::integer AS total,
@@ -21997,6 +22001,23 @@ AS $$
    WHERE task_group.id = p_group_id;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.get_task_group_v1(p_group_id uuid)
+RETURNS TABLE (
+  group_id uuid, state text, result text, total integer, succeeded integer, failed integer,
+  canceled integer, pending integer, created_at timestamptz, sealed_at timestamptz,
+  finished_at timestamptz, canceled_at timestamptz, canceled_by text, cancel_reason text,
+  callbacks jsonb
+)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT snapshot.group_id, snapshot.state, snapshot.result, snapshot.total, snapshot.succeeded,
+         snapshot.failed, snapshot.canceled, snapshot.pending, snapshot.created_at,
+         snapshot.sealed_at, snapshot.finished_at, snapshot.canceled_at, snapshot.canceled_by,
+         snapshot.cancel_reason, snapshot.callbacks
+    FROM workhorse.get_task_group_v2(p_group_id) snapshot;
+$$;
+
 -- The group a task is a member of, or the group whose callback the task is.
 CREATE OR REPLACE FUNCTION workhorse.task_group_for_task_v1(p_task_id uuid)
 RETURNS TABLE (
@@ -22016,6 +22037,28 @@ AS $$
   SELECT 'callback'::text, callback.kind, snapshot.*
     FROM workhorse.task_group_callback callback
     CROSS JOIN LATERAL workhorse.get_task_group_v1(callback.group_id) snapshot
+   WHERE callback.task_id = p_task_id;
+$$;
+
+-- task_group_for_task_v1 with the name of the group as the last column (ADR 0095).
+CREATE OR REPLACE FUNCTION workhorse.task_group_for_task_v2(p_task_id uuid)
+RETURNS TABLE (
+  role text, callback_kind text, group_id uuid, state text, result text, total integer,
+  succeeded integer, failed integer, canceled integer, pending integer,
+  created_at timestamptz, sealed_at timestamptz, finished_at timestamptz,
+  canceled_at timestamptz, canceled_by text, cancel_reason text, callbacks jsonb, name text
+)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT 'member'::text, NULL::text, snapshot.*
+    FROM workhorse.task_group_member member
+    CROSS JOIN LATERAL workhorse.get_task_group_v2(member.group_id) snapshot
+   WHERE member.task_id = p_task_id
+  UNION ALL
+  SELECT 'callback'::text, callback.kind, snapshot.*
+    FROM workhorse.task_group_callback callback
+    CROSS JOIN LATERAL workhorse.get_task_group_v2(callback.group_id) snapshot
    WHERE callback.task_id = p_task_id;
 $$;
 
@@ -22716,6 +22759,23 @@ BEGIN
 END;
 $$;
 
+-- seal_task_group_v1 with the name of the group as the last column (ADR 0095).
+CREATE OR REPLACE FUNCTION workhorse.seal_task_group_v2(p_group_id uuid)
+RETURNS TABLE (
+  group_id uuid, state text, result text, total integer, succeeded integer, failed integer,
+  canceled integer, pending integer, created_at timestamptz, sealed_at timestamptz,
+  finished_at timestamptz, canceled_at timestamptz, canceled_by text, cancel_reason text,
+  callbacks jsonb, name text
+)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF p_group_id IS NULL THEN RAISE EXCEPTION 'task group identity is required'; END IF;
+  PERFORM workhorse.seal_task_group_internal_v1(p_group_id);
+  RETURN QUERY SELECT * FROM workhorse.get_task_group_v2(p_group_id);
+END;
+$$;
+
 -- Create a group with up to one callback of each kind, add the given requests, and optionally seal
 -- it, all in one transaction. The SDK block form uses one call with p_seal. A callback request is an
 -- ordinary enqueue request without enqueue idempotency, debounce, or throttle, because the enqueue
@@ -22725,10 +22785,15 @@ $$;
 -- The function returns one row for each request. Without requests, it returns one row whose
 -- ordinal, task, and outcome are null. On a contract mismatch, it creates nothing and returns the
 -- mismatch row with a null group.
-CREATE OR REPLACE FUNCTION workhorse.create_task_group_v1(
+-- create_task_group_v1 with an optional name (ADR 0095). The name is a label for a person. It is
+-- not unique, and no call changes it. The function trims space characters from the name. A name
+-- that is empty after the trim, or longer than 200 characters, fails the call. A NULL name stores
+-- no name.
+CREATE OR REPLACE FUNCTION workhorse.create_task_group_v2(
   p_callbacks jsonb DEFAULT '{}'::jsonb,
   p_requests jsonb DEFAULT '[]'::jsonb,
-  p_seal boolean DEFAULT false
+  p_seal boolean DEFAULT false,
+  p_name text DEFAULT NULL
 ) RETURNS TABLE (group_id uuid, ordinal integer, task_id uuid, outcome text, reason text)
 LANGUAGE plpgsql
 AS $$
@@ -22745,7 +22810,13 @@ DECLARE
   v_count integer;
   v_row record;
   v_sentinel constant text := 'workhorse: task group callback checked';
+  -- Space, tab, line feed, carriage return, form feed, and vertical tab. The vertical tab is the
+  -- octal escape \013, because PostgreSQL 15 and 16 read the escape \v as the letter v.
+  v_name text := btrim(p_name, E' \t\n\r\f\013');
 BEGIN
+  IF p_name IS NOT NULL AND (v_name = '' OR char_length(v_name) > 200) THEN
+    RAISE EXCEPTION 'task group name must contain between 1 and 200 characters after the trim';
+  END IF;
   IF jsonb_typeof(v_callbacks) <> 'object'
      OR v_callbacks - ARRAY['onFinish', 'onSuccess', 'onFailure'] <> '{}'::jsonb THEN
     RAISE EXCEPTION 'task group callbacks must be an object with only onFinish, onSuccess, and onFailure';
@@ -22798,12 +22869,13 @@ BEGIN
 
   -- The group gets all of its shard rows now. A shard row exists for the full life of its group,
   -- so every later change locks rows that already exist.
-  INSERT INTO workhorse.task_group(on_finish, on_success, on_failure, shard_count)
+  INSERT INTO workhorse.task_group(on_finish, on_success, on_failure, shard_count, name)
   VALUES (
     NULLIF(v_callbacks->'onFinish', 'null'::jsonb),
     NULLIF(v_callbacks->'onSuccess', 'null'::jsonb),
     NULLIF(v_callbacks->'onFailure', 'null'::jsonb),
-    workhorse.task_group_shard_count_v1()
+    workhorse.task_group_shard_count_v1(),
+    v_name
   )
   RETURNING id, shard_count INTO v_group_id, v_shard_count;
   INSERT INTO workhorse.task_group_shard(group_id, shard)
@@ -22838,6 +22910,20 @@ BEGIN
   IF v_count = 0 THEN
     RETURN QUERY SELECT v_group_id, NULL::integer, NULL::uuid, NULL::text, NULL::text;
   END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.create_task_group_v1(
+  p_callbacks jsonb DEFAULT '{}'::jsonb,
+  p_requests jsonb DEFAULT '[]'::jsonb,
+  p_seal boolean DEFAULT false
+) RETURNS TABLE (group_id uuid, ordinal integer, task_id uuid, outcome text, reason text)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RETURN QUERY SELECT created.group_id, created.ordinal, created.task_id, created.outcome,
+                      created.reason
+                 FROM workhorse.create_task_group_v2(p_callbacks, p_requests, p_seal, NULL) created;
 END;
 $$;
 
@@ -22999,6 +23085,28 @@ BEGIN
   -- canceled member finishes it, possibly after its handler acknowledges the cancellation.
   PERFORM workhorse.finish_task_group_internal_v1(p_group_id);
   RETURN QUERY SELECT * FROM workhorse.get_task_group_v1(p_group_id);
+END;
+$$;
+
+-- cancel_task_group_v1 with the name of the group as the last column (ADR 0095). The function
+-- runs cancel_task_group_v1, so the two functions take the same locks in the same order. It then
+-- reads the group again in the same transaction. If the group does not exist, it returns no row.
+CREATE OR REPLACE FUNCTION workhorse.cancel_task_group_v2(
+  p_group_id uuid,
+  p_requested_by text,
+  p_reason text,
+  p_request_id text
+) RETURNS TABLE (
+  group_id uuid, state text, result text, total integer, succeeded integer, failed integer,
+  canceled integer, pending integer, created_at timestamptz, sealed_at timestamptz,
+  finished_at timestamptz, canceled_at timestamptz, canceled_by text, cancel_reason text,
+  callbacks jsonb, name text
+)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM 1 FROM workhorse.cancel_task_group_v1(p_group_id, p_requested_by, p_reason, p_request_id);
+  RETURN QUERY SELECT * FROM workhorse.get_task_group_v2(p_group_id);
 END;
 $$;
 
@@ -23406,10 +23514,11 @@ END;
 $$;
 
 -- One dashboard/v1 page of task groups, newest first (ADR 0096). The input carries state (all,
--- open, sealed, or finished), page, and pageSize. The page without a filter reads
+-- open, sealed, or finished), an optional search, page, and pageSize. The page without a filter reads
 -- task_group_created_idx. A page with a filter reads task_group_state_created_idx, so a state that
--- few groups have does not walk the groups of the other states. Each group
--- has the snapshot of get_task_group_v1, so a group that is not finished shows the sums of its
+-- few groups have does not walk the groups of the other states. A search matches
+-- the name or the ID of a group, as the task list search does. Each group
+-- has the snapshot of get_task_group_v2, so a group that is not finished shows the sums of its
 -- shard rows. The page reads one group more than it returns, so hasMore costs no count of the whole
 -- table. The dashboard reads task groups only through functions, so the task group tables do not
 -- become a governed dashboard read.
@@ -23422,6 +23531,14 @@ DECLARE
   v_state text := COALESCE(p_input->>'state', 'all');
   v_page integer := COALESCE((p_input->>'page')::integer, 1);
   v_page_size integer := COALESCE((p_input->>'pageSize')::integer, 50);
+  -- The function trims the search, so each dashboard backend gets the same match for the same
+  -- input. A search that is empty after the trim selects every group.
+  v_search text := NULLIF(btrim(p_input->>'search', E' \t\n\r\f\013'), '');
+  -- The pattern of the task list search: '*' matches any text, and '!' escapes '%', '_', and '!'.
+  v_search_filter text := CASE WHEN v_search IS NULL THEN NULL ELSE
+    '%' || replace(replace(replace(replace(
+      v_search, '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') || '%'
+  END;
   v_ids uuid[];
 BEGIN
   IF v_state NOT IN ('all', 'open', 'sealed', 'finished') THEN
@@ -23437,7 +23554,20 @@ BEGIN
   -- The filtered page also orders by state, the first column of task_group_state_created_idx. The
   -- order of the page does not change, because every row has the same state. Without it, a generic
   -- plan, which PL/pgSQL can choose after five calls, reads task_group_created_idx and filters it.
-  IF v_state = 'all' THEN
+  IF v_search_filter IS NOT NULL THEN
+    -- A search reads the groups newest first and keeps each group whose name or ID matches. The
+    -- terminal_storage routine deletes finished groups, so the scan stays short.
+    v_ids := ARRAY(
+      SELECT task_group.id
+        FROM workhorse.task_group task_group
+       WHERE (v_state = 'all' OR task_group.state = v_state)
+         AND (task_group.name ILIKE v_search_filter ESCAPE '!'
+              OR task_group.id::text ILIKE v_search_filter ESCAPE '!')
+       ORDER BY task_group.created_at DESC, task_group.id DESC
+      OFFSET (v_page - 1) * v_page_size
+       LIMIT v_page_size + 1
+    );
+  ELSIF v_state = 'all' THEN
     v_ids := ARRAY(
       SELECT task_group.id
         FROM workhorse.task_group task_group
@@ -23462,12 +23592,14 @@ BEGIN
     )
     SELECT jsonb_build_object(
       'state', v_state,
+      'search', v_search,
       'page', v_page,
       'pageSize', v_page_size,
       'hasMore', (SELECT count(*) FROM listed) > v_page_size,
       'groups', (
         SELECT COALESCE(jsonb_agg(jsonb_build_object(
                  'id', snapshot.group_id,
+                 'name', snapshot.name,
                  'state', snapshot.state,
                  'result', snapshot.result,
                  'counts', jsonb_build_object(
@@ -23497,7 +23629,7 @@ BEGIN
                  )
                ) ORDER BY listed.ordinal), '[]'::jsonb)
           FROM listed
-          CROSS JOIN LATERAL workhorse.get_task_group_v1(listed.id) snapshot
+          CROSS JOIN LATERAL workhorse.get_task_group_v2(listed.id) snapshot
          WHERE listed.ordinal <= v_page_size
       )
     )
@@ -27280,10 +27412,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (108, 'bound two retention reads and keep each hold end that a window makes irrelevant'),
   (109, 'filter a claim by the task types that the worker has handlers for'),
   (110, 'add a default retry policy for each queue'),
-  (111, 'validate the check of the default retry policy of each queue')
+  (111, 'validate the check of the default retry policy of each queue'),
+  (112, 'give a task group an optional name and search the dashboard group list')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (111) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (112) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

@@ -100,22 +100,31 @@ module Stablemates
       # +add_to_task_group+, then seal the group with +seal_task_group+. When the group is sealed and
       # every member task is finished, Workhorse enqueues +on_finish+, and +on_success+ or
       # +on_failure+ as the result selects.
-      def create_task_group(on_finish: nil, on_success: nil, on_failure: nil)
-        create_group({on_finish: on_finish, on_success: on_success, on_failure: on_failure}, [], false).group
+      #
+      # +name+ is the name of the group, a String, or nil for a group with no name. It is a label for
+      # a person, for example "nightly import 2026-12-09". It is not unique, and no call changes it.
+      # Workhorse trims space characters from it. The trimmed name must have 1 to 200 characters, or
+      # the create call fails and creates no group.
+      def create_task_group(on_finish: nil, on_success: nil, on_failure: nil, name: nil)
+        create_group({on_finish: on_finish, on_success: on_success, on_failure: on_failure}, [], false, name).group
       end
 
       # Creates a task group, yields a TaskGroupBuilder, adds the tasks the block collects, and
       # seals the group, in one statement and so in one transaction. Returns a
-      # TaskGroupBlockResult. The callbacks are those of +create_task_group+. An Active Job enqueued
-      # through the Workhorse adapter inside the block joins the group. If the block raises, nothing
-      # is enqueued. A group with no tasks finishes at the seal.
-      def task_group(on_finish: nil, on_success: nil, on_failure: nil)
+      # TaskGroupBlockResult. The callbacks and +name+ are those of +create_task_group+. An Active Job
+      # enqueued through the Workhorse adapter inside the block joins the group. If the block raises,
+      # nothing is enqueued. A group with no tasks finishes at the seal.
+      #
+      # +name+ is the name of the group, a String, or nil for a group with no name. It is a label for
+      # a person. It is not unique, and no call changes it. Workhorse trims space characters from it.
+      # The trimmed name must have 1 to 200 characters, or the create call fails and enqueues nothing.
+      def task_group(on_finish: nil, on_success: nil, on_failure: nil, name: nil)
         raise ArgumentError, "task_group needs a block" unless block_given?
 
         builder = TaskGroupBuilder.new
         builder.collect { yield builder }
         result = create_group({on_finish: on_finish, on_success: on_success, on_failure: on_failure},
-          builder.requests, true)
+          builder.requests, true, name)
         builder.created(result.tasks)
         result
       end
@@ -149,15 +158,15 @@ module Stablemates
       def seal_task_group(group_id)
         group_id = TaskGroups.group_id(group_id)
         assert_compatible
-        TaskGroups.group(exactly_one(@executor.rows(SqlCatalogue::SEAL_TASK_GROUP_V1, [group_id]),
-          "seal_task_group_v1"))
+        TaskGroups.group(exactly_one(@executor.rows(SqlCatalogue::SEAL_TASK_GROUP_V2, [group_id]),
+          "seal_task_group_v2"))
       end
 
       # The TaskGroup, or nil when no such group exists.
       def get_task_group(group_id)
         group_id = TaskGroups.group_id(group_id)
         assert_compatible
-        row = @executor.rows(SqlCatalogue::GET_TASK_GROUP_V1, [group_id]).first
+        row = @executor.rows(SqlCatalogue::GET_TASK_GROUP_V2, [group_id]).first
         row && TaskGroups.group(row)
       end
 
@@ -179,7 +188,7 @@ module Stablemates
       def find_task_group(task_id)
         task_id = Values.task_id(task_id)
         assert_compatible
-        row = @executor.rows(SqlCatalogue::TASK_GROUP_FOR_TASK_V1, [task_id]).first
+        row = @executor.rows(SqlCatalogue::TASK_GROUP_FOR_TASK_V2, [task_id]).first
         row && TaskGroups.link(row)
       end
 
@@ -458,8 +467,10 @@ module Stablemates
 
       # Creates a group with +requests+ as its member tasks, and seals it when +seal+ is true. A
       # contract mismatch of a member or a callback creates nothing, and the retry serializes the
-      # callbacks again under the contracts the mismatch reloaded.
-      def create_group(callbacks, requests, seal)
+      # callbacks again under the contracts the mismatch reloaded. PostgreSQL trims +name+ and checks
+      # its length, so each SDK rejects the same names.
+      def create_group(callbacks, requests, seal, name)
+        optional_string(name, "task group name")
         callbacks.each do |kind, request|
           next if request.nil?
           raise ArgumentError, "#{kind} must be an EnqueueRequest or nil" unless request.is_a?(EnqueueRequest)
@@ -474,8 +485,8 @@ module Stablemates
         request_inputs(requests)
         group_id = nil
         rows = submit_requests(requests) do |document|
-          created = @executor.rows(SqlCatalogue::CREATE_TASK_GROUP_V1,
-            [serialize_callbacks(callbacks), document, seal.to_s])
+          created = @executor.rows(SqlCatalogue::CREATE_TASK_GROUP_V2,
+            [serialize_callbacks(callbacks), document, seal.to_s, name])
           group_id = created.first&.fetch("group_id")
           created
         end
@@ -486,7 +497,7 @@ module Stablemates
           requests))
       end
 
-      # The callback document of create_task_group_v1. A callback is enqueued later, so it carries
+      # The callback document of create_task_group_v2. A callback is enqueued later, so it carries
       # no run time unless the caller set one.
       def serialize_callbacks(callbacks)
         now = Time.now

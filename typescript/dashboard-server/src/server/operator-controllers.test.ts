@@ -300,6 +300,8 @@ describe("shared dashboard operator controllers", () => {
 
     await expect(controllers.taskController.cancelTaskGroup?.("group-1", audit)).resolves.toEqual({
       id: "group-1",
+      // The Admin snapshot has no name here, as one of an earlier release, so the wire gets null.
+      name: null,
       state: "finished",
       result: "failed",
       counts: { total: 2, succeeded: 1, failed: 0, canceled: 1, pending: 0 },

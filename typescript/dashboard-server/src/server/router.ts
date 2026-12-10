@@ -523,8 +523,34 @@ const taskGroupPageSize = z
   ])
   .default(50);
 /** One page of the task group list, newest first. */
+/**
+ * The group list search: at most 200 Unicode code points as sent, before the trim.
+ *
+ * The other backends check the same `maxLength` of the generated JSON Schema, which counts code
+ * points in the value as sent. A zod `max` counts UTF-16 code units, and it runs after a `trim`, so
+ * this check counts code points first and reports the issue that `max` reports. The trim then
+ * removes the space characters that `dashboard_task_groups_v1` removes, and no others.
+ */
+const taskGroupSearch = z
+  .string()
+  .superRefine((value, context) => {
+    if ([...value].length <= 200) return;
+    context.addIssue({
+      code: "too_big",
+      origin: "string",
+      maximum: 200,
+      inclusive: true,
+      input: value,
+      message: "Too big: expected string to have <=200 characters",
+    });
+  })
+  .meta({ maxLength: 200 })
+  .optional()
+  .transform((value) => value?.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "") || null);
 const taskGroupsInput = z.object({
   state: z.enum(dashboardTaskGroupStateFilters).default("all"),
+  /** Matches the name or the ID of a group, as the task search matches its fields. */
+  search: taskGroupSearch,
   page: dashboardPage,
   pageSize: taskGroupPageSize,
 });
@@ -539,7 +565,7 @@ const taskGroupDetailInput = z.object({
   after: z.number().int().min(0).max(100_000).nullable().default(null),
   pageSize: taskGroupPageSize,
 });
-/** One task group cancellation. `cancel_task_group_v1` requires a reason. */
+/** One task group cancellation. `cancel_task_group_v2` requires a reason. */
 const cancelTaskGroupInput = z.object({
   id: z.uuid(),
   audit: auditSchema,

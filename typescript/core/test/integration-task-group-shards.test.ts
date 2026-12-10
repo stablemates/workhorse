@@ -614,6 +614,7 @@ describe("task group counter shards", () => {
       expect(first.groups).toEqual([
         {
           id: open.id,
+          name: null,
           state: "open",
           result: null,
           counts: { total: 0, succeeded: 0, failed: 0, canceled: 0, pending: 0 },

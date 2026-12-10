@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 111,
+    "installedSchemaVersion": 112,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 112,
+    "installedSchemaVersion": 113,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,20 +16,20 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 111,
+    "installedSchemaVersion": 112,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
   },
   {
-    "id": "schema-before-the-queue-retry-default",
-    "installedSchemaVersion": 109,
+    "id": "schema-before-the-task-group-name",
+    "installedSchemaVersion": 111,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": false,
     "refusalCode": "schema-too-old",
-    "refusal": "Refuse every mutation until the schema is migrated: the admin client calls set_queue_retry_policy_v1 and queue_retry_policy_v1, which schema 109 does not carry.",
+    "refusal": "Refuse every mutation until the schema is migrated: the client calls create_task_group_v2 and get_task_group_v2, which schema 111 does not carry.",
     "note": "The served protocol matches, so only the schema floor refuses this client."
   },
   {
@@ -191,7 +191,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 111,
+    "installedSchemaVersion": 112,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -210,7 +210,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 111,
+    "installedSchemaVersion": 112,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -219,7 +219,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 111,
+    "installedSchemaVersion": 112,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -229,7 +229,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 111,
+    "installedSchemaVersion": 112,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

@@ -9,6 +9,7 @@ import run.workhorse.Queue
 import run.workhorse.TaskGroup
 import run.workhorse.TaskGroupCallbacks
 import run.workhorse.Worker
+import run.workhorse.kotlin.createTaskGroupSuspend
 import run.workhorse.kotlin.taskGroupSuspend
 import run.workhorse.kotlin.workhorseWorker
 
@@ -30,6 +31,15 @@ object TaskGroupsKotlinExamples {
           rows.chunked(1_000).forEach { slice -> add(slice) }
         }
         .group
+    // docs:end
+    return group
+  }
+
+  /** Creates an open group with a name that an operator can search for. */
+  suspend fun createNamed(queue: Queue, report: EnqueueRequest): TaskGroup {
+    // docs:start kotlin-task-groups-name
+    val group = queue.createTaskGroupSuspend(TaskGroupCallbacks(report, null, null), "import imp-7")
+    println(group.name) // "import imp-7"
     // docs:end
     return group
   }

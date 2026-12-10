@@ -462,6 +462,8 @@ class TaskGroup:
     cancel_reason: str | None
     # The requested callbacks in the order on_finish, on_success, on_failure.
     callbacks: tuple[TaskGroupCallback, ...]
+    # The name that the create call gave, or None. Workhorse trims it, and no call changes it.
+    name: str | None = None
 
 
 @dataclass(frozen=True)

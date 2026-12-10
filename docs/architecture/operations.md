@@ -492,14 +492,24 @@ fields, the command reports a usage error and exits 64.
 
 `admin task-groups` calls `WorkhorseAdminClient.listTaskGroups` over `dashboard_task_groups_v1`. It
 lists groups newest first. With `--json`, it emits `AdminTaskGroupPage`:
-`{state, page, pageSize, hasMore, groups}`. Each group has the `TaskGroup` shape of
-`Admin.getTaskGroup`, with dates as ISO strings.
+`{state, search, page, pageSize, hasMore, groups}`. Each group has the `TaskGroup` shape of
+`Admin.getTaskGroup`, with `name` and with dates as ISO strings. `search` is `null` when the
+command has no search. The text table has the columns `GROUP`, `NAME`, `STATE`, `RESULT`, `DONE`,
+`SUCCEEDED`, `FAILED`, `CANCELED`, `PENDING`, and `CREATED`. `NAME` shows `-` for a group with no
+name.
 
-| Flag      | Values                                                     | Default |
-| --------- | ---------------------------------------------------------- | ------- |
-| `--state` | One of `open`, `sealed`, or `finished`. Omit it for all.   | All     |
-| `--limit` | 1 through 100                                              | 50      |
-| `--page`  | 1 through 1,000. Read `page + 1` when `hasMore` is `true`. | 1       |
+| Flag       | Values                                                     | Default |
+| ---------- | ---------------------------------------------------------- | ------- |
+| `--state`  | One of `open`, `sealed`, or `finished`. Omit it for all.   | All     |
+| `--search` | At most 200 characters as typed, before the trim           | None    |
+| `--limit`  | 1 through 100                                              | 50      |
+| `--page`   | 1 through 1,000. Read `page + 1` when `hasMore` is `true`. | 1       |
+
+`--search` keeps each group whose name or ID contains the text, without regard to case. `*`
+matches any text, and `%`, `_`, and `!` match only themselves. The search applies together with
+`--state`. The command trims the text first, and an empty search lists every group. A search of
+more than 200 characters is a usage error and exits 64. `dashboard_task_groups_v1` applies the
+search, as [Task groups: Reads](task-groups.md#reads) describes.
 
 The function pages by number, not by cursor. Thus a group that is created between two reads moves
 the later pages by one group.
@@ -509,7 +519,7 @@ group through `Admin.getTaskGroup`. Then it reads one member page through
 `Admin.listTaskGroupMembers` and the newest 101 events through
 `list_newest_task_group_events_v1`, concurrently. With `--json`, it emits `AdminTaskGroupDetail`:
 
-- `group`, the `TaskGroup` snapshot with its counts and callbacks;
+- `group`, the `TaskGroup` snapshot with its name, counts, and callbacks;
 - `members`, at most `--limit` members after the position `--after` (default 0);
 - `nextAfter`, the `--after` value of the next member page, or `null` on the last page;
 - `events`, the newest 100 events, newest first;
@@ -693,7 +703,7 @@ functions and audit fields.
 `WorkhorseAdminClient.cancelTaskGroup` with `--actor` and `--request-id`, which defaults to a
 random UUID. The request id correlates the `canceled` event. It is not an idempotency key.
 
-`cancel_task_group_v1` returns the unchanged snapshot of a finished group. An earlier cancel can
+`cancel_task_group_v2` returns the unchanged snapshot of a finished group. An earlier cancel can
 also set `canceledAt` on that snapshot. Thus the snapshot does not show whether this call changed
 the group. The function writes a `canceled` event only when it does work, and the event records
 `request_id_digest`, the first 12 hex digits of the SHA-256 of the request id. The client uses this
@@ -1001,10 +1011,10 @@ This section states the limits and defaults that operators must know.
 
 ### Schema and PostgreSQL
 
-- The canonical artifact installs version 111, the whole current schema.
+- The canonical artifact installs version 112, the whole current schema.
 - Version 6 is the migration baseline. Its frozen copy is `sql/releases/0006.sql`.
 - A schema change is an upgrade, not a reinstall. `migrateSchema` applies the ordered steps under
-  `sql/migrations/`, which run from 6 to 111.
+  `sql/migrations/`, which run from 6 to 112.
 - Workhorse does not upgrade a database below 6
   ([ADR 0073](../decisions/0073-prune-the-migration-chain-to-the-0-2-0-baseline.md)).
 - Workhorse requires only plain PostgreSQL 15+. Workhorse installs no extension beyond the default

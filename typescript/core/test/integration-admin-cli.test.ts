@@ -1542,8 +1542,32 @@ describe("admin CLI task groups", () => {
     const human = await runAdmin(["task-groups", "--limit", "2"]);
     expect(human.code).toBe(0);
     expect(human.stdout).toContain("DONE");
-    expect(human.stdout).toContain(`${sealed.id}  sealed`);
+    expect(human.stdout).toMatch(new RegExp(`${sealed.id}\\s+-\\s+sealed`));
     expect(human.stdout).toContain("Next page: pass --page 2");
+  });
+
+  it("searches task groups by name or ID and shows the name", async () => {
+    const nightly = await queue.createTaskGroup({ name: "Nightly import" });
+    const other = await queue.createTaskGroup({ name: "Weekly report" });
+
+    const found = JSON.parse(
+      (await runAdmin(["task-groups", "--search", " NIGHTLY* ", "--json"])).stdout,
+    );
+    expect(found).toMatchObject({ search: "NIGHTLY*" });
+    expect(found.groups).toEqual([
+      expect.objectContaining({ id: nightly.id, name: "Nightly import" }),
+    ]);
+    const byId = JSON.parse(
+      (await runAdmin(["task-groups", "--search", other.id.slice(-12), "--json"])).stdout,
+    );
+    expect(byId.groups.map((group: { id: string }) => group.id)).toEqual([other.id]);
+
+    const human = await runAdmin(["task-groups", "--search", "weekly"]);
+    expect(human.code).toBe(0);
+    expect(human.stdout).toContain("NAME");
+    expect(human.stdout).toMatch(new RegExp(`${other.id}\\s+Weekly report\\s+open`));
+    const detail = await runAdmin(["task-group", other.id]);
+    expect(detail.stdout).toMatch(/name\s+Weekly report/);
   });
 
   // Each CLI start loads TypeScript in a new process and can take seconds on a loaded host, so each
@@ -1555,6 +1579,7 @@ describe("admin CLI task groups", () => {
     ["--page", "1001"],
     ["--limit", "101"],
     ["--after", "1"],
+    ["--search", "x".repeat(201)],
   ])("rejects a task-groups option: %s %s", async (...args) => {
     expect((await runAdmin(["task-groups", ...args])).code).toBe(64);
   });

@@ -158,6 +158,8 @@ type AdminTaskGroupStateFilter = "all" | TaskGroupState;
 /** One `admin task-groups` read: a page number from 1 and a page size from 1 through 100. */
 export interface AdminTaskGroupQuery {
   state?: TaskGroupState;
+  /** Matches the name or the ID of a group without regard to case. `*` matches any text. */
+  search?: string;
   page?: number;
   pageSize?: number;
 }
@@ -169,6 +171,7 @@ export interface AdminTaskGroupQuery {
  */
 export interface AdminTaskGroupPage {
   state: AdminTaskGroupStateFilter;
+  search: string | null;
   page: number;
   pageSize: number;
   hasMore: boolean;
@@ -218,6 +221,7 @@ const TASK_GROUP_CANCEL_EVENT_WINDOW = 1_000;
 /** One group as `dashboard_task_groups_v1` writes it: the snapshot fields with ISO times. */
 interface TaskGroupDocument {
   id: string;
+  name: string | null;
   state: TaskGroupState;
   result: TaskGroupResult | null;
   counts: TaskGroupCounts;
@@ -233,6 +237,7 @@ interface TaskGroupDocument {
 function taskGroupFromDocument(document: TaskGroupDocument): TaskGroup {
   return {
     id: document.id,
+    name: document.name,
     state: document.state,
     result: document.result,
     counts: document.counts,
@@ -609,11 +614,17 @@ export class WorkhorseAdminClient {
     const result = await this.pool.query<{
       result: Omit<AdminTaskGroupPage, "groups"> & { groups: TaskGroupDocument[] };
     }>(SQL_STATEMENTS["dashboard_task_groups_v1"], [
-      JSON.stringify({ state: query.state ?? "all", page: query.page, pageSize: query.pageSize }),
+      JSON.stringify({
+        state: query.state ?? "all",
+        search: query.search,
+        page: query.page,
+        pageSize: query.pageSize,
+      }),
     ]);
     const page = expectOneRow(result, "workhorse.dashboard_task_groups_v1").result;
     return {
       state: page.state,
+      search: page.search,
       page: page.page,
       pageSize: page.pageSize,
       hasMore: page.hasMore,
@@ -663,7 +674,7 @@ export class WorkhorseAdminClient {
   /**
    * Cancels one task group through {@link Admin.cancelTaskGroup}.
    *
-   * `cancel_task_group_v1` returns the unchanged snapshot of a finished group, and the snapshot
+   * `cancel_task_group_v2` returns the unchanged snapshot of a finished group, and the snapshot
    * alone cannot tell this call from an earlier cancel. The function writes a `canceled` event only
    * when it does work, and the event records a digest of the request id. Thus the client lists the
    * `canceled` events before the call, and the call canceled the group only if a new `canceled`
@@ -688,7 +699,7 @@ export class WorkhorseAdminClient {
       requestId: request.requestId,
     });
     if (group === null) return { status: "not_found", group: null };
-    // The digest has the form that `cancel_task_group_v1` writes to `request_id_digest`.
+    // The digest has the form that `cancel_task_group_v2` writes to `request_id_digest`.
     const digest = createHash("sha256")
       .update(request.requestId, "utf8")
       .digest("hex")

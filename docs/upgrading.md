@@ -7,6 +7,30 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.2.x to 1.3.0
+
+1.3.0 lets a caller give a task group a name, and it adds a search to the task group list of the
+dashboard and of `workhorse admin task-groups`. The upgrade is a rolling deployment, and a mixed
+fleet is supported while it runs.
+
+1. Run `workhorse schema migrate` from the deployment pipeline before any 1.3.0 process starts. The
+   command applies migration 0113 and leaves the schema at version 112. The SDK
+   schema floor rises from 110 to 112. A 1.3.0 process refuses every mutation on a schema below
+   version 112, because it calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+   `cancel_task_group_v2`, and `task_group_for_task_v2`.
+2. Roll out the new processes in any order. A 1.2.x process keeps working on schema 112, because
+   each `_v1` task group function stays. `create_task_group_v1` creates a group with no name.
+
+| Migration                                              | Schema version | Purpose                                                                                                                                                                                                                      |
+| ------------------------------------------------------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0113-name-a-task-group-and-search-the-group-list.sql` | 112            | The nullable column `task_group.name` holds the name of a group. Five `_v2` task group functions add the name, and `dashboard_task_groups_v1` accepts a `search` key. The column has no default, so PostgreSQL scans no row. |
+
+After the upgrade, each group that exists has no name, and each read gives `null` for its name. A
+1.2.x process that creates a group gives it no name. The search of the group list matches the name
+or the ID of a group, so a group with no name stays findable by its ID.
+[ADR 0095](decisions/0095-add-task-groups-with-completion-callbacks.md#amendment-a-task-group-can-have-a-name-and-the-group-list-has-a-search-2026-12-10)
+gives the reasons.
+
 ## Upgrade from 1.1.x to 1.2.0
 
 1.2.0 lets an operator set a default retry policy for a queue. Python, Go, and Rust also get a

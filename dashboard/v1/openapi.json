@@ -4894,6 +4894,10 @@
                           "finished"
                         ]
                       },
+                      "search": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
                       "page": {
                         "default": 1,
                         "type": "integer",
@@ -4927,11 +4931,10 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-groups-sealed.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-groups-search-other-space.",
                   "value": {
                     "json": {
-                      "state": "sealed",
-                      "pageSize": 25
+                      "search": " conformance*IMPORT"
                     }
                   }
                 }
@@ -4958,47 +4961,15 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-groups-sealed.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-groups-search-other-space.",
                     "value": {
                       "json": {
                         "page": 1,
-                        "state": "sealed",
-                        "groups": [
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "state": "sealed",
-                            "counts": {
-                              "total": 3,
-                              "failed": 0,
-                              "pending": 2,
-                              "canceled": 0,
-                              "succeeded": 1
-                            },
-                            "result": null,
-                            "sealedAt": "2026-01-01T00:00:00.000Z",
-                            "callbacks": [
-                              {
-                                "kind": "onFinish",
-                                "taskId": null
-                              },
-                              {
-                                "kind": "onSuccess",
-                                "taskId": null
-                              },
-                              {
-                                "kind": "onFailure",
-                                "taskId": null
-                              }
-                            ],
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "canceledAt": null,
-                            "canceledBy": null,
-                            "finishedAt": null,
-                            "cancelReason": null
-                          }
-                        ],
+                        "state": "all",
+                        "groups": [],
+                        "search": " conformance*IMPORT",
                         "hasMore": false,
-                        "pageSize": 25
+                        "pageSize": 50
                       }
                     }
                   }
@@ -5134,6 +5105,7 @@
                       "json": {
                         "group": {
                           "id": "00000000-0000-7000-8000-000000000000",
+                          "name": "Conformance import",
                           "state": "sealed",
                           "counts": {
                             "total": 3,
@@ -7974,6 +7946,7 @@
                     "value": {
                       "json": {
                         "id": "00000000-0000-7000-8000-000000000000",
+                        "name": null,
                         "state": "finished",
                         "result": "failed",
                         "counts": {
@@ -13182,6 +13155,16 @@
           "id": {
             "type": "string"
           },
+          "name": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
           "state": {
             "enum": [
               "finished",
@@ -13549,6 +13532,16 @@
               "finished",
               "open",
               "sealed"
+            ]
+          },
+          "search": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
             ]
           },
           "page": {
@@ -14521,28 +14514,9 @@
             "examples": {
               "validation": {
                 "summary": "Input rejected by the schema",
-                "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-invalid-page.",
+                "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-groups-search-too-long.",
                 "value": {
-                  "json": {
-                    "defined": false,
-                    "code": "BAD_REQUEST",
-                    "status": 400,
-                    "message": "Input validation failed",
-                    "data": {
-                      "issues": [
-                        {
-                          "origin": "number",
-                          "code": "too_small",
-                          "minimum": 1,
-                          "inclusive": true,
-                          "path": [
-                            "page"
-                          ],
-                          "message": "Too small: expected number to be >=1"
-                        }
-                      ]
-                    }
-                  }
+                  "json": null
                 }
               }
             }

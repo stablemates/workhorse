@@ -72,6 +72,22 @@ public suspend fun Queue.createTaskGroupSuspend(
   }
 
 /**
+ * Creates an open task group with [callbacks] and [name]. The name is a label for a person, for
+ * example `nightly import 2026-12-09`. It is not unique, and no call changes it. Workhorse trims
+ * space characters from it. The trimmed name must have 1 to 200 characters, or the create call
+ * fails and creates no group.
+ */
+public suspend fun Queue.createTaskGroupSuspend(
+  callbacks: TaskGroupCallbacks,
+  name: String,
+  connection: Connection? = null,
+): TaskGroup =
+  client(connection) {
+    if (connection == null) createTaskGroup(callbacks, name)
+    else createTaskGroup(connection, callbacks, name)
+  }
+
+/**
  * Creates a task group with [callbacks], adds the members that [block] declares, and seals it in
  * one transaction. [block] runs on the thread of the Java call.
  */
@@ -83,6 +99,22 @@ public suspend fun Queue.taskGroupSuspend(
   client(connection) {
     if (connection == null) taskGroup(callbacks) { it.block() }
     else taskGroup(connection, callbacks) { it.block() }
+  }
+
+/**
+ * Creates a task group with [callbacks] and [name], adds the members that [block] declares, and
+ * seals it in one transaction. [block] runs on the thread of the Java call. The overload of
+ * [createTaskGroupSuspend] with a name gives the rules of the name.
+ */
+public suspend fun Queue.taskGroupSuspend(
+  callbacks: TaskGroupCallbacks,
+  name: String,
+  connection: Connection? = null,
+  block: TaskGroupBuilder.() -> Unit,
+): TaskGroupBlockResult =
+  client(connection) {
+    if (connection == null) taskGroup(callbacks, name) { it.block() }
+    else taskGroup(connection, callbacks, name) { it.block() }
   }
 
 /** Adds [requests] to the open task group [groupId]. */

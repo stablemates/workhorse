@@ -6,6 +6,8 @@ callback tasks of the group. [ADR 0095](../decisions/0095-add-task-groups-with-c
 records the decision. Migration 0066 adds the tables and functions, and schema version 65 carries
 them. [ADR 0096](../decisions/0096-count-task-group-outcomes-in-counter-shards.md) replaces the single
 group counter with counter shards. Migration 0067 adds them, and schema version 66 carries them.
+Migration 0113 adds the optional name of a group, the `_v2` functions that read it, and the search
+of the group list. Schema version 112 carries them.
 
 ## Lifecycle
 
@@ -17,12 +19,13 @@ A group has one of three states in `task_group.state`:
 3. `finished`: every member task is finished. Workhorse enqueued the callbacks in the transaction
    that set this state.
 
-`create_task_group_v1` creates an `open` group. `seal_task_group_v1` changes `open` to `sealed`.
+`create_task_group_v2` creates an `open` group. `seal_task_group_v2` changes `open` to `sealed`.
 If no member task is pending at the seal, the same call changes the group to `finished`. A seal of
 a `sealed` or `finished` group changes nothing. An `open` group never expires.
 
-`seal_task_group_v1` calls `seal_task_group_internal_v1` and returns the snapshot of
-`get_task_group_v1`. The internal function locks the group row. If the group is `open`, it sets
+`seal_task_group_v2` calls `seal_task_group_internal_v1` and returns the snapshot of
+`get_task_group_v2`. `seal_task_group_v1` makes the same call and returns the snapshot of
+`get_task_group_v1`, which has no name. The internal function locks the group row. If the group is `open`, it sets
 `sealed` and `sealed_at`, and it writes the `sealed` event with the member count. Then it calls
 `finish_task_group_internal_v1`, which finishes the group only when no shard is pending.
 
@@ -136,6 +139,7 @@ before the shard rows, in the order that completion locks them.
 | Column                                                 | Rule                                                                   |
 | ------------------------------------------------------ | ---------------------------------------------------------------------- |
 | `id uuid`                                              | Primary key; default `uuid_v7_v1()`                                    |
+| `name text`                                            | Null, or 1 through 200 characters; set only by the create; not unique  |
 | `state text`                                           | `open`, `sealed`, or `finished`; default `open`                        |
 | `result text`                                          | `succeeded` or `failed`; set only when `finished`                      |
 | `total_count integer`                                  | 0 through 100,000; 0 until the group is `finished`                     |
@@ -151,6 +155,10 @@ cancel, and that a `finished` group has counts that add up to `total_count`.
 `task_group_unfinished_counts_check` requires that the four counts are 0 while the group is not
 `finished`. The finish writes the sums of the shard rows to them. `task_group_shards_check`
 requires `shard_count >= 1` and `pending_shard_count BETWEEN 0 AND shard_count`.
+
+`name` has no default and no check constraint, so migration 0113 changes only the catalog and
+scans no row. Only `create_task_group_v2` writes the column, and it checks each value. No function
+changes the name after the create. No index covers `name`.
 
 | Index                          | Columns                   | Predicate            |
 | ------------------------------ | ------------------------- | -------------------- |
@@ -177,7 +185,7 @@ keeps the `canceled` outcome that the purge counted. `task_group_member_pending_
 
 ### `task_group_shard`
 
-One row for each counter shard of each group (ADR 0096). `create_task_group_v1` inserts all
+One row for each counter shard of each group (ADR 0096). `create_task_group_v2` inserts all
 `shard_count` rows, so a shard row exists for the full life of its group. A member task uses the
 shard `(position - 1) % shard_count`.
 
@@ -204,7 +212,7 @@ The group history: `event_id` (primary key, `uuid_v7_v1()`), `group_id` (`ON DEL
 
 | Event type          | Written by                             | Details                                                      |
 | ------------------- | -------------------------------------- | ------------------------------------------------------------ |
-| `created`           | `create_task_group_v1`                 | `callbacks`: the requested callback names                    |
+| `created`           | `create_task_group_v2`                 | `callbacks`: the requested callback names                    |
 | `sealed`            | A seal, or a cancel of an `open` group | `total`                                                      |
 | `canceled`          | `cancel_task_group_v1`                 | Actor, reason, request ID preview, digest, length, `members` |
 | `finished`          | `finish_task_group_internal_v1`        | `result`, `total`, `succeeded`, `failed`, `canceled`         |
@@ -214,24 +222,32 @@ The group history: `event_id` (primary key, `uuid_v7_v1()`), `group_id` (`ON DEL
 
 ## Create and callbacks
 
-`create_task_group_v1(p_callbacks jsonb DEFAULT '{}', p_requests jsonb DEFAULT '[]', p_seal boolean
-DEFAULT false)` returns `(group_id, ordinal, task_id, outcome, reason)`:
+`create_task_group_v2(p_callbacks jsonb DEFAULT '{}', p_requests jsonb DEFAULT '[]', p_seal boolean
+DEFAULT false, p_name text DEFAULT NULL)` returns `(group_id, ordinal, task_id, outcome, reason)`:
 
-1. It checks that `p_callbacks` is an object with only `onFinish`, `onSuccess`, and `onFailure`.
-2. It rejects a callback request with `idempotency`, `debounce`, or `throttle`. With these options,
+1. It trims space, tab, line feed, carriage return, form feed, and vertical tab from the start and
+   the end of `p_name`. If `p_name` is not null and the trimmed name has 0 or more than 200
+   characters, it raises `task group name must contain between 1 and 200 characters after the
+   trim` with SQLSTATE `P0001` and creates nothing. A null `p_name` stores no name.
+2. It checks that `p_callbacks` is an object with only `onFinish`, `onSuccess`, and `onFailure`.
+3. It rejects a callback request with `idempotency`, `debounce`, or `throttle`. With these options,
    the enqueue could return a task that already exists.
-3. It enqueues each callback request one time in a subtransaction, then rolls the subtransaction
+4. It enqueues each callback request one time in a subtransaction, then rolls the subtransaction
    back. Thus a callback request that cannot enqueue fails the create, not the last member outcome.
-4. If a member request or a callback request names a task type whose current contract version
+5. If a member request or a callback request names a task type whose current contract version
    differs, it returns one `contract_mismatch` row with a null group and creates nothing. The
    TypeScript client then reloads the contracts and serializes the requests and callbacks again.
-5. It creates the group with `shard_count` from `task_group_shard_count_v1()`, inserts its shard
+6. It creates the group with the trimmed name and `shard_count` from `task_group_shard_count_v1()`, inserts its shard
    rows and its `created` event, adds `p_requests` in adds of at most 1,000, and seals the group if
    `p_seal` is true.
 
 The function returns one row for each request. Without requests, it returns one row whose ordinal,
 task, and outcome are null. The TypeScript block form `Queue.taskGroup` uses one call with
 `p_seal = true`, so it creates, adds, and seals in one transaction.
+
+`create_task_group_v1(p_callbacks, p_requests, p_seal)` stays for earlier SDK versions. It calls
+`create_task_group_v2` with a null name, so it creates a group with no name. The name is not
+unique, and it does not make the create idempotent. Two calls with the same name create two groups.
 
 `finish_task_group_internal_v1` enqueues `on_finish`, then `on_success` or `on_failure` as the
 result selects, through `enqueue_batch_v1`. Each callback enqueue runs in a subtransaction. If it
@@ -321,8 +337,11 @@ The `P1008` reason is `sealed`, `finished`, `canceled`, or `not_running_member`.
 
 ## Cancel
 
-`cancel_task_group_v1(p_group_id, p_requested_by, p_reason, p_request_id)` returns the group
-snapshot, or no row for an unknown group:
+`cancel_task_group_v2(p_group_id, p_requested_by, p_reason, p_request_id)` runs
+`cancel_task_group_v1` with the same arguments, and then it returns the snapshot of
+`get_task_group_v2`, or no row for an unknown group. Thus the two functions take the same locks in
+the same order. `cancel_task_group_v1` returns the group snapshot without the name, or no row for
+an unknown group:
 
 1. Outside read committed, it reads the callback queues of the group without a lock and takes
    their tier locks through `lock_queue_tiers_v1`. The callbacks of a group never change after its
@@ -339,7 +358,7 @@ snapshot, or no row for an unknown group:
 6. It writes the `canceled` event and finishes the group if no member task is pending.
 
 The canceled member tasks count as not succeeded, so `onFinish` and `onFailure` run.
-`Admin.cancelTaskGroup(groupId, { actor, reason, requestId })` calls it. `workhorse admin
+`Admin.cancelTaskGroup(groupId, { actor, reason, requestId })` calls `cancel_task_group_v2`. `workhorse admin
 cancel-task-group` calls `Admin.cancelTaskGroup`, as
 [Operations and CLI: Task group cancel](operations.md#task-group-cancel) describes.
 
@@ -417,18 +436,24 @@ Terminal-task pruning keeps a member task while its group is not finished.
 
 ## Reads
 
-| Function                                                   | Returns                                                                                    |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `get_task_group_v1(p_group_id)`                            | The snapshot: state, result, counts with `pending`, times, cancel columns, and `callbacks` |
-| `dashboard_task_groups_v1(p_input jsonb)`                  | One `dashboard/v1` page of groups, newest first, each with the snapshot fields             |
-| `task_group_for_task_v1(p_task_id)`                        | `role` (`member` or `callback`), `callback_kind`, and the snapshot of the group of a task  |
-| `list_task_group_members_v1(p_group_id, p_after, p_limit)` | Members after a position, at most 1,000, with the live task state and the counted outcome  |
-| `list_task_group_events_v1(p_group_id, p_limit)`           | At most 1,000 events in time order                                                         |
-| `list_newest_task_group_events_v1(p_group_id, p_limit)`    | At most 1,000 events, newest first                                                         |
+| Function                                                   | Returns                                                                                            |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `get_task_group_v2(p_group_id)`                            | The snapshot: state, result, counts with `pending`, times, cancel columns, `callbacks`, and `name` |
+| `get_task_group_v1(p_group_id)`                            | The snapshot of `get_task_group_v2` without `name`                                                 |
+| `dashboard_task_groups_v1(p_input jsonb)`                  | One `dashboard/v1` page of groups, newest first, each with the snapshot fields and `name`          |
+| `task_group_for_task_v2(p_task_id)`                        | `role` (`member` or `callback`), `callback_kind`, and the snapshot of the group of a task          |
+| `task_group_for_task_v1(p_task_id)`                        | The columns of `task_group_for_task_v2` without `name`                                             |
+| `list_task_group_members_v1(p_group_id, p_after, p_limit)` | Members after a position, at most 1,000, with the live task state and the counted outcome          |
+| `list_task_group_events_v1(p_group_id, p_limit)`           | At most 1,000 events in time order                                                                 |
+| `list_newest_task_group_events_v1(p_group_id, p_limit)`    | At most 1,000 events, newest first                                                                 |
 
 For a group that is not finished, the counts are the sums of its shard rows, read in one statement
-without a lock. For a finished group, they are the counts on its row. `task_group_for_task_v1` and
-`seal_task_group_v1` return the snapshot of `get_task_group_v1`.
+without a lock. For a finished group, they are the counts on its row. `task_group_for_task_v2`,
+`seal_task_group_v2`, and `cancel_task_group_v2` return the snapshot of `get_task_group_v2`, with
+`name` as the last column. `task_group_for_task_v1`, `seal_task_group_v1`, and
+`cancel_task_group_v1` return the snapshot of `get_task_group_v1`, which has no `name`. Each `_v2`
+function adds only the last column, because a released function keeps its arguments and its result
+columns ([ADR 0109](../decisions/0109-keep-a-function-suffix-when-a-body-change-stays-compatible.md)).
 
 `callbacks` is a JSON object with one key for each requested callback, such as
 `{"on_finish": {"taskId": null}}`. `taskId` is set when the finished group enqueued that callback.
@@ -446,8 +471,9 @@ the documented order. Each SDK reads the keys in the order `onFinish`, `onSucces
 its `TaskGroup` lists the requested callbacks in that order.
 
 `dashboard_task_groups_v1` takes `state` (`all`, `open`, `sealed`, or `finished`; default `all`),
-`page` (1 through 1,000; default 1), and `pageSize` (1 through 100; default 50). It returns `state`,
-`page`, `pageSize`, `hasMore`, and `groups`. Each group has `id`, `state`, `result`, `counts`
+`search` (optional), `page` (1 through 1,000; default 1), and `pageSize` (1 through 100; default
+50). It returns `state`, `search`, `page`, `pageSize`, `hasMore`, and `groups`. `search` is null
+when the input has no search or an empty search. Each group has `id`, `name`, `state`, `result`, `counts`
 (`total`, `succeeded`, `failed`, `canceled`, `pending`), `createdAt`, `sealedAt`, `finishedAt`,
 `canceledAt`, `canceledBy`, `cancelReason`, and `callbacks`, a list of `{ kind, taskId }` in the
 order `onFinish`, `onSuccess`, `onFailure`. It reads one group more than it returns, so `hasMore`
@@ -455,7 +481,20 @@ costs no count of the whole table. A page with `state` `all` reads `task_group_c
 with another `state` reads `task_group_state_created_idx`, because its statement orders by
 `(state, created_at, id)` descending. Thus a page of a state that few groups have reads only the
 groups of that state, also in a generic plan. Before schema version 69, one statement served both
-cases, and such a page could read every group. The dashboard reads task groups only through functions, so the
+cases, and such a page could read every group.
+
+A `search` keeps each group whose `name` or `id::text` matches it with `ILIKE`, so the match
+ignores case. The search uses the rules of the task list search: `*` matches any text, and
+Workhorse escapes `%`, `_`, and `!` with `!`, so each of them matches only itself. The search
+matches text anywhere in the name or the ID. It applies together with `state`. A page with a
+search reads the groups newest first and filters each one, because no index covers `name`. The
+`task_groups` phase of `terminal_storage` deletes finished groups, so the table stays small. The
+function keeps its suffix, because its input and its result are jsonb, and a released reader
+ignores the new keys
+([ADR 0095](../decisions/0095-add-task-groups-with-completion-callbacks.md#the-search)). The
+`dashboard/v1` server accepts a search of at most 200 Unicode code points as sent, before the trim,
+and `dashboard_task_groups_v1` trims space, tab, line feed, carriage return, form feed, and
+vertical tab. The dashboard reads task groups only through functions, so the
 task group tables are not a governed dashboard read. `dashboard_task_detail_v1` returns the group
 ID, the member position, and the group state of a member task as `group`
 ([Dashboard: Task detail](dashboard.md#task-detail)). The dashboard detail of a group reads its
@@ -474,7 +513,7 @@ second time for one member after the last position. A read of `limit + 1` member
 page of 1,000, because the function reads at most 1,000. The two reads are separate statements. `workhorse admin task-groups` and `workhorse admin task-group` make the reads of
 the dashboard list and detail, as [Operations and CLI: Task groups](operations.md#task-groups)
 describes. A handler reads the group of its task through `ctx.taskGroup.get()`, which
-calls `task_group_for_task_v1` one time for each handler activation.
+calls `task_group_for_task_v2` one time for each handler activation.
 
 ## SDK calls
 
@@ -520,6 +559,23 @@ uses a block. In Rust, `Queue::task_group` takes a list of requests in place of 
 a `Consumer<TaskGroupBuilder>`, and a `TaskGroupCallbacks(onFinish, onSuccess, onFailure)` record
 holds the callbacks. Kotlin `taskGroupSuspend` takes a block with a `TaskGroupBuilder` receiver.
 C# `Queue.TaskGroupAsync` takes a `TaskGroupCallbacks` and an `Action<TaskGroupBuilder>`.
+
+Both create forms of every SDK take an optional name and send it to `create_task_group_v2`:
+
+| SDK        | Name of a new group                                                                     | Name of a read group        |
+| ---------- | --------------------------------------------------------------------------------------- | --------------------------- |
+| TypeScript | `name` in `TaskGroupOptions`, which extends `TaskGroupCallbacks`                        | `TaskGroup.name`, or null   |
+| Python     | The `name=` keyword of `create_task_group` and `task_group`                             | `TaskGroup.name`, or None   |
+| Go         | `TaskGroupCallbacks.Name`, a `*string`                                                  | `TaskGroup.Name`, or nil    |
+| Rust       | `TaskGroupCallbacks.name`, or `TaskGroupCallbacks::with_name`                           | `TaskGroup.name`, or None   |
+| Ruby       | The `name:` keyword of `create_task_group` and `task_group`                             | `TaskGroup#name`, or nil    |
+| Java       | Overloads of `createTaskGroup` and `taskGroup` with a `String name` after the callbacks | `TaskGroup.name()`, or null |
+| Kotlin     | Overloads of `createTaskGroupSuspend` and `taskGroupSuspend` with `name: String`        | `TaskGroup.name`, or null   |
+| C#         | `TaskGroupCallbacks.Name`                                                               | `TaskGroup.Name`, or null   |
+
+The SDKs do not trim or check the length of the name. PostgreSQL does both, so every SDK rejects
+the same names with SQLSTATE `P0001`. Each read of a group gives the name: get, seal, find, both
+create forms, cancel, and the read in a handler.
 
 The SDKs map the refusals of an add to these errors:
 
@@ -572,14 +628,14 @@ every SDK gives each task in the batch the task group calls of that task:
 | .NET       | `BatchHandlerContext.TaskGroup`                                             |
 
 Each batch context uses the `HandlerContext` of its task. Thus the read and the add of a task in the
-batch behave as they do in an ordinary handler. The read calls `task_group_for_task_v1` one time for
+batch behave as they do in an ordinary handler. The read calls `task_group_for_task_v2` one time for
 each activation. The add sends the member task, the worker, and the fence token of that task, so
 PostgreSQL refuses it with `P1008` and the reason `not_running_member` after the lease of that task
 ends. A request with no queue goes to the queue of that task in the batch.
 
 ### Active Job
 
-`Stablemates::Workhorse::ActiveJob.task_group(on_finish:, on_success:, on_failure:, queue:)` creates,
+`Stablemates::Workhorse::ActiveJob.task_group(on_finish:, on_success:, on_failure:, queue:, name:)` creates,
 adds, and seals a group in one statement through the `Queue#task_group` block form:
 
 1. Each Active Job instance that the block enqueues through the Workhorse adapter, with
@@ -588,7 +644,8 @@ adds, and seals a group in one statement through the `Queue#task_group` block fo
 2. If the block raises, the adapter enqueues nothing.
 3. Each callback is an Active Job instance, an `EnqueueRequest`, or `nil`.
 4. `queue:` defaults to the queue of the Workhorse adapter that `ActiveJob::Base` uses.
-5. If the block enqueues, through the Workhorse adapter, an Active Job instance that sets `enqueue_after_transaction_commit` to
+5. `name:` is the name of the group, or `nil`. It goes to `Queue#task_group`.
+6. If the block enqueues, through the Workhorse adapter, an Active Job instance that sets `enqueue_after_transaction_commit` to
    `true`, the call raises `ArgumentError` before Rails defers it. Rails would enqueue it after the
    transaction commits, so outside the group.
 
@@ -605,6 +662,8 @@ does not add to the group.
 | Counter shards of a new group      | 32 (`task_group_shard_count_v1()`)                                 |
 | Tasks in one add call              | 1,000                                                              |
 | Callbacks of each kind             | 1                                                                  |
+| Characters in a group name         | 1 through 200, after the trim                                      |
+| Characters in a group list search  | 200 (`dashboard/v1` and `workhorse admin task-groups`)             |
 | Members or events in one read      | 1,000 (`MAX_TASK_GROUP_PAGE_SIZE`)                                 |
 | Groups in one drift read or repair | 10,000 (`MAX_TASK_GROUP_DRIFT_LIMIT`)                              |
 

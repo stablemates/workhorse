@@ -45,6 +45,17 @@ public sealed class TaskGroupsExamples(NpgsqlDataSource dataSource, Queue queue,
         return group;
     }
 
+    /// <summary>Creates an open group with a name that an operator can search for.</summary>
+    public async Task<TaskGroup> CreateNamedAsync(EnqueueRequest report)
+    {
+        // docs:start csharp-task-groups-name
+        var group = await queue.CreateTaskGroupAsync(
+            new TaskGroupCallbacks { OnFinish = report, Name = "import imp-7" });
+        Console.WriteLine(group.Name); // "import imp-7"
+        // docs:end
+        return group;
+    }
+
     /// <summary>Builds a worker that sends the report of a group, and does not run it.</summary>
     public Worker ReportWorker()
     {

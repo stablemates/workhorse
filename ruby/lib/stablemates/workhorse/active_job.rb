@@ -108,14 +108,15 @@ module Stablemates
         # EnqueueRequest, or nil. +on_finish+ runs when every member task is finished, +on_success+
         # when every member task succeeded, and +on_failure+ when one or more did not succeed.
         # +queue+ is the Queue that creates the group. It defaults to the queue of the Workhorse
-        # adapter that ActiveJob::Base uses. Returns a TaskGroupBlockResult.
-        def task_group(on_finish: nil, on_success: nil, on_failure: nil, queue: nil, &)
+        # adapter that ActiveJob::Base uses. +name+ is the name of the group, or nil, as in
+        # Queue#task_group. Returns a TaskGroupBlockResult.
+        def task_group(on_finish: nil, on_success: nil, on_failure: nil, queue: nil, name: nil, &)
           raise ArgumentError, "task_group needs a block" unless block_given?
           raise ArgumentError, "queue must be a Queue or nil" unless queue.nil? || queue.is_a?(Queue)
 
           queue ||= adapter_queue
           queue.task_group(on_finish: callback(on_finish), on_success: callback(on_success),
-            on_failure: callback(on_failure), &)
+            on_failure: callback(on_failure), name: name, &)
         end
 
         # The TaskGroupLink of the job that runs now, as a member task or as a callback task, or nil

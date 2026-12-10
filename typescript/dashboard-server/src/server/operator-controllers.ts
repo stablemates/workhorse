@@ -121,6 +121,7 @@ const taskGroupCallbackOrder = ["onFinish", "onSuccess", "onFailure"] as const;
 function dashboardTaskGroup(group: TaskGroup): DashboardTaskGroup {
   return {
     id: group.id,
+    name: group.name ?? null,
     state: group.state,
     result: group.result,
     counts: { ...group.counts },

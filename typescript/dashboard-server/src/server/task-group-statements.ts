@@ -29,7 +29,7 @@ function iso(expression: string): string {
 const callbackFailure = "snapshot.callbacks -> callback.name -> 'failure'";
 
 /**
- * The JSON of one `get_task_group_v1` row named `snapshot`, with the callbacks in a fixed order.
+ * The JSON of one `get_task_group_v2` row named `snapshot`, with the callbacks in a fixed order.
  *
  * From schema version 97, a callback that failed to enqueue has a `failure` object. The statement
  * adds the `failure` key only when that object exists, so a read on an older schema returns no
@@ -37,6 +37,7 @@ const callbackFailure = "snapshot.callbacks -> callback.name -> 'failure'";
  */
 const taskGroupJson = `jsonb_build_object(
     'id', snapshot.group_id,
+    'name', snapshot.name,
     'state', snapshot.state,
     'result', snapshot.result,
     'counts', jsonb_build_object(
@@ -74,7 +75,7 @@ const taskGroupJson = `jsonb_build_object(
 /**
  * One page of task groups, newest first, through `dashboard_task_groups_v1`.
  *
- * The function reads the group list and returns the same group JSON as `get_task_group_v1`. The
+ * The function reads the group list and returns the same group JSON as `get_task_group_v2`. The
  * dashboard reads task groups only through functions, so no dashboard statement reads a task group
  * table.
  */
@@ -151,12 +152,12 @@ SELECT (
     'eventsTruncated', (SELECT count(*) FROM events) > ${dashboardTaskGroupEventLimit},
     'canCancel', request.can_cancel
   )
-    FROM workhorse.get_task_group_v1(request.group_id) snapshot
+    FROM workhorse.get_task_group_v2(request.group_id) snapshot
 ) AS result
   FROM request`;
 
 /**
- * Cancel one task group through `cancel_task_group_v1` and return its snapshot.
+ * Cancel one task group through `cancel_task_group_v2` and return its snapshot.
  *
  * The input carries `id`, `actor`, `reason`, and `requestId`. `result` is null when the group does
  * not exist. The TypeScript backend calls `Admin.cancelTaskGroup` instead, which runs the same
@@ -167,7 +168,7 @@ export const dashboardCancelTaskGroupStatement = `WITH input AS (
 )
 SELECT (
   SELECT ${taskGroupJson}
-    FROM workhorse.cancel_task_group_v1(
+    FROM workhorse.cancel_task_group_v2(
       (input.document ->> 'id')::uuid,
       input.document ->> 'actor',
       input.document ->> 'reason',

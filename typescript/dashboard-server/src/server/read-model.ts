@@ -561,10 +561,15 @@ export async function readDashboardEventDetail(
   };
 }
 
-/** One page of task groups, newest first, with an optional state filter. */
+/** One page of task groups, newest first, with an optional state filter and search. */
 export async function readDashboardTaskGroups(
   database: DashboardDatabase,
-  input: { state: DashboardTaskGroupStateFilter; page: number; pageSize: number },
+  input: {
+    state: DashboardTaskGroupStateFilter;
+    search: string | null;
+    page: number;
+    pageSize: number;
+  },
 ): Promise<DashboardTaskGroupsPage> {
   const rows = await database.execute<{ result: DashboardTaskGroupsPage }>(
     sharedDashboardStatement(dashboardTaskGroupsStatement, [JSON.stringify(input)]),

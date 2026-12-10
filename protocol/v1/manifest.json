@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 111,
-    "minimumVersion": 110,
-    "maximumVersion": 111,
+    "installedVersion": 112,
+    "minimumVersion": 112,
+    "maximumVersion": 112,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -1347,9 +1347,9 @@
       "catalogues": ["admin"]
     },
     {
-      "name": "create_task_group_v1",
-      "arity": 3,
-      "contract": "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, $3::boolean)",
+      "name": "create_task_group_v2",
+      "arity": 4,
+      "contract": "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v2($1::jsonb, $2::jsonb, $3::boolean, $4::text)",
       "catalogues": ["internal"]
     },
     {
@@ -1359,21 +1359,21 @@
       "catalogues": ["internal"]
     },
     {
-      "name": "seal_task_group_v1",
+      "name": "seal_task_group_v2",
       "arity": 1,
-      "contract": "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.seal_task_group_v1($1::uuid)",
+      "contract": "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.seal_task_group_v2($1::uuid)",
       "catalogues": ["internal"]
     },
     {
-      "name": "get_task_group_v1",
+      "name": "get_task_group_v2",
       "arity": 1,
-      "contract": "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.get_task_group_v1($1::uuid)",
+      "contract": "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.get_task_group_v2($1::uuid)",
       "catalogues": ["internal", "admin"]
     },
     {
-      "name": "task_group_for_task_v1",
+      "name": "task_group_for_task_v2",
       "arity": 1,
-      "contract": "SELECT role, callback_kind, group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.task_group_for_task_v1($1::uuid)",
+      "contract": "SELECT role, callback_kind, group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.task_group_for_task_v2($1::uuid)",
       "catalogues": ["internal"]
     },
     {
@@ -1401,9 +1401,9 @@
       "catalogues": ["admin"]
     },
     {
-      "name": "cancel_task_group_v1",
+      "name": "cancel_task_group_v2",
       "arity": 4,
-      "contract": "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.cancel_task_group_v1($1::uuid, $2::text, $3::text, $4::text)",
+      "contract": "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.cancel_task_group_v2($1::uuid, $2::text, $3::text, $4::text)",
       "catalogues": ["admin"]
     },
     {

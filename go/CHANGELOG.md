@@ -9,6 +9,36 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### A task group can have a name
+
+`TaskGroupCallbacks` has a new field, `Name *string`. `Queue.CreateTaskGroup` and the block form
+`Queue.TaskGroup` read it. The name is a label for a person, for example
+`nightly import 2026-12-09`. It is not unique, and no call changes it after the create call.
+Workhorse trims space characters from the name. The trimmed name must have 1 to 200 characters, or
+the create call fails and creates no group. A nil `Name` creates a group with no name.
+
+The new fields keep each call and each keyed struct literal source-compatible. A struct literal that
+sets the fields of `TaskGroupCallbacks` or `TaskGroup` by position no longer compiles, because it
+names fewer fields. Name each field, for example:
+
+```go
+callbacks := workhorse.TaskGroupCallbacks{OnFinish: &report}
+```
+
+`TaskGroup` has a new field, `Name *string`. Each call that returns a group snapshot sets it:
+`CreateTaskGroup`, `TaskGroup`, `GetTaskGroup`, `SealTaskGroup`, `FindTaskGroup`,
+`HandlerContext.GetTaskGroup`, `Admin.GetTaskGroup`, and `Admin.CancelTaskGroup`. A group without a
+name, and each group that was created before this change, has a nil `Name`.
+
+The SDK now calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+`cancel_task_group_v2`, and `task_group_for_task_v2`. The `_v1` functions stay in the schema and do
+not change.
+
+**This version needs schema 112.** Run `workhorse schema migrate` before the upgrade. The
+compatibility check refuses a schema below version 112.
+
 ## 1.2.0 — 2026-12-08
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

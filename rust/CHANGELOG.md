@@ -10,6 +10,27 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### A task group can have a name
+
+Before, a task group had only a UUID, so an operator could not find a group by what it does. Now
+`TaskGroupCallbacks` has a `name` field and a `with_name` method, and both `Queue::create_task_group`
+and `Queue::task_group` give the name to the new group. The name is a label for a person, for
+example `nightly import 2026-12-09`. It is not unique, and no call changes it. Workhorse trims space
+characters from it. The trimmed name must have 1 to 200 characters, or the create call fails with
+SQLSTATE `P0001` and creates no group. The crate does not check the name itself, so each SDK
+rejects the same names. A group without a name has `None`.
+
+`TaskGroup` has a new `name` field. Each call that returns a group gives the name:
+`Queue::get_task_group`, `Queue::seal_task_group`, `Queue::find_task_group`, the two create calls,
+`HandlerContext::task_group().get()`, `Admin::get_task_group`, and `Admin::cancel_task_group`. Both
+structs are `#[non_exhaustive]`, so the new fields do not break a caller.
+
+The crate now calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+`cancel_task_group_v2`, and `task_group_for_task_v2`. These functions come from schema version
+**112**, so the crate needs schema 112. Run `workhorse schema migrate` before you upgrade the crate.
+
 ## 1.2.0 — 2026-12-08
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

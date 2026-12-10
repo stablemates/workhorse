@@ -107,7 +107,8 @@ final class Rows {
         row.instant("canceled_at"),
         row.text("canceled_by"),
         row.text("cancel_reason"),
-        list);
+        list,
+        row.text("name"));
   }
 
   static <E extends Enum<E>> E constant(Class<E> type, String operation, @Nullable String text) {

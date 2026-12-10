@@ -82,6 +82,7 @@ cancel-task-group <group-id>  mutates
 --record-attempts <string>
 --record-claims <string>
 --request-id <string>
+--search <string>
 --signal-cursor <string>
 --state <string>  (repeatable)
 --tag <string>  (repeatable)
@@ -225,6 +226,7 @@ admin task-groups --help
 admin task-groups --json
 admin task-groups --limit
 admin task-groups --page
+admin task-groups --search
 admin task-groups --state
 admin task-group --after
 admin task-group --database-url
@@ -481,6 +483,7 @@ interface AdminTaskGroupDetail {
 
 interface AdminTaskGroupPage {
   state: AdminTaskGroupStateFilter;
+  search: string | null;
   page: number;
   pageSize: number;
   hasMore: boolean;
@@ -1151,6 +1154,11 @@ interface TaskCheckpoint<TValue extends Json = Json> {
 
 interface TaskGroup {
   id: string;
+  /**
+  * The name that the create call gave, or null. Each read of a group sets it. It is optional so
+  * that an object of an earlier release, which has no name, still has this type.
+  */
+  name?: string | null;
   state: TaskGroupState;
   result: TaskGroupResult | null;
   counts: TaskGroupCounts;
