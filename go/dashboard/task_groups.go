@@ -25,7 +25,7 @@ func (service *backend) taskGroupDetail(ctx context.Context, input any, _ string
 }
 
 // cancelTaskGroup seals the group and cancels each member task that is not terminal, through
-// cancel_task_group_v1. The authenticated actor is the actor of the cancel.
+// cancel_task_group_v2. The authenticated actor is the actor of the cancel.
 func (service *backend) cancelTaskGroup(ctx context.Context, input any, actor string) (any, error) {
 	value, _ := document(input)
 	audit := adminAudit(value, actor)

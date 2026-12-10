@@ -278,12 +278,33 @@ public final class Queue {
    * group with {@link #sealTaskGroup}.
    */
   public TaskGroup createTaskGroup(TaskGroupCallbacks callbacks) {
-    return run(null, call -> createGroup(call, callbacks, List.of(), false).group());
+    return createTaskGroup(callbacks, null);
+  }
+
+  /**
+   * Creates an open task group with a name. The name is a label for a person, for example {@code
+   * nightly import 2026-12-09}. It is not unique, and no call changes it. Workhorse trims space
+   * characters from it. The trimmed name must have 1 to 200 characters, or the create call fails
+   * and creates no group.
+   *
+   * @param name the name, or {@code null} for a group with no name
+   */
+  public TaskGroup createTaskGroup(TaskGroupCallbacks callbacks, @Nullable String name) {
+    return run(null, call -> createGroup(call, callbacks, name, List.of(), false).group());
   }
 
   /** Creates an open task group inside the caller's transaction. */
   public TaskGroup createTaskGroup(Connection connection, TaskGroupCallbacks callbacks) {
-    return run(connection, call -> createGroup(call, callbacks, List.of(), false).group());
+    return createTaskGroup(connection, callbacks, null);
+  }
+
+  /**
+   * Creates an open task group with a name inside the caller's transaction. {@link
+   * #createTaskGroup(TaskGroupCallbacks, String)} gives the rules of the name.
+   */
+  public TaskGroup createTaskGroup(
+      Connection connection, TaskGroupCallbacks callbacks, @Nullable String name) {
+    return run(connection, call -> createGroup(call, callbacks, name, List.of(), false).group());
   }
 
   /**
@@ -293,15 +314,35 @@ public final class Queue {
    */
   public TaskGroupBlockResult taskGroup(
       TaskGroupCallbacks callbacks, Consumer<TaskGroupBuilder> block) {
+    return taskGroup(callbacks, null, block);
+  }
+
+  /**
+   * The block form of a task group, with a name. {@link #createTaskGroup(TaskGroupCallbacks,
+   * String)} gives the rules of the name. If PostgreSQL rejects the name, nothing is enqueued.
+   *
+   * @param name the name, or {@code null} for a group with no name
+   */
+  public TaskGroupBlockResult taskGroup(
+      TaskGroupCallbacks callbacks, @Nullable String name, Consumer<TaskGroupBuilder> block) {
     List<EnqueueRequest> requests = collect(block);
-    return run(null, call -> createGroup(call, callbacks, requests, true));
+    return run(null, call -> createGroup(call, callbacks, name, requests, true));
   }
 
   /** The block form of a task group, inside the caller's transaction. */
   public TaskGroupBlockResult taskGroup(
       Connection connection, TaskGroupCallbacks callbacks, Consumer<TaskGroupBuilder> block) {
+    return taskGroup(connection, callbacks, null, block);
+  }
+
+  /** The block form of a task group with a name, inside the caller's transaction. */
+  public TaskGroupBlockResult taskGroup(
+      Connection connection,
+      TaskGroupCallbacks callbacks,
+      @Nullable String name,
+      Consumer<TaskGroupBuilder> block) {
     List<EnqueueRequest> requests = collect(block);
-    return run(connection, call -> createGroup(call, callbacks, requests, true));
+    return run(connection, call -> createGroup(call, callbacks, name, requests, true));
   }
 
   private static List<EnqueueRequest> collect(Consumer<TaskGroupBuilder> block) {
@@ -341,8 +382,8 @@ public final class Queue {
     assertCompatible(call);
     return Rows.group(
         Rows.exactlyOne(
-            Sql.rows(call.connection, SqlCatalogue.SEAL_TASK_GROUP_V1, groupId.toString()),
-            "seal_task_group_v1"));
+            Sql.rows(call.connection, SqlCatalogue.SEAL_TASK_GROUP_V2, groupId.toString()),
+            "seal_task_group_v2"));
   }
 
   /** The task group, or empty when no such group exists. */
@@ -357,7 +398,7 @@ public final class Queue {
 
   private Optional<TaskGroup> getTaskGroup(Call call, UUID groupId) {
     assertCompatible(call);
-    List<Row> rows = Sql.rows(call.connection, SqlCatalogue.GET_TASK_GROUP_V1, groupId.toString());
+    List<Row> rows = Sql.rows(call.connection, SqlCatalogue.GET_TASK_GROUP_V2, groupId.toString());
     return rows.isEmpty() ? Optional.empty() : Optional.of(Rows.group(rows.get(0)));
   }
 
@@ -413,7 +454,7 @@ public final class Queue {
   private Optional<TaskGroupLink> findTaskGroup(Call call, UUID taskId) {
     assertCompatible(call);
     List<Row> rows =
-        Sql.rows(call.connection, SqlCatalogue.TASK_GROUP_FOR_TASK_V1, taskId.toString());
+        Sql.rows(call.connection, SqlCatalogue.TASK_GROUP_FOR_TASK_V2, taskId.toString());
     if (rows.isEmpty()) {
       return Optional.empty();
     }
@@ -433,7 +474,11 @@ public final class Queue {
    * true. A contract mismatch creates nothing, and the retry serializes the callbacks again.
    */
   private TaskGroupBlockResult createGroup(
-      Call call, TaskGroupCallbacks callbacks, List<EnqueueRequest> requests, boolean seal) {
+      Call call,
+      TaskGroupCallbacks callbacks,
+      @Nullable String name,
+      List<EnqueueRequest> requests,
+      boolean seal) {
     Map<TaskGroupCallbackKind, EnqueueRequest> entries = callbackEntries(callbacks);
     for (EnqueueRequest request : entries.values()) {
       EnqueueOptions options = request.options();
@@ -458,10 +503,11 @@ public final class Queue {
             document ->
                 Sql.rows(
                     call.connection,
-                    SqlCatalogue.CREATE_TASK_GROUP_V1,
+                    SqlCatalogue.CREATE_TASK_GROUP_V2,
                     serializeCallbacks(call, entries),
                     document,
-                    Boolean.toString(seal)));
+                    Boolean.toString(seal),
+                    name));
     UUID groupId = rows.isEmpty() ? null : rows.get(0).uuid("group_id");
     if (groupId == null) {
       throw new WorkhorseException("PostgreSQL created no task group");

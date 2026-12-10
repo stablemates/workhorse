@@ -271,6 +271,86 @@ class QueueDatabaseTest {
     assertEquals(TaskGroupClosedException.Reason.SEALED, closed.reason());
   }
 
+  private static long taskGroups() throws SQLException {
+    try (Connection connection = ScratchDatabase.connect();
+        Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery("SELECT count(*) FROM workhorse.task_group")) {
+      result.next();
+      return result.getLong(1);
+    }
+  }
+
+  @Test
+  void aTaskGroupKeepsTheNameThatItsCreateCallGave() throws SQLException {
+    String label = "nightly import 2026-12-09";
+    String queueName = unique("named");
+    TaskGroup named = queue.createTaskGroup(TaskGroupCallbacks.none(), label);
+    assertEquals(label, named.name());
+    assertEquals(label, queue.getTaskGroup(named.id()).orElseThrow().name());
+    List<EnqueueResult> added =
+        queue.addToTaskGroup(
+            named.id(),
+            List.of(EnqueueRequest.of("member", null, queueOptions(queueName).build())));
+    assertEquals(label, queue.findTaskGroup(added.get(0).taskId()).orElseThrow().group().name());
+    assertEquals(label, queue.sealTaskGroup(named.id()).name());
+
+    TaskGroupBlockResult block =
+        queue.taskGroup(
+            TaskGroupCallbacks.none(),
+            "block",
+            builder -> builder.enqueue("one", 1, queueOptions(queueName).build()));
+    assertEquals("block", block.group().name());
+    assertEquals("block", queue.getTaskGroup(block.group().id()).orElseThrow().name());
+    try (Connection connection = ScratchDatabase.connect()) {
+      assertEquals(
+          "open in a transaction",
+          queue
+              .createTaskGroup(connection, TaskGroupCallbacks.none(), "open in a transaction")
+              .name());
+      assertEquals(
+          "block in a transaction",
+          queue
+              .taskGroup(
+                  connection, TaskGroupCallbacks.none(), "block in a transaction", builder -> {})
+              .group()
+              .name());
+    }
+
+    assertNull(queue.createTaskGroup(TaskGroupCallbacks.none()).name());
+    assertNull(queue.createTaskGroup(TaskGroupCallbacks.none(), null).name());
+    assertNull(queue.taskGroup(TaskGroupCallbacks.none(), builder -> {}).group().name());
+    assertEquals(
+        "trimmed", queue.createTaskGroup(TaskGroupCallbacks.none(), " \t trimmed \n ").name());
+    String longest = "n".repeat(200);
+    assertEquals(longest, queue.createTaskGroup(TaskGroupCallbacks.none(), longest).name());
+
+    // PostgreSQL checks the name. The SDK sends it as the caller gave it.
+    long groups = taskGroups();
+    long tasks = tasksIn(queueName);
+    for (String rejected : List.of("", " \t\n\r\f\u000B ", "n".repeat(201))) {
+      DatabaseException open =
+          assertThrows(
+              DatabaseException.class,
+              () -> queue.createTaskGroup(TaskGroupCallbacks.none(), rejected));
+      assertEquals("P0001", open.sqlState());
+      assertTrue(
+          String.valueOf(open.getMessage())
+              .contains("task group name must contain between 1 and 200 characters after the trim"),
+          open.getMessage());
+      DatabaseException sealed =
+          assertThrows(
+              DatabaseException.class,
+              () ->
+                  queue.taskGroup(
+                      TaskGroupCallbacks.none(),
+                      rejected,
+                      builder -> builder.enqueue("never", null, queueOptions(queueName).build())));
+      assertEquals("P0001", sealed.sqlState());
+    }
+    assertEquals(groups, taskGroups(), "a rejected name creates no group");
+    assertEquals(tasks, tasksIn(queueName), "a rejected name enqueues no member");
+  }
+
   @Test
   void theBlockFormCreatesAddsAndSealsInOneStatement() throws SQLException {
     String name = unique("block");

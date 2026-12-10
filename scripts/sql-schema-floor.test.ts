@@ -56,8 +56,14 @@ describe("schema floor", () => {
     const floor = await floorFor(catalogues);
 
     expect({ required: floor.version, introducedBy: floor.introducedBy }).toEqual({
-      required: 110,
-      introducedBy: ["queue_retry_policy_v1", "set_queue_retry_policy_v1"],
+      required: 112,
+      introducedBy: [
+        "cancel_task_group_v2",
+        "create_task_group_v2",
+        "get_task_group_v2",
+        "seal_task_group_v2",
+        "task_group_for_task_v2",
+      ],
     });
     expect(manifest.schema.minimumVersion).toBeGreaterThanOrEqual(floor.version);
   });
@@ -73,13 +79,8 @@ describe("schema floor", () => {
     const floor = await floorFor(dashboards);
 
     expect({ required: floor.version, introducedBy: floor.introducedBy }).toEqual({
-      required: 98,
-      introducedBy: [
-        "override_maintenance_policy_v2",
-        "override_retention_policy_v2",
-        "revert_maintenance_policy_v2",
-        "revert_retention_policy_v2",
-      ],
+      required: 112,
+      introducedBy: ["cancel_task_group_v2", "get_task_group_v2"],
     });
     expect(manifest.schema.minimumVersion).toBeGreaterThanOrEqual(floor.version);
   });

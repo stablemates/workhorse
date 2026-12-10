@@ -54,6 +54,21 @@ export function formatTable(
   return [renderRow(headers), ...rows.map(renderRow)].join("\n");
 }
 
+/**
+ * Stored text for one table cell or detail line: each line break and each terminal control
+ * character becomes a visible escape. A name with a line break then stays on one row, and a
+ * control sequence in it cannot change the terminal. The JSON output keeps the raw text.
+ */
+function terminalText(value: string): string {
+  // eslint-disable-next-line no-control-regex -- the class names the characters to escape.
+  return value.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, (character) => {
+    if (character === "\n") return "\\n";
+    if (character === "\r") return "\\r";
+    if (character === "\t") return "\\t";
+    return `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  });
+}
+
 function formatTimestamp(value: Date | null): string {
   return value === null ? "-" : value.toISOString();
 }
@@ -437,6 +452,7 @@ export function maintenanceLines(state: AdminMaintenanceState): string[] {
 
 export const TASK_GROUPS_TABLE_HEADERS = [
   "GROUP",
+  "NAME",
   "STATE",
   "RESULT",
   "DONE",
@@ -451,6 +467,7 @@ export const TASK_GROUPS_TABLE_HEADERS = [
 export function taskGroupsTableRows(groups: readonly TaskGroup[]): string[][] {
   return groups.map((group) => [
     group.id,
+    group.name == null ? "-" : terminalText(group.name),
     group.state,
     group.result ?? "-",
     `${group.counts.total - group.counts.pending}/${group.counts.total}`,
@@ -466,6 +483,7 @@ export function taskGroupDetailLines(group: TaskGroup): string[] {
   const { counts } = group;
   const entries: Array<[string, string]> = [
     ["id", group.id],
+    ["name", group.name == null ? "-" : terminalText(group.name)],
     ["state", group.state],
     ["result", group.result ?? "-"],
     [

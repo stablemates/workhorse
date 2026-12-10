@@ -94,7 +94,7 @@ cancel. A canceled group is `sealed` until it finishes, and it accepts no task.
 | Kotlin     | `taskGroupSuspend`, a block                           | `createTaskGroupSuspend`     | `TaskGroupCallbacks(onFinish, onSuccess, onFailure)`    |
 | C#         | `Queue.TaskGroupAsync`, an `Action<TaskGroupBuilder>` | `Queue.CreateTaskGroupAsync` | `TaskGroupCallbacks { OnFinish, OnSuccess, OnFailure }` |
 
-**Callbacks.** `create_task_group_v1` rejects a callback request with `idempotency`, `debounce`, or
+**Callbacks.** `create_task_group_v2` rejects a callback request with `idempotency`, `debounce`, or
 `throttle`. It enqueues each callback request one time in a subtransaction and rolls it back, so a
 callback that cannot enqueue fails the create. `finish_task_group_internal_v1` enqueues `on_finish`,
 then `on_success` or `on_failure`, each in a subtransaction:
@@ -115,6 +115,75 @@ then `on_success` or `on_failure`, each in a subtransaction:
 | Callbacks of each kind    | 1       |
 
 More detail: [Task groups: Lifecycle](../architecture/task-groups.md#lifecycle), [Task groups: Create and callbacks](../architecture/task-groups.md#create-and-callbacks), [Task groups: SDK calls](../architecture/task-groups.md#sdk-calls), [Task groups: Limits](../architecture/task-groups.md#limits), [Schema and SQL protocol: JVM queue](../architecture/schema-and-protocol.md#jvm-queue), and [Schema and SQL protocol: .NET queue](../architecture/schema-and-protocol.md#net-queue).
+
+</details>
+
+## Give a group a name that an operator can find
+
+A group ID is a UUID, so an operator cannot see from the ID what the group does. Give the group a
+name when you create it. The dashboard and the CLI show the name, and an operator can search for
+it.
+
+**Example.** An operator must find the group of the import `imp-7`.
+
+1. The app calls `Queue.createTaskGroup` with the name `import imp-7` and the `onFinish` callback.
+2. Workhorse removes the space characters at the start and at the end of the name. It stores the
+   name with the group.
+3. The operator types `imp-7` in the search box of the Task groups page.
+4. The list shows each group whose name or ID contains `imp-7`, with the name above the short ID.
+   The operator opens the group.
+
+```ts
+const group = await queue.createTaskGroup({
+  name: "import imp-7",
+  onFinish: {
+    type: "imports.report",
+    payload: { importId: "imp-7" },
+    options: { queue: "imports" },
+  },
+});
+console.log(group.name); // "import imp-7"
+```
+
+The name is optional, and it is a label for a person. Workhorse does not use it to find or to
+change a group:
+
+- The name is not unique. Two groups can have the same name.
+- A name does not make the create idempotent. If the app calls the create two times with the same
+  name, Workhorse creates two groups.
+- The name cannot change after the create. No call renames a group.
+- If the name is empty or too long after Workhorse removes the space characters, the create fails,
+  and Workhorse creates no group.
+
+Each read of a group gives its name, also the read in a handler. A group with no name gives a null
+value. A group that was created before Workhorse had names has no name.
+
+<details>
+<summary>Reference: the name of a group</summary>
+
+| SDK        | Name of a new group                                                                     | Name of a read group        |
+| ---------- | --------------------------------------------------------------------------------------- | --------------------------- |
+| TypeScript | `name` in `TaskGroupOptions`, which extends `TaskGroupCallbacks`                        | `TaskGroup.name`, or null   |
+| Python     | The `name=` keyword of `create_task_group` and `task_group`                             | `TaskGroup.name`, or None   |
+| Go         | `TaskGroupCallbacks.Name`, a `*string`                                                  | `TaskGroup.Name`, or nil    |
+| Rust       | `TaskGroupCallbacks.name`, or `TaskGroupCallbacks::with_name`                           | `TaskGroup.name`, or None   |
+| Ruby       | The `name:` keyword of `create_task_group` and `task_group`                             | `TaskGroup#name`, or nil    |
+| Java       | Overloads of `createTaskGroup` and `taskGroup` with a `String name` after the callbacks | `TaskGroup.name()`, or null |
+| Kotlin     | Overloads of `createTaskGroupSuspend` and `taskGroupSuspend` with `name: String`        | `TaskGroup.name`, or null   |
+| C#         | `TaskGroupCallbacks.Name`                                                               | `TaskGroup.Name`, or null   |
+
+- `create_task_group_v2` takes the name in `p_name`. It trims space, tab, line feed, carriage
+  return, form feed, and vertical tab from the start and the end.
+- After the trim, the name must have 1 to 200 characters. Else the create fails with SQLSTATE
+  `P0001` and the error text `task group name must contain between 1 and 200 characters after the
+  trim`.
+- The SDKs do not trim or check the length of the name, so every SDK rejects the same names. In
+  TypeScript, Python, and Ruby, a name that is not a string fails before the statement.
+- `get_task_group_v2`, `seal_task_group_v2`, `cancel_task_group_v2`, and `task_group_for_task_v2`
+  return the name as their last column. The `_v1` functions stay, and `create_task_group_v1`
+  creates a group with no name.
+
+More detail: [Task groups: Create and callbacks](../architecture/task-groups.md#create-and-callbacks), [Task groups: SDK calls](../architecture/task-groups.md#sdk-calls), [Task groups: Reads](../architecture/task-groups.md#reads), and [Task groups: Limits](../architecture/task-groups.md#limits).
 
 </details>
 
@@ -157,7 +226,7 @@ finished changes nothing.
 3. Rejects a request on a fast-tier queue with `P1007`.
 4. Rejects with `P1009` an add that takes the group above 100,000 member tasks.
 
-**`seal_task_group_v1`** changes `open` to `sealed`. If no member task is pending, the same call
+**`seal_task_group_v2`** changes `open` to `sealed`. If no member task is pending, the same call
 finishes the group.
 
 | SDK          | `P1008`                                                           | `P1009`                                                                              |
@@ -191,8 +260,9 @@ worker.handle<{ importId: string }>("imports.report", async (report, ctx) => {
 });
 ```
 
-The read gives the role of the task, `member` or `callback`, and the group. The group has its state,
-its result, its times, and the counts `total`, `succeeded`, `failed`, `canceled`, and `pending`. A
+The read gives the role of the task, `member` or `callback`, and the group. The group has its name,
+its state, its result, its times, and the counts `total`, `succeeded`, `failed`, `canceled`, and
+`pending`. A
 handler reads the group one time, and later calls in the same run return that first answer.
 
 The group does not collect the results of its member tasks. If a callback needs them, it reads the
@@ -214,7 +284,8 @@ and the outcome that the group counted. An app outside a handler uses `Queue.get
 | C#         | `context.TaskGroup.GetAsync()`       | `GetTaskGroupAsync`, `ListTaskGroupMembersAsync`     |
 
 - `Queue` and `Admin` both have the reads by group. `Admin` also lists the events of a group.
-- `task_group_for_task_v1` gives the handler read. It runs one time for each handler activation.
+- `task_group_for_task_v2` gives the handler read. It runs one time for each handler activation.
+- `get_task_group_v2` gives the read by group. Both reads return the name of the group.
 - `list_task_group_members_v1` returns at most 1,000 members after a position.
 - For a group that is not finished, the counts are the sums of its counter shards.
 
@@ -297,7 +368,8 @@ member task as `canceled`, and the group can finish.
 <details>
 <summary>Reference: cancel and purge</summary>
 
-**`cancel_task_group_v1(p_group_id, p_requested_by, p_reason, p_request_id)`**
+**`cancel_task_group_v2(p_group_id, p_requested_by, p_reason, p_request_id)`** runs
+`cancel_task_group_v1` with the same arguments and then returns the group with its name. The cancel:
 
 1. If the group is `finished`, it returns the group and changes nothing.
 2. It seals an `open` group and records the cancel. No task can join a canceled group.
@@ -326,8 +398,13 @@ More detail: [Task groups: Cancel](../architecture/task-groups.md#cancel), [Task
 ## Follow a group in the dashboard
 
 An operator can follow a group without code. The Task groups page of the dashboard lists the
-groups, newest first, and filters them by state. Each row has a progress bar of the succeeded,
-failed, and canceled member tasks.
+groups, newest first, and filters them by state. Each row shows the name of the group above its
+short ID, and a progress bar of the succeeded, failed, and canceled member tasks. The detail of a
+group shows its name as the title.
+
+The search box finds each group whose name or ID contains the text, without regard to case. A `*`
+in the search matches any text. The search and the state filter apply together. The
+[admin CLI](380-admin-cli-and-tui.md) command `workhorse admin task-groups` has the same search.
 
 The detail of a group shows its counts, its times, its callback tasks, its member tasks one page at
 a time, and its newest events. If the dashboard supports the task group cancel, it can also cancel
@@ -343,11 +420,17 @@ the result does not select shows no failure.
 
 | `dashboard/v1` procedure | Returns                                                                      |
 | ------------------------ | ---------------------------------------------------------------------------- |
-| `taskGroups`             | One page of groups, newest first, filtered by `state`                        |
+| `taskGroups`             | One page of groups, newest first, filtered by `state` and `search`           |
 | `taskGroupDetail`        | One group, one page of its member tasks after `after`, and its newest events |
-| `cancelTaskGroup`        | The group after `cancel_task_group_v1`                                       |
+| `cancelTaskGroup`        | The group after `cancel_task_group_v2`                                       |
 
-- The page is at the route `/groups`.
+- The page is at the route `/groups`. The `q` address parameter holds the search.
+- Each group has `name`, or null.
+- `search` has at most 200 characters as sent, before the trim. PostgreSQL trims space, tab, line
+  feed, carriage return, form feed, and vertical tab. It matches the name or the ID with `ILIKE`.
+  `*` matches any text, and `%`, `_`, and `!` match only themselves.
+- `workhorse admin task-groups --search <text>` sends the same search. Its table has a `NAME`
+  column.
 - A page of groups or of member tasks holds 25, 50, or 100 entries. The default is 50.
 - The detail shows at most 100 events. `eventsTruncated` is true when the group has older events.
 - The detail offers the cancel only when the dashboard can change state. A TypeScript host also
@@ -355,9 +438,9 @@ the result does not select shows no failure.
   need only a host that is not read-only.
 - A callback that the finished group failed to enqueue has `failure`, with `code`, `message`, and
   `failedAt` from its newest `callback_failed` event. Only `taskGroupDetail` and `cancelTaskGroup`
-  return it. A schema below version 97 returns no `failure`.
+  return it.
 
-More detail: [Dashboard: Task groups page](../architecture/dashboard.md#task-groups-page) and [Dashboard: .NET backend](../architecture/dashboard.md#net-backend).
+More detail: [Dashboard: Task groups page](../architecture/dashboard.md#task-groups-page), [Dashboard: .NET backend](../architecture/dashboard.md#net-backend), and [Operations and CLI: Task groups](../architecture/operations.md#task-groups).
 
 </details>
 

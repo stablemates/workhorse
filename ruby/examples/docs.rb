@@ -395,6 +395,14 @@ module DocsExamples
     group
   end
 
+  def task_groups_name(queue, report)
+    # docs:start task-groups-name
+    group = queue.create_task_group(on_finish: report, name: "import imp-7")
+    puts group.name # "import imp-7"
+    # docs:end
+    group
+  end
+
   def task_groups_report(worker)
     # docs:start task-groups-report
     worker.handle("imports.report") do |report, context|

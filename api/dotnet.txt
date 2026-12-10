@@ -759,6 +759,7 @@ Workhorse.TaskGroup: public required Workhorse.TaskGroupCounts Counts { get; ini
 Workhorse.TaskGroup: public required Workhorse.TaskGroupState State { get; init; }
 Workhorse.TaskGroup: public string? CancelReason { get; init; }
 Workhorse.TaskGroup: public string? CanceledBy { get; init; }
+Workhorse.TaskGroup: public string? Name { get; init; }
 
 public sealed record Workhorse.TaskGroupBlockResult
 Workhorse.TaskGroupBlockResult: public TaskGroupBlockResult()
@@ -792,6 +793,7 @@ Workhorse.TaskGroupCallbacks: public TaskGroupCallbacks()
 Workhorse.TaskGroupCallbacks: public Workhorse.EnqueueRequest? OnFailure { get; init; }
 Workhorse.TaskGroupCallbacks: public Workhorse.EnqueueRequest? OnFinish { get; init; }
 Workhorse.TaskGroupCallbacks: public Workhorse.EnqueueRequest? OnSuccess { get; init; }
+Workhorse.TaskGroupCallbacks: public string? Name { get; init; }
 
 public sealed class Workhorse.TaskGroupClosedException : Workhorse.DiagnosedException
 Workhorse.TaskGroupClosedException: public System.Guid? GroupId { get; }

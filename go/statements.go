@@ -719,14 +719,14 @@ const (
 )
 
 const (
-	createTaskGroupStatementName      = "create_task_group_v1"
+	createTaskGroupStatementName      = "create_task_group_v2"
 	addTaskGroupMembersStatementName  = "add_task_group_members_v1"
-	sealTaskGroupStatementName        = "seal_task_group_v1"
-	getTaskGroupStatementName         = "get_task_group_v1"
-	taskGroupForTaskStatementName     = "task_group_for_task_v1"
+	sealTaskGroupStatementName        = "seal_task_group_v2"
+	getTaskGroupStatementName         = "get_task_group_v2"
+	taskGroupForTaskStatementName     = "task_group_for_task_v2"
 	listTaskGroupMembersStatementName = "list_task_group_members_v1"
 	listTaskGroupEventsStatementName  = "list_task_group_events_v1"
-	cancelTaskGroupStatementName      = "cancel_task_group_v1"
+	cancelTaskGroupStatementName      = "cancel_task_group_v2"
 	listTaskGroupDriftStatementName   = "list_task_group_drift_v1"
 	repairTaskGroupDriftStatementName = "repair_task_group_drift_v1"
 

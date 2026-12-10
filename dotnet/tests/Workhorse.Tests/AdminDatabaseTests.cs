@@ -537,11 +537,16 @@ public sealed class AdminDatabaseTests : IClassFixture<ScratchDatabase>
         var callbacks = new JsonObject { ["onFailure"] = _seed.Request("group.failed", null, runAt: false) };
         var members = new JsonArray(_seed.Request("group.member", new JsonObject()), _seed.Request("group.member", new JsonObject()));
         var created = await _seed.SqlAsync(
-            SqlCatalogue.CreateTaskGroupV1, Parameters.Json(callbacks.ToJsonString()), Parameters.Json(members.ToJsonString()), Parameters.Boolean(true));
+            SqlCatalogue.CreateTaskGroupV2,
+            Parameters.Json(callbacks.ToJsonString()),
+            Parameters.Json(members.ToJsonString()),
+            Parameters.Boolean(true),
+            Parameters.Text("nightly import"));
         var groupId = created[0].RequiredUuid("group_id");
 
         var group = await _admin.GetTaskGroupAsync(groupId, Token);
         Assert.NotNull(group);
+        Assert.Equal("nightly import", group.Name);
         Assert.Equal(TaskGroupState.Sealed, group.State);
         Assert.Equal(2, group.Counts.Total);
         var page = await _admin.ListTaskGroupMembersAsync(groupId, 0, 1, Token);
@@ -557,6 +562,7 @@ public sealed class AdminDatabaseTests : IClassFixture<ScratchDatabase>
         Assert.Equal(TaskGroupResult.Failed, canceled.Result);
         Assert.Equal(2, canceled.Counts.Canceled);
         Assert.Equal("operator", canceled.CanceledBy);
+        Assert.Equal("nightly import", canceled.Name);
         Assert.Equal(canceled.FinishedAt, (await _admin.CancelTaskGroupAsync(groupId, Audit(), Token))?.FinishedAt);
         Assert.Null(await _admin.CancelTaskGroupAsync(Guid.NewGuid(), Audit(), Token));
         var events = (await _admin.ListTaskGroupEventsAsync(groupId, Token)).Select(item => item.Type).ToList();
@@ -573,10 +579,11 @@ public sealed class AdminDatabaseTests : IClassFixture<ScratchDatabase>
         Assert.Single(await _admin.ListTaskGroupEventsAsync(groupId, 1, Token));
 
         var open = (await _seed.SqlAsync(
-            SqlCatalogue.CreateTaskGroupV1,
+            SqlCatalogue.CreateTaskGroupV2,
             Parameters.Json("{}"),
             Parameters.Json(new JsonArray(_seed.Request("group.member", null)).ToJsonString()),
-            Parameters.Boolean(false)))[0].RequiredUuid("group_id");
+            Parameters.Boolean(false),
+            Parameters.Text(null)))[0].RequiredUuid("group_id");
         // The counts of a group that is not finished live in its shard rows (ADR 0096).
         await using (var drift = _database.DataSource.CreateCommand(
             "UPDATE workhorse.task_group_shard SET succeeded_count = 1 WHERE group_id = $1 AND shard = 0"))
@@ -596,6 +603,7 @@ public sealed class AdminDatabaseTests : IClassFixture<ScratchDatabase>
         Assert.Equal(1, repair.Pending);
         Assert.Equal(TaskGroupRepairAction.Recounted, repair.Action);
         Assert.Equal(0, (await _admin.GetTaskGroupAsync(open, Token))?.Counts.Succeeded);
+        Assert.Null((await _admin.GetTaskGroupAsync(open, Token))?.Name);
         Assert.Contains(await _admin.ListTaskGroupEventsAsync(open, Token), item => item.Type == TaskGroupEventType.CounterRepaired);
         var limit = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => _admin.ListTaskGroupDriftAsync(10_001, Token));
         Assert.Contains("between 1 and 10000", limit.Message, StringComparison.Ordinal);

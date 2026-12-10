@@ -51,6 +51,7 @@ from ._task_groups import (
     SEAL as _SEAL_TASK_GROUP,
     callback_requests as _callback_requests,
     encode_callbacks as _encode_callbacks,
+    group_name as _group_name,
     member_page as _member_page,
     member_parameters as _member_parameters,
     member_probe_parameters as _member_probe_parameters,
@@ -396,6 +397,7 @@ class Queue:
         on_finish: EnqueueRequest | None = None,
         on_success: EnqueueRequest | None = None,
         on_failure: EnqueueRequest | None = None,
+        name: str | None = None,
     ) -> TaskGroup:
         """Create an open task group (ADR 0095).
 
@@ -403,8 +405,14 @@ class Queue:
         the group is sealed and every member task is finished, Workhorse enqueues the callbacks
         that the result selects. Each callback is an enqueue request without enqueue idempotency,
         debounce, or throttle.
+
+        ``name`` is a label for a person, for example ``nightly import 2026-12-09``. It is not
+        unique, and no call changes it. Workhorse trims space characters from it. The trimmed name
+        must have 1 to 200 characters, or the create call fails.
         """
-        group, _tasks = self._create_task_group((on_finish, on_success, on_failure), [], False)
+        group, _tasks = self._create_task_group(
+            (on_finish, on_success, on_failure), _group_name(name), [], False
+        )
         return group
 
     @contextmanager
@@ -414,24 +422,31 @@ class Queue:
         on_finish: EnqueueRequest | None = None,
         on_success: EnqueueRequest | None = None,
         on_failure: EnqueueRequest | None = None,
+        name: str | None = None,
     ) -> Iterator[TaskGroupBuilder]:
         """Create a task group, add the tasks the block collects, and seal the group.
 
         One statement does all three when the block exits without an error, so they share one
         transaction. A group with no tasks finishes at the seal. ``builder.result`` holds the
         group and the enqueue results after the block.
+
+        ``name`` is a label for a person, for example ``nightly import 2026-12-09``. It is not
+        unique, and no call changes it. Workhorse trims space characters from it. The trimmed name
+        must have 1 to 200 characters, or the create call fails.
         """
         callbacks = _callback_requests(on_finish, on_success, on_failure)
+        group_name = _group_name(name)
         builder = TaskGroupBuilder()
         yield builder
         group, tasks = self._create_task_group(
-            (on_finish, on_success, on_failure), builder._requests, True, callbacks
+            (on_finish, on_success, on_failure), group_name, builder._requests, True, callbacks
         )
         builder._result = TaskGroupBlockResult(group, tuple(tasks))
 
     def _create_task_group(
         self,
         callbacks: tuple[EnqueueRequest | None, EnqueueRequest | None, EnqueueRequest | None],
+        name: str | None,
         requests: Sequence[EnqueueRequest],
         seal: bool,
         checked: list[tuple[str, EnqueueRequest]] | None = None,
@@ -442,7 +457,7 @@ class Queue:
         def submit(_encoded: str, values: list[dict[str, Json]]) -> list[_Row]:
             members = _encode_request_values(values[: len(requests)])
             document = _encode_callbacks(requested, values[len(requests) :])
-            rows = self._executor.rows(_CREATE_TASK_GROUP, (document, members, seal))
+            rows = self._executor.rows(_CREATE_TASK_GROUP, (document, members, seal, name))
             group_ids[:] = [rows[0]["group_id"]] if rows else []
             return rows
 
@@ -489,7 +504,7 @@ class Queue:
         """Seal an open group. Sealing a sealed or finished group changes nothing."""
         self._compatibility.assert_compatible()
         return _one_task_group(
-            self._executor.rows(_SEAL_TASK_GROUP, (group_id,)), "workhorse.seal_task_group_v1"
+            self._executor.rows(_SEAL_TASK_GROUP, (group_id,)), "workhorse.seal_task_group_v2"
         )
 
     def get_task_group(self, group_id: str) -> TaskGroup | None:
@@ -816,6 +831,7 @@ class AsyncQueue:
         on_finish: EnqueueRequest | None = None,
         on_success: EnqueueRequest | None = None,
         on_failure: EnqueueRequest | None = None,
+        name: str | None = None,
     ) -> TaskGroup:
         """Create an open task group (ADR 0095).
 
@@ -823,9 +839,13 @@ class AsyncQueue:
         the group is sealed and every member task is finished, Workhorse enqueues the callbacks
         that the result selects. Each callback is an enqueue request without enqueue idempotency,
         debounce, or throttle.
+
+        ``name`` is a label for a person, for example ``nightly import 2026-12-09``. It is not
+        unique, and no call changes it. Workhorse trims space characters from it. The trimmed name
+        must have 1 to 200 characters, or the create call fails.
         """
         group, _tasks = await self._create_task_group(
-            (on_finish, on_success, on_failure), [], False
+            (on_finish, on_success, on_failure), _group_name(name), [], False
         )
         return group
 
@@ -836,24 +856,31 @@ class AsyncQueue:
         on_finish: EnqueueRequest | None = None,
         on_success: EnqueueRequest | None = None,
         on_failure: EnqueueRequest | None = None,
+        name: str | None = None,
     ) -> AsyncIterator[TaskGroupBuilder]:
         """Create a task group, add the tasks the block collects, and seal the group.
 
         One statement does all three when the block exits without an error, so they share one
         transaction. A group with no tasks finishes at the seal. ``builder.result`` holds the
         group and the enqueue results after the block.
+
+        ``name`` is a label for a person, for example ``nightly import 2026-12-09``. It is not
+        unique, and no call changes it. Workhorse trims space characters from it. The trimmed name
+        must have 1 to 200 characters, or the create call fails.
         """
         callbacks = _callback_requests(on_finish, on_success, on_failure)
+        group_name = _group_name(name)
         builder = TaskGroupBuilder()
         yield builder
         group, tasks = await self._create_task_group(
-            (on_finish, on_success, on_failure), builder._requests, True, callbacks
+            (on_finish, on_success, on_failure), group_name, builder._requests, True, callbacks
         )
         builder._result = TaskGroupBlockResult(group, tuple(tasks))
 
     async def _create_task_group(
         self,
         callbacks: tuple[EnqueueRequest | None, EnqueueRequest | None, EnqueueRequest | None],
+        name: str | None,
         requests: Sequence[EnqueueRequest],
         seal: bool,
         checked: list[tuple[str, EnqueueRequest]] | None = None,
@@ -864,7 +891,7 @@ class AsyncQueue:
         async def submit(_encoded: str, values: list[dict[str, Json]]) -> list[_Row]:
             members = _encode_request_values(values[: len(requests)])
             document = _encode_callbacks(requested, values[len(requests) :])
-            rows = await self._executor.rows(_CREATE_TASK_GROUP, (document, members, seal))
+            rows = await self._executor.rows(_CREATE_TASK_GROUP, (document, members, seal, name))
             group_ids[:] = [rows[0]["group_id"]] if rows else []
             return rows
 
@@ -913,7 +940,7 @@ class AsyncQueue:
         """Seal an open group. Sealing a sealed or finished group changes nothing."""
         await self._compatibility.assert_compatible()
         return _one_task_group(
-            await self._executor.rows(_SEAL_TASK_GROUP, (group_id,)), "workhorse.seal_task_group_v1"
+            await self._executor.rows(_SEAL_TASK_GROUP, (group_id,)), "workhorse.seal_task_group_v2"
         )
 
     async def get_task_group(self, group_id: str) -> TaskGroup | None:

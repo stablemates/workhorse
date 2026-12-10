@@ -47,7 +47,7 @@ public sealed class SynchronousSqlTests(ScratchDatabase database) : IClassFixtur
     public void RefusesTheWrongArity()
     {
         using var connection = database.DataSource.OpenConnection();
-        Assert.Throws<InvalidOperationException>(() => Sql.Rows(connection, SqlCatalogue.GetTaskGroupV1, [], 5));
+        Assert.Throws<InvalidOperationException>(() => Sql.Rows(connection, SqlCatalogue.GetTaskGroupV2, [], 5));
     }
 
     [Fact]

@@ -10,6 +10,37 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### A task group can have a name
+
+Before, a task group had only an ID, so an operator could not find a group by what it does. Now
+`TaskGroupCallbacks.Name` gives a new group a name. `Queue.CreateTaskGroupAsync` and the block form
+`Queue.TaskGroupAsync` both read it, for example
+`new TaskGroupCallbacks { Name = "nightly import 2026-12-09" }`. The name is a label for a person.
+It is not unique, and no call changes it after the create call. Workhorse trims space characters
+from the name. The trimmed name must have 1 to 200 characters, or the create call fails with a
+`DatabaseException` with SQLSTATE `P0001` and creates no group. The SDK does not trim or check the
+length of the name, so each SDK rejects the same names.
+
+`TaskGroup.Name` holds the name, or `null` for a group that has no name. Each call that returns a
+group gives the name: `GetTaskGroupAsync`, `SealTaskGroupAsync`, `FindTaskGroupAsync`, the create
+calls, `Admin.GetTaskGroupAsync`, `Admin.CancelTaskGroupAsync`, and `context.TaskGroup.GetAsync()`
+in a handler. The two properties are new init-only properties, so existing code stays source and
+binary compatible.
+[ADR 0095](../docs/decisions/0095-add-task-groups-with-completion-callbacks.md) gives the reasons.
+
+The SDK now calls `create_task_group_v2`, `get_task_group_v2`, `seal_task_group_v2`,
+`cancel_task_group_v2`, and `task_group_for_task_v2`. The `_v1` functions stay in the schema for
+earlier SDK versions.
+
+### Migrate the schema to version 112
+
+Run `workhorse schema migrate` before any process of this release starts. Migration 0113 moves the
+schema from version 111 to version **112**, and the SDK compatibility floor rises from **110** to
+**112**, so `AssertCompatibleAsync` refuses a schema below version 112. A 1.2.x process keeps
+working on schema 112.
+
 ## 1.2.0 — 2026-12-08
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

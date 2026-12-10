@@ -702,8 +702,8 @@ therefore makes this release one offline cutover. For this release only, deploy 
    applies 0025 and leaves the database at version 25. Without `--yes`, the command applies nothing
    and names any old worker that still heartbeated inside its lease.
 4. From the same image, run `workhorse schema migrate` again against each database. It applies the
-   additive steps after 0025 and leaves the database at version 111.
-5. Deploy the new release as usual. Its pre-deploy hook finds version 111, installs the demo's own
+   additive steps after 0025 and leaves the database at version 112.
+5. Deploy the new release as usual. Its pre-deploy hook finds version 112, installs the demo's own
    tables, and verifies both workspaces before any container starts.
 
 The CLI reads the database from `--database-url`, `WORKHORSE_DATABASE_URL`, or `DATABASE_URL`. Pass
@@ -801,13 +801,16 @@ stage, so a new commit invalidates none of the cached layers.
 
 ### Dashboard schema
 
-The current build ships Workhorse schema version 111; its packaged migrations carry a version 6
+The current build ships Workhorse schema version 112; its packaged migrations carry a version 6
 baseline forward to it. Version 25 is a contract step, which the
 [fast-tier cutover](#the-fast-tier-release-needs-one-offline-cutover) applies. Versions 26 through
-111 are additive, so the ordinary schema step applies them to a database at version 25. Every client in
-this build refuses mutations against a schema below 110, because every statement catalogue of this
-build names `set_queue_retry_policy_v1` and `queue_retry_policy_v1`, which version 110 adds. Run
-`workhorse schema migrate` before any process from this build starts. Migration 0112 produces
+112 are additive, so the ordinary schema step applies them to a database at version 25. Every client in
+this build refuses mutations against a schema below 112, because every statement catalogue of this
+build names `create_task_group_v2` and the four other task group functions that version 112 adds.
+Run `workhorse schema migrate` before any process from this build starts. Migration 0113 produces
+version 112. It adds the nullable column `task_group.name` with no default, the five `_v2` task
+group functions that return the name, and the `search` key of `dashboard_task_groups_v1`. The step
+changes no stored data and raises the floor to 112. Migration 0112 produces
 version 111. It validates the check constraint of `queue_control.default_retry_policy` under
 `SHARE UPDATE EXCLUSIVE`, changes no stored data, and keeps the floor at 110. Migration 0111
 produces version 110. It adds the default retry policy of a queue in

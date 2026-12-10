@@ -968,6 +968,10 @@
               "finished"
             ]
           },
+          "search": {
+            "type": "string",
+            "maxLength": 200
+          },
           "page": {
             "default": 1,
             "type": "integer",
@@ -7544,6 +7548,16 @@
         "id": {
           "type": "string"
         },
+        "name": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
         "state": {
           "enum": [
             "finished",
@@ -7911,6 +7925,16 @@
             "finished",
             "open",
             "sealed"
+          ]
+        },
+        "search": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
           ]
         },
         "page": {

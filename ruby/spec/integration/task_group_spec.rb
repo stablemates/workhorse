@@ -206,6 +206,53 @@ RSpec.describe "Task groups against PostgreSQL" do
     expect(error.message).to eq("Task #{task_id} is not a member of a task group")
   end
 
+  it "keeps the name that the create call gave on each group snapshot" do
+    named = queue.create_task_group(name: "nightly import 2026-12-09")
+    expect(named.name).to eq("nightly import 2026-12-09")
+    member = queue.add_to_task_group(named.id, [request("group.member")]).first
+    expect(queue.get_task_group(named.id).name).to eq("nightly import 2026-12-09")
+    expect(admin.get_task_group(named.id).name).to eq("nightly import 2026-12-09")
+    expect(queue.find_task_group(member.task_id).group.name).to eq("nightly import 2026-12-09")
+    expect(queue.seal_task_group(named.id).name).to eq("nightly import 2026-12-09")
+    expect(admin.cancel_task_group(named.id, audit: audit).name).to eq("nightly import 2026-12-09")
+
+    unnamed = queue.create_task_group
+    expect([unnamed.name, queue.get_task_group(unnamed.id).name, queue.seal_task_group(unnamed.id).name])
+      .to eq([nil, nil, nil])
+
+    # PostgreSQL trims space, tab, line feed, carriage return, form feed, and vertical tab.
+    trimmed = queue.task_group(name: " \t\n weekly report \r\f\v ") { |group| group.enqueue("group.member", {}) }
+    expect(trimmed.group.name).to eq("weekly report")
+    expect(queue.get_task_group(trimmed.group.id).name).to eq("weekly report")
+    longest = "n" * 200
+    expect(queue.create_task_group(name: longest).name).to eq(longest)
+    # The name is not unique.
+    expect(queue.create_task_group(name: "weekly report").name).to eq("weekly report")
+
+    links = []
+    subject = worker
+    subject.handle("group.member") do |_payload, context|
+      links << context.task_group.get
+      {}
+    end
+    drain(subject)
+    expect(links.map { |link| [link.group.id, link.group.name] }).to eq([[trimmed.group.id, "weekly report"]])
+  end
+
+  it "refuses a name that is empty after the trim or longer than 200 characters" do
+    groups = -> { @connection.exec("SELECT count(*) FROM workhorse.task_group").getvalue(0, 0).to_i }
+    before = groups.call
+    message = /task group name must contain between 1 and 200 characters after the trim/
+    [" \t\n\r\f\v ", "", "n" * 201].each do |name|
+      expect { queue.create_task_group(name: name) }.to raise_error(W::DatabaseError, message) { |error|
+        expect(error.sqlstate).to eq("P0001")
+      }
+      expect { queue.task_group(name: name) { |group| group.enqueue("group.member", {}) } }
+        .to raise_error(W::DatabaseError, message)
+    end
+    expect([groups.call - before, task_count]).to eq([0, 0])
+  end
+
   it "cancels a group, reads its events, and repairs a counter that drifted" do
     group = queue.task_group(on_failure: request("group.failed")) do |builder|
       builder.enqueue("group.member", {})

@@ -365,6 +365,9 @@
         "id": {
           "type": "string"
         },
+        "name": {
+          "type": "null|string"
+        },
         "result": {
           "type": "null|unknown"
         },
@@ -5505,6 +5508,9 @@
         "group.id": {
           "type": "string"
         },
+        "group.name": {
+          "type": "null|string"
+        },
         "group.result": {
           "type": "null|unknown"
         },
@@ -5556,6 +5562,12 @@
     },
     "taskGroups": {
       "mutation": false,
+      "customValidation": {
+        "search": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "transform ( value => value ?. replace ( /^[ \\t\\n\\r\\f\\v]+|[ \\t\\n\\r\\f\\v]+$/g , \"\" ) || null ) ;"
+        ]
+      },
       "request": {
         "page": {
           "type": "integer",
@@ -5570,6 +5582,11 @@
             "25",
             "50"
           ],
+          "required": false
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200,
           "required": false
         },
         "state": {
@@ -5655,6 +5672,9 @@
         "groups[].id": {
           "type": "string"
         },
+        "groups[].name": {
+          "type": "null|string"
+        },
         "groups[].result": {
           "type": "null|unknown"
         },
@@ -5677,6 +5697,9 @@
         },
         "pageSize": {
           "type": "number"
+        },
+        "search": {
+          "type": "null|string"
         },
         "state": {
           "type": "enum",

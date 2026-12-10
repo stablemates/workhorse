@@ -339,7 +339,7 @@ class Stablemates::Workhorse::Queue
   def assert_compatible
   def cancel(task_id, requested_by:, reason: nil)
   def complete_human_wait(task_id, name, result, idempotency_key:, requested_by:)
-  def create_task_group(on_finish: nil, on_success: nil, on_failure: nil)
+  def create_task_group(on_finish: nil, on_success: nil, on_failure: nil, name: nil)
   def default_queue
   def enqueue(task_type, payload, **)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
   def enqueue_many(requests)
@@ -357,7 +357,7 @@ class Stablemates::Workhorse::Queue
   def sync_contracts(contracts)
   def sync_rate_limit_policies(namespace, definitions, prune: true)
   def sync_schedules(namespace, schedules, prune: true)
-  def task_group(on_finish: nil, on_success: nil, on_failure: nil)
+  def task_group(on_finish: nil, on_success: nil, on_failure: nil, name: nil)
 
 class Stablemates::Workhorse::QueueHistory
   superclass Data
@@ -420,7 +420,8 @@ class Stablemates::Workhorse::TaskContractVersion
 
 class Stablemates::Workhorse::TaskGroup
   superclass Data
-  members id, state, result, counts, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks
+  members id, state, result, counts, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name
+  def initialize(id:, state:, result:, counts:, created_at:, sealed_at:, finished_at:, canceled_at:, canceled_by:, cancel_reason:, callbacks:, name: nil)
 
 class Stablemates::Workhorse::TaskGroupBlockResult
   superclass Data
@@ -601,7 +602,7 @@ module Stablemates::Workhorse::ActiveJob
   TASK_TYPE = "active_job"
   def self.current_task_group
   def self.handle(worker, jobs: [])
-  def self.task_group(on_finish: nil, on_success: nil, on_failure: nil, queue: nil, &)
+  def self.task_group(on_finish: nil, on_success: nil, on_failure: nil, queue: nil, name: nil, &)
 
 module Stablemates::Workhorse::ActiveJob::Options
   def self.included(base)

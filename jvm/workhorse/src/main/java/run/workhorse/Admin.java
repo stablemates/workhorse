@@ -835,7 +835,7 @@ public final class Admin {
 
   private Optional<TaskGroup> getTaskGroup(Call call, UUID groupId) {
     assertCompatible(call);
-    return first(Sql.rows(call.connection, SqlCatalogue.GET_TASK_GROUP_V1, groupId.toString()))
+    return first(Sql.rows(call.connection, SqlCatalogue.GET_TASK_GROUP_V2, groupId.toString()))
         .map(Rows::group);
   }
 
@@ -952,7 +952,7 @@ public final class Admin {
     return first(
             Sql.rows(
                 call.connection,
-                SqlCatalogue.CANCEL_TASK_GROUP_V1,
+                SqlCatalogue.CANCEL_TASK_GROUP_V2,
                 groupId.toString(),
                 audit.actor(),
                 audit.reason(),

@@ -6,6 +6,9 @@ import {
   formatTable,
   QUEUES_TABLE_HEADERS,
   queuesTableRows,
+  TASK_GROUPS_TABLE_HEADERS,
+  taskGroupDetailLines,
+  taskGroupsTableRows,
 } from "../src/cli/admin-format.js";
 import { createTuiState, handleTuiKey, renderTuiFrame, TUI_VIEW_ORDER } from "../src/cli/tui.js";
 
@@ -69,6 +72,36 @@ describe("admin formatting", () => {
     expect(formatDurationMs(950)).toBe("950ms");
     expect(formatDurationMs(90_000)).toBe("2m");
     expect(formatDurationMs(3 * 24 * 60 * 60 * 1_000)).toBe("3d");
+  });
+
+  it("escapes line breaks and terminal controls in a task group name, but not in JSON", () => {
+    const group = {
+      id: "019a0000-0000-7000-8000-000000000001",
+      name: "a\nb\r\tc\u001b[31mred\u009b",
+      state: "open" as const,
+      result: null,
+      counts: { total: 0, succeeded: 0, failed: 0, canceled: 0, pending: 0 },
+      createdAt: new Date(0),
+      sealedAt: null,
+      finishedAt: null,
+      canceledAt: null,
+      canceledBy: null,
+      cancelReason: null,
+      callbacks: [],
+    };
+    const escaped = "a\\nb\\r\\tc\\u001b[31mred\\u009b";
+    const table = formatTable(TASK_GROUPS_TABLE_HEADERS, taskGroupsTableRows([group]));
+    expect(table.split("\n")).toHaveLength(2);
+    expect(table).toContain(escaped);
+    // eslint-disable-next-line no-control-regex -- the class names the characters that must not stay.
+    expect(table).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+    expect(
+      taskGroupDetailLines(group)
+        .find((line) => line.startsWith("name "))
+        ?.trimEnd(),
+    ).toMatch(new RegExp(`^name +${escaped.replaceAll("\\", "\\\\").replaceAll("[", "\\[")}$`));
+    expect(taskGroupsTableRows([{ ...group, name: null }])[0]?.[1]).toBe("-");
+    expect(JSON.parse(JSON.stringify({ group }, adminJsonReplacer)).group.name).toBe(group.name);
   });
 
   it("serializes bigint fence tokens and revisions as strings", () => {

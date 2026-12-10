@@ -52,6 +52,16 @@ public final class TaskGroupsExamples {
     return group;
   }
 
+  /** Creates an open group with a name that an operator can search for. */
+  public TaskGroup createNamed(EnqueueRequest report) {
+    // docs:start java-task-groups-name
+    TaskGroup group =
+        queue.createTaskGroup(new TaskGroupCallbacks(report, null, null), "import imp-7");
+    System.out.println(group.name()); // "import imp-7"
+    // docs:end
+    return group;
+  }
+
   /** Builds a worker that sends the report of a group, and does not run it. */
   public Worker reportWorker() {
     // docs:start java-task-groups-read-counts

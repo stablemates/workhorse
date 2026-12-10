@@ -1272,8 +1272,8 @@ workhorse admin failures --queue billing --json | jq '.items[].taskId'
 | `admin task-groups`           | `dashboard_task_groups_v1`                                                             |
 | `admin task-group <group-id>` | `Admin.getTaskGroup`, `Admin.listTaskGroupMembers`, `list_newest_task_group_events_v1` |
 
-- Listing filters: `--queue`, `--type`, `--state` (repeatable or comma-separated), `--limit`, and
-  `--namespace` for schedules.
+- Listing filters: `--queue`, `--type`, `--state` (repeatable or comma-separated), `--limit`,
+  `--namespace` for schedules, and `--search` for task groups.
 - `--json` emits the underlying API result. Bigint fence tokens and schedule revisions serialize as
   strings.
 - Both front ends use `WorkhorseAdminClient` in `typescript/core/src/cli/admin-client.ts`.
@@ -1739,11 +1739,11 @@ A task group is a set of tasks that Workhorse tracks as one unit. The group runs
 only after every member task is finished. Thus one member task that never finishes stops the group.
 [Task groups](/docs/task-groups) explains the group.
 
-**Example.** A nightly import enqueues its rows as one task group. At 09:00, the report of the import
-has not arrived.
+**Example.** A nightly import enqueues its rows as one task group, with the name
+`nightly import 2026-12-09`. At 09:00, the report of the import has not arrived.
 
-1. The engineer runs `admin task-groups --state sealed`. One group from the night has one pending
-   member task.
+1. The engineer runs `admin task-groups --state sealed --search "nightly import"`. The `NAME`
+   column shows the group from the night. It has one pending member task.
 2. The engineer runs `admin task-group` with the group ID. The member table shows one `blocked`
    member task, and the events show no `finished` event.
 3. The prerequisite of that task cannot run today. The engineer runs `admin cancel-task-group` with
@@ -1768,9 +1768,11 @@ command changes nothing and exits 1.
 | `admin task-group <group-id>`        | `Admin.getTaskGroup`, `Admin.listTaskGroupMembers`, `list_newest_task_group_events_v1` |
 | `admin cancel-task-group <group-id>` | `Admin.cancelTaskGroup`, and `list_newest_task_group_events_v1` before and after it    |
 
-- `admin task-groups` accepts one `--state` (`open`, `sealed`, or `finished`), `--limit` from 1
-  through 100 (default 50), and `--page` from 1 through 1,000. `--json` emits
-  `{state, page, pageSize, hasMore, groups}`.
+- `admin task-groups` accepts one `--state` (`open`, `sealed`, or `finished`), `--search` of at
+  most 200 characters, `--limit` from 1 through 100 (default 50), and `--page` from 1 through
+  1,000. `--json` emits `{state, search, page, pageSize, hasMore, groups}`.
+- `--search` matches the name or the ID of a group without regard to case. `*` matches any text.
+  The table has a `NAME` column, and `admin task-group` shows `name`.
 - `admin task-group` accepts `--limit` from 1 through 1,000 (default 100) and `--after`, the
   `nextAfter` of the previous page. `--json` emits
   `{group, members, nextAfter, events, eventsTruncated}`. `events` holds the newest 100 events,

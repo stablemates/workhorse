@@ -110,6 +110,9 @@ public sealed record TaskGroup
     /// <summary>The group.</summary>
     public required Guid Id { get; init; }
 
+    /// <summary>The name that the create call gave, or <c>null</c>.</summary>
+    public string? Name { get; init; }
+
     /// <summary>The state.</summary>
     public required TaskGroupState State { get; init; }
 

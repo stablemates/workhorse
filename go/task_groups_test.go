@@ -845,3 +845,130 @@ func TestTaskGroupBatchHandlerReadsAndAddsForEachTaskInTheBatch(t *testing.T) {
 		t.Fatalf("expected three member tasks, found %+v", group.Counts)
 	}
 }
+
+func groupName(t *testing.T, group workhorse.TaskGroup, want *string) {
+	t.Helper()
+	if (group.Name == nil) != (want == nil) || (want != nil && *group.Name != *want) {
+		t.Fatalf("task group %s has name %v, expected %v", group.ID, group.Name, want)
+	}
+}
+
+func TestTaskGroupNameReadsBackThroughEachGroupSnapshot(t *testing.T) {
+	fixture := newTaskGroupFixture(t, "go-task-group-name")
+	name := "nightly import 2026-12-09"
+
+	created, err := fixture.queue.CreateTaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{Name: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupName(t, created, &name)
+	groupName(t, fixture.group(t, created.ID), &name)
+	adminRead, err := fixture.admin.GetTaskGroup(fixture.ctx, created.ID)
+	if err != nil || adminRead == nil {
+		t.Fatalf("admin read: %+v %v", adminRead, err)
+	}
+	groupName(t, *adminRead, &name)
+	if _, err := fixture.queue.AddToTaskGroup(fixture.ctx, created.ID, []workhorse.EnqueueRequest{groupMember("name-members", 1)}); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := fixture.queue.SealTaskGroup(fixture.ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupName(t, sealed, &name)
+	canceled, err := fixture.admin.CancelTaskGroup(fixture.ctx, created.ID, groupAudit("cancel-named"))
+	if err != nil || canceled == nil {
+		t.Fatalf("cancel: %+v %v", canceled, err)
+	}
+	groupName(t, *canceled, &name)
+
+	blockName := "block import"
+	block, err := fixture.queue.TaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{
+		OnFinish: &workhorse.EnqueueRequest{Type: "report", Payload: nil, Options: workhorse.EnqueueOptions{Queue: "name-callbacks"}},
+		Name:     &blockName,
+	}, func(builder *workhorse.TaskGroupBuilder) error {
+		return builder.Add(groupMember("name-block-members", 1))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupName(t, block.Group, &blockName)
+	var links []*workhorse.TaskGroupLink
+	fixture.runGroupWorker(t, "name-block-members", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		link, err := handler.GetTaskGroup()
+		links = append(links, link)
+		return nil, err
+	})
+	if len(links) != 1 || links[0] == nil || links[0].Group.ID != block.Group.ID {
+		t.Fatalf("unexpected member links: %+v", links)
+	}
+	groupName(t, links[0].Group, &blockName)
+	found, err := fixture.queue.FindTaskGroup(fixture.ctx, block.Tasks[0].TaskID)
+	if err != nil || found == nil {
+		t.Fatalf("find: %+v %v", found, err)
+	}
+	groupName(t, found.Group, &blockName)
+
+	unnamed, err := fixture.queue.CreateTaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupName(t, unnamed, nil)
+	groupName(t, fixture.group(t, unnamed.ID), nil)
+	unnamedBlock, err := fixture.queue.TaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{}, func(*workhorse.TaskGroupBuilder) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupName(t, unnamedBlock.Group, nil)
+}
+
+func TestTaskGroupNameIsTrimmedAndItsLengthIsChecked(t *testing.T) {
+	fixture := newTaskGroupFixture(t, "go-task-group-name-rules")
+	groupCount := func() int {
+		t.Helper()
+		var count int
+		if err := fixture.pool.QueryRow(fixture.ctx, "SELECT count(*) FROM workhorse.task_group").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	padded := " \t nightly import \n\r\f\v "
+	trimmed, err := fixture.queue.CreateTaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{Name: &padded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "nightly import"
+	groupName(t, trimmed, &want)
+	groupName(t, fixture.group(t, trimmed.ID), &want)
+
+	longest := strings.Repeat("é", 200)
+	accepted, err := fixture.queue.CreateTaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{Name: &longest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupName(t, accepted, &longest)
+
+	before := groupCount()
+	empty := ""
+	spaces := " \t\n "
+	tooLong := strings.Repeat("a", 201)
+	for _, name := range []*string{&empty, &spaces, &tooLong} {
+		if _, err := fixture.queue.CreateTaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{Name: name}); err == nil ||
+			!strings.Contains(err.Error(), "task group name must contain between 1 and 200 characters after the trim") {
+			t.Fatalf("expected a name rejection for %q, received %v", *name, err)
+		}
+		_, err := fixture.queue.TaskGroup(fixture.ctx, workhorse.TaskGroupCallbacks{Name: name}, func(builder *workhorse.TaskGroupBuilder) error {
+			return builder.Add(groupMember("name-rule-members", 1))
+		})
+		if err == nil || !strings.Contains(err.Error(), "task group name must contain between 1 and 200 characters after the trim") {
+			t.Fatalf("expected a block name rejection for %q, received %v", *name, err)
+		}
+	}
+	if after := groupCount(); after != before {
+		t.Fatalf("a rejected name created %d groups", after-before)
+	}
+	if got := fixture.taskTypes(t, "name-rule-members"); len(got) != 0 {
+		t.Fatalf("a rejected name enqueued tasks: %v", got)
+	}
+}

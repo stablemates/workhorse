@@ -100,8 +100,9 @@ string_enum!(
     }
 );
 
-/// The callbacks of a task group. Each one is an ordinary enqueue request without enqueue
-/// idempotency, debounce, or throttle. A callback can be on any queue, the fast tier included.
+/// The callbacks and the name of a new task group. Each callback is an ordinary enqueue request
+/// without enqueue idempotency, debounce, or throttle. A callback can be on any queue, the fast tier
+/// included.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct TaskGroupCallbacks {
@@ -111,6 +112,18 @@ pub struct TaskGroupCallbacks {
     pub on_success: Option<EnqueueRequest>,
     /// Runs when every member task is finished and one or more member tasks did not succeed.
     pub on_failure: Option<EnqueueRequest>,
+    /// A label for a person, for example `nightly import 2026-12-09`. It is not unique, and no call
+    /// changes it. Workhorse trims space characters from it. The trimmed name must have 1 to 200
+    /// characters, or the create call fails. `None` creates a group with no name.
+    pub name: Option<String>,
+}
+
+impl TaskGroupCallbacks {
+    /// Sets the name of the new group. See [`TaskGroupCallbacks::name`].
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -150,6 +163,8 @@ pub struct TaskGroupCallback {
 #[non_exhaustive]
 pub struct TaskGroup {
     pub id: Uuid,
+    /// The name that the create call gave, or `None`.
+    pub name: Option<String>,
     pub state: TaskGroupState,
     pub result: Option<TaskGroupResult>,
     pub counts: TaskGroupCounts,
@@ -264,7 +279,8 @@ pub struct TaskGroupRepair {
 impl<E: Executor> Queue<E> {
     /// Creates an open task group. Add tasks with [`Queue::add_to_task_group`], then seal it with
     /// [`Queue::seal_task_group`]. When the group is sealed and every member task is finished,
-    /// Workhorse enqueues the callbacks that the result selects.
+    /// Workhorse enqueues the callbacks that the result selects. [`TaskGroupCallbacks::name`] gives
+    /// the group a name.
     pub async fn create_task_group(
         &self,
         callbacks: TaskGroupCallbacks,
@@ -273,7 +289,8 @@ impl<E: Executor> Queue<E> {
     }
 
     /// Creates a task group, adds `requests`, and seals the group, in one statement and so in one
-    /// transaction. A group with no tasks finishes at the seal.
+    /// transaction. A group with no tasks finishes at the seal. [`TaskGroupCallbacks::name`] gives
+    /// the group a name.
     pub async fn task_group(
         &self,
         callbacks: TaskGroupCallbacks,
@@ -301,8 +318,8 @@ impl<E: Executor> Queue<E> {
     /// Seals an open group. Sealing a sealed or finished group changes nothing.
     pub async fn seal_task_group(&self, group_id: Uuid) -> Result<TaskGroup, Error> {
         self.assert_compatible().await?;
-        let rows = self.executor().rows(sql::SEAL_TASK_GROUP_V1, &[&group_id]).await?;
-        task_group(exactly_one(&rows, "seal_task_group_v1")?)
+        let rows = self.executor().rows(sql::SEAL_TASK_GROUP_V2, &[&group_id]).await?;
+        task_group(exactly_one(&rows, "seal_task_group_v2")?)
     }
 
     pub async fn get_task_group(&self, group_id: Uuid) -> Result<Option<TaskGroup>, Error> {
@@ -339,7 +356,7 @@ impl<E: Executor> Queue<E> {
 
 impl<E: Executor> Admin<E> {
     pub async fn get_task_group(&self, group_id: Uuid) -> Result<Option<TaskGroup>, Error> {
-        let rows = self.query(sql::GET_TASK_GROUP_V1, &[&group_id]).await?;
+        let rows = self.query(sql::GET_TASK_GROUP_V2, &[&group_id]).await?;
         rows.first().map(task_group).transpose()
     }
 
@@ -395,7 +412,7 @@ impl<E: Executor> Admin<E> {
         validate_audit(audit)?;
         let rows = self
             .query(
-                sql::CANCEL_TASK_GROUP_V1,
+                sql::CANCEL_TASK_GROUP_V2,
                 &[&group_id, &audit.actor, &audit.reason, &audit.request_id],
             )
             .await?;
@@ -545,8 +562,9 @@ async fn create<E: Executor>(
         }
         let document = Value::Object(document);
         let input = client.prepare(&mut transport, requests).await?;
+        // PostgreSQL trims the name and checks its length, so each SDK rejects the same names.
         let rows = executor
-            .rows(sql::CREATE_TASK_GROUP_V1, &[&document, &input, &seal])
+            .rows(sql::CREATE_TASK_GROUP_V2, &[&document, &input, &seal, &callbacks.name])
             .await
             .map_err(Error::translate_enqueue_error)?;
         let group_id = match rows.first() {
@@ -610,12 +628,12 @@ async fn add<E: Executor>(
 }
 
 async fn get<E: Executor>(executor: &E, group_id: Uuid) -> Result<Option<TaskGroup>, Error> {
-    let rows = executor.rows(sql::GET_TASK_GROUP_V1, &[&group_id]).await?;
+    let rows = executor.rows(sql::GET_TASK_GROUP_V2, &[&group_id]).await?;
     rows.first().map(task_group).transpose()
 }
 
 async fn find<E: Executor>(executor: &E, task_id: Uuid) -> Result<Option<TaskGroupLink>, Error> {
-    let rows = executor.rows(sql::TASK_GROUP_FOR_TASK_V1, &[&task_id]).await?;
+    let rows = executor.rows(sql::TASK_GROUP_FOR_TASK_V2, &[&task_id]).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
@@ -723,6 +741,7 @@ fn task_group(row: &Row) -> Result<TaskGroup, Error> {
     }
     Ok(TaskGroup {
         id: row.try_get("group_id")?,
+        name: row.try_get("name")?,
         state: wire(TaskGroupState::parse, row, "state")?,
         result: row
             .try_get::<_, Option<&str>>("result")?

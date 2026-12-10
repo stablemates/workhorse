@@ -763,7 +763,7 @@ function contractMismatchOnce(write: string, row: QueryResultRow = {}) {
                 outcome: "accepted",
               },
         );
-      } else if (text === SQL_STATEMENTS["get_task_group_v1"]) {
+      } else if (text === SQL_STATEMENTS["get_task_group_v2"]) {
         rows.push(groupRow);
       }
       return {
@@ -780,6 +780,7 @@ function contractMismatchOnce(write: string, row: QueryResultRow = {}) {
 
 const groupRow = {
   group_id: "00000000-0000-0000-0000-000000000003",
+  name: null,
   state: "sealed",
   result: null,
   total: 1,
@@ -827,7 +828,7 @@ describe("one encoding for each call", () => {
   });
 
   it("runs the toJSON method of a task group callback and a member one time", async () => {
-    const { queue, writes } = contractMismatchOnce("create_task_group_v1", {
+    const { queue, writes } = contractMismatchOnce("create_task_group_v2", {
       group_id: groupRow.group_id,
     });
     const callback = countedPayload();

@@ -405,7 +405,7 @@ module Stablemates
       def get_task_group(group_id)
         group_id = TaskGroups.group_id(group_id)
         assert_compatible
-        row = @executor.rows(SqlCatalogue::GET_TASK_GROUP_V1, [group_id]).first
+        row = @executor.rows(SqlCatalogue::GET_TASK_GROUP_V2, [group_id]).first
         row && TaskGroups.group(row)
       end
 
@@ -441,7 +441,7 @@ module Stablemates
         group_id = TaskGroups.group_id(group_id)
         audit(audit)
         assert_compatible
-        row = @executor.rows(SqlCatalogue::CANCEL_TASK_GROUP_V1,
+        row = @executor.rows(SqlCatalogue::CANCEL_TASK_GROUP_V2,
           [group_id, audit.actor, audit.reason, audit.request_id]).first
         row && TaskGroups.group(row)
       end

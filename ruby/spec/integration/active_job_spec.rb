@@ -667,13 +667,13 @@ RSpec.describe "Active Job adapter against PostgreSQL" do
   end
 
   it "makes the jobs enqueued inside a task group block its member tasks" do
-    result = W::ActiveJob.task_group(on_finish: AjGroupReportJob.new("done")) do
+    result = W::ActiveJob.task_group(on_finish: AjGroupReportJob.new("done"), name: "import batch") do
       AjDefaultJob.perform_later("a")
       ActiveJob.perform_all_later([AjTypedJob.new({"n" => 1}), AjDefaultJob.new("b")])
       expect(task_count).to eq(0), "the jobs wait for the end of the block"
     end
 
-    expect([result.group.state, result.group.counts.total]).to eq([:sealed, 3])
+    expect([result.group.state, result.group.counts.total, result.group.name]).to eq([:sealed, 3, "import batch"])
     members = W::Queue.new(@pool).list_task_group_members(result.group.id).members
     expect(members.map(&:type)).to eq(["active_job", typed_type, "active_job"])
     expect(ActiveJobSpec.seen).to be_empty
@@ -685,8 +685,8 @@ RSpec.describe "Active Job adapter against PostgreSQL" do
     expect(by_task).to match_array(members.map(&:task_id))
     report = ActiveJobSpec.seen.find { |entry| entry.key?("report") }
     expect(report["report"]).to eq("done")
-    expect([report["link"].role, report["link"].callback, report["link"].group.id, report["link"].group.counts.succeeded])
-      .to eq([:callback, :on_finish, result.group.id, 3])
+    expect([report["link"].role, report["link"].callback, report["link"].group.id, report["link"].group.counts.succeeded,
+      report["link"].group.name]).to eq([:callback, :on_finish, result.group.id, 3, "import batch"])
   end
 
   it "sets each grouped job's provider job ID when the block returns and enqueues nothing when it raises" do

@@ -372,10 +372,10 @@ _JSON_COLUMNS = frozenset(
 _TEXT_RESULT_STATEMENTS = frozenset(
     SQL_STATEMENTS[name][1]
     for name in (
-        "cancel_task_group_v1",
-        "get_task_group_v1",
-        "seal_task_group_v1",
-        "task_group_for_task_v1",
+        "cancel_task_group_v2",
+        "get_task_group_v2",
+        "seal_task_group_v2",
+        "task_group_for_task_v2",
     )
 )
 

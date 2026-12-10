@@ -158,6 +158,8 @@ Listing options:
   --page <number>    Show this task-groups page, from 1 through 1000. Read the next page when
                      the JSON "hasMore" is true.
   --after <position> Show the task-group member tasks after this position, the JSON "nextAfter".
+  --search <text>    Show the task-groups whose name or ID contains this text, without regard to
+                     case. * matches any text. At most 200 characters.
   --cursor <json>   Continue tasks, timeline, failures, or redrive-many from its own nextCursor.
                      Keep filters unchanged; failure listings descend and bulk recovery ascends.
   --created-after <timestamp>, --created-before <timestamp>
@@ -365,6 +367,24 @@ function parseTaskGroupPage(value: string): number {
   return page;
 }
 
+/**
+ * The group list search, as the dashboard sends it. The length counts code points before the
+ * trim, and the trim removes the space characters that `dashboard_task_groups_v1` removes. An
+ * empty search selects every group.
+ */
+function parseTaskGroupSearch(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if ([...value].length > MAX_TASK_GROUP_SEARCH_LENGTH) {
+    throw new CliUsageError(
+      `--search must have at most ${MAX_TASK_GROUP_SEARCH_LENGTH} characters`,
+    );
+  }
+  return value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "") || undefined;
+}
+
+/** The dashboard accepts a group list search of at most 200 code points. */
+const MAX_TASK_GROUP_SEARCH_LENGTH = 200;
+
 /** A member position is a PostgreSQL `integer`, so a larger value is a usage error. */
 const MAX_TASK_GROUP_POSITION = 2_147_483_647;
 
@@ -506,6 +526,7 @@ export async function runAdminCommand(
     "payload-file": ["signal", "complete-human"],
     state: ["tasks", "task-groups"],
     page: ["task-groups"],
+    search: ["task-groups"],
     after: ["task-group"],
     namespace: ["schedules"],
     limit: [
@@ -740,6 +761,7 @@ export async function runAdminCommand(
         state: parseTaskGroupState(values.state),
         page: values.page === undefined ? undefined : parseTaskGroupPage(values.page),
         pageSize: limit,
+        search: parseTaskGroupSearch(values.search),
       });
       io.out(
         json

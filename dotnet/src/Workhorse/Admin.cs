@@ -704,7 +704,7 @@ public sealed class Admin
         RunAsync(
             async (connection, token) =>
             {
-                var rows = await Sql.RowsAsync(connection, SqlCatalogue.GetTaskGroupV1, [Parameters.Uuid(groupId)], token)
+                var rows = await Sql.RowsAsync(connection, SqlCatalogue.GetTaskGroupV2, [Parameters.Uuid(groupId)], token)
                     .ConfigureAwait(false);
                 return rows.Count == 0 ? null : TaskGroups.Group(rows[0]);
             },
@@ -788,7 +788,7 @@ public sealed class Admin
             {
                 var rows = await Sql.RowsAsync(
                     connection,
-                    SqlCatalogue.CancelTaskGroupV1,
+                    SqlCatalogue.CancelTaskGroupV2,
                     [Parameters.Uuid(groupId), .. AuditParameters(audit)],
                     token).ConfigureAwait(false);
                 return rows.Count == 0 ? null : TaskGroups.Group(rows[0]);

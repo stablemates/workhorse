@@ -6,10 +6,12 @@ import type { DashboardClient } from "@stablemates/workhorse-dashboard-server";
 import type {
   DashboardTaskGroup,
   DashboardTaskGroupDetail,
+  DashboardTaskGroupsPage,
 } from "@stablemates/workhorse-dashboard-server/wire";
 import {
   defaultTaskGroupsLocation,
   parseTaskGroupsLocation,
+  searchDraftAfterNavigation,
   taskGroupsLocationHref,
 } from "./task-groups-location.js";
 
@@ -38,6 +40,7 @@ const callbackId = "019a0000-0000-7000-8000-000000000003";
 function group(overrides: Partial<DashboardTaskGroup> = {}): DashboardTaskGroup {
   return {
     id: groupId,
+    name: null,
     state: "sealed",
     result: null,
     counts: { total: 4, succeeded: 2, failed: 1, canceled: 0, pending: 1 },
@@ -103,6 +106,35 @@ function render(element: ReactNode): string {
   );
 }
 
+describe("task group wire types", () => {
+  it("keeps a group and a page of 1.2.0, which have no name and no search, assignable", () => {
+    // A 1.2.0 caller of the dashboard client can build these objects, for example as test doubles.
+    // The fields that 1.3.0 adds must not make them a type error (docs/versioning.md).
+    const earlier: DashboardTaskGroup = {
+      id: groupId,
+      state: "open",
+      result: null,
+      counts: { total: 0, succeeded: 0, failed: 0, canceled: 0, pending: 0 },
+      createdAt: "2026-10-11T10:00:00.000Z",
+      sealedAt: null,
+      finishedAt: null,
+      canceledAt: null,
+      canceledBy: null,
+      cancelReason: null,
+      callbacks: [],
+    };
+    const page: DashboardTaskGroupsPage = {
+      state: "all",
+      page: 1,
+      pageSize: 25,
+      hasMore: false,
+      groups: [earlier],
+    };
+    expect(page.groups[0]?.name).toBeUndefined();
+    expect(page.search).toBeUndefined();
+  });
+});
+
 describe("task group location", () => {
   it("round-trips a list page and a member page through the address bar", () => {
     const list = { ...defaultTaskGroupsLocation, state: "sealed" as const, page: 3 };
@@ -113,6 +145,50 @@ describe("task group location", () => {
     expect(taskGroupsLocationHref(member)).toBe(`/groups?group=${groupId}&after=50`);
     expect(parseTaskGroupsLocation(`?group=${groupId}&after=50`)).toEqual(member);
     expect(taskGroupsLocationHref(defaultTaskGroupsLocation)).toBe("/groups");
+  });
+
+  it("keeps the group list search in the q parameter of the list only", () => {
+    const searched = { ...defaultTaskGroupsLocation, search: "nightly*" };
+    expect(taskGroupsLocationHref(searched)).toBe("/groups?q=nightly*");
+    expect(parseTaskGroupsLocation("?q=%20nightly*%20")).toEqual(searched);
+    expect(parseTaskGroupsLocation("?q=%20%20").search).toBeNull();
+    expect(parseTaskGroupsLocation(`?q=${"x".repeat(201)}`).search).toBeNull();
+    expect(parseTaskGroupsLocation(`?q=${"x".repeat(200)}`).search).toBe("x".repeat(200));
+    // The limit counts code points before the trim, and the trim removes only the characters
+    // that PostgreSQL removes.
+    const emoji = "\u{1F600}".repeat(101);
+    expect(parseTaskGroupsLocation(`?q=${encodeURIComponent(emoji)}`).search).toBe(emoji);
+    expect(
+      parseTaskGroupsLocation(`?q=${encodeURIComponent(" ".repeat(200) + "x")}`).search,
+    ).toBeNull();
+    expect(parseTaskGroupsLocation("?q=%0Bimport%0C").search).toBe("import");
+    expect(parseTaskGroupsLocation("?q=%C2%A0import").search).toBe("\u00a0import");
+    expect(taskGroupsLocationHref({ ...searched, groupId, after: null })).toBe(
+      `/groups?group=${groupId}`,
+    );
+  });
+
+  it("drops a pending search when the address changes by Back, even to an entry with the same q", () => {
+    // Two history entries share q=nightly: the list of all groups and the list of open groups.
+    const all = parseTaskGroupsLocation("?q=nightly");
+    const open = parseTaskGroupsLocation("?state=open&q=nightly");
+    // The user is on the open list, types "pending", and goes Back before the search navigates.
+    expect(searchDraftAfterNavigation("pending", null, all)).toBeNull();
+    // Back from a search that the box made, to an entry with the same address, is not the box.
+    const searched = parseTaskGroupsLocation("?state=open&q=pending");
+    expect(searchDraftAfterNavigation("pending", null, searched)).toBeNull();
+    // After its own navigation, the box keeps a draft that the user changed since.
+    expect(
+      searchDraftAfterNavigation("pending x", taskGroupsLocationHref(searched), searched),
+    ).toBe("pending x");
+    // It keeps the text as the user typed it, also a space at the end that the search does not use.
+    expect(searchDraftAfterNavigation("pending ", taskGroupsLocationHref(searched), searched)).toBe(
+      "pending ",
+    );
+    // A navigation to an address other than its own is not the box, so it drops the draft.
+    expect(
+      searchDraftAfterNavigation("pending x", taskGroupsLocationHref(searched), open),
+    ).toBeNull();
   });
 
   it("shows 25 groups per page unless the address bar names another page size", () => {
@@ -158,7 +234,14 @@ describe("task group pages", () => {
   it("lists each group with its progress and links to its detail", () => {
     const markup = render(
       createElement(TaskGroupsList, {
-        data: { state: "all", page: 1, pageSize: 50, hasMore: false, groups: [group()] },
+        data: {
+          state: "all",
+          search: null,
+          page: 1,
+          pageSize: 50,
+          hasMore: false,
+          groups: [group()],
+        },
         location: defaultTaskGroupsLocation,
         navigation,
         navigate: () => undefined,
@@ -171,10 +254,66 @@ describe("task group pages", () => {
     expect(markup).toContain("1 pending");
   });
 
+  it("shows the name of a named group above its short ID, and only the short ID otherwise", () => {
+    const named = "019a0000-0000-7000-8000-0000000000aa";
+    const markup = render(
+      createElement(TaskGroupsList, {
+        data: {
+          state: "all",
+          search: null,
+          page: 1,
+          pageSize: 50,
+          hasMore: false,
+          groups: [group({ id: named, name: "Nightly <import>" }), group()],
+        },
+        location: defaultTaskGroupsLocation,
+        navigation,
+        navigate: () => undefined,
+        auditActor: "operator",
+        reload: async () => undefined,
+      }),
+    );
+    expect(markup).toContain("Nightly &lt;import&gt;");
+    expect(markup).toContain(`title="${named}"`);
+    expect(markup).toContain(named.slice(0, 8));
+    expect(markup).toContain(groupId.slice(0, 8));
+    expect(markup).toContain('aria-label="Search task groups"');
+  });
+
+  it("shows the search in its box and says when no group matches it", () => {
+    const markup = render(
+      createElement(TaskGroupsList, {
+        data: {
+          state: "open",
+          search: "nightly",
+          page: 1,
+          pageSize: 50,
+          hasMore: false,
+          groups: [],
+        },
+        location: { ...defaultTaskGroupsLocation, state: "open", search: "nightly" },
+        navigation,
+        navigate: () => undefined,
+        auditActor: "operator",
+        reload: async () => undefined,
+      }),
+    );
+    expect(markup).toContain('value="nightly"');
+    expect(markup).not.toMatch(/maxlength=/i);
+    expect(markup).toContain("No open task groups match the search.");
+  });
+
   it("puts a pager and a page size selector above the list", () => {
     const markup = render(
       createElement(TaskGroupsList, {
-        data: { state: "all", page: 1, pageSize: 25, hasMore: true, groups: [group()] },
+        data: {
+          state: "all",
+          search: null,
+          page: 1,
+          pageSize: 25,
+          hasMore: true,
+          groups: [group()],
+        },
         location: defaultTaskGroupsLocation,
         navigation,
         navigate: () => undefined,
@@ -197,7 +336,14 @@ describe("task group pages", () => {
     });
     const markup = render(
       createElement(TaskGroupsList, {
-        data: { state: "all", page: 1, pageSize: 25, hasMore: false, groups: [finished] },
+        data: {
+          state: "all",
+          search: null,
+          page: 1,
+          pageSize: 25,
+          hasMore: false,
+          groups: [finished],
+        },
         location: defaultTaskGroupsLocation,
         navigation,
         navigate: () => undefined,
@@ -224,7 +370,14 @@ describe("task group pages", () => {
   it("gives each group a row menu that offers the cancel only where it can succeed", () => {
     const markup = render(
       createElement(TaskGroupsList, {
-        data: { state: "all", page: 1, pageSize: 25, hasMore: false, groups: [group()] },
+        data: {
+          state: "all",
+          search: null,
+          page: 1,
+          pageSize: 25,
+          hasMore: false,
+          groups: [group()],
+        },
         location: defaultTaskGroupsLocation,
         navigation,
         navigate: () => undefined,
@@ -245,7 +398,14 @@ describe("task group pages", () => {
   it("stops the pager at the last page the list reads", () => {
     const markup = render(
       createElement(TaskGroupsList, {
-        data: { state: "all", page: 100, pageSize: 50, hasMore: true, groups: [group()] },
+        data: {
+          state: "all",
+          search: null,
+          page: 100,
+          pageSize: 50,
+          hasMore: true,
+          groups: [group()],
+        },
         location: { ...defaultTaskGroupsLocation, page: 100 },
         navigation,
         navigate: () => undefined,

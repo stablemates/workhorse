@@ -24,11 +24,14 @@ module Stablemates
     # A set of full-tier tasks that Workhorse tracks as one unit (ADR 0095). +state+ is :open,
     # :sealed, or :finished. +result+ is :succeeded or :failed when the group is finished, and nil
     # before. +callbacks+ is an Array of TaskGroupCallback, in the order on_finish, on_success,
-    # on_failure.
+    # on_failure. +name+ is the name that the create call gave, or nil.
     TaskGroup = Data.define(
       :id, :state, :result, :counts, :created_at, :sealed_at, :finished_at, :canceled_at, :canceled_by,
-      :cancel_reason, :callbacks
-    )
+      :cancel_reason, :callbacks, :name
+    ) do
+      def initialize(id:, state:, result:, counts:, created_at:, sealed_at:, finished_at:, canceled_at:,
+        canceled_by:, cancel_reason:, callbacks:, name: nil) = super
+    end
 
     # One member task. +position+ is the one-based order in which the task joined its group.
     # +queue+, +type+, and +state+ are nil after a purge or retention deletes the task. +outcome+ is
@@ -131,7 +134,7 @@ module Stablemates
       EVENT_TYPES = %i[created sealed canceled finished callback_enqueued callback_failed counter_repaired].freeze
       # The callback kinds in the order a group enqueues them, by their wire names.
       CALLBACK_KINDS = {"on_finish" => :on_finish, "on_success" => :on_success, "on_failure" => :on_failure}.freeze
-      # The keys create_task_group_v1 takes for the callback requests.
+      # The keys create_task_group_v2 takes for the callback requests.
       CALLBACK_KEYS = {on_finish: "onFinish", on_success: "onSuccess", on_failure: "onFailure"}.freeze
 
       module_function
@@ -168,6 +171,7 @@ module Stablemates
           canceled_at: Values.parse_time(row.fetch("canceled_at")),
           canceled_by: row.fetch("canceled_by"),
           cancel_reason: row.fetch("cancel_reason"),
+          name: row.fetch("name"),
           callbacks: CALLBACK_KINDS.filter_map do |name, kind|
             callbacks.key?(name) && TaskGroupCallback.new(kind: kind, task_id: callbacks.fetch(name)&.fetch("taskId"),
               failure: callback_failure(callbacks.fetch(name)&.fetch("failure", nil)))

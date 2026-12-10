@@ -1551,7 +1551,7 @@ export interface DashboardTaskGroupCallback {
   failure?: DashboardTaskGroupCallbackFailure;
 }
 
-/** The enqueue failure of a task group callback, as `get_task_group_v1` reads it. */
+/** The enqueue failure of a task group callback, as `get_task_group_v2` reads it. */
 export interface DashboardTaskGroupCallbackFailure {
   /** The SQLSTATE of the failed enqueue. */
   code: string;
@@ -1562,13 +1562,18 @@ export interface DashboardTaskGroupCallbackFailure {
 }
 
 /**
- * The snapshot of one task group (ADR 0095), as `get_task_group_v1` reads it.
+ * The snapshot of one task group (ADR 0095), as `get_task_group_v2` reads it.
  *
  * The cancel fields are all set or all null. A canceled group still finishes through its member
  * outcomes, so `state` and `canceledAt` are independent facts.
  */
 export interface DashboardTaskGroup {
   id: string;
+  /**
+   * The label that the caller gave when it created the group, or null. It is not unique. Each
+   * response sets it. It is optional so that an object of an earlier release still has this type.
+   */
+  name?: string | null;
   state: "open" | "sealed" | "finished";
   /** `succeeded` or `failed` when the group is finished, else null. */
   result: "succeeded" | "failed" | null;
@@ -1586,6 +1591,12 @@ export interface DashboardTaskGroup {
 /** One page of task groups, newest first. */
 export interface DashboardTaskGroupsPage {
   state: DashboardTaskGroupStateFilter;
+  /**
+   * The search of the page, or null. It matches the name or the ID of a group without regard to
+   * case, and `*` matches any text. Each response sets it. It is optional so that an object of an
+   * earlier release still has this type.
+   */
+  search?: string | null;
   page: number;
   pageSize: number;
   /** True when a later page has one or more groups. */

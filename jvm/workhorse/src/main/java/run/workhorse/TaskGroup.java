@@ -19,6 +19,8 @@ import org.jspecify.annotations.Nullable;
  * @param canceledBy who canceled the group, or {@code null}
  * @param cancelReason why the group was canceled, or {@code null}
  * @param callbacks the requested callbacks, in the order on finish, on success, on failure
+ * @param name the name that the create call gave, or {@code null}. It is a label for a person and
+ *     is not unique.
  */
 public record TaskGroup(
     UUID id,
@@ -31,9 +33,41 @@ public record TaskGroup(
     @Nullable Instant canceledAt,
     @Nullable String canceledBy,
     @Nullable String cancelReason,
-    List<TaskGroupCallback> callbacks) {
+    List<TaskGroupCallback> callbacks,
+    @Nullable String name) {
   /** Copies the callbacks. */
   public TaskGroup {
     callbacks = List.copyOf(callbacks);
+  }
+
+  /**
+   * A group with no name. This constructor keeps the signature from before the name, so code that
+   * was compiled against it still runs.
+   */
+  public TaskGroup(
+      UUID id,
+      TaskGroupState state,
+      @Nullable TaskGroupResult result,
+      TaskGroupCounts counts,
+      Instant createdAt,
+      @Nullable Instant sealedAt,
+      @Nullable Instant finishedAt,
+      @Nullable Instant canceledAt,
+      @Nullable String canceledBy,
+      @Nullable String cancelReason,
+      List<TaskGroupCallback> callbacks) {
+    this(
+        id,
+        state,
+        result,
+        counts,
+        createdAt,
+        sealedAt,
+        finishedAt,
+        canceledAt,
+        canceledBy,
+        cancelReason,
+        callbacks,
+        null);
   }
 }

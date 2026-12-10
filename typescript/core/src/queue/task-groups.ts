@@ -58,6 +58,16 @@ export interface TaskGroupCallbacks {
   onFailure?: EnqueueRequest;
 }
 
+/** The callbacks and the name of a new task group. */
+export interface TaskGroupOptions extends TaskGroupCallbacks {
+  /**
+   * A label for a person, for example `nightly import 2026-12-09`. It is not unique, and no call
+   * changes it. Workhorse trims space characters from it. The trimmed name must have 1 to 200
+   * characters, or the create call fails.
+   */
+  name?: string;
+}
+
 export interface TaskGroupCounts {
   total: number;
   succeeded: number;
@@ -89,6 +99,11 @@ export interface TaskGroupCallback {
 
 export interface TaskGroup {
   id: string;
+  /**
+   * The name that the create call gave, or null. Each read of a group sets it. It is optional so
+   * that an object of an earlier release, which has no name, still has this type.
+   */
+  name?: string | null;
   state: TaskGroupState;
   result: TaskGroupResult | null;
   counts: TaskGroupCounts;
@@ -305,6 +320,7 @@ async function translated<T>(work: Promise<T>): Promise<T> {
 
 interface TaskGroupRow {
   group_id: string;
+  name: string | null;
   state: TaskGroupState;
   result: TaskGroupResult | null;
   total: number;
@@ -338,6 +354,7 @@ const callbackKinds: Readonly<Record<string, TaskGroupCallbackKind>> = {
 function taskGroup(row: TaskGroupRow): TaskGroup {
   return {
     id: row.group_id,
+    name: row.name,
     state: row.state,
     result: row.result,
     counts: {
@@ -385,6 +402,22 @@ function validateRequestCount(requests: readonly EnqueueRequest[]): void {
 function validateAddedRequests(requests: readonly EnqueueRequest[]): void {
   validateRequestCount(requests);
   validateEnqueueRequests(requests);
+}
+
+/** The checked and encoded callbacks and the name of a new group. */
+export interface EncodedTaskGroup {
+  callbacks: EncodedCallbacks;
+  name: string | null;
+}
+
+/**
+ * The name of a new group, or null. PostgreSQL trims it and checks its length, so each SDK rejects
+ * the same names.
+ */
+function groupName(options: TaskGroupOptions): string | null {
+  if (options.name === undefined) return null;
+  if (typeof options.name !== "string") throw new TypeError("a task group name must be a string");
+  return options.name;
 }
 
 function validateCallbacks(callbacks: TaskGroupCallbacks): void {
@@ -440,9 +473,9 @@ export class TaskGroupsModule extends QueueModule {
    * Check the callbacks of a new group, then encode the payload of each callback. Both steps send
    * no statement.
    */
-  encodeCreate(callbacks: TaskGroupCallbacks): EncodedCallbacks {
-    validateCallbacks(callbacks);
-    return encodeCallbacks(callbacks);
+  encodeCreate(options: TaskGroupOptions): EncodedTaskGroup {
+    validateCallbacks(options);
+    return { callbacks: encodeCallbacks(options), name: groupName(options) };
   }
 
   /**
@@ -455,10 +488,10 @@ export class TaskGroupsModule extends QueueModule {
   }
 
   async create(
-    callbacks: EncodedCallbacks,
+    group: EncodedTaskGroup,
     transaction: Queryable = this.context.database,
   ): Promise<TaskGroup> {
-    return (await this.createWith(callbacks, [], false, transaction)).group;
+    return (await this.createWith(group, [], false, transaction)).group;
   }
 
   /**
@@ -467,7 +500,7 @@ export class TaskGroupsModule extends QueueModule {
    * first statement.
    */
   async createSealed(
-    callbacks: TaskGroupCallbacks,
+    options: TaskGroupOptions,
     build: (group: TaskGroupBuilder) => void | Promise<void>,
     transaction: Queryable = this.context.database,
     beforeCreate: () => Promise<void> = async () => {},
@@ -484,15 +517,15 @@ export class TaskGroupsModule extends QueueModule {
     });
     // The options are checked after the build, so a build sees the same refusals as before.
     validateEnqueueRequests(requests);
-    validateCallbacks(callbacks);
+    validateCallbacks(options);
     const encodedRequests = encodeEnqueueRequests(requests);
-    const encodedCallbacks = encodeCallbacks(callbacks);
+    const group = { callbacks: encodeCallbacks(options), name: groupName(options) };
     await beforeCreate();
-    return this.createWith(encodedCallbacks, encodedRequests, true, transaction);
+    return this.createWith(group, encodedRequests, true, transaction);
   }
 
   private async createWith(
-    callbacks: EncodedCallbacks,
+    { callbacks, name }: EncodedTaskGroup,
     requests: readonly EncodedEnqueueRequest[],
     seal: boolean,
     transaction: Queryable,
@@ -504,8 +537,8 @@ export class TaskGroupsModule extends QueueModule {
     const submit = async (serializedInput: string): Promise<EnqueueRow[]> => {
       const serializedCallbacks = await this.serializeCallbacks(callbacks, transaction);
       const result = await transaction.query<EnqueueRow & { group_id: string | null }>(
-        SQL_STATEMENTS["create_task_group_v1"],
-        [serializedCallbacks, serializedInput, seal],
+        SQL_STATEMENTS["create_task_group_v2"],
+        [serializedCallbacks, serializedInput, seal, name],
       );
       groupId = result.rows[0]?.group_id ?? null;
       return result.rows.filter((row) => row.ordinal !== null);
@@ -567,17 +600,17 @@ export class TaskGroupsModule extends QueueModule {
   }
 
   async seal(groupId: string, transaction: Queryable = this.context.database): Promise<TaskGroup> {
-    const result = await transaction.query<TaskGroupRow>(SQL_STATEMENTS["seal_task_group_v1"], [
+    const result = await transaction.query<TaskGroupRow>(SQL_STATEMENTS["seal_task_group_v2"], [
       groupId,
     ]);
-    return taskGroup(expectOneRow(result, "workhorse.seal_task_group_v1"));
+    return taskGroup(expectOneRow(result, "workhorse.seal_task_group_v2"));
   }
 
   async get(
     groupId: string,
     database: Queryable = this.context.database,
   ): Promise<TaskGroup | null> {
-    const result = await database.query<TaskGroupRow>(SQL_STATEMENTS["get_task_group_v1"], [
+    const result = await database.query<TaskGroupRow>(SQL_STATEMENTS["get_task_group_v2"], [
       groupId,
     ]);
     const row = result.rows[0];
@@ -587,7 +620,7 @@ export class TaskGroupsModule extends QueueModule {
   async forTask(taskId: string): Promise<TaskGroupLink | null> {
     const result = await this.context.database.query<
       TaskGroupRow & { role: "member" | "callback"; callback_kind: string | null }
-    >(SQL_STATEMENTS["task_group_for_task_v1"], [taskId]);
+    >(SQL_STATEMENTS["task_group_for_task_v2"], [taskId]);
     const row = result.rows[0];
     if (row === undefined) return null;
     return {
@@ -667,7 +700,7 @@ export class TaskGroupsModule extends QueueModule {
     audit: { actor: string; reason: string; requestId: string },
   ): Promise<TaskGroup | null> {
     const result = await this.context.database.query<TaskGroupRow>(
-      SQL_STATEMENTS["cancel_task_group_v1"],
+      SQL_STATEMENTS["cancel_task_group_v2"],
       [groupId, audit.actor, audit.reason, audit.requestId],
     );
     const row = result.rows[0];

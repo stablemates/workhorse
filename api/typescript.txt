@@ -300,6 +300,7 @@ interface TaskGroupMemberPage
 interface TaskGroupMemberQuery
 interface TaskGroupMembershipConflictDetails
 class TaskGroupMembershipConflictError
+interface TaskGroupOptions
 type TaskGroupRefusal
 interface TaskGroupRepair
 type TaskGroupRepairAction
@@ -2971,6 +2972,11 @@ type DashboardTaskFilter = (typeof dashboardTaskFilters)[number];
 
 interface DashboardTaskGroup {
   id: string;
+  /**
+  * The label that the caller gave when it created the group, or null. It is not unique. Each
+  * response sets it. It is optional so that an object of an earlier release still has this type.
+  */
+  name?: string | null;
   state: "open" | "sealed" | "finished";
   /** `succeeded` or `failed` when the group is finished, else null. */
   result: "succeeded" | "failed" | null;
@@ -3061,6 +3067,12 @@ type DashboardTaskGroupStateFilter = (typeof dashboardTaskGroupStateFilters)[num
 
 interface DashboardTaskGroupsPage {
   state: DashboardTaskGroupStateFilter;
+  /**
+  * The search of the page, or null. It matches the name or the ID of a group without regard to
+  * case, and `*` matches any text. Each response sets it. It is optional so that an object of an
+  * earlier release still has this type.
+  */
+  search?: string | null;
   page: number;
   pageSize: number;
   /** True when a later page has one or more groups. */
@@ -3843,7 +3855,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 111;
+const MAXIMUM_SCHEMA_VERSION = 112;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -3921,7 +3933,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 110;
+const MINIMUM_SCHEMA_VERSION = 112;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4138,12 +4150,12 @@ class Queue {
   * {@link sealTaskGroup}. When the group is sealed and every member task is finished, Workhorse
   * enqueues the callbacks that the result selects.
   */
-  createTaskGroup(callbacks?: TaskGroupCallbacks, transaction?: Queryable): Promise<TaskGroup>;
+  createTaskGroup(options?: TaskGroupOptions, transaction?: Queryable): Promise<TaskGroup>;
   /**
   * Create a task group, add the tasks that `build` collects, and seal the group, in one statement
   * and so in one transaction. A group with no tasks finishes at the seal.
   */
-  taskGroup(callbacks: TaskGroupCallbacks, build: (group: TaskGroupBuilder) => void | Promise<void>, transaction?: Queryable): Promise<TaskGroupBlockResult>;
+  taskGroup(options: TaskGroupOptions, build: (group: TaskGroupBuilder) => void | Promise<void>, transaction?: Queryable): Promise<TaskGroupBlockResult>;
   /**
   * Enqueue up to 1,000 tasks as members of an open group. A sealed group accepts tasks only from
   * a running member task, through its handler context.
@@ -5127,6 +5139,11 @@ type TaskDetailNavigation = "push" | "replace";
 
 interface TaskGroup {
   id: string;
+  /**
+  * The name that the create call gave, or null. Each read of a group sets it. It is optional so
+  * that an object of an earlier release, which has no name, still has this type.
+  */
+  name?: string | null;
   state: TaskGroupState;
   result: TaskGroupResult | null;
   counts: TaskGroupCounts;
@@ -5286,6 +5303,15 @@ interface TaskGroupMembershipConflictDetails {
 class TaskGroupMembershipConflictError extends WorkhorseError {
   readonly details: TaskGroupMembershipConflictDetails;
   constructor(details: TaskGroupMembershipConflictDetails);
+}
+
+interface TaskGroupOptions extends TaskGroupCallbacks {
+  /**
+  * A label for a person, for example `nightly import 2026-12-09`. It is not unique, and no call
+  * changes it. Workhorse trims space characters from it. The trimmed name must have 1 to 200
+  * characters, or the create call fails.
+  */
+  name?: string;
 }
 
 type TaskGroupRefusal = "sealed" | "finished" | "canceled" | "not_running_member";
@@ -5642,7 +5668,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 111;
+const WORKHORSE_SCHEMA_VERSION = 112;
 
 const WORKHORSE_VERSION = "1.2.0";
 
@@ -6455,6 +6481,7 @@ const dashboardRouter: {
         sealed: "sealed";
         finished: "finished";
       }>>;
+      search: z.ZodPipe<z.ZodOptional<z.ZodString>, z.ZodTransform<string | null, string | undefined>>;
       page: z.ZodDefault<z.ZodNumber>;
       pageSize: z.ZodDefault<z.ZodUnion<readonly [z.ZodLiteral<25>, z.ZodLiteral<50>, z.ZodLiteral<100>]>>;
     }, z.core.$strip>, import("@orpc/server").Schema<import("../wire.js").DashboardTaskGroupsPage, import("../wire.js").DashboardTaskGroupsPage>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;

@@ -174,7 +174,7 @@ import type {
   TaskGroup,
   TaskGroupBlockResult,
   TaskGroupBuilder,
-  TaskGroupCallbacks,
+  TaskGroupOptions,
   TaskGroupLink,
   TaskGroupMemberPage,
   TaskGroupMemberQuery,
@@ -364,10 +364,10 @@ export class Queue {
    * enqueues the callbacks that the result selects.
    */
   async createTaskGroup(
-    callbacks: TaskGroupCallbacks = {},
+    options: TaskGroupOptions = {},
     transaction: Queryable = this.database,
   ): Promise<TaskGroup> {
-    const encoded = this.modules.taskGroups.encodeCreate(callbacks);
+    const encoded = this.modules.taskGroups.encodeCreate(options);
     await this.checkSchema(transaction);
     return this.modules.taskGroups.create(encoded, transaction);
   }
@@ -377,13 +377,13 @@ export class Queue {
    * and so in one transaction. A group with no tasks finishes at the seal.
    */
   async taskGroup(
-    callbacks: TaskGroupCallbacks,
+    options: TaskGroupOptions,
     build: (group: TaskGroupBuilder) => void | Promise<void>,
     transaction: Queryable = this.database,
   ): Promise<TaskGroupBlockResult> {
     // The group checks and encodes its callbacks and each added request before this compatibility
     // check.
-    return this.modules.taskGroups.createSealed(callbacks, build, transaction, () =>
+    return this.modules.taskGroups.createSealed(options, build, transaction, () =>
       this.checkSchema(transaction),
     );
   }

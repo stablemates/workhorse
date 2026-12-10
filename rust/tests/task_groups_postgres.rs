@@ -615,3 +615,117 @@ async fn a_member_add_without_a_queue_goes_to_the_queue_of_the_member() {
     assert_eq!(finished.state, TaskGroupState::Finished);
     assert_eq!((finished.counts.total, finished.counts.succeeded), (2, 2));
 }
+
+const NAME_REFUSAL: &str =
+    "task group name must contain between 1 and 200 characters after the trim";
+
+fn name_refused(error: Error) {
+    assert_eq!(error.sqlstate(), Some("P0001"), "got {error:?}");
+    assert!(format!("{error:?}").contains(NAME_REFUSAL), "got {error:?}");
+}
+
+/// A group name (ADR 0095) reads back trimmed through each snapshot. PostgreSQL checks the name,
+/// so a refused name creates no group.
+#[tokio::test]
+async fn a_group_name_reads_back_through_each_snapshot() {
+    let Some(harness) = harness("task_groups_name").await else { return };
+    let worker = harness.worker();
+    let seen: Arc<Mutex<Option<TaskGroupLink>>> = Arc::default();
+    let reported = Arc::clone(&seen);
+    worker.handle("import", move |_: Value, context: HandlerContext| {
+        let reported = Arc::clone(&reported);
+        async move {
+            *reported.lock().unwrap() = context.task_group().get().await?;
+            Ok(json!(null))
+        }
+    });
+
+    // The open form, with space characters around the name.
+    let open = harness
+        .queue
+        .create_task_group(TaskGroupCallbacks::default().with_name(" \t nightly import\n\r"))
+        .await
+        .unwrap();
+    assert_eq!(open.name.as_deref(), Some("nightly import"));
+    let added =
+        harness.queue.add_to_task_group(open.id, vec![request("import", json!({}))]).await.unwrap();
+    let got = harness.queue.get_task_group(open.id).await.unwrap().unwrap();
+    assert_eq!(got.name.as_deref(), Some("nightly import"));
+    let admin_got = harness.admin.get_task_group(open.id).await.unwrap().unwrap();
+    assert_eq!(admin_got.name.as_deref(), Some("nightly import"));
+    let sealed = harness.queue.seal_task_group(open.id).await.unwrap();
+    assert_eq!(sealed.name.as_deref(), Some("nightly import"));
+    let found = harness.queue.find_task_group(added[0].task_id).await.unwrap().unwrap();
+    assert_eq!(found.group.name.as_deref(), Some("nightly import"));
+    assert!(worker.run_once().await.unwrap());
+    let link = seen.lock().unwrap().take().expect("the member read its group");
+    assert_eq!((link.role, link.group.id), (TaskGroupRole::Member, open.id));
+    assert_eq!(link.group.name.as_deref(), Some("nightly import"));
+
+    // The list form.
+    let mut callbacks = TaskGroupCallbacks::default();
+    callbacks.name = Some("block".into());
+    let block =
+        harness.queue.task_group(callbacks, vec![request("import", json!({}))]).await.unwrap();
+    assert_eq!(block.group.name.as_deref(), Some("block"));
+    assert!(worker.run_once().await.unwrap());
+    let link = seen.lock().unwrap().take().expect("the member read its group");
+    assert_eq!((link.group.id, link.group.name.as_deref()), (block.group.id, Some("block")));
+
+    // The operator cancel.
+    let to_cancel = harness
+        .queue
+        .create_task_group(TaskGroupCallbacks::default().with_name("to cancel"))
+        .await
+        .unwrap();
+    let canceled = harness.admin.cancel_task_group(to_cancel.id, &audit()).await.unwrap().unwrap();
+    assert_eq!(canceled.name.as_deref(), Some("to cancel"));
+
+    // A group with no name.
+    let unnamed = harness.queue.create_task_group(TaskGroupCallbacks::default()).await.unwrap();
+    assert_eq!(unnamed.name, None);
+    assert_eq!(harness.queue.get_task_group(unnamed.id).await.unwrap().unwrap().name, None);
+    let unnamed_block = harness
+        .queue
+        .task_group(TaskGroupCallbacks::default(), vec![request("import", json!({}))])
+        .await
+        .unwrap();
+    assert_eq!(unnamed_block.group.name, None);
+
+    // A name that is empty after the trim, or longer than 200 characters, creates nothing.
+    let client = harness.database.connect().await;
+    let counts = || async {
+        let row = client
+            .query_one(
+                "SELECT (SELECT count(*) FROM workhorse.task_group), (SELECT count(*) FROM workhorse.task)",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+    let before = counts().await;
+    for name in [" \t\n\r\u{c}\u{b}".to_owned(), String::new(), "x".repeat(201)] {
+        let refused =
+            harness.queue.create_task_group(TaskGroupCallbacks::default().with_name(&*name)).await;
+        name_refused(refused.unwrap_err());
+        let refused = harness
+            .queue
+            .task_group(
+                TaskGroupCallbacks::default().with_name(name),
+                vec![request("import", json!({}))],
+            )
+            .await;
+        name_refused(refused.unwrap_err());
+    }
+    assert_eq!(counts().await, before);
+
+    // PostgreSQL counts characters, not bytes, and trims before it counts.
+    let longest = "é".repeat(200);
+    let named = harness
+        .queue
+        .create_task_group(TaskGroupCallbacks::default().with_name(format!("  {longest}  ")))
+        .await
+        .unwrap();
+    assert_eq!(named.name.as_deref(), Some(longest.as_str()));
+}

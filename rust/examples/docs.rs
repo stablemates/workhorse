@@ -655,6 +655,17 @@ async fn task_groups(queue: &Queue<Client>, file: &ImportFile) -> Result {
     Ok(())
 }
 
+async fn task_groups_name(queue: &Queue<Client>, report: EnqueueRequest) -> Result {
+    // docs:start task-groups-name
+    let mut callbacks = TaskGroupCallbacks::default();
+    callbacks.on_finish = Some(report);
+    let group = queue.create_task_group(callbacks.with_name("import imp-7")).await?;
+    // Prints Some("import imp-7").
+    println!("{:?}", group.name);
+    // docs:end
+    Ok(())
+}
+
 fn task_groups_report(worker: &Worker) {
     // docs:start task-groups-report
     worker.handle("imports.report", |report: ImportReport, context| async move {

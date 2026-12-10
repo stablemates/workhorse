@@ -127,7 +127,7 @@ class AsyncQueue
   async def add_to_task_group(self, group_id: str, requests: Sequence[EnqueueRequest]) -> list[EnqueueResult]
   async def cancel(self, task_id: str, *, requested_by: str | None = None, reason: str | None = None) -> CancelResult
   async def complete_human_wait(self, task_id: str, name: str, result: Json, *, idempotency_key: str, requested_by: str) -> HumanWaitCompletionResult
-  async def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> TaskGroup
+  async def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> TaskGroup
   default_queue: str  # set by __init__
   async def enqueue(self, type: str, payload: Json, options: EnqueueOptions | None = None) -> str
   async def enqueue_many(self, requests: Sequence[EnqueueRequest]) -> list[str]
@@ -149,7 +149,7 @@ class AsyncQueue
   async def sync_contracts(self, contracts: Mapping[str, TaskTypeContracts]) -> None
   async def sync_rate_limit_policies(self, namespace: str, definitions: Sequence[RateLimitPolicyDefinition], *, prune: bool = True) -> list[RateLimitPolicy]
   async def sync_schedules(self, namespace: str, definitions: Sequence[ScheduleDefinition], *, prune: bool = True) -> None
-  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> AsyncIterator[TaskGroupBuilder]
+  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> AsyncIterator[TaskGroupBuilder]
 
 class AsyncTaskGroupContext
   def __init__(self, _get: Callable[[], Awaitable[TaskGroupLink | None]], _add: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]]) -> None
@@ -681,7 +681,7 @@ class Queue
   def add_to_task_group(self, group_id: str, requests: Sequence[EnqueueRequest]) -> list[EnqueueResult]
   def cancel(self, task_id: str, *, requested_by: str | None = None, reason: str | None = None) -> CancelResult
   def complete_human_wait(self, task_id: str, name: str, result: Json, *, idempotency_key: str, requested_by: str) -> HumanWaitCompletionResult
-  def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> TaskGroup
+  def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> TaskGroup
   default_queue: str  # set by __init__
   def enqueue(self, type: str, payload: Json, options: EnqueueOptions | None = None) -> str
   def enqueue_many(self, requests: Sequence[EnqueueRequest]) -> list[str]
@@ -701,7 +701,7 @@ class Queue
   def sync_contracts(self, contracts: Mapping[str, TaskTypeContracts]) -> None
   def sync_rate_limit_policies(self, namespace: str, definitions: Sequence[RateLimitPolicyDefinition], *, prune: bool = True) -> list[RateLimitPolicy]
   def sync_schedules(self, namespace: str, definitions: Sequence[ScheduleDefinition], *, prune: bool = True) -> None
-  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> Iterator[TaskGroupBuilder]
+  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> Iterator[TaskGroupBuilder]
 
 type QueueHealth = dict[str, Json]
 
@@ -838,7 +838,7 @@ class TaskContractVersion
   sensitive_result_keys: Sequence[str]
 
 class TaskGroup
-  def __init__(self, id: str, state: TaskGroupState, result: TaskGroupResult | None, counts: TaskGroupCounts, created_at: datetime, sealed_at: datetime | None, finished_at: datetime | None, canceled_at: datetime | None, canceled_by: str | None, cancel_reason: str | None, callbacks: tuple[TaskGroupCallback, ...]) -> None
+  def __init__(self, id: str, state: TaskGroupState, result: TaskGroupResult | None, counts: TaskGroupCounts, created_at: datetime, sealed_at: datetime | None, finished_at: datetime | None, canceled_at: datetime | None, canceled_by: str | None, cancel_reason: str | None, callbacks: tuple[TaskGroupCallback, ...], name: str | None = None) -> None
   callbacks: tuple[TaskGroupCallback, ...]
   cancel_reason: str | None
   canceled_at: datetime | None
@@ -847,6 +847,7 @@ class TaskGroup
   created_at: datetime
   finished_at: datetime | None
   id: str
+  name: str | None = None
   result: TaskGroupResult | None
   sealed_at: datetime | None
   state: TaskGroupState
@@ -1620,7 +1621,7 @@ class AsyncQueue
   async def add_to_task_group(self, group_id: str, requests: Sequence[EnqueueRequest]) -> list[EnqueueResult]
   async def cancel(self, task_id: str, *, requested_by: str | None = None, reason: str | None = None) -> CancelResult
   async def complete_human_wait(self, task_id: str, name: str, result: Json, *, idempotency_key: str, requested_by: str) -> HumanWaitCompletionResult
-  async def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> TaskGroup
+  async def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> TaskGroup
   default_queue: str  # set by __init__
   async def enqueue(self, type: str, payload: Json, options: EnqueueOptions | None = None) -> str
   async def enqueue_many(self, requests: Sequence[EnqueueRequest]) -> list[str]
@@ -1642,14 +1643,14 @@ class AsyncQueue
   async def sync_contracts(self, contracts: Mapping[str, TaskTypeContracts]) -> None
   async def sync_rate_limit_policies(self, namespace: str, definitions: Sequence[RateLimitPolicyDefinition], *, prune: bool = True) -> list[RateLimitPolicy]
   async def sync_schedules(self, namespace: str, definitions: Sequence[ScheduleDefinition], *, prune: bool = True) -> None
-  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> AsyncIterator[TaskGroupBuilder]
+  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> AsyncIterator[TaskGroupBuilder]
 
 class Queue
   def __init__(self, connection: _SyncConnection, default_queue: str = 'default') -> None
   def add_to_task_group(self, group_id: str, requests: Sequence[EnqueueRequest]) -> list[EnqueueResult]
   def cancel(self, task_id: str, *, requested_by: str | None = None, reason: str | None = None) -> CancelResult
   def complete_human_wait(self, task_id: str, name: str, result: Json, *, idempotency_key: str, requested_by: str) -> HumanWaitCompletionResult
-  def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> TaskGroup
+  def create_task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> TaskGroup
   default_queue: str  # set by __init__
   def enqueue(self, type: str, payload: Json, options: EnqueueOptions | None = None) -> str
   def enqueue_many(self, requests: Sequence[EnqueueRequest]) -> list[str]
@@ -1669,7 +1670,7 @@ class Queue
   def sync_contracts(self, contracts: Mapping[str, TaskTypeContracts]) -> None
   def sync_rate_limit_policies(self, namespace: str, definitions: Sequence[RateLimitPolicyDefinition], *, prune: bool = True) -> list[RateLimitPolicy]
   def sync_schedules(self, namespace: str, definitions: Sequence[ScheduleDefinition], *, prune: bool = True) -> None
-  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None) -> Iterator[TaskGroupBuilder]
+  def task_group(self, *, on_finish: EnqueueRequest | None = None, on_success: EnqueueRequest | None = None, on_failure: EnqueueRequest | None = None, name: str | None = None) -> Iterator[TaskGroupBuilder]
 
 ## workhorse.compatibility
 
@@ -4798,6 +4799,7 @@ class DashboardTaskGroup(dict)
   id: ForwardRef('Required[str]', module='dashboard_v1')
   def items(...)
   def keys(...)
+  name: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
   def pop(...)
   def popitem(self)
   result: ForwardRef("Required[Literal['failed'] | Literal['succeeded'] | None]", module='dashboard_v1')
@@ -4959,6 +4961,7 @@ class DashboardTaskGroupsPage(dict)
   pageSize: ForwardRef('Required[float]', module='dashboard_v1')
   def pop(...)
   def popitem(self)
+  search: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
   def setdefault(self, key, default=None)
   state: ForwardRef("Required[Literal['all', 'finished', 'open', 'sealed']]", module='dashboard_v1')
   def update(...)
@@ -6138,6 +6141,7 @@ class TaskGroupsInput(dict)
   pageSize: ForwardRef('NotRequired[Literal[25] | Literal[50] | Literal[100]]', module='dashboard_v1')
   def pop(...)
   def popitem(self)
+  search: ForwardRef('NotRequired[str]', module='dashboard_v1')
   def setdefault(self, key, default=None)
   state: ForwardRef("NotRequired[Literal['all', 'open', 'sealed', 'finished']]", module='dashboard_v1')
   def update(...)
@@ -6977,7 +6981,7 @@ class TaskContractVersion
   sensitive_result_keys: Sequence[str]
 
 class TaskGroup
-  def __init__(self, id: str, state: TaskGroupState, result: TaskGroupResult | None, counts: TaskGroupCounts, created_at: datetime, sealed_at: datetime | None, finished_at: datetime | None, canceled_at: datetime | None, canceled_by: str | None, cancel_reason: str | None, callbacks: tuple[TaskGroupCallback, ...]) -> None
+  def __init__(self, id: str, state: TaskGroupState, result: TaskGroupResult | None, counts: TaskGroupCounts, created_at: datetime, sealed_at: datetime | None, finished_at: datetime | None, canceled_at: datetime | None, canceled_by: str | None, cancel_reason: str | None, callbacks: tuple[TaskGroupCallback, ...], name: str | None = None) -> None
   callbacks: tuple[TaskGroupCallback, ...]
   cancel_reason: str | None
   canceled_at: datetime | None
@@ -6986,6 +6990,7 @@ class TaskGroup
   created_at: datetime
   finished_at: datetime | None
   id: str
+  name: str | None = None
   result: TaskGroupResult | None
   sealed_at: datetime | None
   state: TaskGroupState

@@ -228,6 +228,7 @@ export type {
   TaskGroupMemberPage,
   TaskGroupMemberQuery,
   TaskGroupMembershipConflictDetails,
+  TaskGroupOptions,
   TaskGroupRefusal,
   TaskGroupRepair,
   TaskGroupRepairAction,

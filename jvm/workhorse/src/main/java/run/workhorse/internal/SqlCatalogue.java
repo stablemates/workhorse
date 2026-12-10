@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 110;
-  public static final int MAXIMUM_SCHEMA_VERSION = 111;
+  public static final int MINIMUM_SCHEMA_VERSION = 112;
+  public static final int MAXIMUM_SCHEMA_VERSION = 112;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -1405,13 +1405,13 @@ public final class SqlCatalogue {
           1,
           new int[] {1});
 
-  /** {@code create_task_group_v1} (internal). */
-  public static final Statement CREATE_TASK_GROUP_V1 =
+  /** {@code create_task_group_v2} (internal). */
+  public static final Statement CREATE_TASK_GROUP_V2 =
       new Statement(
-          "create_task_group_v1",
-          "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v1(?::jsonb, ?::jsonb, ?::boolean)",
-          3,
-          new int[] {1, 2, 3});
+          "create_task_group_v2",
+          "SELECT group_id, ordinal, task_id, outcome, reason FROM workhorse.create_task_group_v2(?::jsonb, ?::jsonb, ?::boolean, ?::text)",
+          4,
+          new int[] {1, 2, 3, 4});
 
   /** {@code add_task_group_members_v1} (internal). */
   public static final Statement ADD_TASK_GROUP_MEMBERS_V1 =
@@ -1421,27 +1421,27 @@ public final class SqlCatalogue {
           5,
           new int[] {1, 2, 3, 4, 5});
 
-  /** {@code seal_task_group_v1} (internal). */
-  public static final Statement SEAL_TASK_GROUP_V1 =
+  /** {@code seal_task_group_v2} (internal). */
+  public static final Statement SEAL_TASK_GROUP_V2 =
       new Statement(
-          "seal_task_group_v1",
-          "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.seal_task_group_v1(?::uuid)",
+          "seal_task_group_v2",
+          "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.seal_task_group_v2(?::uuid)",
           1,
           new int[] {1});
 
-  /** {@code get_task_group_v1} (internal, admin). */
-  public static final Statement GET_TASK_GROUP_V1 =
+  /** {@code get_task_group_v2} (internal, admin). */
+  public static final Statement GET_TASK_GROUP_V2 =
       new Statement(
-          "get_task_group_v1",
-          "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.get_task_group_v1(?::uuid)",
+          "get_task_group_v2",
+          "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.get_task_group_v2(?::uuid)",
           1,
           new int[] {1});
 
-  /** {@code task_group_for_task_v1} (internal). */
-  public static final Statement TASK_GROUP_FOR_TASK_V1 =
+  /** {@code task_group_for_task_v2} (internal). */
+  public static final Statement TASK_GROUP_FOR_TASK_V2 =
       new Statement(
-          "task_group_for_task_v1",
-          "SELECT role, callback_kind, group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.task_group_for_task_v1(?::uuid)",
+          "task_group_for_task_v2",
+          "SELECT role, callback_kind, group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.task_group_for_task_v2(?::uuid)",
           1,
           new int[] {1});
 
@@ -1477,11 +1477,11 @@ public final class SqlCatalogue {
           1,
           new int[] {1});
 
-  /** {@code cancel_task_group_v1} (admin). */
-  public static final Statement CANCEL_TASK_GROUP_V1 =
+  /** {@code cancel_task_group_v2} (admin). */
+  public static final Statement CANCEL_TASK_GROUP_V2 =
       new Statement(
-          "cancel_task_group_v1",
-          "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks FROM workhorse.cancel_task_group_v1(?::uuid, ?::text, ?::text, ?::text)",
+          "cancel_task_group_v2",
+          "SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.cancel_task_group_v2(?::uuid, ?::text, ?::text, ?::text)",
           4,
           new int[] {1, 2, 3, 4});
 
@@ -1670,16 +1670,16 @@ public final class SqlCatalogue {
           DATABASE_TIME,
           CURRENT_DATABASE,
           CAST_CURSOR_TIME,
-          CREATE_TASK_GROUP_V1,
+          CREATE_TASK_GROUP_V2,
           ADD_TASK_GROUP_MEMBERS_V1,
-          SEAL_TASK_GROUP_V1,
-          GET_TASK_GROUP_V1,
-          TASK_GROUP_FOR_TASK_V1,
+          SEAL_TASK_GROUP_V2,
+          GET_TASK_GROUP_V2,
+          TASK_GROUP_FOR_TASK_V2,
           LIST_TASK_GROUP_MEMBERS_V1,
           LIST_TASK_GROUP_EVENTS_V1,
           LIST_NEWEST_TASK_GROUP_EVENTS_V1,
           DASHBOARD_TASK_GROUPS_V1,
-          CANCEL_TASK_GROUP_V1,
+          CANCEL_TASK_GROUP_V2,
           LIST_TASK_GROUP_DRIFT_V1,
           REPAIR_TASK_GROUP_DRIFT_V1);
 }

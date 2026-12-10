@@ -62,7 +62,7 @@ internal static class TaskGroups
         };
     }
 
-    /// <summary>The group of a row with the columns of <c>get_task_group_v1</c>.</summary>
+    /// <summary>The group of a row with the columns of <c>get_task_group_v2</c>.</summary>
     internal static TaskGroup Group(Row row)
     {
         var callbacks = new List<TaskGroupCallback>();
@@ -88,6 +88,7 @@ internal static class TaskGroups
         return new TaskGroup
         {
             Id = row.RequiredUuid("group_id"),
+            Name = row.Text("name"),
             State = Wire.Required<TaskGroupState>("task_group_state", row.RequiredText("state")),
             Result = row.Text("result") is { } result ? Wire.Required<TaskGroupResult>("task_group_result", result) : null,
             Counts = new TaskGroupCounts

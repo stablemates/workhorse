@@ -91,7 +91,7 @@ public sealed class DataSourcesTests(ScratchDatabase database) : IClassFixture<S
     {
         await using var connection = await DataSources.OpenAsync(database.DataSource, TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            Sql.RowsAsync(connection, SqlCatalogue.GetTaskGroupV1, [], TestContext.Current.CancellationToken));
+            Sql.RowsAsync(connection, SqlCatalogue.GetTaskGroupV2, [], TestContext.Current.CancellationToken));
     }
 }
 

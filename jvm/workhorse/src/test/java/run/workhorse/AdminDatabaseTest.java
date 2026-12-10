@@ -659,6 +659,22 @@ class AdminDatabaseTest {
   // Task group reads, cancel, and drift repair.
 
   @Test
+  void readsAndCancelsAGroupWithItsName() throws SQLException {
+    TaskGroup group =
+        queue
+            .taskGroup(
+                TaskGroupCallbacks.none(),
+                "admin group",
+                builder -> builder.enqueue("group.member", Map.of(), options().build()))
+            .group();
+    assertEquals("admin group", admin.getTaskGroup(group.id()).orElseThrow().name());
+    assertEquals("admin group", admin.cancelTaskGroup(group.id(), audit()).orElseThrow().name());
+    TaskGroup unnamed = queue.createTaskGroup(TaskGroupCallbacks.none());
+    assertNull(admin.getTaskGroup(unnamed.id()).orElseThrow().name());
+    assertNull(admin.cancelTaskGroup(unnamed.id(), audit()).orElseThrow().name());
+  }
+
+  @Test
   void cancelsAGroupReadsItsEventsAndRepairsACounterThatDrifted() throws SQLException {
     EnqueueRequest failed = EnqueueRequest.of("group.failed", null, options().build());
     Consumer<TaskGroupBuilder> members =

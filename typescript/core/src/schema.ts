@@ -806,6 +806,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "validate the check of the default retry policy of each queue",
     kind: "additive",
   },
+  {
+    fromVersion: 111,
+    toVersion: 112,
+    file: "0113-name-a-task-group-and-search-the-group-list.sql",
+    description: "give a task group an optional name and search the dashboard group list",
+    kind: "additive",
+  },
 ];
 
 /**
