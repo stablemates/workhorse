@@ -119,7 +119,7 @@ describe("demo operator mutation slots", () => {
         .then(() => ({ status: "admitted beside four running mutations", body: "{}" })),
     ]);
     expect(refused.status).toBe(503);
-    expect(JSON.parse(refused.body)).toEqual({ message: "Too many concurrent operator mutations" });
+    expect(JSON.parse(refused.body)).toEqual({ message: "Too many concurrent operator requests" });
 
     application.pending[0]!.resolve(Response.json({ ok: true }));
     application.pending[1]!.reject(new Error("rolled back"));

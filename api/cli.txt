@@ -34,6 +34,7 @@ workers  read-only
 maintenance  read-only
 task-groups  read-only
 task-group <group-id>  read-only
+stats-export  read-only
 cancel <task-id>  mutates
 redrive <task-id>  mutates
 redrive-many  mutates
@@ -59,6 +60,8 @@ cancel-task-group <group-id>  mutates
 
 --actor <string>
 --after <string>
+--alias-labels
+--alias-map <string>
 --created-after <string>
 --created-before <string>
 --cursor <string>
@@ -68,13 +71,18 @@ cancel-task-group <group-id>  mutates
 --error-name <string>
 --finished-after <string>
 --finished-before <string>
+--grain <string>
 --help, -h
 --human-cursor <string>
+--include-error-messages
+--include-error-names
 --json
 --limit <string>
 --name <string>
 --namespace <string>  (repeatable)
+--output <string>
 --page <string>
+--pair-limit <string>
 --payload-file <string>
 --payload-json <string>
 --queue <string>
@@ -87,7 +95,9 @@ cancel-task-group <group-id>  mutates
 --state <string>  (repeatable)
 --tag <string>  (repeatable)
 --tier <string>
+--timeout-ms <string>
 --type <string>
+--window-days <string>
 --yes
 
 ### dashboard
@@ -233,6 +243,18 @@ admin task-group --database-url
 admin task-group --help
 admin task-group --json
 admin task-group --limit
+admin stats-export --alias-labels
+admin stats-export --alias-map
+admin stats-export --database-url
+admin stats-export --grain
+admin stats-export --help
+admin stats-export --include-error-messages
+admin stats-export --include-error-names
+admin stats-export --json
+admin stats-export --output
+admin stats-export --pair-limit
+admin stats-export --timeout-ms
+admin stats-export --window-days
 admin cancel --actor
 admin cancel --database-url
 admin cancel --env
@@ -383,6 +405,7 @@ admin workers              readonly WorkerRegistryEntry[]
 admin maintenance          AdminMaintenanceState
 admin task-groups          AdminTaskGroupPage
 admin task-group           AdminTaskGroupDetail
+admin stats-export         StatsExportFile
 admin cancel               CancelResult
 admin redrive              RedriveResult
 admin redrive-many         BulkRedrivePage
@@ -1043,6 +1066,8 @@ type RetryPolicy = {
   maxDelayMs: number;
 };
 
+const STATS_EXPORT_TABLES: readonly ["pairs", "stats", "queues", "backlog", "budgets", "policies", "taskSettings", "keySpread", "errorNames", "errors", "errorsHourly", "workers"];
+
 type ScheduleCatchupPolicy = "skip" | "latest" | "all";
 
 type SchemaCompatibilityCode = "schema-not-installed" | "schema-too-old" | "schema-too-new" | "client-protocol-too-old" | "client-protocol-too-new";
@@ -1122,6 +1147,142 @@ interface SignalWaitPage {
   items: SignalWait[];
   nextCursor: ExternalWaitCursor | null;
 }
+
+type StatsExportCell = string | number | boolean | null | readonly StatsExportCell[] | {
+  readonly [key: string]: StatsExportCell;
+};
+
+interface StatsExportClampedInput {
+  field: string;
+  requested: StatsExportCell;
+  applied: number;
+}
+
+interface StatsExportColumn {
+  name: string;
+  type: StatsExportColumnType;
+  unit: StatsExportUnit;
+  grain: StatsExportGrain;
+  nullable: boolean;
+}
+
+type StatsExportColumnType = "timestamp" | "text" | "integer" | "number" | "boolean" | "json" | "text[]" | "integer[]";
+
+interface StatsExportCoverage {
+  inputClamped: StatsExportClampedInput[];
+  rollup: {
+    enabled: boolean;
+    minuteWatermark: string;
+    minuteLagMs: number;
+    tierWatermark: string;
+    tierLagMs: number;
+  };
+  stats: {
+    from: string;
+    to: string;
+    requestedFrom: string;
+    retentionCutoff: string | null;
+    earliestBucket: string | null;
+    emptyReason: "rollupBehindRetention" | "noRows" | "cutBySize" | null;
+    sourceRowsRead: number;
+    limitHit: boolean;
+    namedPairs: number;
+    namedPairsExported: number;
+  };
+  observed: {
+    from: string;
+    to: string;
+    taskRowsRead: number;
+    taskLimitHit: boolean;
+    taskRowsOldest: string | null;
+    attemptRowsRead: number;
+    attemptLimitHit: boolean;
+    attemptRowsOldest: string | null;
+    errorHours: {
+      from: string;
+      to: string;
+    };
+  };
+  snapshot: {
+    at: string;
+    liveRowsRead: number;
+    liveLimitHit: boolean;
+  };
+  size: {
+    bytes: number;
+    budgetBytes: number;
+    truncated: StatsExportTruncation[];
+  };
+  tables: Record<StatsExportTableName, {
+    rows: number;
+    limitHit: boolean;
+  }>;
+}
+
+interface StatsExportDictionary {
+  /** Rules that apply to the whole document. */
+  rules: readonly string[];
+  /** The meaning of each code that a cell can hold. */
+  codes: Record<string, string>;
+  /** The settings that Workhorse cannot see. An AI must ask the user for them. */
+  notVisible: readonly string[];
+  tables: Record<StatsExportTableName, StatsExportDictionaryTable>;
+}
+
+interface StatsExportDictionaryColumn {
+  unit: StatsExportUnit;
+  grain: StatsExportGrain;
+  meaning: string;
+  /** What a null value means, for each kind of row. */
+  null: string;
+}
+
+interface StatsExportDictionaryTable {
+  meaning: string;
+  columns: Record<string, StatsExportDictionaryColumn>;
+}
+
+interface StatsExportDocument {
+  exportVersion: 1;
+  generatedAt: string;
+  schemaVersion: number;
+  request: StatsExportRequest;
+  coverage: StatsExportCoverage;
+  tables: Record<StatsExportTableName, StatsExportTable>;
+}
+
+interface StatsExportFile extends StatsExportDocument {
+  dictionary: StatsExportDictionary;
+}
+
+type StatsExportGrain = "task" | "attempt" | "none";
+
+interface StatsExportRequest {
+  windowDays: number;
+  grain: "hour" | "day";
+  pairLimit: number;
+  includeErrorMessages: boolean;
+  /** Written by {@link serializeExport}: true when queue, task type, budget and namespace names are aliases. */
+  aliasLabels?: boolean;
+  /** Written by {@link serializeExport}: false when application error names are aliases. */
+  includeErrorNames?: boolean;
+}
+
+interface StatsExportTable {
+  columns: StatsExportColumn[];
+  rows: StatsExportCell[][];
+}
+
+type StatsExportTableName = (typeof STATS_EXPORT_TABLES)[number];
+
+interface StatsExportTruncation {
+  table: StatsExportTableName;
+  rowsRemoved: number;
+  /** `sql` for a cut of the SQL budget, `client` for a cut of the final 16 MiB limit. */
+  stage: "sql" | "client";
+}
+
+type StatsExportUnit = "count" | "ms" | "ratio" | "timestamp" | "none";
 
 interface StoredSchedule {
   namespace: string;

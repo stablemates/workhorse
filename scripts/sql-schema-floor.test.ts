@@ -56,14 +56,8 @@ describe("schema floor", () => {
     const floor = await floorFor(catalogues);
 
     expect({ required: floor.version, introducedBy: floor.introducedBy }).toEqual({
-      required: 112,
-      introducedBy: [
-        "cancel_task_group_v2",
-        "create_task_group_v2",
-        "get_task_group_v2",
-        "seal_task_group_v2",
-        "task_group_for_task_v2",
-      ],
+      required: 113,
+      introducedBy: ["dashboard_stats_export_v1"],
     });
     expect(manifest.schema.minimumVersion).toBeGreaterThanOrEqual(floor.version);
   });
@@ -79,8 +73,8 @@ describe("schema floor", () => {
     const floor = await floorFor(dashboards);
 
     expect({ required: floor.version, introducedBy: floor.introducedBy }).toEqual({
-      required: 112,
-      introducedBy: ["cancel_task_group_v2", "get_task_group_v2"],
+      required: 113,
+      introducedBy: ["dashboard_stats_export_v1"],
     });
     expect(manifest.schema.minimumVersion).toBeGreaterThanOrEqual(floor.version);
   });

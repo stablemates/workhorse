@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 112;
-    internal const int MaximumSchemaVersion = 112;
+    internal const int MinimumSchemaVersion = 113;
+    internal const int MaximumSchemaVersion = 113;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -894,6 +894,12 @@ internal static class SqlCatalogue
         "SELECT workhorse.dashboard_system_v1($1::jsonb) AS result",
         1);
 
+    /// <summary><c>dashboard_stats_export_v1</c> (internal, admin).</summary>
+    internal static readonly Statement DashboardStatsExportV1 = new(
+        "dashboard_stats_export_v1",
+        "SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result",
+        1);
+
     /// <summary><c>get_retention_policy_v1</c> (internal).</summary>
     internal static readonly Statement GetRetentionPolicyV1 = new(
         "get_retention_policy_v1",
@@ -1245,6 +1251,7 @@ internal static class SqlCatalogue
         DashboardTaskValueV1,
         DashboardSettingsV1,
         DashboardSystemV1,
+        DashboardStatsExportV1,
         GetRetentionPolicyV1,
         SyncMaintenancePolicyV1,
         OverrideMaintenancePolicyV1,

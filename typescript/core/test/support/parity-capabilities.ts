@@ -1724,6 +1724,15 @@ export const PRODUCT_PARITY_ROWS: readonly ProductParityRow[] = [
       patterns: ['"task-groups"', '"task-group"', '"cancel-task-group"'],
     },
   },
+  {
+    capability: "Statistics export",
+    postgresql: { file: "integration-stats-export.test.ts", pattern: "statsExport\\(pool" },
+    dashboard: {
+      file: "../../dashboard/v1/conformance.json",
+      pattern: '"procedure": "statsExport"',
+    },
+    cli: { file: "integration-stats-export-cli.test.ts", pattern: '"stats-export"' },
+  },
 ];
 
 /**

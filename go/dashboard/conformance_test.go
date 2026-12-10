@@ -63,16 +63,19 @@ type dashboardSeedRows struct {
 	Rows []any `json:"rows"`
 }
 
+// dashboardExchange is one exchange of the fixtures. RequestText, when set, is the exact request
+// body. It holds a number that a JSON value of the runner cannot keep, such as 1e400.
 type dashboardExchange struct {
-	ID        string                    `json:"id"`
-	Procedure string                    `json:"procedure"`
-	Method    string                    `json:"method"`
-	Mode      string                    `json:"mode"`
-	Origin    string                    `json:"origin"`
-	Host      string                    `json:"host"`
-	Request   any                       `json:"request"`
-	Expect    dashboardExchangeExpected `json:"expect"`
-	Capture   map[string]string         `json:"capture"`
+	ID          string                    `json:"id"`
+	Procedure   string                    `json:"procedure"`
+	Method      string                    `json:"method"`
+	Mode        string                    `json:"mode"`
+	Origin      string                    `json:"origin"`
+	Host        string                    `json:"host"`
+	Request     any                       `json:"request"`
+	RequestText *string                   `json:"requestText"`
+	Expect      dashboardExchangeExpected `json:"expect"`
+	Capture     map[string]string         `json:"capture"`
 }
 
 type dashboardExchangeExpected struct {
@@ -201,13 +204,20 @@ $1::text, $2::text, $3::boolean, $4::text, $5::text) AS paused`, value["namespac
 
 func executeDashboardExchange(t *testing.T, handler http.Handler, harness dashboardHarness, exchange dashboardExchange, references map[string]any) (int, any) {
 	t.Helper()
-	requestValue, err := resolveDashboardFixtureReferences(exchange.Request, references)
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := json.Marshal(requestValue)
-	if err != nil {
-		t.Fatal(err)
+	var payload []byte
+	var err error
+	if exchange.RequestText != nil {
+		payload = []byte(*exchange.RequestText)
+	} else {
+		var requestValue any
+		requestValue, err = resolveDashboardFixtureReferences(exchange.Request, references)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err = json.Marshal(requestValue)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	method := exchange.Method
 	if method == "" {
@@ -415,12 +425,21 @@ func matchDashboardFixtureValue(expected, actual any, references map[string]any,
 			return nil
 		}
 		actualMap, ok := actual.(map[string]any)
-		if !ok || len(actualMap) != len(expected) {
+		if !ok {
 			return fmt.Errorf("%s expected %#v, received %#v", location, expected, actual)
+		}
+		for key := range actualMap {
+			if _, known := expected[key]; !known {
+				return fmt.Errorf("%s expected %#v, received %#v", location, expected, actual)
+			}
 		}
 		for key, item := range expected {
 			actualItem, exists := actualMap[key]
 			if !exists {
+				// A member whose matcher is `optional` may be absent.
+				if matcher, ok := item.(map[string]any); ok && len(matcher) == 1 && matcher["$type"] == "optional" {
+					continue
+				}
 				return fmt.Errorf("%s missing key %q", location, key)
 			}
 			if err := matchDashboardFixtureValue(item, actualItem, references, location+"."+key); err != nil {
@@ -454,7 +473,7 @@ func matchDashboardFixtureValue(expected, actual any, references map[string]any,
 func matchDashboardFixtureType(kind string, actual any) error {
 	accepted := false
 	switch kind {
-	case "any":
+	case "any", "optional":
 		accepted = true
 	case "uuid":
 		value, ok := actual.(string)

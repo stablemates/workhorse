@@ -385,6 +385,30 @@ More detail: [Data model: Rollup cadence](https://github.com/stablemates/workhor
 
 </details>
 
+<a id="statistics-export"></a>
+
+### Give the statistics to your own AI
+
+The statistics export puts the rolling statistics and the current settings into one document, with
+the source of each setting. You give it to your own AI, and the AI tells you what to change.
+Workhorse supplies the data only. It does not analyze the data, and it does not apply a change.
+
+**Example.** The billing queue falls behind each afternoon, and an operator wants advice about its
+rate limit.
+
+1. The operator opens Settings and selects **Export statistics** in the last section.
+2. The browser saves one archive with `export.json`, one CSV file for each table, and `README.md`.
+3. The operator gives the archive and the example prompt of the README to an AI.
+4. The AI compares the afternoon hours with the rate limit, and suggests a new limit with its
+   evidence.
+
+An agent runs `workhorse admin stats-export` for the same `export.json`, with day buckets and
+longer windows. Each read has a row limit, so a large database gives a smaller export, not an
+error. The `coverage` section says what the export holds and what it misses. Queue and task type
+names are your application's own names by default; select aliases, such as q3 and t7, when you
+must hide them, and keep the alias map. Application error names are aliases by default, and error
+messages are off by default, because your application can put any text in them.
+
 <a id="opentelemetry"></a>
 
 ## Collect traces, logs, and metrics

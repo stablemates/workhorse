@@ -147,6 +147,31 @@ final class Backend {
     this.redactErrorStacks = redactErrorStacks;
   }
 
+  /**
+   * The {@code statsExport} input with {@code windowDays} and {@code pairLimit} as the nearest
+   * doubles, as {@code JSON.parse} reads them in the TypeScript host. The parser keeps a long
+   * integer as a {@code BigInteger}, so an integer past the double range must not reach SQL. It is
+   * {@code BAD_REQUEST}, because {@code JSON.parse} reads it as infinity. Only these two fields
+   * change.
+   */
+  static Map<String, @Nullable Object> statsExportQuery(
+      Map<String, ? extends @Nullable Object> input) {
+    Map<String, @Nullable Object> query = new LinkedHashMap<>(input);
+    for (String field : List.of("windowDays", "pairLimit")) {
+      if (!(query.get(field) instanceof Number number)) {
+        continue;
+      }
+      double value = number.doubleValue();
+      if (!Double.isFinite(value)) {
+        throw new DashboardRpcException(
+            400, "BAD_REQUEST", field + " must be inside the double range");
+      }
+      // JSON.stringify writes -0 as 0.
+      query.put(field, value == 0 ? 0.0 : value);
+    }
+    return query;
+  }
+
   /** Procedure name to its built-in answer. */
   Map<String, Procedure> procedures() {
     Map<String, Procedure> procedures = new LinkedHashMap<>();
@@ -224,6 +249,10 @@ final class Backend {
         "system",
         (input, actor) ->
             result(SqlCatalogue.DASHBOARD_SYSTEM_V1, with(input, "health", queueHealth())));
+    // The SQL function applies each default, truncates and clamps each number, and reports it.
+    procedures.put(
+        "statsExport",
+        (input, actor) -> result(SqlCatalogue.DASHBOARD_STATS_EXPORT_V1, statsExportQuery(input)));
     // The function merges the definition into the current policy and caps each count.
     procedures.put(
         "previewRetentionPolicy",

@@ -7,6 +7,25 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.3.x to the next release
+
+The next release adds the statistics export. The upgrade is a rolling deployment: migrate first,
+then roll out the new processes.
+
+1. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
+   release starts. The command applies migration 0114 and leaves the schema at version 113. The SDK
+   schema floor rises from 112 to 113. A process of the next release refuses every mutation on a
+   schema below version 113, because every dashboard host and the admin CLI call
+   `dashboard_stats_export_v1`, and every SDK catalogue names it.
+2. Roll out the new processes in any order. A 1.3.x process keeps working on schema 113, because a
+   migration inside a major line only adds.
+
+| Migration                                 | Schema version | Purpose                                                                                                                                                                                      |
+| ----------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0114-export-statistics-and-settings.sql` | 113            | Adds `dashboard_stats_export_v1`, the statistics export, and the internal `stats_export_text_internal_v1`, `stats_export_label_key_internal_v1` and `stats_export_worker_queues_internal_v1` |
+
+The migration adds four functions and changes no stored rows.
+
 ## Upgrade from 1.2.x to 1.3.0
 
 1.3.0 lets a caller give a task group a name, and it adds a search to the task group list of the

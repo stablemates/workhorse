@@ -51,6 +51,7 @@ module Stablemates
             "eventDetail" => method(:event_detail), "taskDetail" => method(:task_detail),
             "checkpointValue" => method(:checkpoint_value), "taskValue" => method(:task_value),
             "settings" => method(:settings), "system" => method(:system),
+            "statsExport" => method(:stats_export),
             "previewRetentionPolicy" => method(:preview_retention_policy),
             "setQueuePaused" => method(:set_queue_paused), "purgeQueue" => method(:purge_queue),
             "setQueueTier" => method(:set_queue_tier), "setQueueHistory" => method(:set_queue_history),
@@ -101,6 +102,11 @@ module Stablemates
             "canPause" => writable, "canPurge" => writable,
             "canSetTier" => writable, "canSetHistory" => writable
           )
+        end
+
+        # The SQL function applies each default, truncates and clamps each number, and reports it.
+        def stats_export(input, _actor)
+          result(SqlCatalogue::DASHBOARD_STATS_EXPORT_V1, stats_export_query(input))
         end
 
         def workers(_input, _actor)
@@ -319,6 +325,25 @@ module Stablemates
         end
 
         private
+
+        # The statsExport input with windowDays and pairLimit as the nearest doubles, as JSON.parse
+        # reads them in the TypeScript host. Ruby keeps a JSON integer exactly, so an integer past
+        # the double range must not reach SQL. It is BAD_REQUEST, because JSON.parse reads it as
+        # infinity. Only these two fields change.
+        def stats_export_query(input)
+          query = input.is_a?(Hash) ? input.dup : {}
+          %w[windowDays pairLimit].each do |field|
+            value = query[field]
+            next unless value.is_a?(Integer) || value.is_a?(Float)
+
+            number = value.to_f
+            raise RpcError.new(400, "BAD_REQUEST", "#{field} must be inside the double range") unless number.finite?
+
+            # JSON.stringify writes -0 as 0.
+            query[field] = number.zero? ? 0.0 : number
+          end
+          query
+        end
 
         # The parsed +result+ column of a dashboard function, or nil when PostgreSQL returned null.
         def result(sql, document = nil)

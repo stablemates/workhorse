@@ -3938,6 +3938,729 @@
         }
       }
     },
+    "statsExport": {
+      "mutation": false,
+      "request": {
+        "grain": {
+          "type": "enum",
+          "enum": [
+            "day",
+            "hour"
+          ],
+          "required": false
+        },
+        "includeErrorMessages": {
+          "type": "boolean",
+          "required": false
+        },
+        "pairLimit": {
+          "type": "number",
+          "required": false
+        },
+        "windowDays": {
+          "type": "number",
+          "required": false
+        }
+      },
+      "response": {
+        "coverage": {
+          "type": "object"
+        },
+        "coverage.inputClamped": {
+          "type": "array"
+        },
+        "coverage.inputClamped[]": {
+          "type": "object"
+        },
+        "coverage.inputClamped[].applied": {
+          "type": "number"
+        },
+        "coverage.inputClamped[].field": {
+          "type": "string"
+        },
+        "coverage.inputClamped[].requested": {
+          "type": "unknown"
+        },
+        "coverage.observed": {
+          "type": "object"
+        },
+        "coverage.observed.attemptLimitHit": {
+          "type": "boolean"
+        },
+        "coverage.observed.attemptRowsOldest": {
+          "type": "null|string"
+        },
+        "coverage.observed.attemptRowsRead": {
+          "type": "number"
+        },
+        "coverage.observed.errorHours": {
+          "type": "object"
+        },
+        "coverage.observed.errorHours.from": {
+          "type": "string"
+        },
+        "coverage.observed.errorHours.to": {
+          "type": "string"
+        },
+        "coverage.observed.from": {
+          "type": "string"
+        },
+        "coverage.observed.taskLimitHit": {
+          "type": "boolean"
+        },
+        "coverage.observed.taskRowsOldest": {
+          "type": "null|string"
+        },
+        "coverage.observed.taskRowsRead": {
+          "type": "number"
+        },
+        "coverage.observed.to": {
+          "type": "string"
+        },
+        "coverage.rollup": {
+          "type": "object"
+        },
+        "coverage.rollup.enabled": {
+          "type": "boolean"
+        },
+        "coverage.rollup.minuteLagMs": {
+          "type": "number"
+        },
+        "coverage.rollup.minuteWatermark": {
+          "type": "string"
+        },
+        "coverage.rollup.tierLagMs": {
+          "type": "number"
+        },
+        "coverage.rollup.tierWatermark": {
+          "type": "string"
+        },
+        "coverage.size": {
+          "type": "object"
+        },
+        "coverage.size.budgetBytes": {
+          "type": "number"
+        },
+        "coverage.size.bytes": {
+          "type": "number"
+        },
+        "coverage.size.truncated": {
+          "type": "array"
+        },
+        "coverage.size.truncated[]": {
+          "type": "object"
+        },
+        "coverage.size.truncated[].rowsRemoved": {
+          "type": "number"
+        },
+        "coverage.size.truncated[].stage": {
+          "type": "string"
+        },
+        "coverage.size.truncated[].table": {
+          "type": "enum",
+          "enum": [
+            "backlog",
+            "budgets",
+            "errorNames",
+            "errors",
+            "errorsHourly",
+            "keySpread",
+            "pairs",
+            "policies",
+            "queues",
+            "stats",
+            "taskSettings",
+            "workers"
+          ]
+        },
+        "coverage.snapshot": {
+          "type": "object"
+        },
+        "coverage.snapshot.at": {
+          "type": "string"
+        },
+        "coverage.snapshot.liveLimitHit": {
+          "type": "boolean"
+        },
+        "coverage.snapshot.liveRowsRead": {
+          "type": "number"
+        },
+        "coverage.stats": {
+          "type": "object"
+        },
+        "coverage.stats.earliestBucket": {
+          "type": "null|string"
+        },
+        "coverage.stats.emptyReason": {
+          "type": "null|unknown"
+        },
+        "coverage.stats.from": {
+          "type": "string"
+        },
+        "coverage.stats.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.stats.namedPairs": {
+          "type": "number"
+        },
+        "coverage.stats.namedPairsExported": {
+          "type": "number"
+        },
+        "coverage.stats.requestedFrom": {
+          "type": "string"
+        },
+        "coverage.stats.retentionCutoff": {
+          "type": "null|string"
+        },
+        "coverage.stats.sourceRowsRead": {
+          "type": "number"
+        },
+        "coverage.stats.to": {
+          "type": "string"
+        },
+        "coverage.tables": {
+          "type": "object"
+        },
+        "coverage.tables.backlog": {
+          "type": "object"
+        },
+        "coverage.tables.backlog.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.backlog.rows": {
+          "type": "number"
+        },
+        "coverage.tables.budgets": {
+          "type": "object"
+        },
+        "coverage.tables.budgets.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.budgets.rows": {
+          "type": "number"
+        },
+        "coverage.tables.errorNames": {
+          "type": "object"
+        },
+        "coverage.tables.errorNames.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.errorNames.rows": {
+          "type": "number"
+        },
+        "coverage.tables.errors": {
+          "type": "object"
+        },
+        "coverage.tables.errors.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.errors.rows": {
+          "type": "number"
+        },
+        "coverage.tables.errorsHourly": {
+          "type": "object"
+        },
+        "coverage.tables.errorsHourly.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.errorsHourly.rows": {
+          "type": "number"
+        },
+        "coverage.tables.keySpread": {
+          "type": "object"
+        },
+        "coverage.tables.keySpread.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.keySpread.rows": {
+          "type": "number"
+        },
+        "coverage.tables.pairs": {
+          "type": "object"
+        },
+        "coverage.tables.pairs.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.pairs.rows": {
+          "type": "number"
+        },
+        "coverage.tables.policies": {
+          "type": "object"
+        },
+        "coverage.tables.policies.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.policies.rows": {
+          "type": "number"
+        },
+        "coverage.tables.queues": {
+          "type": "object"
+        },
+        "coverage.tables.queues.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.queues.rows": {
+          "type": "number"
+        },
+        "coverage.tables.stats": {
+          "type": "object"
+        },
+        "coverage.tables.stats.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.stats.rows": {
+          "type": "number"
+        },
+        "coverage.tables.taskSettings": {
+          "type": "object"
+        },
+        "coverage.tables.taskSettings.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.taskSettings.rows": {
+          "type": "number"
+        },
+        "coverage.tables.workers": {
+          "type": "object"
+        },
+        "coverage.tables.workers.limitHit": {
+          "type": "boolean"
+        },
+        "coverage.tables.workers.rows": {
+          "type": "number"
+        },
+        "exportVersion": {
+          "type": "enum",
+          "enum": [
+            "1"
+          ]
+        },
+        "generatedAt": {
+          "type": "string"
+        },
+        "request": {
+          "type": "object"
+        },
+        "request.grain": {
+          "type": "enum",
+          "enum": [
+            "day",
+            "hour"
+          ]
+        },
+        "request.includeErrorMessages": {
+          "type": "boolean"
+        },
+        "request.pairLimit": {
+          "type": "number"
+        },
+        "request.windowDays": {
+          "type": "number"
+        },
+        "schemaVersion": {
+          "type": "number"
+        },
+        "tables": {
+          "type": "object"
+        },
+        "tables.backlog": {
+          "type": "object"
+        },
+        "tables.backlog.columns": {
+          "type": "array"
+        },
+        "tables.backlog.columns[]": {
+          "type": "object"
+        },
+        "tables.backlog.columns[].grain": {
+          "type": "string"
+        },
+        "tables.backlog.columns[].name": {
+          "type": "string"
+        },
+        "tables.backlog.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.backlog.columns[].type": {
+          "type": "string"
+        },
+        "tables.backlog.columns[].unit": {
+          "type": "string"
+        },
+        "tables.backlog.rows": {
+          "type": "array"
+        },
+        "tables.backlog.rows[]": {
+          "type": "array"
+        },
+        "tables.backlog.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.budgets": {
+          "type": "object"
+        },
+        "tables.budgets.columns": {
+          "type": "array"
+        },
+        "tables.budgets.columns[]": {
+          "type": "object"
+        },
+        "tables.budgets.columns[].grain": {
+          "type": "string"
+        },
+        "tables.budgets.columns[].name": {
+          "type": "string"
+        },
+        "tables.budgets.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.budgets.columns[].type": {
+          "type": "string"
+        },
+        "tables.budgets.columns[].unit": {
+          "type": "string"
+        },
+        "tables.budgets.rows": {
+          "type": "array"
+        },
+        "tables.budgets.rows[]": {
+          "type": "array"
+        },
+        "tables.budgets.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.errorNames": {
+          "type": "object"
+        },
+        "tables.errorNames.columns": {
+          "type": "array"
+        },
+        "tables.errorNames.columns[]": {
+          "type": "object"
+        },
+        "tables.errorNames.columns[].grain": {
+          "type": "string"
+        },
+        "tables.errorNames.columns[].name": {
+          "type": "string"
+        },
+        "tables.errorNames.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.errorNames.columns[].type": {
+          "type": "string"
+        },
+        "tables.errorNames.columns[].unit": {
+          "type": "string"
+        },
+        "tables.errorNames.rows": {
+          "type": "array"
+        },
+        "tables.errorNames.rows[]": {
+          "type": "array"
+        },
+        "tables.errorNames.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.errors": {
+          "type": "object"
+        },
+        "tables.errors.columns": {
+          "type": "array"
+        },
+        "tables.errors.columns[]": {
+          "type": "object"
+        },
+        "tables.errors.columns[].grain": {
+          "type": "string"
+        },
+        "tables.errors.columns[].name": {
+          "type": "string"
+        },
+        "tables.errors.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.errors.columns[].type": {
+          "type": "string"
+        },
+        "tables.errors.columns[].unit": {
+          "type": "string"
+        },
+        "tables.errors.rows": {
+          "type": "array"
+        },
+        "tables.errors.rows[]": {
+          "type": "array"
+        },
+        "tables.errors.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.errorsHourly": {
+          "type": "object"
+        },
+        "tables.errorsHourly.columns": {
+          "type": "array"
+        },
+        "tables.errorsHourly.columns[]": {
+          "type": "object"
+        },
+        "tables.errorsHourly.columns[].grain": {
+          "type": "string"
+        },
+        "tables.errorsHourly.columns[].name": {
+          "type": "string"
+        },
+        "tables.errorsHourly.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.errorsHourly.columns[].type": {
+          "type": "string"
+        },
+        "tables.errorsHourly.columns[].unit": {
+          "type": "string"
+        },
+        "tables.errorsHourly.rows": {
+          "type": "array"
+        },
+        "tables.errorsHourly.rows[]": {
+          "type": "array"
+        },
+        "tables.errorsHourly.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.keySpread": {
+          "type": "object"
+        },
+        "tables.keySpread.columns": {
+          "type": "array"
+        },
+        "tables.keySpread.columns[]": {
+          "type": "object"
+        },
+        "tables.keySpread.columns[].grain": {
+          "type": "string"
+        },
+        "tables.keySpread.columns[].name": {
+          "type": "string"
+        },
+        "tables.keySpread.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.keySpread.columns[].type": {
+          "type": "string"
+        },
+        "tables.keySpread.columns[].unit": {
+          "type": "string"
+        },
+        "tables.keySpread.rows": {
+          "type": "array"
+        },
+        "tables.keySpread.rows[]": {
+          "type": "array"
+        },
+        "tables.keySpread.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.pairs": {
+          "type": "object"
+        },
+        "tables.pairs.columns": {
+          "type": "array"
+        },
+        "tables.pairs.columns[]": {
+          "type": "object"
+        },
+        "tables.pairs.columns[].grain": {
+          "type": "string"
+        },
+        "tables.pairs.columns[].name": {
+          "type": "string"
+        },
+        "tables.pairs.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.pairs.columns[].type": {
+          "type": "string"
+        },
+        "tables.pairs.columns[].unit": {
+          "type": "string"
+        },
+        "tables.pairs.rows": {
+          "type": "array"
+        },
+        "tables.pairs.rows[]": {
+          "type": "array"
+        },
+        "tables.pairs.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.policies": {
+          "type": "object"
+        },
+        "tables.policies.columns": {
+          "type": "array"
+        },
+        "tables.policies.columns[]": {
+          "type": "object"
+        },
+        "tables.policies.columns[].grain": {
+          "type": "string"
+        },
+        "tables.policies.columns[].name": {
+          "type": "string"
+        },
+        "tables.policies.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.policies.columns[].type": {
+          "type": "string"
+        },
+        "tables.policies.columns[].unit": {
+          "type": "string"
+        },
+        "tables.policies.rows": {
+          "type": "array"
+        },
+        "tables.policies.rows[]": {
+          "type": "array"
+        },
+        "tables.policies.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.queues": {
+          "type": "object"
+        },
+        "tables.queues.columns": {
+          "type": "array"
+        },
+        "tables.queues.columns[]": {
+          "type": "object"
+        },
+        "tables.queues.columns[].grain": {
+          "type": "string"
+        },
+        "tables.queues.columns[].name": {
+          "type": "string"
+        },
+        "tables.queues.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.queues.columns[].type": {
+          "type": "string"
+        },
+        "tables.queues.columns[].unit": {
+          "type": "string"
+        },
+        "tables.queues.rows": {
+          "type": "array"
+        },
+        "tables.queues.rows[]": {
+          "type": "array"
+        },
+        "tables.queues.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.stats": {
+          "type": "object"
+        },
+        "tables.stats.columns": {
+          "type": "array"
+        },
+        "tables.stats.columns[]": {
+          "type": "object"
+        },
+        "tables.stats.columns[].grain": {
+          "type": "string"
+        },
+        "tables.stats.columns[].name": {
+          "type": "string"
+        },
+        "tables.stats.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.stats.columns[].type": {
+          "type": "string"
+        },
+        "tables.stats.columns[].unit": {
+          "type": "string"
+        },
+        "tables.stats.rows": {
+          "type": "array"
+        },
+        "tables.stats.rows[]": {
+          "type": "array"
+        },
+        "tables.stats.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.taskSettings": {
+          "type": "object"
+        },
+        "tables.taskSettings.columns": {
+          "type": "array"
+        },
+        "tables.taskSettings.columns[]": {
+          "type": "object"
+        },
+        "tables.taskSettings.columns[].grain": {
+          "type": "string"
+        },
+        "tables.taskSettings.columns[].name": {
+          "type": "string"
+        },
+        "tables.taskSettings.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.taskSettings.columns[].type": {
+          "type": "string"
+        },
+        "tables.taskSettings.columns[].unit": {
+          "type": "string"
+        },
+        "tables.taskSettings.rows": {
+          "type": "array"
+        },
+        "tables.taskSettings.rows[]": {
+          "type": "array"
+        },
+        "tables.taskSettings.rows[][]": {
+          "type": "unknown"
+        },
+        "tables.workers": {
+          "type": "object"
+        },
+        "tables.workers.columns": {
+          "type": "array"
+        },
+        "tables.workers.columns[]": {
+          "type": "object"
+        },
+        "tables.workers.columns[].grain": {
+          "type": "string"
+        },
+        "tables.workers.columns[].name": {
+          "type": "string"
+        },
+        "tables.workers.columns[].nullable": {
+          "type": "boolean"
+        },
+        "tables.workers.columns[].type": {
+          "type": "string"
+        },
+        "tables.workers.columns[].unit": {
+          "type": "string"
+        },
+        "tables.workers.rows": {
+          "type": "array"
+        },
+        "tables.workers.rows[]": {
+          "type": "array"
+        },
+        "tables.workers.rows[][]": {
+          "type": "unknown"
+        }
+      }
+    },
     "system": {
       "mutation": false,
       "request": {

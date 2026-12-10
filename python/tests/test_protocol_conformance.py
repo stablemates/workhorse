@@ -182,9 +182,15 @@ def assert_value(expected: Any, actual: Any, references: Mapping[str, Any], loca
             assert_matcher(expected["$type"], actual, location)
             return
         assert isinstance(actual, dict), location
-        assert set(actual) == set(expected), location
-        for key, value in expected.items():
-            assert_value(value, actual[key], references, f"{location}.{key}")
+        # A member whose matcher is `optional` may be absent; each other member must be present.
+        required = {
+            key
+            for key, value in expected.items()
+            if key in actual or value != {"$type": "optional"}
+        }
+        assert set(actual) == required, location
+        for key in required:
+            assert_value(expected[key], actual[key], references, f"{location}.{key}")
         return
     if isinstance(expected, list):
         assert isinstance(actual, list) and len(actual) == len(expected), location
@@ -196,7 +202,7 @@ def assert_value(expected: Any, actual: Any, references: Mapping[str, Any], loca
 
 def assert_matcher(kind: str, actual: Any, location: str) -> None:
     accepted = (
-        kind == "any"
+        kind in ("any", "optional")
         or (kind == "uuid" and isinstance(actual, str) and _is_uuid(actual))
         or (kind == "timestamp" and isinstance(actual, str) and _is_timestamp(actual))
         or (kind == "string" and isinstance(actual, str))

@@ -13,6 +13,10 @@ shows the examples for all languages.
 All examples on this page use one application. The application inserts order `order-42` and
 enqueues the task `order.created` for it.
 
+After the integration runs, an agent can also read the rolling statistics and the current settings
+of the database as one document, and suggest changes to rate limits, concurrency, and retries. See
+[325-statistics-export.md](325-statistics-export.md).
+
 ## Read the Markdown, not the HTML
 
 **Example.** An agent must add Workhorse to a Python order service.

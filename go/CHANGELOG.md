@@ -11,6 +11,29 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### The repository builds the module with go1.26.12
+
+Advisory GO-2026-7052 affects `net/http/httputil` in go1.26.11: a `ReverseProxy` that forwards
+many trailers can use too much CPU. go1.26.12 fixes it. The `toolchain` line of `go.mod` now names
+go1.26.12, raised from go1.26.11. The `go 1.26.0` line does not change, so Go 1.26.0 is still the
+minimum version (ADR 0058). If you build on Go 1.26.x, use go1.26.12 or newer.
+
+### The dashboard host serves the statistics export
+
+The dashboard host serves the new read procedure `statsExport`. It passes the validated input to
+`dashboard_stats_export_v1` and returns its document: the rolling statistics, the current settings
+of the queues, budgets, policies, and workers, and the source of each setting, with a `coverage`
+section. The bundled dashboard offers the export as a download in the last section of the Settings
+page. Migration 0114 moves the schema to version 113, and the SDK schema floor rises from 112 to 113,
+because the host and every statement catalogue name `dashboard_stats_export_v1`. Run
+`workhorse schema migrate` before you roll out this release.
+
+The host reads `windowDays` and `pairLimit` as the nearest doubles, as `JSON.parse` does in the
+TypeScript host, and sends those doubles to SQL. A value past the double range, such as `1e400`, is
+`BAD_REQUEST`. A value reads as 0 when it is closer to 0 than to the smallest subnormal double,
+about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
+to these two fields only. Other numbers in a request do not change.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

@@ -153,6 +153,68 @@ class DashboardInputChecksTest {
     }
   }
 
+  /**
+   * A signal payload and a human decision are free JSON, and PostgreSQL stores a large integer
+   * exactly. Only {@code statsExport} reads its two numbers as doubles, so the check keeps an
+   * integer past the double range in these requests.
+   */
+  @Test
+  void keepsAnIntegerPastTheDoubleRangeInFreeJson() throws Exception {
+    String large = "1" + "0".repeat(309);
+    String common =
+        "\"id\":\"00000000-0000-0000-0000-000000000000\",\"name\":\"n\","
+            + "\"idempotencyKey\":\"k\",\"audit\":{\"actor\":\"a\",\"reason\":\"r\","
+            + "\"requestId\":\"q\"},";
+    Object signal =
+        Json.parse("{" + common + "\"payload\":{\"count\":[" + large + ",-" + large + "]}}");
+    Object decision = Json.parse("{" + common + "\"result\":" + large + "}");
+
+    Validator.validate("signalTask", signal);
+    Validator.validate("completeHumanWait", decision);
+    assertEquals(
+        "{\"count\":[" + large + ",-" + large + "]}",
+        Json.write(
+            Objects.requireNonNull(Json.object(Validator.declaredOnly("signalTask", signal)))
+                .get("payload")));
+    // Through the host, the requests pass the checks and reach the procedure, which finds no task.
+    try (TestServer server = server()) {
+      for (String request :
+          List.of(
+              RPC + "signalTask {" + common + "\"payload\":{\"count\":" + large + "}}",
+              RPC + "completeHumanWait {" + common + "\"result\":-" + large + "}")) {
+        int split = request.indexOf(' ');
+        TestServer.Response answer =
+            server.post(
+                request.substring(0, split), "{\"json\":" + request.substring(split + 1) + "}");
+        assertEquals(404, answer.status(), answer.text());
+      }
+    }
+  }
+
+  /** statsExport reads windowDays and pairLimit as doubles, as JSON.parse does. */
+  @Test
+  void readsTheTwoStatsExportNumbersAsDoubles() {
+    Map<String, @Nullable Object> query =
+        Backend.statsExportQuery(
+            Objects.requireNonNull(
+                Json.object(
+                    Json.parse(
+                        "{\"windowDays\":2,\"pairLimit\":-0.0,\"grain\":\"day\","
+                            + "\"includeErrorMessages\":true}"))));
+    assertEquals(
+        "{\"windowDays\":2.0,\"pairLimit\":0.0,\"grain\":\"day\",\"includeErrorMessages\":true}",
+        Json.write(query));
+    DashboardRpcException refused =
+        assertThrows(
+            DashboardRpcException.class,
+            () ->
+                Backend.statsExportQuery(
+                    Objects.requireNonNull(
+                        Json.object(Json.parse("{\"windowDays\":1" + "0".repeat(309) + "}")))));
+    assertEquals(400, refused.status());
+    assertEquals("BAD_REQUEST", refused.code());
+  }
+
   @Test
   void refusesARequestThatNestsDeeperThanTheBound() throws Exception {
     try (TestServer server = server()) {

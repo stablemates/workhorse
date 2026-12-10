@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 112;
-  public static final int MAXIMUM_SCHEMA_VERSION = 112;
+  public static final int MINIMUM_SCHEMA_VERSION = 113;
+  public static final int MAXIMUM_SCHEMA_VERSION = 113;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -1229,6 +1229,14 @@ public final class SqlCatalogue {
           1,
           new int[] {1});
 
+  /** {@code dashboard_stats_export_v1} (internal, admin). */
+  public static final Statement DASHBOARD_STATS_EXPORT_V1 =
+      new Statement(
+          "dashboard_stats_export_v1",
+          "SELECT workhorse.dashboard_stats_export_v1(?::jsonb) AS result",
+          1,
+          new int[] {1});
+
   /** {@code get_retention_policy_v1} (internal). */
   public static final Statement GET_RETENTION_POLICY_V1 =
       new Statement(
@@ -1648,6 +1656,7 @@ public final class SqlCatalogue {
           DASHBOARD_TASK_VALUE_V1,
           DASHBOARD_SETTINGS_V1,
           DASHBOARD_SYSTEM_V1,
+          DASHBOARD_STATS_EXPORT_V1,
           GET_RETENTION_POLICY_V1,
           SYNC_MAINTENANCE_POLICY_V1,
           OVERRIDE_MAINTENANCE_POLICY_V1,

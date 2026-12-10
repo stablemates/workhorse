@@ -1114,8 +1114,12 @@ export function assertFixtureValue(
     if (!actual || typeof actual !== "object" || Array.isArray(actual)) {
       throw new Error(`${location} expected an object, received ${JSON.stringify(actual)}`);
     }
+    // A member whose matcher is `optional` may be absent; each other member must be present.
+    const expectedKeys = Object.keys(expected).filter(
+      (key) => key in actual || !isOptionalMatcher(expected[key]!),
+    );
     // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 lacks Array.prototype.toSorted.
-    const expectedKeys = Object.keys(expected).sort();
+    expectedKeys.sort();
     // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 lacks Array.prototype.toSorted.
     const actualKeys = Object.keys(actual).sort();
     if (!deepEqual(expectedKeys, actualKeys)) {
@@ -1144,9 +1148,21 @@ export function assertFixtureValue(
   }
 }
 
+/** The `optional` matcher: any value, and an object member with it may be absent. */
+function isOptionalMatcher(expected: JsonValue): boolean {
+  return (
+    !!expected &&
+    typeof expected === "object" &&
+    !Array.isArray(expected) &&
+    Object.keys(expected).length === 1 &&
+    expected.$type === "optional"
+  );
+}
+
 function assertMatcher(type: string, actual: JsonValue, location: string): void {
   const accepted =
     type === "any" ||
+    type === "optional" ||
     (type === "uuid" &&
       typeof actual === "string" &&
       /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(actual)) ||

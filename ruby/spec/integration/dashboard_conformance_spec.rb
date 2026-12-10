@@ -39,7 +39,7 @@ RSpec.describe "Dashboard against the dashboard/v1 conformance fixtures" do
       elsif expected.key?("$type")
         kind = expected["$type"]
         accepted = case kind
-        when "any" then true
+        when "any", "optional" then true
         when "uuid" then actual.is_a?(String) && uuid.match?(actual)
         when "timestamp" then actual.is_a?(String) && timestamp.match?(actual) && !Time.iso8601(actual).nil?
         when "string" then actual.is_a?(String)
@@ -50,8 +50,10 @@ RSpec.describe "Dashboard against the dashboard/v1 conformance fixtures" do
         expect(accepted).to be(true), "#{location} expected #{kind}, received #{actual.inspect}"
       else
         expect(actual).to be_a(Hash), location
-        expect(actual.keys).to match_array(expected.keys), location
-        expected.each { |key, value| assert_value(value, actual[key], references, "#{location}.#{key}") }
+        # A member whose matcher is `optional` may be absent; each other member must be present.
+        required = expected.reject { |key, value| !actual.key?(key) && value == {"$type" => "optional"} }
+        expect(actual.keys).to match_array(required.keys), location
+        required.each { |key, value| assert_value(value, actual[key], references, "#{location}.#{key}") }
       end
     when Array
       expect(actual).to be_a(Array), location
@@ -90,7 +92,8 @@ RSpec.describe "Dashboard against the dashboard/v1 conformance fixtures" do
   end
 
   define_method(:request) do |host, exchange, references|
-    body = JSON.generate(resolve(exchange.fetch("request"), references))
+    # requestText is the exact body, for a number that a Ruby value cannot keep, such as 1e400.
+    body = exchange.fetch("requestText") { JSON.generate(resolve(exchange.fetch("request"), references)) }
     origin = exchange.fetch("origin", "same")
     env = {
       "REQUEST_METHOD" => exchange.fetch("method", "POST"),

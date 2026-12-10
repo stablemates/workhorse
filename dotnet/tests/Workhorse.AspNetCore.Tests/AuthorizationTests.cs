@@ -46,7 +46,7 @@ public sealed class AuthorizationTests(ScratchDatabase database) : IClassFixture
         await using var server = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard(
             "/workhorse", Refusing(_ => ValueTask.FromResult(DashboardAuthorization.Deny()), calls, unreachable)));
 
-        Assert.Equal(38, V1.Procedures.Count);
+        Assert.Equal(39, V1.Procedures.Count);
         foreach (var procedure in V1.Procedures)
         {
             var response = await server.PostAsync($"/workhorse/rpc/dashboard/{procedure}", "{\"json\":{}}");

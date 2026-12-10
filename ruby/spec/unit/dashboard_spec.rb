@@ -435,6 +435,91 @@ RSpec.describe W::Dashboard do
         {"id" => uuid, "name" => "go", "payload" => {}, "idempotencyKey" => " ", "audit" => audit})[0]).to eq(200)
     end
 
+    it "keeps an integer past the double range in a signal payload and a human decision" do
+      # Free JSON keeps a large integer exactly, as PostgreSQL stores it. Only statsExport reads its
+      # two numbers as doubles.
+      received = []
+      record = ->(input, _actor) { received << input and {} }
+      app = dashboard(procedures: {signalTask: record, completeHumanWait: record})
+      uuid = "00000000-0000-4000-8000-000000000001"
+      large = 10**309
+
+      expect(rpc(app, "signalTask", {"id" => uuid, "name" => "go", "payload" => {"count" => large, "list" => [-large]},
+        "idempotencyKey" => "k1", "audit" => audit})[0]).to eq(200)
+      expect(rpc(app, "completeHumanWait", {"id" => uuid, "name" => "go", "result" => large,
+        "idempotencyKey" => "k2", "audit" => audit})[0]).to eq(200)
+      expect(received.map { |input| input["payload"] || input["result"] })
+        .to eq([{"count" => large, "list" => [-large]}, large])
+    end
+
+    it "reads the two statsExport numbers from their tokens as the nearest double" do
+      # The json gem reads 0e2147483648 as Infinity. JSON.parse in the TypeScript host reads it as 0.
+      received = []
+      app = dashboard(procedures: {statsExport: ->(input, _actor) { received << input and {} }})
+      post = lambda do |text|
+        env = env_for("/workhorse/rpc/dashboard/statsExport", method: "POST")
+        env["rack.input"] = StringIO.new(text)
+        app.call(env)[0]
+      end
+      midpoint = "2.4703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081" \
+        "79961898982823477228588654633283551779698981993873980053909390631503565951557022639229085839244" \
+        "91051844359318028499365361525003193704576782492193656236698636584807570015857692699037063119282" \
+        "79558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470" \
+        "45402082816622623785739345073633900796776193057750674017632467360096895134053553745851666113422" \
+        "37666786041621596804619144672918403005300575308490487653917113865916462395249126236538818796362" \
+        "39373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186" \
+        "948667994968324049705821028513185451396213837722826145437693412532098591327667236328125e-324"
+
+      expect(post.call('{"json":{"pairLimit":0e2147483648,"windowDays":-0e-2147483649}}')).to eq(200)
+      expect(post.call(%({"json":{"pairLimit":#{midpoint},"windowDays":#{midpoint.sub("125e-324", "126e-324")}}}))).to eq(200)
+      expect(post.call('{"json":{"pairLimit":9007199254740993,"windowDays":1.9999999999999999}}')).to eq(200)
+      # The backend refuses Infinity with BAD_REQUEST, as the shared conformance exchanges check.
+      expect(post.call('{"json":{"windowDays":1e2147483648}}')).to eq(200)
+      # An exponent of more than nine digits decides the result without an integer conversion.
+      expect(post.call('{"json":{"pairLimit":5e-99999999999999,"windowDays":-7E+099999999999}}')).to eq(200)
+      expect(received).to eq([
+        {"pairLimit" => 0.0, "windowDays" => 0.0},
+        {"pairLimit" => 0.0, "windowDays" => 5.0e-324},
+        {"pairLimit" => 9007199254740992.0, "windowDays" => 2.0},
+        {"windowDays" => Float::INFINITY},
+        {"pairLimit" => 0.0, "windowDays" => -Float::INFINITY}
+      ])
+      expect(received[0]["windowDays"].to_s).to eq("-0.0")
+    end
+
+    it "parses a statsExport body one time" do
+      received = []
+      app = dashboard(procedures: {statsExport: ->(input, _actor) { received << input and {} }})
+      env = env_for("/workhorse/rpc/dashboard/statsExport", method: "POST")
+      env["rack.input"] = StringIO.new('{"json":{"windowDays":2.5,"extra":[1.5,{"deep":0.25}]},"meta":{"x":1.5}}')
+      expect(JSON).to receive(:parse).once.and_call_original
+
+      expect(app.call(env)[0]).to eq(200)
+      expect(received).to eq([{"windowDays" => 2.5}])
+    end
+
+    it "refuses a float in a statsExport text field and converts no other float" do
+      received = []
+      app = dashboard(procedures: {statsExport: ->(input, _actor) { received << input and {} }})
+      post = lambda do |text|
+        env = env_for("/workhorse/rpc/dashboard/statsExport", method: "POST")
+        env["rack.input"] = StringIO.new(text)
+        app.call(env)[0]
+      end
+      # A Rack host can turn each Ruby warning into an error. Float("1e400") warns, the parser does not.
+      allow(Warning).to receive(:warn) { |message| raise message }
+      verbose = $VERBOSE
+      $VERBOSE = true
+      begin
+        expect(post.call('{"json":{"grain":1e400}}')).to eq(400)
+        expect(post.call('{"json":{"includeErrorMessages":1.5}}')).to eq(400)
+        expect(post.call('{"json":{"windowDays":3,"extra":1e400},"meta":1e400}')).to eq(200)
+      ensure
+        $VERBOSE = verbose
+      end
+      expect(received).to eq([{"windowDays" => 3.0}])
+    end
+
     it "short-circuits free JSON in Validator.declared_only without re-validating" do
       validator = described_class.const_get(:Validator)
       deep = 80.times.reduce("leaf") { |inner, i| {"k#{i}" => [inner]} }

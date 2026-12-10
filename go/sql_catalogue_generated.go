@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 112
-	maximumSchemaVersion   = 112
+	minimumSchemaVersion   = 113
+	maximumSchemaVersion   = 113
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -364,6 +364,7 @@ var internalStatementRegistry = map[string]string{
 	"dashboard_task_value_v1":        `SELECT workhorse.dashboard_task_value_v1($1::jsonb) AS result`,
 	"dashboard_settings_v1":          `SELECT workhorse.dashboard_settings_v1($1::jsonb) AS result`,
 	"dashboard_system_v1":            `SELECT workhorse.dashboard_system_v1($1::jsonb) AS result`,
+	"dashboard_stats_export_v1":      `SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result`,
 	"get_retention_policy_v1":        `SELECT (policy).* FROM workhorse.get_retention_policy_v1() policy`,
 	"sync_maintenance_policy_v1": `SELECT (policy).* FROM workhorse.sync_maintenance_policy_v1(
          $1::text, $2::integer, $3::integer, $4::time, $5::integer, $6::integer, $7::integer,
@@ -991,6 +992,7 @@ var adminStatementRegistry = map[string]string{
 	"set_queue_history":                `SELECT record_attempts, record_claims FROM workhorse.set_queue_history_v1($1::text,$2::boolean,$3::boolean)`,
 	"set_queue_retry_policy":           `SELECT workhorse.set_queue_retry_policy_v1($1::text,$2::jsonb,$3::text,$4::text) AS retry_policy`,
 	"queue_retry_policy":               `SELECT workhorse.queue_retry_policy_v1($1::text) AS retry_policy`,
+	"dashboard_stats_export_v1":        `SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result`,
 	"current_database":                 `SELECT current_database() AS database`,
 	"cast_cursor_time":                 `SELECT $1::timestamptz AS time`,
 	"get_task_group_v2":                `SELECT group_id, state, result, total, succeeded, failed, canceled, pending, created_at, sealed_at, finished_at, canceled_at, canceled_by, cancel_reason, callbacks, name FROM workhorse.get_task_group_v2($1::uuid)`,

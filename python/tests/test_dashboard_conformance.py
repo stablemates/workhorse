@@ -234,7 +234,12 @@ def request(
     exchange: dict[str, Any],
     references: dict[str, Any],
 ) -> tuple[int, Any]:
-    payload = json.dumps(resolve(exchange["request"], references)).encode()
+    # requestText is the exact body, for a number that a Python value cannot keep, such as 1e400.
+    payload = (
+        exchange["requestText"].encode()
+        if "requestText" in exchange
+        else json.dumps(resolve(exchange["request"], references)).encode()
+    )
     origin_mode = exchange.get("origin", "same")
     request_origin = origin if origin_mode == "same" else "http://attacker.conformance.test"
     environ: dict[str, object] = {

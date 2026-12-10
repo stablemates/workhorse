@@ -1,5 +1,30 @@
 {
   "npm": [],
-  "python": [],
+  "python": [
+    {
+      "id": "PYSEC-2026-4403",
+      "package": "orjson",
+      "reason": "orjson is in the Python dev dependency group only, through langgraph and langgraph-checkpoint-postgres. No published Workhorse package contains it. No fixed version is published yet.",
+      "reviewBy": "2027-01-11"
+    },
+    {
+      "id": "PYSEC-2026-4404",
+      "package": "orjson",
+      "reason": "orjson is in the Python dev dependency group only, through langgraph and langgraph-checkpoint-postgres. No published Workhorse package contains it. No fixed version is published yet.",
+      "reviewBy": "2027-01-11"
+    },
+    {
+      "id": "PYSEC-2026-4405",
+      "package": "orjson",
+      "reason": "orjson is in the Python dev dependency group only, through langgraph and langgraph-checkpoint-postgres. No published Workhorse package contains it. No fixed version is published yet.",
+      "reviewBy": "2027-01-11"
+    },
+    {
+      "id": "PYSEC-2026-4406",
+      "package": "orjson",
+      "reason": "orjson is in the Python dev dependency group only, through langgraph and langgraph-checkpoint-postgres. No published Workhorse package contains it. No fixed version is published yet.",
+      "reviewBy": "2027-01-11"
+    }
+  ],
   "jvm": []
 }

@@ -97,6 +97,9 @@
     "workers": {
       "mutation": false
     },
+    "statsExport": {
+      "mutation": false
+    },
     "settings": {
       "mutation": false
     },

@@ -148,7 +148,16 @@ async fn exchange(
     exchange: &Value,
     references: &References,
 ) -> Result<(u16, Value), String> {
-    let request = resolve(exchange.get("request").unwrap_or(&Value::Null), references)?;
+    // requestText is the exact body, for a number that a serde_json value cannot keep, such as
+    // 1e400.
+    let payload = match exchange.get("requestText").and_then(Value::as_str) {
+        Some(text) => text.as_bytes().to_vec(),
+        None => serde_json::to_vec(&resolve(
+            exchange.get("request").unwrap_or(&Value::Null),
+            references,
+        )?)
+        .unwrap(),
+    };
     let base = match exchange.get("host").and_then(Value::as_str) {
         Some("foreign") => text(harness, "crossOrigin"),
         _ => text(harness, "origin"),
@@ -169,7 +178,7 @@ async fn exchange(
         }
         _ => builder = builder.header(http::header::ORIGIN, text(harness, "origin")),
     }
-    let body = Full::new(bytes::Bytes::from(serde_json::to_vec(&request).unwrap()));
+    let body = Full::new(bytes::Bytes::from(payload));
     let response = service.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
     let status = response.status().as_u16();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();

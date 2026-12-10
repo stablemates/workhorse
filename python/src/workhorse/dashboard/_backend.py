@@ -173,6 +173,7 @@ class DashboardBackend:
             "taskValue": self.task_value,
             "settings": self.settings,
             "system": self.system,
+            "statsExport": self.stats_export,
             "previewRetentionPolicy": self.preview_retention_policy,
             "setQueuePaused": self.set_queue_paused,
             "purgeQueue": self.purge_queue,
@@ -282,6 +283,14 @@ class DashboardBackend:
             query["facet"] = facet
         return self._json_result(
             "SELECT workhorse.dashboard_task_facets_v1(%s::jsonb) AS result",
+            (json.dumps(query),),
+        )
+
+    def stats_export(self, input: object, _actor: str) -> object:
+        # The SQL function applies each default, truncates and clamps each number, and reports it.
+        query = _stats_export_query(input)
+        return self._json_result(
+            "SELECT workhorse.dashboard_stats_export_v1(%s::jsonb) AS result",
             (json.dumps(query),),
         )
 
@@ -718,6 +727,29 @@ class DashboardBackend:
         if group is None:
             raise DashboardRPCError(404, "NOT_FOUND", "Task group not found")
         return group
+
+
+def _stats_export_query(input: object) -> dict[str, object]:
+    """The statsExport input with windowDays and pairLimit as the nearest doubles.
+
+    JSON.parse in the TypeScript host reads each number as a double. Python keeps a JSON integer
+    exactly, so an integer past the double range must not reach SQL. It is BAD_REQUEST, because
+    JSON.parse reads it as infinity. Only these two fields change.
+    """
+    query = dict(input) if isinstance(input, dict) else {}
+    for field in ("windowDays", "pairLimit"):
+        value = query.get(field)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            continue
+        try:
+            number = float(value)
+        except OverflowError:
+            raise DashboardRPCError(
+                400, "BAD_REQUEST", f"{field} must be inside the double range"
+            ) from None
+        # JSON.stringify writes -0 as 0.
+        query[field] = 0.0 if number == 0 else number
+    return query
 
 
 def _camel_to_snake(value: str) -> str:

@@ -3828,6 +3828,140 @@
         }
       }
     },
+    "/rpc/dashboard/statsExport": {
+      "post": {
+        "operationId": "dashboard_statsExport",
+        "summary": "Export statistics and settings for analysis",
+        "description": "Returns one read-only document with the rolling statistics, the current settings of the queues, budgets and policies, the source of each setting, and a coverage section that says what the document holds and what it misses. windowDays and pairLimit are JSON numbers: the function reads each one as the nearest double, truncates a fraction toward zero, clamps a number out of range, and lists both in coverage.inputClamped. A number past the double range is a validation error. grain is hour or day. includeErrorMessages adds error messages, which Workhorse does not clean. A partial answer is not an error. Labels and error names are the stored values; the export files apply aliases on the client.",
+        "tags": [
+          "reads"
+        ],
+        "x-workhorse-mutation": false,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "json": {
+                    "type": "object",
+                    "properties": {
+                      "windowDays": {
+                        "type": "number"
+                      },
+                      "grain": {
+                        "type": "string",
+                        "enum": [
+                          "hour",
+                          "day"
+                        ]
+                      },
+                      "pairLimit": {
+                        "type": "number"
+                      },
+                      "includeErrorMessages": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "json"
+                ]
+              },
+              "examples": {
+                "conformance": {
+                  "summary": "Request",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: stats-export-window-200-0.",
+                  "value": {
+                    "json": {
+                      "windowDays": 200
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The procedure's result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "json": {
+                      "$ref": "#/components/schemas/DashboardStatsExport"
+                    }
+                  },
+                  "required": [
+                    "json"
+                  ]
+                },
+                "examples": {
+                  "conformance": {
+                    "summary": "Response",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: stats-export-window-200-0.",
+                    "value": {
+                      "json": {
+                        "tables": null,
+                        "request": {
+                          "grain": "hour",
+                          "pairLimit": 50,
+                          "windowDays": 90,
+                          "includeErrorMessages": false
+                        },
+                        "coverage": {
+                          "size": null,
+                          "stats": null,
+                          "rollup": null,
+                          "tables": null,
+                          "observed": null,
+                          "snapshot": null,
+                          "inputClamped": [
+                            {
+                              "field": "windowDays",
+                              "applied": 90,
+                              "requested": 200
+                            }
+                          ]
+                        },
+                        "generatedAt": "2026-01-01T00:00:00.000Z",
+                        "exportVersion": 1,
+                        "schemaVersion": 113
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/UnknownWorkspace"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotSupported"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/SchemaIncompatible"
+          }
+        }
+      }
+    },
     "/rpc/dashboard/settings": {
       "post": {
         "operationId": "dashboard_settings",
@@ -11088,6 +11222,631 @@
         "required": [
           "name",
           "deadlineAt"
+        ]
+      },
+      "DashboardStatsExport": {
+        "type": "object",
+        "properties": {
+          "exportVersion": {
+            "const": 1
+          },
+          "generatedAt": {
+            "type": "string"
+          },
+          "schemaVersion": {
+            "type": "number"
+          },
+          "request": {
+            "type": "object",
+            "properties": {
+              "windowDays": {
+                "type": "number"
+              },
+              "grain": {
+                "enum": [
+                  "day",
+                  "hour"
+                ]
+              },
+              "pairLimit": {
+                "type": "number"
+              },
+              "includeErrorMessages": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "windowDays",
+              "grain",
+              "pairLimit",
+              "includeErrorMessages"
+            ]
+          },
+          "coverage": {
+            "type": "object",
+            "properties": {
+              "inputClamped": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "requested": {},
+                    "applied": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "requested",
+                    "applied"
+                  ]
+                }
+              },
+              "rollup": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "minuteWatermark": {
+                    "type": "string"
+                  },
+                  "minuteLagMs": {
+                    "type": "number"
+                  },
+                  "tierWatermark": {
+                    "type": "string"
+                  },
+                  "tierLagMs": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "minuteWatermark",
+                  "minuteLagMs",
+                  "tierWatermark",
+                  "tierLagMs"
+                ]
+              },
+              "stats": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  },
+                  "requestedFrom": {
+                    "type": "string"
+                  },
+                  "retentionCutoff": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "earliestBucket": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "emptyReason": {
+                    "anyOf": [
+                      {
+                        "const": "cutBySize"
+                      },
+                      {
+                        "const": "noRows"
+                      },
+                      {
+                        "const": "rollupBehindRetention"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sourceRowsRead": {
+                    "type": "number"
+                  },
+                  "limitHit": {
+                    "type": "boolean"
+                  },
+                  "namedPairs": {
+                    "type": "number"
+                  },
+                  "namedPairsExported": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to",
+                  "requestedFrom",
+                  "retentionCutoff",
+                  "earliestBucket",
+                  "emptyReason",
+                  "sourceRowsRead",
+                  "limitHit",
+                  "namedPairs",
+                  "namedPairsExported"
+                ]
+              },
+              "observed": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  },
+                  "taskRowsRead": {
+                    "type": "number"
+                  },
+                  "taskLimitHit": {
+                    "type": "boolean"
+                  },
+                  "taskRowsOldest": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "attemptRowsRead": {
+                    "type": "number"
+                  },
+                  "attemptLimitHit": {
+                    "type": "boolean"
+                  },
+                  "attemptRowsOldest": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "errorHours": {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "from",
+                      "to"
+                    ]
+                  }
+                },
+                "required": [
+                  "from",
+                  "to",
+                  "taskRowsRead",
+                  "taskLimitHit",
+                  "taskRowsOldest",
+                  "attemptRowsRead",
+                  "attemptLimitHit",
+                  "attemptRowsOldest",
+                  "errorHours"
+                ]
+              },
+              "snapshot": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "string"
+                  },
+                  "liveRowsRead": {
+                    "type": "number"
+                  },
+                  "liveLimitHit": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "at",
+                  "liveRowsRead",
+                  "liveLimitHit"
+                ]
+              },
+              "size": {
+                "type": "object",
+                "properties": {
+                  "bytes": {
+                    "type": "number"
+                  },
+                  "budgetBytes": {
+                    "type": "number"
+                  },
+                  "truncated": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "table": {
+                          "enum": [
+                            "backlog",
+                            "budgets",
+                            "errorNames",
+                            "errors",
+                            "errorsHourly",
+                            "keySpread",
+                            "pairs",
+                            "policies",
+                            "queues",
+                            "stats",
+                            "taskSettings",
+                            "workers"
+                          ]
+                        },
+                        "rowsRemoved": {
+                          "type": "number"
+                        },
+                        "stage": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "table",
+                        "rowsRemoved",
+                        "stage"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "bytes",
+                  "budgetBytes",
+                  "truncated"
+                ]
+              },
+              "tables": {
+                "type": "object",
+                "properties": {
+                  "backlog": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "budgets": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "errorNames": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "errors": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "errorsHourly": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "keySpread": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "pairs": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "policies": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "queues": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "stats": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "taskSettings": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  },
+                  "workers": {
+                    "type": "object",
+                    "properties": {
+                      "rows": {
+                        "type": "number"
+                      },
+                      "limitHit": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "rows",
+                      "limitHit"
+                    ]
+                  }
+                },
+                "required": [
+                  "backlog",
+                  "budgets",
+                  "errorNames",
+                  "errors",
+                  "errorsHourly",
+                  "keySpread",
+                  "pairs",
+                  "policies",
+                  "queues",
+                  "stats",
+                  "taskSettings",
+                  "workers"
+                ]
+              }
+            },
+            "required": [
+              "inputClamped",
+              "rollup",
+              "stats",
+              "observed",
+              "snapshot",
+              "size",
+              "tables"
+            ]
+          },
+          "tables": {
+            "type": "object",
+            "properties": {
+              "backlog": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "budgets": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "errorNames": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "errors": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "errorsHourly": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "keySpread": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "pairs": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "policies": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "queues": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "stats": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "taskSettings": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              },
+              "workers": {
+                "$ref": "#/components/schemas/DashboardStatsExportTable"
+              }
+            },
+            "required": [
+              "backlog",
+              "budgets",
+              "errorNames",
+              "errors",
+              "errorsHourly",
+              "keySpread",
+              "pairs",
+              "policies",
+              "queues",
+              "stats",
+              "taskSettings",
+              "workers"
+            ]
+          }
+        },
+        "required": [
+          "exportVersion",
+          "generatedAt",
+          "schemaVersion",
+          "request",
+          "coverage",
+          "tables"
+        ]
+      },
+      "DashboardStatsExportColumn": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "grain": {
+            "type": "string"
+          },
+          "nullable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "unit",
+          "grain",
+          "nullable"
+        ]
+      },
+      "DashboardStatsExportTable": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardStatsExportColumn"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
         ]
       },
       "DashboardStorageRelation": {

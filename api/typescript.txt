@@ -399,6 +399,40 @@ function startWorkerProcess
 
 const WORKHORSE_VERSION
 
+### @stablemates/workhorse ./stats-export
+
+const STATS_EXPORT_ALIAS_MAP_LIMIT_BYTES
+const STATS_EXPORT_DICTIONARY
+const STATS_EXPORT_EXAMPLE_PROMPT
+const STATS_EXPORT_FILE_LIMIT_BYTES
+const STATS_EXPORT_TABLES
+interface SerializeExportOptions
+interface SerializedStatsExport
+interface StatsExportAlias
+type StatsExportAliasKind
+type StatsExportCell
+interface StatsExportClampedInput
+interface StatsExportColumn
+type StatsExportColumnType
+interface StatsExportCoverage
+interface StatsExportDictionary
+interface StatsExportDictionaryColumn
+interface StatsExportDictionaryTable
+interface StatsExportDocument
+interface StatsExportFile
+type StatsExportGrain
+interface StatsExportRequest
+interface StatsExportTable
+type StatsExportTableName
+class StatsExportTooLargeError
+interface StatsExportTruncation
+type StatsExportUnit
+function csvField
+function csvText
+function serializeExport
+function statsExportCsvFiles
+function statsExportCsvTable
+
 ### @stablemates/workhorse-dashboard-server .
 
 type DashboardAuditInput
@@ -464,6 +498,11 @@ type DashboardSetQueueTierStatus
 interface DashboardSettingsPage
 interface DashboardSignalWaitRow
 interface DashboardSignalWaitSummary
+interface DashboardStatsExport
+interface DashboardStatsExportColumn
+type DashboardStatsExportGrain
+interface DashboardStatsExportTable
+type DashboardStatsExportTableName
 interface DashboardStorageRelation
 interface DashboardSystemFailingType
 interface DashboardSystemOutcomeBucket
@@ -511,6 +550,8 @@ const dashboardPageMax
 function dashboardRateLimitPolicySummary
 const dashboardRedriveBatchDefault
 const dashboardRedriveBatchMax
+const dashboardStatsExportGrains
+const dashboardStatsExportTables
 const dashboardTaskEventTypes
 const dashboardTaskFacetNames
 const dashboardTaskFilters
@@ -674,6 +715,11 @@ type DashboardSetQueueTierStatus
 interface DashboardSettingsPage
 interface DashboardSignalWaitRow
 interface DashboardSignalWaitSummary
+interface DashboardStatsExport
+interface DashboardStatsExportColumn
+type DashboardStatsExportGrain
+interface DashboardStatsExportTable
+type DashboardStatsExportTableName
 interface DashboardStorageRelation
 interface DashboardSystemFailingType
 interface DashboardSystemOutcomeBucket
@@ -721,6 +767,8 @@ const dashboardPageMax
 function dashboardRateLimitPolicySummary
 const dashboardRedriveBatchDefault
 const dashboardRedriveBatchMax
+const dashboardStatsExportGrains
+const dashboardStatsExportTables
 const dashboardTaskEventTypes
 const dashboardTaskFacetNames
 const dashboardTaskFilters
@@ -2509,6 +2557,97 @@ type DashboardStandaloneTarget<Database> =
    defaultWorkspace?: string;
   };
 
+interface DashboardStatsExport {
+  exportVersion: 1;
+  generatedAt: string;
+  schemaVersion: number;
+  request: {
+    windowDays: number;
+    grain: DashboardStatsExportGrain;
+    pairLimit: number;
+    includeErrorMessages: boolean;
+  };
+  coverage: {
+    inputClamped: {
+      field: string;
+      requested: unknown;
+      applied: number;
+    }[];
+    rollup: {
+      enabled: boolean;
+      minuteWatermark: string;
+      minuteLagMs: number;
+      tierWatermark: string;
+      tierLagMs: number;
+    };
+    stats: {
+      from: string;
+      to: string;
+      requestedFrom: string;
+      retentionCutoff: string | null;
+      earliestBucket: string | null;
+      emptyReason: "rollupBehindRetention" | "noRows" | "cutBySize" | null;
+      sourceRowsRead: number;
+      limitHit: boolean;
+      namedPairs: number;
+      namedPairsExported: number;
+    };
+    observed: {
+      from: string;
+      to: string;
+      taskRowsRead: number;
+      taskLimitHit: boolean;
+      taskRowsOldest: string | null;
+      attemptRowsRead: number;
+      attemptLimitHit: boolean;
+      attemptRowsOldest: string | null;
+      errorHours: {
+        from: string;
+        to: string;
+      };
+    };
+    snapshot: {
+      at: string;
+      liveRowsRead: number;
+      liveLimitHit: boolean;
+    };
+    size: {
+      bytes: number;
+      budgetBytes: number;
+      truncated: {
+        table: DashboardStatsExportTableName;
+        rowsRemoved: number;
+        stage: string;
+      }[];
+    };
+    tables: Record<DashboardStatsExportTableName, {
+      rows: number;
+      limitHit: boolean;
+    }>;
+  };
+  tables: Record<DashboardStatsExportTableName, DashboardStatsExportTable>;
+}
+
+interface DashboardStatsExportColumn {
+  name: string;
+  /** `timestamp`, `text`, `integer`, `number`, `boolean`, `json`, `text[]` or `integer[]`. */
+  type: string;
+  /** `count`, `ms`, `ratio`, `timestamp` or `none`. */
+  unit: string;
+  /** `task`, `attempt` or `none`. */
+  grain: string;
+  nullable: boolean;
+}
+
+type DashboardStatsExportGrain = (typeof dashboardStatsExportGrains)[number];
+
+interface DashboardStatsExportTable {
+  columns: DashboardStatsExportColumn[];
+  rows: unknown[][];
+}
+
+type DashboardStatsExportTableName = (typeof dashboardStatsExportTables)[number];
+
 interface DashboardStorageRelation {
   relation: string;
   totalBytes: number;
@@ -3855,7 +3994,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 112;
+const MAXIMUM_SCHEMA_VERSION = 113;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -3933,7 +4072,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 112;
+const MINIMUM_SCHEMA_VERSION = 113;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4009,7 +4148,7 @@ class MissingRowError extends WorkhorseError {
   constructor(source: string);
 }
 
-type OptionalDashboardProcedure = "runTaskNow" | "setQueueTier" | "setQueueHistory" | "enqueueTest" | "redriveTask" | "redriveDeadLetters";
+type OptionalDashboardProcedure = "statsExport" | "runTaskNow" | "setQueueTier" | "setQueueHistory" | "enqueueTest" | "redriveTask" | "redriveDeadLetters";
 
 const PROTOCOL_VERSION = 5;
 
@@ -4901,6 +5040,16 @@ interface RunningDashboard {
 
 const SCHEMA_MIGRATION_LOCK_TIMEOUT_MS = 5000;
 
+const STATS_EXPORT_ALIAS_MAP_LIMIT_BYTES: number;
+
+const STATS_EXPORT_DICTIONARY: StatsExportDictionary;
+
+const STATS_EXPORT_EXAMPLE_PROMPT = "You help me tune a Workhorse deployment. Workhorse is a durable task queue on PostgreSQL.\nThe attached files are a statistics export of one database. Read README.md first: it defines\neach table and column, the coverage rules, and the settings that the export cannot see.\n\n1. For each queue, compare the load in stats (enqueued, attempts, waitP95Ms) with the capacity:\n   queues.liveWorkerSlots, queues.maxActive, queues.rateLimit, queues.availableTokens, and\n   backlog.ready.\n2. Find rate-limit pressure: hours where waits grow while enqueued stays high. Use errorsHourly\n   with stats for the same pairId and hourStart = bucketStart, and only inside\n   coverage.observed.errorHours.\n3. Check retries: retryRatio, attemptRetry, attemptLeaseExpired, attemptDeadlineOrTimeout,\n   maxAttempts, retryPolicy and executionTimeoutMs in taskSettings, and the default retry policy\n   of each queue in queues.defaultRetryPolicy.\n4. For each change, name the setting, its current value and source, the new value, the evidence\n   (table, pairId, hours), and the risk.\n\nDo not change a setting that README.md lists as not visible; ask me for its value. Say which\nconclusions the coverage section limits.";
+
+const STATS_EXPORT_FILE_LIMIT_BYTES: number;
+
+const STATS_EXPORT_TABLES: readonly ["pairs", "stats", "queues", "backlog", "budgets", "policies", "taskSettings", "keySpread", "errorNames", "errors", "errorsHourly", "workers"];
+
 const SUPPORTED_NODE_MAJORS: readonly number[];
 
 const SUPPORTED_POSTGRES_MAJORS: readonly number[];
@@ -5012,6 +5161,26 @@ type SendSignalResult<TPayload extends Json = Json> = SignalDeliveryResult<TPayl
 
 type SendSignalStatus = SignalDeliveryStatus;
 
+interface SerializeExportOptions {
+  /** Replace queue, task type, budget and namespace names with q1, t1, b1, n1, ... Default false. */
+  aliasLabels?: boolean;
+  /** Keep application error names. Default false: they become AppError<errorId>. */
+  includeErrorNames?: boolean;
+}
+
+interface SerializedStatsExport {
+  /** `export.json`: compact JSON, UTF-8, with one final line feed. */
+  json: string;
+  /** The UTF-8 bytes of {@link json}. */
+  bytes: Uint8Array;
+  /** The document that {@link json} holds, after the aliases and any client cut. */
+  file: StatsExportFile;
+  /** Each alias made, in the order of the alias map. Empty when no alias was made. */
+  aliases: StatsExportAlias[];
+  /** The alias map as CSV with the columns kind, alias, value. Empty text when no alias was made. */
+  aliasMap: string;
+}
+
 interface SignalDeliveryResult<TPayload extends Json = Json> {
   status: SignalDeliveryStatus;
   taskId: string;
@@ -5064,6 +5233,157 @@ interface StartedWorkerProcess {
   /** Stop claims, drain active handlers, and close adapter-owned resources. */
   shutdown(): Promise<void>;
 }
+
+interface StatsExportAlias {
+  kind: StatsExportAliasKind;
+  alias: string;
+  value: string;
+}
+
+type StatsExportAliasKind = "queue" | "taskType" | "budget" | "namespace" | "errorName";
+
+type StatsExportCell = string | number | boolean | null | readonly StatsExportCell[] | {
+  readonly [key: string]: StatsExportCell;
+};
+
+interface StatsExportClampedInput {
+  field: string;
+  requested: StatsExportCell;
+  applied: number;
+}
+
+interface StatsExportColumn {
+  name: string;
+  type: StatsExportColumnType;
+  unit: StatsExportUnit;
+  grain: StatsExportGrain;
+  nullable: boolean;
+}
+
+type StatsExportColumnType = "timestamp" | "text" | "integer" | "number" | "boolean" | "json" | "text[]" | "integer[]";
+
+interface StatsExportCoverage {
+  inputClamped: StatsExportClampedInput[];
+  rollup: {
+    enabled: boolean;
+    minuteWatermark: string;
+    minuteLagMs: number;
+    tierWatermark: string;
+    tierLagMs: number;
+  };
+  stats: {
+    from: string;
+    to: string;
+    requestedFrom: string;
+    retentionCutoff: string | null;
+    earliestBucket: string | null;
+    emptyReason: "rollupBehindRetention" | "noRows" | "cutBySize" | null;
+    sourceRowsRead: number;
+    limitHit: boolean;
+    namedPairs: number;
+    namedPairsExported: number;
+  };
+  observed: {
+    from: string;
+    to: string;
+    taskRowsRead: number;
+    taskLimitHit: boolean;
+    taskRowsOldest: string | null;
+    attemptRowsRead: number;
+    attemptLimitHit: boolean;
+    attemptRowsOldest: string | null;
+    errorHours: {
+      from: string;
+      to: string;
+    };
+  };
+  snapshot: {
+    at: string;
+    liveRowsRead: number;
+    liveLimitHit: boolean;
+  };
+  size: {
+    bytes: number;
+    budgetBytes: number;
+    truncated: StatsExportTruncation[];
+  };
+  tables: Record<StatsExportTableName, {
+    rows: number;
+    limitHit: boolean;
+  }>;
+}
+
+interface StatsExportDictionary {
+  /** Rules that apply to the whole document. */
+  rules: readonly string[];
+  /** The meaning of each code that a cell can hold. */
+  codes: Record<string, string>;
+  /** The settings that Workhorse cannot see. An AI must ask the user for them. */
+  notVisible: readonly string[];
+  tables: Record<StatsExportTableName, StatsExportDictionaryTable>;
+}
+
+interface StatsExportDictionaryColumn {
+  unit: StatsExportUnit;
+  grain: StatsExportGrain;
+  meaning: string;
+  /** What a null value means, for each kind of row. */
+  null: string;
+}
+
+interface StatsExportDictionaryTable {
+  meaning: string;
+  columns: Record<string, StatsExportDictionaryColumn>;
+}
+
+interface StatsExportDocument {
+  exportVersion: 1;
+  generatedAt: string;
+  schemaVersion: number;
+  request: StatsExportRequest;
+  coverage: StatsExportCoverage;
+  tables: Record<StatsExportTableName, StatsExportTable>;
+}
+
+interface StatsExportFile extends StatsExportDocument {
+  dictionary: StatsExportDictionary;
+}
+
+type StatsExportGrain = "task" | "attempt" | "none";
+
+interface StatsExportRequest {
+  windowDays: number;
+  grain: "hour" | "day";
+  pairLimit: number;
+  includeErrorMessages: boolean;
+  /** Written by {@link serializeExport}: true when queue, task type, budget and namespace names are aliases. */
+  aliasLabels?: boolean;
+  /** Written by {@link serializeExport}: false when application error names are aliases. */
+  includeErrorNames?: boolean;
+}
+
+interface StatsExportTable {
+  columns: StatsExportColumn[];
+  rows: StatsExportCell[][];
+}
+
+type StatsExportTableName = (typeof STATS_EXPORT_TABLES)[number];
+
+class StatsExportTooLargeError extends Error {
+  readonly bytes: number;
+  /** The output that is too large: `export` for `export.json`, `aliasMap` for the alias map. */
+  readonly output: "export" | "aliasMap";
+  constructor(bytes: number, output?: "export" | "aliasMap");
+}
+
+interface StatsExportTruncation {
+  table: StatsExportTableName;
+  rowsRemoved: number;
+  /** `sql` for a cut of the SQL budget, `client` for a cut of the final 16 MiB limit. */
+  stage: "sql" | "client";
+}
+
+type StatsExportUnit = "count" | "ms" | "ratio" | "timestamp" | "none";
 
 interface StoredSchedule {
   namespace: string;
@@ -5668,7 +5988,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 112;
+const WORKHORSE_SCHEMA_VERSION = 113;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6194,6 +6514,10 @@ function createTypeOrmAdapter<TTransaction extends TypeOrmExecutor = TypeOrmExec
 
 function createWorkhorseAdapter<TTransaction = Queryable>(options: WorkhorseAdapterOptions<TTransaction>): WorkhorseAdapter<TTransaction>;
 
+function csvField(value: StatsExportCell | undefined): string;
+
+function csvText(header: readonly string[], rows: readonly (readonly StatsExportCell[])[]): string;
+
 function dashboardAssetsDirectory(): string;
 
 const dashboardAttemptOutcomes: readonly ["succeeded", "failed", "retry", "lease_expired", "canceled", "deadline_exceeded", "timeout"];
@@ -6429,6 +6753,19 @@ const dashboardRouter: {
       }>>;
     }, z.core.$strip>, import("@orpc/server").Schema<import("../wire.js").DashboardSystemPage, import("../wire.js").DashboardSystemPage>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
     workers: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, import("@orpc/server").Schema<unknown, unknown>, import("@orpc/server").Schema<import("../wire.js").DashboardWorkersPage, import("../wire.js").DashboardWorkersPage>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
+    /**
+    * The statistics export: the rolling statistics and the current settings of the database as one
+    * read-only document, for analysis outside Workhorse.
+    */
+    statsExport: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, z.ZodObject<{
+      windowDays: z.ZodOptional<z.ZodNumber>;
+      grain: z.ZodOptional<z.ZodEnum<{
+        hour: "hour";
+        day: "day";
+      }>>;
+      pairLimit: z.ZodOptional<z.ZodNumber>;
+      includeErrorMessages: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strip>, import("@orpc/server").Schema<import("../wire.js").DashboardStatsExport, import("../wire.js").DashboardStatsExport>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
     settings: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, import("@orpc/server").Schema<unknown, unknown>, import("@orpc/server").Schema<import("../wire.js").DashboardSettingsPage, import("../wire.js").DashboardSettingsPage>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
     previewRetentionPolicy: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, z.ZodObject<{
       definition: z.ZodObject<{
@@ -6809,6 +7146,10 @@ const dashboardRuntimeConfigSchema: z.ZodObject<{
   workspace: z.ZodNullable<z.ZodString>;
 }, z.core.$strict>;
 
+const dashboardStatsExportGrains: readonly ["hour", "day"];
+
+const dashboardStatsExportTables: readonly ["pairs", "stats", "queues", "backlog", "budgets", "policies", "taskSettings", "keySpread", "errorNames", "errors", "errorsHourly", "workers"];
+
 const dashboardTaskEventTypes: readonly ["enqueued", "debounced", "debounce_rejected", "throttled", "claimed", "batch_dispatched", "batch_failed", "succeeded", "failed", "retry_scheduled", "canceled", "cancel_requested", "promoted", "lease_expired", "released", "deadline_exceeded", "execution_timed_out", "redriven", "redrive_created", "checkpoint_saved", "progress_updated", "wait_scheduled", "wait_elapsed", "wait_replayed", "signal_waiting", "signal_received", "signal_replayed", "signal_rejected", "dependency_blocked", "dependency_released", "dependency_failed", "dependency_canceled", "dependency_counter_repaired", "child_created", "child_joined", "children_created", "children_joined", "parent_linked", "human_wait_created", "human_wait_completed", "human_wait_replayed", "human_wait_rejected"];
 
 const dashboardTaskFacetNames: readonly ["queues", "workers", "taskTypes", "tags"];
@@ -7006,9 +7347,21 @@ function runNowOutcomeTone(status: DashboardRunNowStatus): DashboardResultTone;
 
 function runWorkerProcess<TTransaction = unknown>(definition: WorkerProcessDefinition<TTransaction>, options?: RunWorkerProcessOptions): Promise<void>;
 
+function serializeExport(document: StatsExportDocument, options?: SerializeExportOptions): SerializedStatsExport;
+
 const startDashboardServer: DashboardStandaloneModule<Queryable>["startDashboardServer"];
 
 function startWorkerProcess<TTransaction = unknown>(definition: WorkerProcessDefinition<TTransaction>): Promise<StartedWorkerProcess>;
+
+function statsExportCsvFiles(document: StatsExportDocument): {
+  name: string;
+  text: string;
+}[];
+
+function statsExportCsvTable(document: StatsExportDocument, table: StatsExportTableName): {
+  header: string[];
+  rows: StatsExportCell[][];
+};
 
 function taskDetailNavigation(previousTaskId: string | null, nextTaskId: string | null): TaskDetailNavigation;
 

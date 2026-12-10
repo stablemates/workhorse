@@ -92,6 +92,7 @@ import { useMutationInFlight } from "../mutation-in-flight.js";
 import { formatCount } from "../count-format.js";
 import { describeQueueTier, describeTierSwitch } from "../queue-tier.js";
 import { randomUuid } from "../random-uuid.js";
+import { statsExportHandler } from "../pages/settings/stats-export-handler.js";
 
 const TasksPage = lazy(() =>
   import("../pages/tasks.js").then((module) => ({ default: module.TasksPage })),
@@ -1298,6 +1299,7 @@ export function useDashboardController(
         saving={savingSettings.value ?? false}
         onSaveMaintenance={saveMaintenanceSettings}
         onRevertMaintenance={revertMaintenanceSetting}
+        onExportStats={statsExportHandler(client)}
       />
     );
   } else {

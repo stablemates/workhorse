@@ -239,7 +239,9 @@ public sealed partial class DashboardConformanceTests(ScratchDatabase database) 
                 break;
         }
 
-        var body = Encoding.UTF8.GetBytes(Resolve(exchange["request"])?.ToJsonString() ?? "null");
+        // requestText is the exact body, for a number that a JSON value cannot keep, such as 1e400.
+        var body = Encoding.UTF8.GetBytes(
+            exchange["requestText"]?.GetValue<string>() ?? Resolve(exchange["request"])?.ToJsonString() ?? "null");
         return server.RequestAsync(
             exchange["method"]?.GetValue<string>() ?? "POST",
             $"{Text(harness["basePath"])}/rpc/dashboard/{Text(exchange["procedure"])}",
@@ -347,8 +349,10 @@ public sealed partial class DashboardConformanceTests(ScratchDatabase database) 
                 break;
             case JsonObject document:
                 var map = Assert.IsType<JsonObject>(actual, exactMatch: false);
-                Assert.Equal(document.Select(entry => entry.Key).Order(StringComparer.Ordinal), map.Select(entry => entry.Key).Order(StringComparer.Ordinal));
-                foreach (var (key, value) in document)
+                // A member whose matcher is `optional` may be absent; each other member must be present.
+                var required = document.Where(entry => map.ContainsKey(entry.Key) || !IsOptional(entry.Value)).ToList();
+                Assert.Equal(required.Select(entry => entry.Key).Order(StringComparer.Ordinal), map.Select(entry => entry.Key).Order(StringComparer.Ordinal));
+                foreach (var (key, value) in required)
                 {
                     AssertValue(value, map[key], $"{location}.{key}");
                 }
@@ -369,13 +373,17 @@ public sealed partial class DashboardConformanceTests(ScratchDatabase database) 
         }
     }
 
+    private static bool IsOptional(JsonNode? expected) =>
+        expected is JsonObject matcher && matcher.Count == 1
+        && matcher["$type"] is JsonValue type && type.TryGetValue<string>(out var kind) && kind == "optional";
+
     private static bool Accepts(string kind, JsonNode? actual)
     {
         var valueKind = actual?.GetValueKind() ?? JsonValueKind.Null;
         var text = valueKind == JsonValueKind.String ? actual!.GetValue<string>() : null;
         return kind switch
         {
-            "any" => true,
+            "any" or "optional" => true,
             "uuid" => text is not null && UuidShape().IsMatch(text),
             "timestamp" => text is not null && TimestampShape().IsMatch(text)
                 && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _),

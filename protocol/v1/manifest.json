@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 112,
-    "minimumVersion": 112,
-    "maximumVersion": 112,
+    "installedVersion": 113,
+    "minimumVersion": 113,
+    "maximumVersion": 113,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -1211,6 +1211,12 @@
       "arity": 1,
       "contract": "SELECT workhorse.dashboard_system_v1($1::jsonb) AS result",
       "catalogues": ["internal"]
+    },
+    {
+      "name": "dashboard_stats_export_v1",
+      "arity": 1,
+      "contract": "SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result",
+      "catalogues": ["internal", "admin"]
     },
     {
       "name": "get_retention_policy_v1",

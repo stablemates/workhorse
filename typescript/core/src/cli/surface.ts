@@ -26,6 +26,7 @@ import type {
   AdminTaskGroupPage,
 } from "./admin-client.js";
 import type { SchemaStatusReport } from "./schema-status.js";
+import type { StatsExportFile } from "../stats-export/serialize.js";
 
 /**
  * What the `workhorse` CLI accepts, declared once.
@@ -121,6 +122,15 @@ export const CLI_OPTIONS = {
     tier: { type: "string" },
     "record-attempts": { type: "string" },
     "record-claims": { type: "string" },
+    "window-days": { type: "string" },
+    grain: { type: "string" },
+    "pair-limit": { type: "string" },
+    "alias-labels": { type: "boolean" },
+    "alias-map": { type: "string" },
+    "include-error-names": { type: "boolean" },
+    "include-error-messages": { type: "boolean" },
+    "timeout-ms": { type: "string" },
+    output: { type: "string" },
     ...HELP_OPTION,
   },
   tui: { ...DATABASE_OPTIONS, env: { type: "string" }, ...HELP_OPTION },
@@ -194,6 +204,7 @@ export const ADMIN_COMMANDS = [
   { name: "maintenance", mutates: false, positionals: [] },
   { name: "task-groups", mutates: false, positionals: [] },
   { name: "task-group", mutates: false, positionals: ["group-id"] },
+  { name: "stats-export", mutates: false, positionals: [] },
   { name: "cancel", mutates: true, positionals: ["task-id"] },
   { name: "redrive", mutates: true, positionals: ["task-id"] },
   { name: "redrive-many", mutates: true, positionals: [] },
@@ -300,6 +311,11 @@ export interface CliJsonPayloads {
   readonly "admin maintenance": AdminMaintenanceState;
   readonly "admin task-groups": AdminTaskGroupPage;
   readonly "admin task-group": AdminTaskGroupDetail;
+  /**
+   * `serializeExport` of the statistics export document: the document with its aliases applied and
+   * the data dictionary added. The command writes it with or without `--json`.
+   */
+  readonly "admin stats-export": StatsExportFile;
   readonly "admin cancel": CancelResult;
   readonly "admin redrive": RedriveResult;
   readonly "admin redrive-many": BulkRedrivePage;

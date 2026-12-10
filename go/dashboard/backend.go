@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -72,7 +76,7 @@ func (service *backend) procedures() map[string]Procedure {
 		"signalTask": service.signalTask, "completeHumanWait": service.completeHumanWait,
 		"redriveTask": service.redriveTask, "redriveDeadLetters": service.redriveDeadLetters,
 		"taskGroups": service.taskGroups, "taskGroupDetail": service.taskGroupDetail,
-		"cancelTaskGroup": service.cancelTaskGroup,
+		"cancelTaskGroup": service.cancelTaskGroup, "statsExport": service.statsExport,
 	}
 }
 
@@ -155,6 +159,126 @@ func (service *backend) taskFacets(ctx context.Context, input any, _ string) (an
 		"SELECT workhorse.dashboard_task_facets_v1($1::jsonb) AS result",
 		string(mustJSON(query)),
 	)
+}
+
+// statsExport reads the statistics export. The SQL function applies each default, truncates and
+// clamps each number, and reports it. The host first reads windowDays and pairLimit as doubles.
+func (service *backend) statsExport(ctx context.Context, input any, _ string) (any, error) {
+	query := map[string]any{}
+	if value, ok := input.(map[string]any); ok {
+		query = value
+	}
+	query, err := statsExportQuery(query)
+	if err != nil {
+		return nil, err
+	}
+	return service.jsonQuery(
+		ctx,
+		"SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result",
+		string(mustJSON(query)),
+	)
+}
+
+// statsExportQuery returns a copy of the statsExport input with windowDays and pairLimit as the
+// nearest doubles, as JSON.parse reads them in the TypeScript host. The decoder keeps the decimal
+// text, and PostgreSQL refuses a jsonb number such as 1e-20000 that JSON.parse reads as 0. A
+// number past the double range is BAD_REQUEST, because JSON.parse reads it as infinity. Only these
+// two fields change, and no other procedure reads a number in this way.
+func statsExportQuery(input map[string]any) (map[string]any, error) {
+	query := make(map[string]any, len(input))
+	for key, value := range input {
+		query[key] = value
+	}
+	for _, field := range []string{"windowDays", "pairLimit"} {
+		number, ok := query[field].(json.Number)
+		if !ok {
+			continue
+		}
+		value, err := nearestDouble(string(number))
+		if err != nil || math.IsInf(value, 0) {
+			return nil, &RPCError{Status: 400, Code: "BAD_REQUEST", Message: field + " must be inside the double range"}
+		}
+		if value == 0 {
+			// JSON.stringify writes -0 as 0.
+			value = 0
+		}
+		query[field] = value
+	}
+	return query, nil
+}
+
+// statsExportDigits is the number of significant digits that nearestDouble keeps. A midpoint
+// between two adjacent doubles has at most 767 significant decimal digits. So the first 800 digits
+// and one nonzero digit in place of the rest round the same way as the whole token.
+const statsExportDigits = 800
+
+// nearestDouble returns the double nearest to a JSON number token, with ties to even, as
+// JSON.parse reads it. strconv.ParseFloat is not used: it stops reading the exponent at 10,000,
+// so it reads a long token such as 2, 10,000 zeros and e-10000 as 0. The token has at most a few
+// million digits, so an exponent of more than nine digits decides the result alone.
+func nearestDouble(token string) (float64, error) {
+	text := token
+	negative := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	mantissa, exponentText, _ := strings.Cut(strings.ToLower(text), "e")
+	whole, fraction, _ := strings.Cut(mantissa, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if whole == "" || strings.Trim(whole+fraction, "0123456789") != "" {
+		return 0, fmt.Errorf("%s is not a JSON number", token)
+	}
+	signed := func(value float64) (float64, error) {
+		if negative {
+			return -value, nil
+		}
+		return value, nil
+	}
+	trimmed := strings.TrimRight(digits, "0")
+	if trimmed == "" {
+		return 0, nil
+	}
+	exponentNegative := strings.HasPrefix(exponentText, "-")
+	magnitude := strings.TrimLeft(strings.TrimLeft(exponentText, "+-"), "0")
+	if strings.Trim(magnitude, "0123456789") != "" {
+		return 0, fmt.Errorf("%s is not a JSON number", token)
+	}
+	if len(magnitude) > 9 {
+		if exponentNegative {
+			return signed(0)
+		}
+		return signed(math.Inf(1))
+	}
+	exponent := int64(0)
+	if magnitude != "" {
+		parsed, err := strconv.ParseInt(magnitude, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		exponent = parsed
+		if exponentNegative {
+			exponent = -exponent
+		}
+	}
+	// The value is 0.<trimmed> * 10**decimal.
+	decimal := exponent + int64(len(whole)) - int64(len(whole+fraction)-len(digits))
+	if decimal > 310 {
+		return signed(math.Inf(1))
+	}
+	if decimal < -330 {
+		return signed(0)
+	}
+	if len(trimmed) > statsExportDigits {
+		sticky := strings.Trim(trimmed[statsExportDigits:], "0") != ""
+		trimmed = trimmed[:statsExportDigits]
+		if sticky {
+			trimmed += "1"
+		}
+	}
+	exact, ok := new(big.Rat).SetString("0." + trimmed + "e" + strconv.FormatInt(decimal, 10))
+	if !ok {
+		return 0, fmt.Errorf("%s is not a JSON number", token)
+	}
+	value, _ := exact.Float64()
+	return signed(value)
 }
 
 // queues passes the shared health document, so the queue page and the other pages agree on one

@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 112. It owns one question: which language can use which capability today. What each
+version 113. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -836,6 +836,16 @@ round-trips an integer exactly, and `typescript/core/test/json-integers.test.ts`
 `dotnet/tests/Workhorse.Tests/Internal/Json/JsonIntegersTests.cs` holds the .NET codec to the bound,
 to an exact `JsonElement` and `long` beyond it, and to `JsonException` above the `long` range.
 
+A dashboard host reads a request body with the same parsers. An integer past the double range, about
+1.8e308, is `BAD_REQUEST` in the Rust host, in any field, because `serde_json` refuses it. The
+TypeScript and Go hosts parse it. They refuse it where their schema reads the field, such as a
+signal payload. They drop it without an error in a field that the procedure does not declare.
+
+The Python, Ruby, JVM, and .NET hosts keep such an integer in a free JSON value, such as a signal
+payload or a human decision. PostgreSQL stores it. The `statsExport` fields `windowDays` and
+`pairLimit` are the exception. Every host reads them as doubles and refuses a value past the double
+range, as [the dashboard architecture](architecture/dashboard.md) states.
+
 ## Integral float text
 
 The SDKs do not write an integral float, such as one point zero, in the same form. Python
@@ -917,6 +927,7 @@ before 1.0.0.
 | Checkpoint, wait, and human-decision reads | Supported  | Supported | Supported |
 | Durable operator worker pause              | Supported  | Supported | Supported |
 | Task group listing, detail, and cancel     | Supported  | Supported | Supported |
+| Statistics export                          | Supported  | Supported | Supported |
 
 <!-- END GENERATED PARITY PRODUCT -->
 

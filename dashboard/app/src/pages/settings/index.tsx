@@ -35,6 +35,7 @@ import {
 } from "../../preferences.js";
 import { PageHeader } from "../../components/task-list.js";
 import { deriveSettingsRecommendations } from "../../presentation-policy.js";
+import { StatsExportSection, type StatsExportSectionProps } from "./stats-export.js";
 
 /** The zones to offer when the browser has no `Intl.supportedValuesOf`. */
 const fallbackTimeZones = [
@@ -95,6 +96,11 @@ export interface SettingsPageProps {
   saving: boolean;
   onSaveMaintenance(definition: Partial<MaintenancePolicyDefinition>): Promise<void>;
   onRevertMaintenance(setting: MaintenancePolicySetting): Promise<void>;
+  /**
+   * Read one statistics export. Without it, the page shows no Statistics export section, as a
+   * React embed that renders this page alone may have no export procedure.
+   */
+  onExportStats?: StatsExportSectionProps["onExport"];
 }
 function OperatorOverride({
   revert,
@@ -222,6 +228,7 @@ export function SettingsPage({
   saving,
   onSaveMaintenance,
   onRevertMaintenance,
+  onExportStats,
 }: SettingsPageProps) {
   const recommendations = deriveSettingsRecommendations(data);
   const [timeZone, setTimeZone] = useState(currentTimeZoneValue);
@@ -628,6 +635,12 @@ export function SettingsPage({
           )}
         </Stack>
       </Paper>
+      {onExportStats ? (
+        <StatsExportSection
+          statisticsRetentionDays={data.retention.statisticsRetentionDays}
+          onExport={onExportStats}
+        />
+      ) : null}
     </Stack>
   );
 }

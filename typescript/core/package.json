@@ -33,6 +33,11 @@
       "workhorse-source": "./src/version.ts",
       "types": "./dist/src/version.d.ts",
       "import": "./dist/src/version.js"
+    },
+    "./stats-export": {
+      "workhorse-source": "./src/stats-export/index.ts",
+      "types": "./dist/src/stats-export/index.d.ts",
+      "import": "./dist/src/stats-export/index.js"
     }
   },
   "publishConfig": {

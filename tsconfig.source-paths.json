@@ -4,6 +4,7 @@
     "paths": {
       "@stablemates/workhorse": ["typescript/core/src/index.ts"],
       "@stablemates/workhorse/version": ["typescript/core/src/version.ts"],
+      "@stablemates/workhorse/stats-export": ["typescript/core/src/stats-export/index.ts"],
       "@stablemates/workhorse-dashboard": ["typescript/dashboard/src/index.ts"],
       "@stablemates/workhorse-dashboard/dev": ["typescript/dashboard/src/dev.ts"],
       "@stablemates/workhorse-dashboard/presentation": ["typescript/dashboard/src/presentation.ts"],

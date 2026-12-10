@@ -831,6 +831,10 @@ describe("schema installation", () => {
         version: 112,
         description: "give a task group an optional name and search the dashboard group list",
       },
+      {
+        version: 113,
+        description: "export the rolling statistics and the current settings as one document",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

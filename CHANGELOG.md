@@ -24,6 +24,39 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Export the statistics and settings for your own AI
+
+A user wants an AI to say what to change: rate limits, concurrency, worker slots, timeouts, and
+retries. The rolling statistics existed only in the dashboard charts, and the settings were in seven
+tables and in worker reports, so no one document held both. The statistics export is that document.
+Workhorse supplies the data only. It does not analyze the data and does not apply a change.
+
+- Migration 0114 moves the schema to version 113. It adds `dashboard_stats_export_v1(p_input jsonb)`,
+  a `STABLE` read that returns the statistics, the current settings, the source of each setting,
+  and a `coverage` section. Each read has a hard row limit or reads a small table, and a hit limit,
+  a window past retention, a stopped rollup, or the 15,000,000-byte size budget gives a smaller
+  document, not an error. The SDK schema floor rises from 112 to 113.
+- The dashboard procedure `statsExport` returns the document in every host. The Settings page has
+  a last section, Statistics export, with a dialog that saves a zip with `export.json`, one CSV file
+  for each table, and `README.md`, and offers the alias map as a separate download.
+- `windowDays` and `pairLimit` are JSON numbers. The function reads each number as the nearest
+  double, then truncates it toward zero, clamps it, and lists the change in
+  `coverage.inputClamped`. So `1.9999999999999999` and `2` give the same answer in every host.
+  Each host reads the two numbers as doubles before SQL runs, as `JSON.parse` does. So
+  `1e-20000` reads as 0, and `1e400` is `BAD_REQUEST` in every host.
+- `workhorse admin stats-export` writes the same `export.json` with day buckets and longer windows,
+  in a read-only transaction with `--timeout-ms`. `--alias-map` writes the alias map to a separate
+  regular file.
+- `@stablemates/workhorse/stats-export` exports `serializeExport`, the data dictionary, and the CSV
+  writer that the CLI and the browser share. `serializeExport` throws `StatsExportTooLargeError`
+  when a document is over 16 MiB after every size cut.
+- `DashboardClient` makes `statsExport` optional, so a host adapter from an earlier release still
+  compiles. Without it, the Settings page shows no Statistics export section.
+- Queue, task type, budget, and namespace names are the application's own names by default.
+  Application error names are aliases by default, and error messages are off by default.
+- The `queues` table has the default retry policy of each queue (`defaultRetryPolicy`, its source,
+  and the time of the latest change), so an AI can compare it with the retry policies on the tasks.
+
 ### The dashboard shows the task group name in its own column
 
 Before, the Task groups page of the dashboard showed the name of a group above the short ID, in the

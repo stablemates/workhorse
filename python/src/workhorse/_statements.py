@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 112
-MAXIMUM_SCHEMA_VERSION = 112
+MINIMUM_SCHEMA_VERSION = 113
+MAXIMUM_SCHEMA_VERSION = 113
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -602,6 +602,10 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "dashboard_system_v1": (
         "SELECT workhorse.dashboard_system_v1(%s::jsonb) AS result",
         "SELECT workhorse.dashboard_system_v1($1::jsonb) AS result",
+    ),
+    "dashboard_stats_export_v1": (
+        "SELECT workhorse.dashboard_stats_export_v1(%s::jsonb) AS result",
+        "SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result",
     ),
     "get_retention_policy_v1": (
         "SELECT (policy).* FROM workhorse.get_retention_policy_v1() policy",

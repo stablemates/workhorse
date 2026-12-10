@@ -84,6 +84,37 @@ public sealed class DashboardAuditRegressionTests(ScratchDatabase database) : IC
     }
 
     [Fact]
+    public void ValidatorKeepsAnIntegerPastTheDoubleRangeInFreeJson()
+    {
+        // A signal payload and a human decision are free JSON, and PostgreSQL stores a large
+        // integer exactly. Only statsExport reads its two numbers as doubles.
+        var large = "1" + new string('0', 309);
+        var common = $"\"id\":\"{ValidUuid}\",\"name\":\"n\",\"idempotencyKey\":\"k\","
+            + "\"audit\":{\"actor\":\"a\",\"reason\":\"r\",\"requestId\":\"q\"},";
+        var signal = JsonNode.Parse($"{{{common}\"payload\":{{\"count\":[{large},-{large}]}}}}");
+        var decision = JsonNode.Parse($"{{{common}\"result\":{large}}}");
+
+        Validator.Validate("signalTask", signal);
+        Validator.Validate("completeHumanWait", decision);
+        Assert.Equal(
+            $"{{\"count\":[{large},-{large}]}}",
+            Validator.DeclaredOnly("signalTask", signal)!["payload"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void StatsExportReadsItsTwoNumbersAsDoubles()
+    {
+        var query = Backend.StatsExportQuery(JsonNode.Parse(
+            "{\"windowDays\":2,\"pairLimit\":-1e-20000,\"grain\":\"day\",\"includeErrorMessages\":true}")!.AsObject());
+        Assert.Equal("{\"windowDays\":2,\"pairLimit\":0,\"grain\":\"day\",\"includeErrorMessages\":true}", query!.ToJsonString());
+
+        var refused = Assert.Throws<DashboardRpcException>(() =>
+            Backend.StatsExportQuery(JsonNode.Parse("{\"pairLimit\":1" + new string('0', 309) + "}")!.AsObject()));
+        Assert.Equal(400, refused.Status);
+        Assert.Equal("BAD_REQUEST", refused.Code);
+    }
+
+    [Fact]
     public async Task StatementsPropagatesOperationCanceledOnClientAbortInsteadOfTimeout408()
     {
         var statements = new Statements(database.DataSource, TimeSpan.FromSeconds(30));

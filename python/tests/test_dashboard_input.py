@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 from collections.abc import Iterable
 from typing import Any, cast
@@ -10,6 +11,8 @@ import psycopg
 import pytest
 
 from workhorse.dashboard import DashboardHost, DashboardPrincipal
+from workhorse.dashboard._backend import _stats_export_query
+from workhorse.dashboard._errors import DashboardRPCError
 from workhorse.dashboard_v1 import (
     _INPUT_SCHEMAS,
     DashboardInputValidationError,
@@ -247,3 +250,56 @@ def test_a_caller_timeout_that_cancels_a_read_answers_timeout(database_url: str)
 
 class _Rollback(Exception):
     """Leave a ``connection.transaction()`` block with a rollback."""
+
+
+def test_the_host_keeps_an_integer_past_the_double_range_in_free_json() -> None:
+    # A signal payload and a human decision are free JSON, and PostgreSQL stores a large integer
+    # exactly. Only statsExport reads its two numbers as doubles, so these requests do not change.
+    received: list[object] = []
+
+    def record(input_value: object, _actor: str) -> object:
+        received.append(input_value)
+        return {}
+
+    host = _host(signalTask=record, completeHumanWait=record)
+    large = 10**309
+    signal = {
+        "id": TASK_ID,
+        "name": "approval",
+        "payload": {"count": large, "nested": [-large]},
+        "idempotencyKey": "key-1",
+        "audit": AUDIT,
+        "undeclared": large,
+    }
+    decision = {
+        "id": TASK_ID,
+        "name": "approval",
+        "result": large,
+        "idempotencyKey": "key-2",
+        "audit": AUDIT,
+    }
+
+    assert _post(host, "signalTask", signal)[0] == 200
+    assert _post(host, "completeHumanWait", decision)[0] == 200
+    first, second = cast(list[dict[str, object]], received)
+    assert first["payload"] == {"count": large, "nested": [-large]}
+    assert second["result"] == large
+
+
+def test_stats_export_reads_its_two_numbers_as_doubles() -> None:
+    query = _stats_export_query(
+        {"windowDays": 2, "pairLimit": -0.0, "grain": "day", "includeErrorMessages": True}
+    )
+
+    assert query == {
+        "windowDays": 2.0,
+        "pairLimit": 0.0,
+        "grain": "day",
+        "includeErrorMessages": True,
+    }
+    assert isinstance(query["windowDays"], float)
+    assert math.copysign(1.0, cast(float, query["pairLimit"])) == 1.0
+    assert _stats_export_query({"pairLimit": 2**53 + 1}) == {"pairLimit": float(2**53)}
+    with pytest.raises(DashboardRPCError) as refused:
+        _stats_export_query({"windowDays": 10**309})
+    assert (refused.value.status, refused.value.code) == (400, "BAD_REQUEST")

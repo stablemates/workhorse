@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 112
-      MAXIMUM_SCHEMA_VERSION = 112
+      MINIMUM_SCHEMA_VERSION = 113
+      MAXIMUM_SCHEMA_VERSION = 113
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -810,6 +810,9 @@ module Stablemates
 
       # `dashboard_system_v1` (internal)
       DASHBOARD_SYSTEM_V1 = 'SELECT workhorse.dashboard_system_v1($1::jsonb) AS result'
+
+      # `dashboard_stats_export_v1` (internal, admin)
+      DASHBOARD_STATS_EXPORT_V1 = 'SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result'
 
       # `get_retention_policy_v1` (internal)
       GET_RETENTION_POLICY_V1 = 'SELECT (policy).* FROM workhorse.get_retention_policy_v1() policy'

@@ -75,7 +75,9 @@ tokio-postgres = { version = "0.7", features = [
   "with-chrono-0_4",
 ] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# float_roundtrip reads each JSON number as the nearest double, as JSON.parse does. jsonschema also
+# turns it on, but the dashboard host must not depend on that.
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 ryu-js = "1"
 sha2 = "0.11"
 thiserror = "2"

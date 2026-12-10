@@ -68,7 +68,9 @@ and one that succeeded. The summaries keep the two numbers separately:
 - **Attempts.** Each closed attempt that Workhorse records or keeps counts separately.
 
 If you mix the two numbers, a failure count can be larger than the number of tasks that ran. Use
-task counts for the result of the work. Use attempt counts for the number of tries.
+task counts for the result of the work. Use attempt counts for the number of tries. To give these
+counts and the current settings to your own AI for advice, see
+[325-statistics-export.md](325-statistics-export.md).
 
 <details>
 <summary>Reference: measures</summary>

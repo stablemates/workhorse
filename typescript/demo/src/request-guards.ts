@@ -1,4 +1,4 @@
-import { isDemoOperatorMutation } from "./operator-rate-limit.js";
+import { isDemoOperatorLimited } from "./operator-rate-limit.js";
 
 /**
  * Largest request body the public demo reads.
@@ -62,13 +62,13 @@ export function demoRequestBodyRejection(request: DemoGuardedRequest): 411 | 413
   return undefined;
 }
 
-/** A process-local cap on operator mutations executing at the same time. */
+/** A process-local cap on operator mutations and limited reads executing at the same time. */
 export class DemoOperatorMutationGuard {
   #active = 0;
 
-  /** Take a slot when the request is an operator mutation; every other request always passes. */
+  /** Take a slot for an operator mutation or a limited read; every other request always passes. */
   tryAcquire(request: Pick<DemoGuardedRequest, "method" | "url">): boolean {
-    if (!isDemoOperatorMutation(request)) return true;
+    if (!isDemoOperatorLimited(request)) return true;
     if (this.#active >= DEMO_OPERATOR_MAX_CONCURRENT_MUTATIONS) return false;
     this.#active += 1;
     return true;
@@ -76,7 +76,7 @@ export class DemoOperatorMutationGuard {
 
   /** Return the slot a request held. Safe to pair with every `tryAcquire` that returned true. */
   release(request: Pick<DemoGuardedRequest, "method" | "url">): void {
-    if (isDemoOperatorMutation(request)) this.#active = Math.max(0, this.#active - 1);
+    if (isDemoOperatorLimited(request)) this.#active = Math.max(0, this.#active - 1);
   }
 }
 

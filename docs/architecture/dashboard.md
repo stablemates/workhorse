@@ -401,6 +401,8 @@ These functions return their complete `dashboard/v1` response documents:
 - `workhorse.dashboard_events_v1(p_input jsonb)`
 - `workhorse.dashboard_task_detail_v1(p_input jsonb)`
 - `workhorse.dashboard_human_waits_v1(p_input jsonb)`
+- `workhorse.dashboard_stats_export_v1(p_input jsonb)`. It returns the statistics export document.
+  See [Statistics export](#statistics-export).
 - `workhorse.dashboard_retention_preview_v1(p_input jsonb)`. It merges the input `definition` into
   the effective retention policy. An absent setting keeps its effective value, and an explicit null
   disables its category. It returns the `RetentionPolicyImpact` document: each count is capped at
@@ -1883,6 +1885,13 @@ complete version 1 settings-page JSON document.
 - `maintenance.lastChanges` and `retention.lastChanges` hold the last audited operator change of
   each setting that has one. The provenance entries keep their released shape.
 
+The last section of the page, Statistics export, opens a dialog that calls `statsExport` once with
+hour grain and a window of 1, 7, or 14 days. It disables a window longer than the hour-row
+retention, `min(statistics_retention_days, 90)` days. The browser writes `export.json` with
+`serializeExport`, one CSV file for each table, and `README.md` into a stored zip, and saves it
+through a `blob:` URL and an `<a download>` link. The alias map is a separate download. See
+[Statistics export](#statistics-export).
+
 #### Audit of each settings change
 
 An operator change of the retention or the maintenance policy keeps its actor, reason, and request
@@ -2296,6 +2305,292 @@ reads it directly and with no bound. Sending `BEGIN` and the read separately thr
 point could leave another caller's connection inside a transaction. Drizzle over a node-postgres
 pool and TypeORM attach a pool. The Prisma and Kysely adapters attach one only through their `pool`
 option.
+
+### Statistics export
+
+The statistics export is a read-only document with the rolling statistics of one database, the
+current settings of its queues, and the source of each setting. A user gives it to an AI, which
+suggests changes. Workhorse applies no change from it. The guide is
+[325-statistics-export.md](../guides/325-statistics-export.md); the column contract is
+`dashboard/v1/stats-export-v1.json`.
+
+`workhorse.dashboard_stats_export_v1(p_input jsonb)` is `STABLE`, `SECURITY INVOKER`, and runs with
+`jit` and `enable_bitmapscan` off. A bitmap scan reads every index entry of its range before a limit
+applies, and the active leases of one budget have no bound. The function reads base tables, not the
+`dashboard_*_v1` views, and it calls neither `budget_status_v1` nor the rate-limit pressure read of
+`queue_health_v1`, because no limit bounds their work. Hosts serve it as the `statsExport`
+procedure, and `workhorse admin stats-export` calls it. Each host passes the input it validated;
+the function holds every rule.
+
+Request. Each field is optional.
+
+| Field                  | Default | Range                                    |
+| ---------------------- | ------- | ---------------------------------------- |
+| `windowDays`           | 7       | hour grain: 1 to 90; day grain: 1 to 400 |
+| `grain`                | `hour`  | `hour`, `day`                            |
+| `pairLimit`            | 50      | 1 to 200                                 |
+| `includeErrorMessages` | false   |                                          |
+
+The contract declares `windowDays` and `pairLimit` as JSON numbers, because the hosts do not agree
+on a JSON integer such as `200.0`. Each host reads these two fields as the nearest IEEE-754 double,
+as `JSON.parse` does in the TypeScript host. Then it sends each double to SQL as a JSON number.
+Without this step, the hosts send different numbers:
+
+- The Go host keeps the decimal text of a request. So `1.9999999999999999` gives 1 day from Go and
+  2 days from TypeScript. `strconv.ParseFloat` also stops reading an exponent at 10,000, so the Go
+  host reads the two fields with its own exact reader. Also, PostgreSQL refuses a `jsonb` number such as `1e-20000` that
+  `JSON.parse` reads as 0.
+- The .NET host writes a number as an integer when its double is an integer of at most 2^53 in
+  magnitude. So `1e-20000` becomes `0` and `25.0000000000000001` becomes `25`. It keeps the decimal
+  text of another number, such as `2.5e-324`.
+- The Python, Ruby and JVM hosts keep a large integer exactly.
+- The json gem reads `0e2147483648` as infinity, and it does not round each long token correctly.
+  So the Ruby host reads the two fields from their JSON tokens and rounds each value one time.
+
+Each host writes the double with its own JSON writer, for example `2`, `2.0`, `1e+21` or `1.0E21`.
+Each text reads back as the same double, so the function gets the same number from each host. The
+function also reads each number as the nearest double, for a caller that sends any decimal. Then it
+truncates the double toward zero and clamps it. It lists each changed field in
+`coverage.inputClamped` with the double as the requested value and the applied value.
+
+A value reads as 0 when it is closer to 0 than to the smallest subnormal double, about `4.9e-324`,
+or exactly halfway (ties to even). So `1e-20000` reads as 0, but `2.5e-324` reads as that subnormal
+double, in PostgreSQL and in JavaScript. A host writes a negative zero as 0, as `JSON.stringify` does.
+
+A value of another type is a validation error in each host. A `windowDays` or `pairLimit` past the
+double range is also `BAD_REQUEST`, for example `1e400` or an integer past the largest double.
+`JSON.parse` reads such a number as infinity, so every host refuses it before SQL runs. This rule
+applies to these two fields only. A large integer in another field, such as a signal payload, does
+not change (see [Integer semantics](../parity.md#integer-semantics)). If a number past the double
+range reaches the function, it raises SQLSTATE `22023`. The CLI refuses a value out of range with
+exit 64 before SQL runs.
+
+The contract of the HTTP answer is the decoded JSON value, not its bytes. A host can write one
+number in more than one way. For example, the `requested` value of `1e21` is `1e+21` from the
+TypeScript host, `1e21` from the Rust host, and `1000000000000000000000` from the other hosts. The
+conformance exchanges compare decoded values. The browser app and the CLI read the answer with
+`JSON.parse` and write files with the shared TypeScript serializer, so a file does not depend on the
+host. The conformance exchanges for these numbers send exact request text (`requestText`), because a
+runner that parses the fixture file cannot keep the digits.
+
+Windows. Each time is UTC and each interval is half-open. A step is a fixed 1 hour or 24 hours,
+not a calendar day, so a daylight saving change in the session time zone does not move a boundary.
+
+- The stats window ends at the watermark of the tier: `hourly_rolled_up_through` or
+  `daily_rolled_up_through`. `requestedFrom` is that end minus `windowDays` times 24 hours.
+- `retentionCutoff` is `generatedAt` minus the effective retention, rounded up to a bucket
+  boundary. The effective hour retention is `min(statistics_retention_days, 90)` days, and 90 days
+  when the setting is null. The day retention is `statistics_retention_days`, and no cutoff when it
+  is null.
+- The read starts at the later of `requestedFrom` and `retentionCutoff`. `coverage.stats.from` is
+  the start of the oldest bucket that the export holds in full after each cut.
+  `coverage.stats.earliestBucket` is the first bucket that exists in the table of the grain. The
+  rollup does not rebuild a bucket that retention deleted, so after `statistics_retention_days`
+  rises, `from` can be before `earliestBucket`. A bucket between them is unavailable, not idle, and
+  the dictionary says so. `emptyReason` is
+  `rollupBehindRetention`, `noRows`, `cutBySize`, or null.
+  `cutBySize` means that a cut removed the last stats rows, also when an idle part of the interval
+  stays.
+- The observed window is the 24 hours before `generatedAt`. `errorsHourly` holds only the complete
+  UTC hours inside it. When the attempt limit hit, the first hour starts after the hour of the
+  first row not read, so an hour that the limit cut is never in the table.
+
+Read limits. A hit limit sets a `limitHit` flag in `coverage` and never fails the export.
+
+| Read                      | Access path                                                                  | Limit                            |
+| ------------------------- | ---------------------------------------------------------------------------- | -------------------------------- |
+| Stats rows                | primary key of the tier, newest first                                        | 200,000 rows                     |
+| Stats output              | after folding, oldest buckets dropped                                        | 20,000 rows                      |
+| Task rows                 | `task_created_retention_idx`, newest first                                   | 100,000 rows                     |
+| Attempt rows              | `attempt_history` primary key, newest first                                  | 50,000 rows                      |
+| Task lookups              | primary key of `task`, one for each row read                                 | one for each live or attempt row |
+| Live rows                 | primary key of `task_runtime` and of `fast_task_runtime`, in `task_id` order | 200,000 rows each                |
+| Budget active leases      | `task_runtime_active_budget_expiry_idx`, first 100 budgets                   | 1,001 entries each               |
+| Budget token buckets      | primary key of `budget_bucket`, exported budgets only                        | one lookup for each budget       |
+| Queues, budgets, policies | small tables, in name order                                                  | 2,000 rows each                  |
+| Workers                   | `worker_registry`, a small table that pruning keeps small                    | 1,000 rows, 32 queue ids each    |
+
+When the stats limit hits, the function drops the oldest bucket read, because it can be partial.
+The 1,001-entry limit of the budget leases applies before the expiry filter. The lease read is a
+lateral read inside the first 100 budgets, so it runs at most 100 times. The token bucket of each
+exported budget with a rate is one lateral primary-key lookup, so the read does not grow with the
+`budget_bucket` table.
+
+Live workers. The live rule is the rule of `dashboard_settings_v1`: a heartbeat within
+`GREATEST(30 seconds, 3 registry intervals)`. `worker_registry` is a small table. It has one row
+for each worker process, and registry pruning removes a row after `GREATEST(1 minute, 3 registry
+intervals)` without a heartbeat: each worker calls `run_maintenance_v1` from its slow maintenance
+cycle, every 60 seconds by default, and `run_maintenance_v1` calls `prune_worker_registry_v1`. Thus
+the worker read is a plain read of the table, with no row limit.
+
+`liveWorkers`, `liveWorkerSlots` and the queues that only the live workers name come from the full
+queue list of every live worker. `stats_export_worker_queues_internal_v1` returns these counts as
+grouped rows, one row for each queue name. The queue cap reads those rows, and the `queues` read
+joins them to the kept queues only, so no jsonb value holds every live queue name. A jsonb object
+over many long queue names could pass the jsonb size limit of 268,435,455 bytes before the cap
+applies. The `workers` table keeps the first 1,000 live workers, most
+recently seen first, then in byte order of the worker ID, so workers with an equal heartbeat have a
+stable order. `queueIds` holds the first 32 queues of a worker, in the stored array order, also for
+an array with a lower bound that is not 1. `coverage.tables.workers.limitHit` is true only when
+more than 1,000 workers are live.
+
+The function reads the workers in two statements. The first counts the live workers for the size
+budget and `limitHit`. The last statement reads the first 1,000 live workers again with the same
+live rule and order, unnests the first 32 queue names of each, and joins them to the kept queues.
+Only queue ids go into the jsonb rows: no jsonb value holds a queue name or a worker ID, because
+1,000 long queue lists in one jsonb value could pass the jsonb size limit. Both statements read the
+same rows: the function is `STABLE`, and each statement of a `STABLE` PL/pgSQL function uses the
+snapshot of the calling query.
+
+Pairs. Each (queue, task type) label is in `pairs` once; the other tables refer to it by `pairId`.
+The function ranks the named pairs by `enqueued` plus attempts in the stats rows read plus their
+live tasks. Equal loads break by the byte order of the label keys of the queue, then of the task
+type. The top `pairLimit` stay named. Every other named pair of a
+queue folds into the one `exportOverflow` pair of that queue in every table, `backlog` included.
+The rollup's own `__other__` row is the `rollupOverflow` pair. A folded mean is the sum of durations
+over the sum of attempts, a folded ratio uses the sums, and folded wait percentiles come from the
+merged sketches. `pairs.queueId` refers to the `queues` row of the pair, and `pairs.taskTypeId`
+numbers the full stored task types, so two task types that the label cut makes equal keep two ids.
+
+Queue cap. `queues` holds at most 2,000 queues, numbered in byte order of the label key. The
+function keeps them in this order: the queues of the named pairs, then the other queues of the
+stats and live rows by load (`enqueued` plus attempts plus live tasks), then the queues of
+`queue_control`, `rate_limit_policy`, `concurrency_policy` and the live workers, then the queues
+that only the task read names, then the queues that only the attempt read names; the byte order of
+the label key breaks a tie. Each row of a queue that the cap
+drops folds into the one `queueOverflow` pair, whose `queue`, `queueId` and `taskType` are null, and
+`coverage.tables.queues.limitHit` is true. So `pairs` has at most 200 + 2 x 2,000 + 1 = 4,201 rows,
+and `backlog` has at most one row for each of them. A worker has `queuesTruncated` true when it has
+more than 32 queues or when the cap dropped one of its first 32 queues. `liveWorkers` and
+`liveWorkerSlots` count every live worker for each queue of its list, so a worker can count for a
+queue that its `queueIds` does not name, and a worker that the `workers` table does not keep still
+counts.
+
+Queue default retry policy. `queues.defaultRetryPolicy` is `queue_control.default_retry_policy`
+([ADR 0130](../decisions/0130-add-a-default-retry-policy-for-each-queue.md)), with the source
+`operator` when the queue has a default. `queues.defaultRetryPolicyUpdatedAt` is the time of the
+latest call that set or cleared it. An enqueue copies the default into each new task whose request
+has no policy, so `taskSettings.retryPolicy` shows the copied default and cannot tell it from a
+request policy. A task without a policy keeps the default backoff, also after a later default.
+
+Error identities. The function groups the failing attempts read once by pair, name, outcome and
+hour. Window functions over that grouping rank the names of each pair and number the identities, so
+no join compares names. The top 10 names of each pair keep their identity, and the export keeps at
+most 1,999 identities by attempt count; every other name folds into the one `overflow` identity.
+So `errorNames` has at most 2,000 rows. When this cap folds an identity,
+`coverage.tables.errorNames.limitHit` is true, also when the attempt read did not hit its limit.
+
+Text cells. Each text cell is cut so that its JSON form is at most 256 bytes, with `…` added;
+`message` is cut at 2,048 bytes. `stats_export_text_internal_v1` makes the cut. `pairId`,
+`queueId`, `taskTypeId`, `errorId`, `budgetId` and `namespaceId` keep two cut names apart. Each is
+an export-local number of the full stored value, assigned before any cut. `budgetId` is in
+`budgets` and `taskSettings`; `namespaceId` is in `budgets`, and `queues` has
+`rateLimitNamespaceId` and `concurrencyNamespaceId`. Labels and error names are the stored values; the files that
+`serializeExport` writes apply the aliases.
+
+Label keys. Enqueue limits a queue name to 256 bytes, but worker registration keeps the secondary
+queue names at any length, a task type has no length limit, and a direct write can put a long name
+into the statistics buckets, the settings tables and the error envelopes. So the function reads
+each queue name, task type, budget name, namespace, concurrency key and error name through
+`stats_export_label_key_internal_v1` at its first read. The key of a name of at most 256 bytes is
+the name. The key of a longer name is its longest prefix of at most 256 UTF-8 bytes, `:`, and the
+SHA-256 digest of the UTF-8 form of the name in hexadecimal, at most 256 + 1 + 64 = 321 bytes. So
+two names keep two keys, and no jsonb value or aggregate key holds a longer stored text.
+
+Order. Each id numbers the keys in byte order, and each tie in a ranking breaks by the byte order of
+the key. For names of at most 256 bytes, that is the byte order of the name. For longer names it can
+differ: two names that differ only after the prefix sort by digest, and the `:` after a prefix can
+sort before a character that the prefix did not hold. For example, the task type
+`repeat('a', 254) || '€a'` has the prefix `repeat('a', 254)`, because `€` has three bytes, so its
+key sorts before the key of `repeat('a', 254) || 'zza'`, although `€` sorts after `z`. This rule is
+deterministic. The label cut of a key is the cut of the name.
+
+Settings reads. A read that finds a settings row by name compares the stored name, with one
+primary-key read for each table and kept queue. The key of a name of at most 256 bytes is the stored
+name. For a kept queue with a longer name, the stored name comes in rows from the read that named
+the queue (stats, live, settings, worker, task or attempt rows) to the statement that applies the
+queue cap. That statement keeps the stored name only when the name has a row in `queue_control`,
+`rate_limit_policy` or `concurrency_policy`, also by primary key, and keeps it in a text array
+beside the keys, never in a jsonb value. So each settings read, for a long name too, is a
+primary-key lookup that PostgreSQL can do with the index. For a small table, the planner can choose
+a sequential scan. Each stored name in that array is a primary-key value, which a btree limits to
+2,704 bytes after compression: at most about 235,000 bytes with pglz, the default compression, and
+about 683,000 bytes with lz4. 2,000 names with pglz need about 470 MB, under the array limit of 1
+GB. With lz4, more than about 1,570 such kept queues with a settings row each pass 1 GB, and the
+export raises an error.
+
+The live rows fold into their export pairs in the statement that applies the queue cap, so no jsonb
+value holds a row for each live pair, and the error messages are a text array beside the error rows.
+At the row limits, the largest intermediate jsonb value has about 42,000,000 bytes, under the jsonb
+limit of 268,435,455 bytes.
+
+Numbers. `attemptDurationMeanMs`, `retryRatio` and `topKeyShare` are computed in double precision
+and rounded to 3, 6 and 6 decimal places, so each cell has at most 15 significant digits. A direct
+write can store a duration sum of any size. A mean of more than 9,007,199,254,740,991 ms gets no
+cell, and the export raises the same error as for a count past the safe JSON integer range. The
+text cut reads at most as many characters as its byte limit before it serializes a value, so a long
+stored text, such as a time zone name with no length check, never becomes one jsonb value.
+
+Size budget. The function measures the document as jsonb text. Over 15,000,000 bytes, it removes
+rows in this order and lists each cut in `coverage.size.truncated` with the stage `sql`:
+
+1. `errorsHourly`, the oldest hours first;
+2. `stats`, the oldest buckets first, a whole bucket at a time;
+3. `errors`, the fewest attempts first, then the highest `pairId`;
+4. `taskSettings` and `keySpread`, the `other` rows first, then the highest `pairId`.
+
+Then it drops the `pairs` and `errorNames` rows that no kept row refers to.
+`coverage.size.bytes` is the exact size of the document as jsonb text, its own digits included.
+`serializeExport` in `@stablemates/workhorse/stats-export` applies the same order to the final
+`export.json` over 16 MiB (16,777,216 bytes), with the stage `client`. When the file is still over
+16 MiB after every cut, it throws `StatsExportTooLargeError` and returns no file; the CLI exits 1
+and the dialog shows the error.
+
+The tables that the budget never cuts have a hard bound. With each table at its row limit, each
+label at the 256-byte cut with an escape for each character, and each number at its widest, they
+hold at most 7,257,824 bytes of compact JSON:
+
+| Table        | Rows at most             | Bytes at most |
+| ------------ | ------------------------ | ------------- |
+| `pairs`      | 4,201                    | 2,301,042     |
+| `queues`     | 2,000                    | 2,510,894     |
+| `backlog`    | 4,201                    | 250,954       |
+| `budgets`    | 2,000                    | 1,322,001     |
+| `policies`   | 24                       | 15,145        |
+| `workers`    | 1,000, 32 queue ids each | 302,894       |
+| `errorNames` | 2,000                    | 554,894       |
+
+With the dictionary (at most 256 KiB), the column metadata, the coverage and the aliases, a file
+with only these tables stays below 7,500,000 bytes, so the cuts can always reach 16 MiB.
+
+Timeouts. The procedure is a read: a host that owns the transaction runs it under its statement
+timeout, 15,000 ms by default, and a cancel answers `TIMEOUT` with status 408. An embedded host that
+reads through a caller connection or a caller transaction runs it with no bound (see
+[Read timeouts](#read-timeouts)). There only the read limits above bound the work. The CLI runs the
+read on one connection, in a `READ ONLY` transaction, after `set_config('statement_timeout', …,
+true)`; `--timeout-ms` is 1,000 to 600,000 and 15,000 by default. The export, also a partial one,
+exits 0, a timeout exits 1, and a usage error exits 64.
+
+Files. `serializeExport(document, { aliasLabels, includeErrorNames })` writes `export.json` as
+compact JSON in a fixed member order with one final line feed, adds the dictionary, and returns the
+alias map as a separate CSV. Each queue alias is `q<queueId>`, each task type alias follows
+`taskTypeId`, each budget alias follows `budgetId`, and each namespace alias follows
+`namespaceId`, so two names that the cut makes equal never share an alias. Inside the row limits,
+the alias map has at most 9,060,701 bytes: one row for each of 2,000 queues, 200 task types,
+23,005 budgets (2,000 budgets and 21,005 `taskSettings` top rows), 6,000 namespaces and 1,999
+application error names, each value at most 257 bytes as a CSV field. Over 16 MiB,
+`serializeExport` throws `StatsExportTooLargeError` with `output` `aliasMap` and writes no file.
+
+The CLI writes the alias map only to `--alias-map`, after an `fstat` check that it is a regular
+file and that its device and inode differ from the `--output` file, from standard output and from
+standard error. It checks standard output also when the export goes to `--output`. The CLI creates
+a missing destination only with `O_CREAT | O_EXCL`, and it opens an existing path without
+`O_CREAT`. So it refuses a symbolic link to a missing file with a usage error and creates nothing.
+If the export fails, the CLI removes only a file that it created, and only while the path still
+names the file of its open descriptor.
+
+The Settings page dialog offers hour buckets for 1, 7, or 14 days, and writes a stored zip with `export.json`, one CSV file for each table, and `README.md`, and it
+offers the alias map as a separate download.
 
 ### Wire name prefix
 

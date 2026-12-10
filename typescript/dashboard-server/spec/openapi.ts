@@ -41,6 +41,7 @@ interface ConformanceExchange {
   id: string;
   procedure: string;
   request: unknown;
+  requestText?: string;
   method?: string;
   origin?: string;
   mode?: string;
@@ -136,6 +137,11 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
     summary: "Read maintenance and retention policy",
     description:
       "Returns the effective maintenance and retention policies with each setting's source (application default or dashboard override), the inputs behind the recommendations, and whether the policies are editable from this dashboard. Takes no input.",
+  },
+  statsExport: {
+    summary: "Export statistics and settings for analysis",
+    description:
+      "Returns one read-only document with the rolling statistics, the current settings of the queues, budgets and policies, the source of each setting, and a coverage section that says what the document holds and what it misses. windowDays and pairLimit are JSON numbers: the function reads each one as the nearest double, truncates a fraction toward zero, clamps a number out of range, and lists both in coverage.inputClamped. A number past the double range is a validation error. grain is hour or day. includeErrorMessages adds error messages, which Workhorse does not clean. A partial answer is not an error. Labels and error names are the stored values; the export files apply aliases on the client.",
   },
   previewRetentionPolicy: {
     summary: "Preview a retention change",
@@ -417,6 +423,8 @@ function successExchange(
     if (exchange.procedure !== procedure || exchange.expect.status !== 200) continue;
     if ((exchange.mode ?? "writable") !== "writable") continue;
     if ((exchange.origin ?? "same") !== "same" || exchange.method !== undefined) continue;
+    // An exact request text is not a JSON example.
+    if (exchange.requestText !== undefined) continue;
     const size = JSON.stringify(exchange.expect.body).length;
     if (size < chosenSize) {
       chosen = exchange;
@@ -439,6 +447,7 @@ function errorExchange(
       exchange.expect.status === status &&
       (exchange.mode ?? "writable") === mode &&
       (exchange.origin ?? "same") === origin &&
+      exchange.requestText === undefined &&
       accept(exchange),
   );
   if (!found) {
