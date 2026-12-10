@@ -5,7 +5,8 @@
 - **Amended by:** [SM-1138](https://linear.app/stablemates/issue/SM-1138)
   (the gem declares `logger`, which Ruby 4.0 no longer ships as a default gem)
   and [SM-1485](https://linear.app/stablemates/issue/SM-1485)
-  (no test loads the gem beside Sitrox's `workhorse`)
+  (no test loads the gem beside Sitrox's `workhorse`); the 2026-12-10 amendment below (the Ruby
+  worker emits no `workhorse.heartbeat` span)
 - **Related:** [ADR 0018](0018-framework-neutral-dashboard-host.md),
   [ADR 0021](0021-no-framework-integration-packages.md),
   [ADR 0023](0023-language-sdks-and-http-boundaries.md),
@@ -1048,3 +1049,30 @@ The rule is now explicit:
 `ActiveJob.handle` registers each handler as a `Worker::UncheckedResultHandler`, a private `Proc`
 subclass, and `run_handler` skips `validate_result` for it. No public method changes.
 `docs/parity.md` states the rule in the Active Job reachability section.
+
+## Amendment: the Ruby worker emits no heartbeat span (2026-12-10)
+
+The Telemetry section says that the Ruby worker and queue emit `workhorse.heartbeat` among the
+shared spans. The code does not emit that span. SM-2093 compared the spans and the instruments of the
+seven SDKs and found these facts:
+
+1. The Ruby worker emits `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
+   `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`. It records a rejected
+   heartbeat as a log record and in `workhorse.worker.heartbeat.failure`.
+2. No worker of any SDK emits `workhorse.heartbeat` for a heartbeat round. One round renews each
+   lease of the worker in one request ([ADR
+   0071](0071-give-every-worker-a-pool-and-a-dedicated-heartbeat-connection.md)). A TypeScript
+   worker on a custom queue without `heartbeatMany` and without the shared heartbeat connection
+   calls the `heartbeatStatus` of that queue. A span then comes only from the custom queue
+   ([TypeScript spans](../architecture/telemetry.md#typescript-spans)).
+3. The queue emits no span. It emits no `workhorse.enqueue` span and no
+   `workhorse.schedule.synchronize` span. It stores the context of the caller at enqueue.
+4. The worker records no `workhorse.maintenance.drift`, and the queue records no enqueue
+   instrument.
+
+The maintainer decided that the missing heartbeat, enqueue, and schedule synchronization spans
+stay. Open issues add the drift histogram, the enqueue counters, the `background_routines` label of
+the maintenance metrics, and the error status of a failed retry write. SM-2117 also sets the error
+status on the claim, complete, recovery, and maintenance spans. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) records each difference and its issue.
+[Telemetry](../architecture/telemetry.md) states the current spans and instruments.

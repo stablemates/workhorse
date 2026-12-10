@@ -57,10 +57,10 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.handler.runtime`                | counter, `ms`           | Cumulative handler execution time by queue and task type.                                                                                                                                                                                                                 |
 | `workhorse.handler.batch.size`             | histogram, `{task}`     | Tasks delivered in one `BatchHandler` invocation, by queue, task type, and bounded full/partial flag.                                                                                                                                                                     |
 | `workhorse.handler.batch.linger`           | histogram, `ms`         | Time from the first member reaching its coordinator until batch dispatch, with the same attributes.                                                                                                                                                                       |
-| `workhorse.claim.duration`                 | histogram, `ms`         | One `claim_v1`, `claim_many_v2`, or `complete_many_and_claim_v2` statement, by queue and the bounded `workhorse.claim.result` values `claimed` and `empty`.                                                                                                               |
-| `workhorse.leases.expired`                 | counter, `{lease}`      | Leases that `recover_expired_v1` recovers. Zero-result passes emit nothing.                                                                                                                                                                                               |
+| `workhorse.claim.duration`                 | histogram, `ms`         | One claim observation, by queue and the bounded `workhorse.claim.result` values `claimed` and `empty`. An observation is a claim statement in TypeScript and a queue probe in the other SDKs ([Claim duration observations](#claim-duration-observations)).               |
+| `workhorse.leases.expired`                 | counter, `{lease}`      | Leases that `recover_expired_v1` recovers. A zero-result pass emits nothing, except in TypeScript, which adds zero ([Recovery counter zero values](#recovery-counter-zero-values)).                                                                                       |
 | `workhorse.schedule.fired`                 | counter, `{occurrence}` | One `fire_schedule_v1` call that returns a task ID, by schedule namespace and name.                                                                                                                                                                                       |
-| `workhorse.schedule.lag`                   | histogram, `s`          | Delay from the planned occurrence to the successful fire, with the schedule attributes.                                                                                                                                                                                   |
+| `workhorse.schedule.lag`                   | histogram, `s`          | Delay from the planned occurrence to a reading of the host clock, with the schedule attributes ([Schedule lag observations](#schedule-lag-observations)).                                                                                                                 |
 | `workhorse.worker.heartbeat.failure`       | counter, `{heartbeat}`  | Every per-task `heartbeat_many_v2` status other than `accepted`, `busy` too, by `workhorse.heartbeat.status`. TypeScript also counts the answers of `Queue.heartbeatStatus` and `Queue.tryHeartbeat`.                                                                     |
 | `workhorse.worker.heartbeat.round_failure` | counter, `{round}`      | One heartbeat round that failed before PostgreSQL returned a status, by the bounded `workhorse.heartbeat.failure_reason`. Every worker records it.                                                                                                                        |
 | `workhorse.worker.heartbeat.late_renewal`  | counter, `{renewal}`    | One accepted renewal that found less than one heartbeat interval left in the lease window before it ([Late heartbeat renewals](#late-heartbeat-renewals)). It has no attributes. Every worker records it.                                                                 |
@@ -69,6 +69,69 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.maintenance.duration`           | histogram, `ms`         | SQL-reported duration for the same result and attributes.                                                                                                                                                                                                                 |
 | `workhorse.maintenance.errors`             | counter, `{error}`      | Maintenance results whose `error` is non-null, with the same attributes.                                                                                                                                                                                                  |
 | `workhorse.maintenance.drift`              | histogram, `ms`         | Delay beyond a worker maintenance loop's configured cadence, by loop.                                                                                                                                                                                                     |
+
+The `workhorse.maintenance.loop` label of `workhorse.maintenance.runs`, `.rows`, `.duration`, and
+`.errors` differs between the SDKs. The TypeScript worker labels a phase of the background routines
+`background_routines`, or `statistics_rollup` for a `stat_` phase. The Python, Ruby, JVM, and .NET
+workers label each phase `tick`, also a phase of the background routines. The
+`workhorse.maintenance.phase` label names the phase in each SDK that records the metrics. [Span and
+instrument differences](../parity.md#span-and-instrument-differences) names the issue that makes the
+label the same.
+
+#### Recovery counter zero values
+
+The SDKs differ when a recovery recovers no lease. The Python, Go, Rust, Ruby, JVM, and .NET workers
+add to `workhorse.leases.expired` only a count above zero. The TypeScript `recordRecoveryTelemetry`
+also adds zero after `Queue.recoverExpired` and after an unskipped `recover` phase of `tick` without
+an error. A cumulative metric reader then exports a point with the value zero before the first
+recovered lease. A later zero leaves the count as it was. Thus a query that checks if the series
+exists can give a different result for a TypeScript process.
+
+[SM-2119](https://linear.app/stablemates/issue/SM-2119) makes TypeScript add only a count above
+zero.
+
+#### Claim duration observations
+
+A worker claims from each of its queues in turn. Each SDK records `workhorse.claim.duration` for a
+different unit of this work. The SDKs differ as follows:
+
+- TypeScript records one point for each claim statement that PostgreSQL answers: `claim_v1`,
+  `claim_many_v2`, or an accepted fast claim. The point covers that statement only. The tier read
+  of the worker gets no point. A fast claim that PostgreSQL rejects for a full-tier queue gets no
+  point, and the `claimMany` call that follows gets its own point.
+- Python, Go, Rust, Ruby, the JVM, and .NET record one point for each queue probe. The clock starts
+  before the probe. Thus one point can cover the tier read, a rejected fast claim, and the full-tier
+  claim.
+- In these six SDKs, a probe of a fast-tier queue without a free fast slot sends no claim statement.
+  It still records an `empty` point. The TypeScript worker records no point for it.
+- A fused fast-tier completion claims replacement tasks in the same statement. TypeScript records
+  one point for each such statement, also for a statement that requests no task. It records the
+  point under the `workhorse.complete` span of the statement.
+- Python, Ruby, the JVM, and .NET record a point for a fused statement only if it requests tasks.
+  The four SDKs start the clock before the executor call or the wait for a connection. Thus the
+  point can include the wait for a pool connection. Go and Rust record no point for a fused
+  statement.
+
+A failed claim statement records no point in any SDK. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) records why these units stay.
+
+#### Schedule lag observations
+
+`workhorse.schedule.lag` is the time from the planned occurrence to a reading of the host clock.
+The SDKs that record it read the clock at different points:
+
+- The TypeScript, JVM, and .NET workers read the clock after `fire_due_schedules_v2` returns. They
+  record zero for an occurrence after that reading.
+- The Python worker reads the clock before it sends `fire_due_schedules_v2`, and it also records
+  zero for an occurrence after that reading.
+- The Ruby worker reads the clock before it sends `fire_due_schedules_v2`. It records a negative
+  lag for an occurrence after that reading.
+- The TypeScript `Queue.fireSchedule` call also records `workhorse.schedule.fired` and
+  `workhorse.schedule.lag`, with a clock reading after the statement returns.
+
+The Go and Rust workers record no schedule metrics. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) names the issues that close these
+differences.
 
 #### Failed heartbeat rounds
 
@@ -225,9 +288,14 @@ check finds no provider. A worker that was built before the cleanup keeps its in
 `Admin.Redrive` and `Admin.RedriveMany` record `workhorse.tasks.redrive` in the same way, through
 `go/internal/redrivemetric`. The dashboard calls the admin, so a dashboard redrive counts once.
 
-It uses the same units and attribute keys as the TypeScript runtime. Recovery cannot recover the
-original queue and type from its aggregate SQL result. Thus its retry count uses `unknown` for both
-bounded dimensions. This matches the TypeScript fallback.
+It uses the same units and attribute keys as the TypeScript runtime. The Go worker does not record
+`workhorse.schedule.*` or `workhorse.maintenance.*`, and the Go queue records no enqueue
+instruments.
+
+Recovery adds one to `workhorse.tasks.retried` for each entry in the `retry_dimensions` of its
+result. An entry without a queue or a task type uses `unknown` for that attribute. If the `retried`
+count is larger than the number of entries, recovery adds the difference with `unknown` for both
+attributes.
 
 ### Rust worker metrics
 
@@ -392,7 +460,9 @@ one read-only maintenance query every `maintenanceIntervalMs`. `intervalMs` defa
 | `onError`   | Receives interval failures of each query group.                                    |
 
 Applications must run at most one observer per database. Every observer sees the same global
-PostgreSQL state.
+PostgreSQL state. Only the TypeScript SDK has the observer. One TypeScript process records the
+gauges of a database for workers of every SDK ([ADR
+0110](../decisions/0110-export-maintenance-freshness-and-retention-lag-from-the-metrics-observer.md)).
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/observability-sources-narrow-dark.png">
@@ -420,6 +490,14 @@ the query:
 - `workhorse.lease.expired`
 - `workhorse.deadline.overdue`
 - `workhorse.execution_timeout.overdue`
+- `workhorse.wait.pending`, the signal and human waits that still own a live suspension boundary
+- `workhorse.wait.overdue`, the signal and human waits past their effective PostgreSQL timeout
+- `workhorse.wait.delivery.rejected`, the rejected signal deliveries and human-wait completions in
+  the trailing 24 hours
+
+The three `workhorse.wait.*` gauges have `workhorse.queue.name` and the bounded `workhorse.wait.kind`
+values `signal` and `human`. [External wait health](lifecycle.md#external-wait-health) describes
+the same waits in queue health.
 
 #### Worker query
 
@@ -578,15 +656,19 @@ SDKs. If the handler of a logger panics, the SDK drops that record, and the oper
 
 Each enqueue path stores a W3C trace context in the new task's `task.trace_context`:
 
-- TypeScript `Queue.enqueueMany` creates `workhorse.enqueue` and injects that span's context.
+- TypeScript `Queue.enqueueMany` creates `workhorse.enqueue` and injects that span's context. The
+  task group calls `createTaskGroup`, `taskGroup`, `addToTaskGroup`, and `addToTaskGroupAsMember`
+  do the same.
 - Python `Queue.enqueue_many` and `AsyncQueue.enqueue_many` inject the active caller context.
 - Go `Queue.EnqueueMany` injects the active caller context.
 - Rust enqueue injects the active OpenTelemetry context when the `opentelemetry` feature is on.
 - Ruby `Queue` injects the active caller context when the application loads `opentelemetry-api`.
-- The Java `Queue` creates `workhorse.enqueue` and injects that span's context.
+- The Java `Queue` creates `workhorse.enqueue` and injects that span's context. Its task group
+  methods create no enqueue span, and they inject the active caller context.
 - The .NET `Queue` creates `workhorse.enqueue`. It injects the context of `Activity.Current`
   through `DistributedContextPropagator.Current`. While a listener samples the enqueue span,
-  `Activity.Current` is that span.
+  `Activity.Current` is that span. Its task group methods create no enqueue span, so they inject
+  the active caller context.
 
 Each language enforces 1,024 bytes before enqueue. The constants are TypeScript
 `MAX_TRACE_CONTEXT_BYTES`, Python `_telemetry.MAX_TRACE_CONTEXT_BYTES`, Go `maxTraceContextBytes`,
@@ -631,6 +713,11 @@ replay keeps the original trace chain.
 
 ### Spans
 
+The seven SDKs use the same span names. Not every SDK emits every span. Some spans also cover a
+different part of the work, or get different attributes or error details, in some SDKs. [Span and
+instrument differences](../parity.md#span-and-instrument-differences) lists each difference, and
+states why it stays or which issue closes it.
+
 #### TypeScript spans
 
 The TypeScript runtime emits these spans:
@@ -638,20 +725,69 @@ The TypeScript runtime emits these spans:
 - `workhorse.enqueue`
 - `workhorse.claim`
 - `workhorse.handler`
-- `workhorse.heartbeat`
+- `workhorse.heartbeat`, only for a single-lease renewal
 - `workhorse.retry`
 - `workhorse.complete`
 - `workhorse.recovery`
 - `workhorse.maintenance`
 - `workhorse.schedule.synchronize`
 
+`Queue.heartbeat`, `Queue.heartbeatStatus`, and `Queue.tryHeartbeat` renew one lease, and each
+call emits one `workhorse.heartbeat` span. The span gets `workhorse.heartbeat.status` only after
+PostgreSQL returns a status. If the statement fails, the span gets the error status and an
+`exception` event. A worker heartbeat round renews through `Queue.heartbeatMany` or the shared
+heartbeat connection, and it starts no span ([ADR
+0071](../decisions/0071-give-every-worker-a-pool-and-a-dedicated-heartbeat-connection.md)).
+
+A worker on a custom queue without `heartbeatMany` and without the shared heartbeat connection
+calls the `heartbeatStatus` of that queue once for each lease. The worker itself starts no span for
+these calls. A span comes only from the custom queue, for example if its `heartbeatStatus` calls
+`Queue.heartbeatStatus`.
+
+Each maintenance call of the `Queue` emits its own `workhorse.maintenance` span. The span carries
+`workhorse.maintenance.operation`: `tick` for `tick`, `background_routines` for `runMaintenance`,
+and `history_partitions`, `statistics_rollup`, `history_retention`, or `terminal_storage` for
+`prepareHistoryPartitions`, `rollupStatistics`, `retainHistory`, or `pruneTerminalStorage`. The
+worker calls `tick` and `runMaintenance` separately, so its routines get their own maintenance span.
+
+The `workhorse.recovery` span of `tick` is a child of its `workhorse.maintenance` span. It covers
+the `tick_v1` statement, the recovery counters, and the `workhorse.leases.recovered` record of its
+`recover` phase. The `workhorse.maintenance.completed` record comes after it, in the parent span. The
+span gets `workhorse.recovery.skipped`. It gets `workhorse.recovery.rows_affected`,
+`.expired_leases`, and `.retried` only for an unskipped phase without an error.
+`Queue.recoverExpired` also emits `workhorse.recovery`, with no maintenance span. That span reads
+`recover_expired_telemetry_v1`, and it gets the three counts but no `workhorse.recovery.skipped`.
+
+The fast-tier completions of one worker go to PostgreSQL together (ADR 0077). The worker collects
+them by queue, lease duration, cohort, and task types until the current turn of the event loop
+ends. It sends them in statements of at most 100 completions, with a total claim limit of at most 100. One `workhorse.complete` span covers each statement. It carries `workhorse.queue.name` and
+`workhorse.complete.batch_size`, the number of completions in the statement. If the statement claims
+replacement tasks, the span also gets the task attributes of the first claimed task.
+
+A completion outside the fast tier gets one `workhorse.complete` span for its task, with
+`workhorse.complete.accepted`.
+
 Span attributes can include `workhorse.task.id`, `workhorse.task.type`, `workhorse.task.attempt`,
 and `workhorse.queue.name`. Spans can carry these attributes because spans are sampled event
 records, not metric dimensions. Single-request enqueue spans also carry the bounded
 `workhorse.enqueue.outcome` that PostgreSQL returns.
 
-A worker probes an unfamiliar queue with a fast claim. If the queue is on the full tier, the
-`workhorse.claim` span ends without an error status. It carries `workhorse.queue.tier = "full"`.
+A worker reads the tier of a queue before its first fast claim. A queue that moved to the full tier
+after the read rejects the fast claim. Then the `workhorse.claim` span ends without an error
+status. The SDKs set `workhorse.queue.tier = "full"` on different spans:
+
+- The TypeScript worker sets it only on the span of a fast claim that PostgreSQL rejects for a
+  full-tier queue. The tier read gets no span. The `claimMany` call that follows gets its own
+  `workhorse.claim` span without the attribute.
+- The Python and Ruby workers set it on the claim span before they send the full-tier claim. Thus
+  the span of a failed full-tier claim also gets it.
+- The JVM and .NET workers set it when they record a full-tier claim that PostgreSQL answered. The
+  span of a failed full-tier claim does not get it.
+- In these four SDKs, one span can cover the tier read, a rejected fast claim, and the full-tier
+  claim.
+
+[Span and instrument differences](../parity.md#span-and-instrument-differences) records why this
+difference stays, together with the unit of a claim observation.
 
 Workhorse emits at most eight attributes on one span. It exports `TRACE_ATTRIBUTE_COUNT_LIMIT = 8`
 so that SDK span limits can match it.
@@ -701,7 +837,37 @@ The TypeScript, Python, Go, Rust, Ruby, JVM, and .NET workers follow this rule, 
 without a handler. This difference stays:
 
 - The Rust worker sets only the error status. Its span gets no `exception` event, as
-  [Rust spans](#rust-spans) states.
+  [Rust spans](#rust-spans) states. [Span and instrument
+  differences](../parity.md#span-and-instrument-differences) records the decision.
+
+The details of the error also differ. The TypeScript and Go workers record the error through the
+OpenTelemetry API. The TypeScript `withSpan` helper gives the original error to `recordException`.
+The handler span does the same, unless the task redacts its error details. Thus a TypeScript
+`exception` event can carry `exception.type`, `exception.message`, and `exception.stacktrace`. This
+applies to each TypeScript span that records an error, also to the enqueue, heartbeat, and schedule
+synchronization spans of the queue.
+
+A Go `exception` event carries `exception.type` and `exception.message`, and the Go worker also sets
+a status description. The Python, Ruby, JVM, and .NET handler events carry only `exception.type` and
+`exception.escaped`, with no status description. The JVM and .NET enqueue events and the JVM
+schedule synchronization event have the same two fields. This difference changes:
+[SM-2116](https://linear.app/stablemates/issue/SM-2116) makes each TypeScript and Go `exception`
+event carry only `exception.type` and `exception.escaped`. It also removes the Go status
+description, because an error can hold a value of a task.
+
+A failed write of the `workhorse.retry` span differs too. The TypeScript and Go spans get the error
+status and an `exception` event, and the Go span also gets a status description. The Rust span gets
+the error status and a status description. The Python, Ruby, JVM, and .NET spans get neither. [Span
+and instrument differences](../parity.md#span-and-instrument-differences) names the issue that
+closes this gap.
+
+The error status of the `workhorse.claim`, `workhorse.complete`, `workhorse.recovery`, and
+`workhorse.maintenance` spans differs too. If a statement in one of these spans fails, the
+TypeScript `withSpan` helper sets the error status and records the `exception` event. Python starts
+each span with `record_exception` and `set_status_on_exception` off. The Ruby, JVM, and .NET spans
+end without the error status. This difference changes:
+[SM-2117](https://linear.app/stablemates/issue/SM-2117) sets the error status on these spans in
+each SDK that emits them.
 
 #### Go spans
 
@@ -745,10 +911,28 @@ The Go worker does not emit `workhorse.enqueue`, `workhorse.claim`, `workhorse.c
 #### Python spans
 
 The synchronous Python worker emits `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
-`workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`. They have the same
-attributes and parent relationships as the TypeScript spans. The Python worker does not emit
-`workhorse.heartbeat`. It records a rejected heartbeat only as a log record and in
-`workhorse.worker.heartbeat.failure`.
+`workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`. They have the same names
+and parent relationships as the TypeScript spans. Their attributes and error status differ in some
+cases. One claim span covers a full queue probe, and one complete span covers one task. The recovery
+span covers the pass, and a failed statement does not set the error status. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) lists each case.
+
+The Python worker does not emit `workhorse.heartbeat`. It records a rejected heartbeat only as a log
+record and in `workhorse.worker.heartbeat.failure`.
+
+The worker emits one `workhorse.maintenance` span for each maintenance pass, with
+`workhorse.maintenance.operation` set to `tick`. If the background routines are due, they run in
+the same pass and in the same span. The span gets no `background_routines` operation. If the tick
+is due, a `workhorse.recovery` child span covers the tick and also the routines of that pass. A pass
+that runs only the routines has no recovery span. A `workhorse.maintenance.completed` log record of
+a routine phase carries the operation `background_routines`, but only if the phase changed rows or
+returned an error.
+
+The Python queue emits no span. Thus it does not emit `workhorse.enqueue`: `Queue.enqueue_many`
+and `AsyncQueue.enqueue_many` store the context of the caller, as [Trace context
+propagation](#trace-context-propagation) states. It also does not emit
+`workhorse.schedule.synchronize`: `Queue.sync_schedules` and `AsyncQueue.sync_schedules` write only
+the `workhorse.schedules.synchronized` log record.
 
 `python/src/workhorse/_telemetry.py` exports `TRACE_ATTRIBUTE_COUNT_LIMIT = 8` and
 `METRIC_ATTRIBUTE_CARDINALITY_LIMIT = 2,000`.
@@ -792,7 +976,14 @@ The Rust worker does not emit `workhorse.enqueue`, `workhorse.claim`, `workhorse
 The Ruby worker emits `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
 `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`. They have the same
 attributes and parent relationships as the Python spans. The worker emits spans only when the
-application loads `opentelemetry-api`. The Ruby queue emits no `workhorse.enqueue` span.
+application loads `opentelemetry-api`. As in Python, one `workhorse.maintenance` span with the
+operation `tick` covers each maintenance pass, also the background routines of that pass. Each pass
+runs the tick, so its `workhorse.recovery` child span also covers those routines.
+
+The Ruby worker does not emit `workhorse.heartbeat`. It records a rejected heartbeat only as a log
+record and in `workhorse.worker.heartbeat.failure`. The Ruby queue emits no span. Thus it emits no
+`workhorse.enqueue` span, and `Queue#sync_schedules` emits no `workhorse.schedule.synchronize`
+span. `Queue#sync_schedules` writes only the `workhorse.schedules.synchronized` log record.
 
 #### JVM spans
 
@@ -804,7 +995,10 @@ queue, the task type of a single request, and `workhorse.enqueue.count`. `Queue.
 `workhorse.schedule.synchronize` with `workhorse.schedule.definition_count`.
 
 `run.workhorse.internal.telemetry.Telemetry` exports `TRACE_ATTRIBUTE_COUNT_LIMIT = 8` and
-`MAX_TRACE_CONTEXT_BYTES = 1,024`. The Java SDK does not emit `workhorse.heartbeat`.
+`MAX_TRACE_CONTEXT_BYTES = 1,024`. The Java SDK does not emit `workhorse.heartbeat`. As in Python,
+one `workhorse.maintenance` span with the operation `tick` covers each maintenance pass, also the
+background routines of that pass. Each pass runs the tick, so its `workhorse.recovery` child span
+also covers those routines.
 
 #### .NET spans
 
@@ -816,7 +1010,9 @@ span.
 
 `Instrumentation` holds `TraceAttributeCountLimit = 8` and `MaxTraceContextBytes = 1,024` as
 internal constants. The .NET SDK does not emit `workhorse.heartbeat` or
-`workhorse.schedule.synchronize`.
+`workhorse.schedule.synchronize`. As in Python, one `workhorse.maintenance` span with the operation
+`tick` covers each maintenance pass, also the background routines of that pass. Each pass runs the
+tick, so its `workhorse.recovery` child span also covers those routines.
 
 ### Structured logs
 
@@ -1152,7 +1348,7 @@ and gives the error to its registration reporter callback.
 
 Logs can include task, worker, schedule, and checkpoint identity because logs are event records.
 
-Workhorse never logs these values:
+The structured lifecycle records never carry these values:
 
 - payloads
 - results
@@ -1161,17 +1357,54 @@ Workhorse never logs these values:
 - idempotency keys
 - progress and checkpoint values
 
-A diagnostic record names the kind of an error in `error.type`, not its text. Two kinds of host
-record keep the error text by design, and only in the log of the host:
+A diagnostic record of the worker names the kind of an error in `error.type`, not its text. Other
+records keep the error text by design. They go to the log channel of the host, or to standard
+error. The answer of a dashboard hides a driver error, which can name the database host, user, or
+path, so the log keeps it (SM-1473).
 
-- The dashboard host of .NET, Rust, and the JVM logs the error of a failed authorizer, compatibility
-  check, or procedure. The answer of the dashboard hides a driver error, which can name the database
-  host, user, or path, so the log keeps it (SM-1473).
+Each dashboard host keeps the error text when the compatibility check fails before it gives a
+verdict. A schema that is not compatible gets an answer, not a log record. Each host logs these
+errors:
+
+| SDK        | Errors that the dashboard host logs                                                                                                                      | Log channel                            |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| TypeScript | The compatibility check                                                                                                                                  | OpenTelemetry Logs API                 |
+| Go         | The compatibility check, a failed read of the request body, and a failed read of the bundle                                                              | `slog`                                 |
+| Python     | The compatibility check, and an unexpected failure of a procedure, with the exception                                                                    | Python `logging`                       |
+| Rust       | The compatibility check, and a failed read of the request body                                                                                           | `tracing`                              |
+| Ruby       | The compatibility check, and an unexpected failure of a procedure                                                                                        | `rack.errors`, when the request has it |
+| JVM        | The compatibility check, an unexpected failure of a procedure, and a failed encoding of a result. An authorizer exception goes to the servlet container. | `System.Logger`                        |
+| .NET       | The compatibility check, and an unexpected failure of an authorizer or a procedure                                                                       | `ILogger`                              |
+
+Worker hosts and process helpers also keep error text:
+
 - The .NET `Workhorse.Hosting` record `workhorse.hosting.worker_failed` gives the exception of a
-  failed hosted worker. It is the only place where an operator sees why the host stopped.
+  failed hosted worker (ADR 0107). It is the only place where an operator sees why the host stopped.
+- The Spring Boot starter logs the exception of a failed worker, and a failed lookup of the
+  transaction state. The standalone JVM process helper writes the exception to standard error
+  (ADR 0103).
+- The TypeScript metrics observer and the worker process helper give a failure to `console.error`
+  by default.
+- The Ruby process helper and the forking supervisor write the text of the exception to standard
+  error.
 
-An exception can hold any text, also a value of a task. Thus an operator who exports these host
-records must treat them as sensitive.
+One worker record also keeps the error text. If a phase of `tick_v1` returns an error, the Go worker
+writes the warning `maintenance phase <phase> failed: <error>` with the error that PostgreSQL
+returned. The record has no `event.name`. This difference changes:
+[SM-2115](https://linear.app/stablemates/issue/SM-2115) removes the error text from the Go warning.
+
+The Go and Rust workers also write the `workhorse.maintenance.completed` record for such a phase.
+That record has no error text and no error field. It shows that the phase changed rows or returned
+an error. A record with zero rows shows a returned error. A failed maintenance statement is
+different: it returns no phase, so the worker writes no phase record for it.
+
+An exception can hold any text, also a value of a task. Thus an operator who exports these records,
+the Go maintenance warning, or the standard error of a worker process must treat them as sensitive.
+
+The TypeScript dashboard host sends its record to the OpenTelemetry Logs API, so an installed Logs
+provider gets it. The other records go to the log channel of the host. An OpenTelemetry Logs
+provider gets them only if the host connects that channel to it, for example with a bridge for
+`slog`.
 
 A failure of the logger itself never changes the result of an operation. The SDK drops that record.
 
@@ -1458,6 +1691,25 @@ not on an emission path.
   `workhorse.queue.rate_limit.throttled_ready`, and
   `workhorse.queue.rate_limit.next_eligible_delay` report rate-policy state for governed queues.
 
+The registration also adds six observable gauges for shared
+[budgets](data-model.md#budget-and-budget_bucket). It adds them for each source, but a gauge gets
+observations only if the source has `budgetMetricSnapshot`, as `Queue` has.
+`Queue.budgetMetricSnapshot` reads `budget_status_v1`, which reports at most 100 budgets in the
+order of their names. Thus a database with more budgets gets no observations for the others. Each
+gauge has only the attribute `workhorse.budget.name`:
+
+- `workhorse.budget.concurrency.limit` and `workhorse.budget.concurrency.active`, only for a budget
+  with a concurrency limit
+- `workhorse.budget.rate_limit.configured` and `workhorse.budget.rate_limit.available_tokens`, only
+  for a budget with a rate limit
+- `workhorse.budget.blocked_ready`, the bounded ready depth that waits on a saturated budget
+- `workhorse.budget.next_eligible_delay`, in milliseconds, only when the budget status has a next
+  eligible time
+
+`api/telemetry.txt` states the unit and the description of each gauge. Only the TypeScript SDK has
+`registerQueueMetrics`, as [Span and instrument
+differences](../parity.md#span-and-instrument-differences) records.
+
 #### Oldest-ready age
 
 Two gauges report the age of the oldest ready task in a queue. They have different sources and
@@ -1561,6 +1813,11 @@ methods record `workhorse.tasks.redrive`. The dashboard calls the admin.
 
 Their attributes follow the same restrictions and bounded outcome vocabularies as the TypeScript
 instruments.
+
+The Python worker does not record `workhorse.maintenance.drift`. The Python queues do not record
+the enqueue instruments `workhorse.tasks.enqueued` and `workhorse.tasks.enqueue.outcomes`. [Span
+and instrument differences](../parity.md#span-and-instrument-differences) names the issues that
+close these two gaps.
 
 ### Cardinality
 
