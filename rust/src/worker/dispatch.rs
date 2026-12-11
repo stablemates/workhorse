@@ -16,7 +16,10 @@
 //!
 //! While the pool identity holds no heartbeat connection, the gate is closed: no claim starts, and
 //! a completion claims nothing (ADR 0071, rule 6). When the connection comes back, the loop claims
-//! at once.
+//! at once, unless a release wait still runs (SM-2086).
+//!
+//! A claim error or a failed execution ends the loop, as in the other six SDKs (SM-1830). The
+//! loop then stops as for a shutdown, and the run gives the first error to its caller.
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -77,13 +80,14 @@ pub(super) trait Dispatch: Send + Sync + 'static {
         Duration::from_millis(spread)
     }
     /// Claims up to `limit` tasks, at most `fast_limit` of them from fast-tier queues, and tells
-    /// `asked` each queue it asks. A failed claim reports it and returns what it leased first.
+    /// `asked` each queue it asks. A failed claim returns what it leased first and its error. The
+    /// error ends the run.
     fn claim(
         &self,
         limit: usize,
         fast_limit: usize,
         asked: AskedQueues<Self::Task>,
-    ) -> impl Future<Output = Vec<Self::Task>> + Send + 'static;
+    ) -> impl Future<Output = (Vec<Self::Task>, Option<Error>)> + Send + 'static;
     /// Starts one claimed task, which holds `ticket` until it ends, and returns whether a
     /// registered handler runs it.
     fn launch(
@@ -289,6 +293,15 @@ impl<T: Send + 'static> Ticket<T> {
     }
 }
 
+impl<T: Send + 'static> Ticket<T> {
+    /// Starts no other claim in this run. An execution that fails calls it before it drops its
+    /// ticket, because the error ends the run (SM-1830) and the freed slot must not get a claim
+    /// before the loop reads the error.
+    pub(super) fn close_claims(&self) {
+        lock(&self.shared.slots).stopping = true;
+    }
+}
+
 impl<T: Send + 'static> Drop for Ticket<T> {
     fn drop(&mut self) {
         let mut slots = lock(&self.shared.slots);
@@ -369,10 +382,11 @@ impl<T: Send + 'static> Drop for Reservation<'_, T> {
 }
 
 /// A finished claim. `tasks` is `None` when the loop stopped or paused during the notification
-/// delay, so no claim was sent.
+/// delay, so no claim was sent. `error` is the error of a failed claim.
 struct Claimed<T> {
     wake_version: u64,
     tasks: Option<Vec<T>>,
+    error: Option<Error>,
 }
 
 /// The slots a plain claim reserved: `limit` in total, and `cohort_limit` in `cohort` when it
@@ -398,7 +412,8 @@ struct Dispatcher<D: Dispatch> {
     /// Set by a claim that found nothing to run. No claim starts until its deadline, or until a
     /// notification arrives after that claim started. A version of `None` marks a release wait,
     /// which follows a claim that released every task it claimed. Each release notifies the queue,
-    /// so a notification does not end that wait: only its deadline, a stop, or a pause does.
+    /// so a notification does not end that wait: only its deadline, a stop, or a pause does. A
+    /// closed claim gate also does not end it.
     empty_wait: Option<(Instant, Option<u64>)>,
     /// The release run: the claims in a row that released every task they claimed, and the ids of
     /// those tasks. A claim that ran a handler, an empty claim, or a release wait ends it
@@ -482,6 +497,11 @@ impl<D: Dispatch> Dispatcher<D> {
     }
 
     fn fill(&mut self) {
+        // A failed execution closes the claims before it frees its slot (`Ticket::close_claims`),
+        // so the loop does not claim for that slot before it reads the error.
+        if lock(&self.shared.slots).stopping {
+            return;
+        }
         let cohort_dispatch = self.shared_cohorts() > 1 && self.worker.fast_tier_only();
         if cohort_dispatch {
             // Only a fast-tier completion refills its cohort, so one plain claim at a time fills
@@ -543,11 +563,11 @@ impl<D: Dispatch> Dispatcher<D> {
             if delayed {
                 tokio::time::sleep(worker.notification_delay()).await;
                 if stopping.load(Ordering::SeqCst) || worker.paused() {
-                    return Claimed { wake_version, tasks: None };
+                    return Claimed { wake_version, tasks: None, error: None };
                 }
             }
-            let tasks = worker.claim(limit, cohort_limit, asked).await;
-            Claimed { wake_version, tasks: Some(tasks) }
+            let (tasks, error) = worker.claim(limit, cohort_limit, asked).await;
+            Claimed { wake_version, tasks: Some(tasks), error }
         });
         self.plain.insert(handle.id(), PlainClaim { limit, cohort, cohort_limit });
     }
@@ -569,10 +589,13 @@ impl<D: Dispatch> Dispatcher<D> {
         handled
     }
 
+    /// Settles a finished claim. The error of a failed claim goes to `first_error`, unless an
+    /// earlier error is there.
     fn settle(
         &mut self,
         result: Result<(Id, Claimed<D::Task>), JoinError>,
         executions: &mut JoinSet<Result<(), Error>>,
+        first_error: &mut Option<Error>,
     ) {
         let (id, claimed) = match result {
             Ok((id, claimed)) => (id, Some(claimed)),
@@ -584,9 +607,21 @@ impl<D: Dispatch> Dispatcher<D> {
                     "task claim panicked",
                     error.type = if error.is_panic() { "panic" } else { "cancelled" }
                 );
+                if error.is_panic() {
+                    // A panicked claim is a claim error, and it ends the run, as Go turns the panic
+                    // of a claim into an error (SM-1830).
+                    self.stop_claims();
+                    first_error
+                        .get_or_insert(Error::invalid(format!("task claim panicked: {error}")));
+                }
                 (error.id(), None)
             }
         };
+        if claimed.as_ref().is_some_and(|claimed| claimed.error.is_some()) {
+            // The error ends the run (SM-1830). The loop closes the reservations before the slots of
+            // the claim come back, so no running task reserves a fused claim with them.
+            self.stop_claims();
+        }
         let cohort = self.plain.remove(&id).and_then(|claim| {
             let mut slots = lock(&self.shared.slots);
             slots.reserved -= claim.limit;
@@ -599,11 +634,19 @@ impl<D: Dispatch> Dispatcher<D> {
             }
             claim.cohort
         });
-        let Some(Claimed { wake_version, tasks }) = claimed else { return };
+        let Some(Claimed { wake_version, tasks, error }) = claimed else { return };
         let Some(tasks) = tasks else { return };
+        if let Some(error) = error {
+            // The reservations are closed, so no task that the failed claim returned can reserve a
+            // fused claim. Each task still runs, because it holds a lease.
+            first_error.get_or_insert(error);
+            self.launch(tasks, cohort, executions);
+            return;
+        }
         let ids: Vec<u128> = tasks.iter().map(D::task_id).collect();
         // A claimed task holds a lease, so it runs even when the loop is stopping.
-        if self.launch(tasks, cohort, executions) {
+        let handled = self.launch(tasks, cohort, executions);
+        if handled {
             self.consecutive_empty = 0;
             self.set_empty_wait(None);
             self.end_release_run();
@@ -635,6 +678,20 @@ impl<D: Dispatch> Dispatcher<D> {
         }
         self.end_release_run();
         self.release_wait();
+    }
+
+    /// Starts no other claim: a fused claim gets no reservation, and a claim in its notification
+    /// delay sends nothing.
+    fn stop_claims(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        lock(&self.shared.slots).stopping = true;
+    }
+
+    /// Ends an empty wait that a notification can end. A release wait keeps its deadline.
+    fn end_ordinary_wait(&mut self) {
+        if matches!(self.empty_wait, Some((_, Some(_)))) {
+            self.set_empty_wait(None);
+        }
     }
 
     fn end_release_run(&mut self) {
@@ -688,9 +745,12 @@ impl<D: Dispatch> Dispatcher<D> {
     }
 }
 
-/// Claims and launches tasks until `shutdown` resolves, and returns the shutdown deadline.
+/// Claims and launches tasks until `shutdown` resolves or the run fails, and returns the shutdown
+/// deadline.
 ///
-/// The deadline is `grace` after the loop observes `shutdown`. Before it returns, every claim
+/// A claim error or a failed execution ends the loop as `shutdown` does, and `first_error` keeps
+/// the first of them (SM-1830). The deadline is `grace` after the loop observes `shutdown` or the
+/// first error. Before it returns, every claim
 /// still in flight settles by that deadline and its tasks join `executions`, so the caller's drain
 /// covers them. A claim still pending at the deadline is dropped, and PostgreSQL recovers any task
 /// it claimed once that lease expires.
@@ -706,25 +766,33 @@ pub(super) async fn dispatch<D: Dispatch, F: Future<Output = ()>>(
     let mut dispatcher = Dispatcher::new(worker);
     let mut readiness = worker.readiness();
     loop {
-        if shutdown.as_mut().now_or_never().is_some() {
+        if first_error.is_some() || shutdown.as_mut().now_or_never().is_some() {
             break;
         }
-        if let Some(readiness) = readiness.as_mut() {
-            readiness.borrow_and_update();
-        }
-        let wake_at = if !worker.claims_allowed() {
-            // A closed gate ends the empty wait, so the loop claims as soon as the gate opens.
-            if dispatcher.empty_wait.is_some() {
-                dispatcher.set_empty_wait(None);
+        // A change of the gate ends an ordinary empty wait where the loop reads it. The gate can
+        // close and open again before the loop runs, and another event can wake the loop first,
+        // so the wake of the change alone is not enough (SM-2086).
+        if readiness.as_mut().is_some_and(|readiness| readiness.has_changed().unwrap_or(false)) {
+            if let Some(readiness) = readiness.as_mut() {
+                readiness.borrow_and_update();
             }
-            None
-        } else if worker.paused() {
+            dispatcher.end_ordinary_wait();
+        }
+        // The pause comes before the gate, as in TypeScript and Go, so a pause during a closed gate
+        // also ends a release wait.
+        let wake_at = if worker.paused() {
             // A pause ends the empty wait, so a resume claims at once. A release wait ignores the
             // wake of the resume, so it must end here.
             if dispatcher.empty_wait.is_some() {
                 dispatcher.set_empty_wait(None);
             }
             Some(Instant::now() + dispatcher.poll_delay())
+        } else if !worker.claims_allowed() {
+            // A closed gate ends an ordinary empty wait, so the loop claims as soon as the gate
+            // opens. A release wait keeps its deadline: a claim at once would lease again a task
+            // that no handler here can run, as in the other six SDKs (SM-2086).
+            dispatcher.end_ordinary_wait();
+            None
         } else if let Some((deadline, version)) = dispatcher.empty_wait {
             let woken = version.is_some_and(|version| dispatcher.wake_version != version);
             if Instant::now() >= deadline || woken {
@@ -753,13 +821,22 @@ pub(super) async fn dispatch<D: Dispatch, F: Future<Output = ()>>(
         };
         tokio::select! {
             () = shutdown.as_mut() => break,
-            Some(result) = executions.join_next() => record(worker.log(), result, first_error),
+            Some(result) = executions.join_next() => {
+                record(worker.log(), result, first_error);
+                if first_error.is_some() {
+                    // A failed execution ends the run (SM-1830), so no running task reserves a
+                    // fused claim after it.
+                    dispatcher.stop_claims();
+                }
+            }
             Some(result) = dispatcher.claims.join_next_with_id() => {
-                dispatcher.settle(result, executions);
+                dispatcher.settle(result, executions, first_error);
             }
             Some(handoff) = dispatcher.handoffs.recv() => dispatcher.receive(handoff, executions),
             () = timer => {}
-            () = gate => {}
+            // `changed` marks the change seen, so this arm ends the wait itself. When another arm
+            // wins, the loop reads the change at its start.
+            () = gate => dispatcher.end_ordinary_wait(),
             () = notification.notified() => {
                 dispatcher.wake_version += 1;
                 lock(&dispatcher.shared.slots).wake_version = dispatcher.wake_version;
@@ -769,8 +846,7 @@ pub(super) async fn dispatch<D: Dispatch, F: Future<Output = ()>>(
         }
     }
     let deadline = Instant::now() + grace;
-    dispatcher.stopping.store(true, Ordering::SeqCst);
-    lock(&dispatcher.shared.slots).stopping = true;
+    dispatcher.stop_claims();
     // Plain claims and fused claims reserved before the stop settle together, so one that stalls
     // past the deadline does not strand the tasks the other returned within it.
     let mut handoffs_open = true;
@@ -781,7 +857,7 @@ pub(super) async fn dispatch<D: Dispatch, F: Future<Output = ()>>(
         }
         tokio::select! {
             Some(result) = dispatcher.claims.join_next_with_id() => {
-                dispatcher.settle(result, executions);
+                dispatcher.settle(result, executions, first_error);
             }
             handoff = dispatcher.handoffs.recv(), if handoffs_open => match handoff {
                 Some(handoff) => dispatcher.receive(handoff, executions),
@@ -792,7 +868,7 @@ pub(super) async fn dispatch<D: Dispatch, F: Future<Output = ()>>(
     }
     // The deadline can win the select while a claim that returned in time waits to be joined.
     while let Some(result) = dispatcher.claims.try_join_next_with_id() {
-        dispatcher.settle(result, executions);
+        dispatcher.settle(result, executions, first_error);
     }
     while let Ok(handoff) = dispatcher.handoffs.try_recv() {
         dispatcher.receive(handoff, executions);
@@ -822,11 +898,24 @@ mod tests {
         gate: Option<oneshot::Receiver<()>>,
         /// The index of the task's queue.
         queue: usize,
+        /// The execution ends with an error, as a failed settlement write does.
+        settlement_fails: bool,
+        /// The task asks for a fused claim when it launches, as a handler that finishes at once on
+        /// another thread does. The fake keeps the limit that it reserved.
+        reserves_at_launch: bool,
     }
 
     impl FakeTask {
         fn ready() -> Self {
-            Self { id: 0, handled: true, fuse: false, gate: None, queue: 0 }
+            Self {
+                id: 0,
+                handled: true,
+                fuse: false,
+                gate: None,
+                queue: 0,
+                settlement_fails: false,
+                reserves_at_launch: false,
+            }
         }
 
         fn unhandled(id: u128) -> Self {
@@ -861,6 +950,14 @@ mod tests {
         released: AtomicUsize,
         /// The claim gate, open unless a test closes it.
         gate: watch::Sender<bool>,
+        /// Makes the next claim that the test answers fail after it returns its tasks.
+        claim_fails: Arc<AtomicBool>,
+        /// The fused claim limits that tasks reserved when they launched, `None` when refused.
+        launch_reservations: Mutex<Vec<Option<usize>>>,
+        /// Makes the next claim panic before it sends its request.
+        claim_panics: AtomicBool,
+        /// The registry wake of the loop. A failing execution wakes the loop with it.
+        registry: Arc<Notify>,
         /// Each plain claim asks one queue, in rotation.
         next_queue: AtomicUsize,
         /// The queue the last plain claim asked.
@@ -933,13 +1030,22 @@ mod tests {
             limit: usize,
             fast_limit: usize,
             asked: AskedQueues<FakeTask>,
-        ) -> impl Future<Output = Vec<FakeTask>> + Send + 'static {
+        ) -> impl Future<Output = (Vec<FakeTask>, Option<Error>)> + Send + 'static {
             let queue = self.next_queue.fetch_add(1, Ordering::SeqCst) % self.queue_count;
             asked.record(queue);
             self.last_asked.store(queue, Ordering::SeqCst);
             let (answer, answered) = oneshot::channel();
             let _ = self.claims.send((limit, fast_limit, answer));
-            async move { answered.await.unwrap_or_default() }
+            let claim_fails = Arc::clone(&self.claim_fails);
+            let claim_panics = self.claim_panics.swap(false, Ordering::SeqCst);
+            async move {
+                assert!(!claim_panics, "the claim panicked");
+                let tasks = answered.await.unwrap_or_default();
+                let error = claim_fails
+                    .swap(false, Ordering::SeqCst)
+                    .then(|| Error::invalid("the claim failed"));
+                (tasks, error)
+            }
         }
 
         fn launch(
@@ -957,10 +1063,24 @@ mod tests {
                 return false;
             }
             self.started.fetch_add(1, Ordering::SeqCst);
+            if task.reserves_at_launch {
+                let limit = ticket.reserve().as_ref().map(Reservation::limit);
+                lock(&self.launch_reservations).push(limit);
+            }
             let fused = self.fused.clone();
+            let registry = Arc::clone(&self.registry);
             executions.spawn(async move {
                 if let Some(gate) = task.gate {
                     let _ = gate.await;
+                }
+                if task.settlement_fails {
+                    // As `spawn_execution` does, the failed execution closes the claims before it
+                    // frees its slot. Then another event wakes the loop before the error arrives.
+                    ticket.close_claims();
+                    drop(ticket);
+                    registry.notify_one();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    return Err(Error::invalid("the settlement write failed"));
                 }
                 if task.fuse {
                     let reservation = ticket.reserve();
@@ -1010,6 +1130,10 @@ mod tests {
                 started: Arc::new(AtomicUsize::new(0)),
                 released: AtomicUsize::new(0),
                 gate: watch::Sender::new(true),
+                claim_fails: Arc::new(AtomicBool::new(false)),
+                launch_reservations: Mutex::default(),
+                claim_panics: AtomicBool::new(false),
+                registry: Arc::new(Notify::new()),
                 next_queue: AtomicUsize::new(0),
                 last_asked: AtomicUsize::new(0),
                 log: crate::stdout_log::WorkerLog::off(),
@@ -1024,7 +1148,8 @@ mod tests {
         fused: mpsc::UnboundedReceiver<FusedRequest>,
         notification: Arc<Notify>,
         stop: Option<oneshot::Sender<()>>,
-        running: tokio::task::JoinHandle<()>,
+        /// Returns the first error of the run.
+        running: tokio::task::JoinHandle<Option<Error>>,
     }
 
     struct Setup {
@@ -1067,7 +1192,7 @@ mod tests {
                 tokio::spawn(async move {
                     let mut executions = JoinSet::new();
                     let mut first_error = None;
-                    let registry = Notify::new();
+                    let registry = Arc::clone(&worker.registry);
                     let shutdown = std::pin::pin!(async move {
                         let _ = stopped.await;
                     });
@@ -1082,6 +1207,7 @@ mod tests {
                     )
                     .await;
                     while executions.join_next().await.is_some() {}
+                    first_error
                 })
             };
             Self { worker, claims, fused, notification, stop: Some(stop), running }
@@ -1108,6 +1234,14 @@ mod tests {
                 .await
                 .expect("no task completed")
                 .expect("the fake dropped its fused channel")
+        }
+
+        /// Waits until the loop ends without a stop, and returns the first error of the run.
+        async fn ended(mut self) -> Option<Error> {
+            tokio::time::timeout(WAIT, &mut self.running)
+                .await
+                .expect("the loop did not end")
+                .expect("the loop panicked")
         }
 
         /// Stops the loop. Claims the test has not answered return nothing.
@@ -1516,6 +1650,165 @@ mod tests {
         let (_, _, answer) = harness.next_claim().await;
         let _ = answer.send(Vec::new());
         harness.stop().await;
+    }
+
+    // SM-2086: the claim gate closes and opens during a release wait. A claim at once would lease
+    // again the task that no handler here can run, so the wait keeps its deadline, as in the other
+    // six SDKs.
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_gate_does_not_end_a_release_wait() {
+        let poll = Duration::from_secs(60);
+        let mut harness = Harness::start_plain(1, poll, false);
+        harness.release_twice().await;
+        settled().await;
+        harness.worker.gate.send_replace(false);
+        settled().await;
+        harness.worker.gate.send_replace(true);
+        tokio::time::sleep(poll / 2).await;
+        assert!(harness.claims.try_recv().is_err(), "an opened gate ended the release wait");
+        tokio::time::sleep(poll / 2).await;
+        let (_, _, answer) = harness.next_claim().await;
+        let _ = answer.send(Vec::new());
+        harness.stop().await;
+    }
+
+    // SM-1830: a claim error ends the run, as in the other six SDKs. The task that the failed claim
+    // returned still runs, and the loop starts no other claim for the free slot.
+    #[tokio::test]
+    async fn a_claim_error_ends_the_run_after_the_tasks_of_the_claim() {
+        let mut harness = Harness::start_plain(2, Duration::from_secs(60), false);
+        let (_, _, answer) = harness.next_claim().await;
+        harness.worker.claim_fails.store(true, Ordering::SeqCst);
+        let (tasks, mut finishers) = gated(1);
+        let _ = answer.send(tasks);
+        settled().await;
+        assert!(harness.claims.try_recv().is_err(), "the loop claimed again after a claim error");
+        assert_eq!(harness.worker.started.load(Ordering::SeqCst), 1);
+        let _ = finishers.remove(0).send(());
+        let error = harness.ended().await.map(|error| error.to_string());
+        assert!(
+            error.as_deref().is_some_and(|error| error.contains("the claim failed")),
+            "{error:?}"
+        );
+    }
+
+    // SM-1830: a claim fails after it leased a task. The task runs, but it cannot reserve a fused
+    // claim: the error closed the reservations before the task launched. The fake reserves at
+    // launch, as a handler that finishes at once on another thread can.
+    #[tokio::test]
+    async fn a_task_of_a_failed_claim_reserves_no_fused_claim() {
+        let mut harness = Harness::start_plain(4, Duration::from_secs(60), false);
+        let (_, _, answer) = harness.next_claim().await;
+        harness.worker.claim_fails.store(true, Ordering::SeqCst);
+        let _ = answer.send(vec![FakeTask { reserves_at_launch: true, ..FakeTask::ready() }]);
+        let worker = Arc::clone(&harness.worker);
+        assert!(harness.ended().await.is_some(), "the claim error did not end the run");
+        assert_eq!(*lock(&worker.launch_reservations), [None], "a task reserved a fused claim");
+    }
+
+    // SM-1830: a claim that panics is a claim error. It ends the run, as Go turns the panic of a
+    // claim into an error. Before, the Rust loop logged the panic and claimed again.
+    #[tokio::test]
+    async fn a_panicked_claim_ends_the_run() {
+        let harness = Harness::start(Setup { concurrency: 1, paused: true, ..Setup::default() });
+        harness.worker.claim_panics.store(true, Ordering::SeqCst);
+        harness.worker.paused.store(false, Ordering::SeqCst);
+        harness.notification.notify_one();
+        let error = harness.ended().await.map(|error| error.to_string());
+        assert!(error.as_deref().is_some_and(|error| error.contains("panicked")), "{error:?}");
+    }
+
+    // SM-2086: the gate closes and opens again, and a registry wake reaches the loop at the same
+    // time. Whichever event the loop takes first, the change ends the ordinary empty wait. The
+    // test repeats the race, because the loop picks among ready events at random.
+    #[tokio::test(start_paused = true)]
+    async fn a_gate_change_ends_an_ordinary_empty_wait_when_another_event_wins() {
+        let poll = Duration::from_secs(60);
+        let mut harness = Harness::start_plain(1, poll, false);
+        for _ in 0..16 {
+            let (_, _, answer) = harness.next_claim().await;
+            let _ = answer.send(Vec::new());
+            settled().await;
+            let flipped = Instant::now();
+            harness.worker.gate.send_replace(false);
+            harness.worker.gate.send_replace(true);
+            harness.worker.registry.notify_one();
+            let (_, _, answer) = harness.next_claim().await;
+            assert!(flipped.elapsed() < poll / 2, "the empty wait outlived the reconnect");
+            let _ = answer.send(vec![FakeTask::ready()]);
+        }
+        harness.stop().await;
+    }
+
+    // SM-2086: a pause and a resume while the gate is closed end a release wait, as in TypeScript
+    // and Go. When the gate opens, the worker claims at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_while_the_gate_is_closed_ends_a_release_wait() {
+        let poll = Duration::from_secs(60);
+        let mut harness = Harness::start_plain(1, poll, false);
+        harness.release_twice().await;
+        settled().await;
+        harness.worker.gate.send_replace(false);
+        settled().await;
+        harness.worker.paused.store(true, Ordering::SeqCst);
+        harness.notification.notify_one();
+        settled().await;
+        harness.worker.paused.store(false, Ordering::SeqCst);
+        harness.notification.notify_one();
+        settled().await;
+        let opened = Instant::now();
+        harness.worker.gate.send_replace(true);
+        let (_, _, answer) = harness.next_claim().await;
+        assert!(opened.elapsed() < poll / 2, "the release wait outlived the pause");
+        let _ = answer.send(Vec::new());
+        harness.stop().await;
+    }
+
+    // SM-2086: the gate closes and opens again before the loop reads it. The change still ends an
+    // ordinary empty wait, so the worker claims at once, as Go does on its reconnect wake.
+    #[tokio::test(start_paused = true)]
+    async fn a_gate_that_closes_and_opens_at_once_ends_an_ordinary_empty_wait() {
+        let poll = Duration::from_secs(60);
+        let mut harness = Harness::start_plain(1, poll, false);
+        let (_, _, answer) = harness.next_claim().await;
+        let _ = answer.send(Vec::new());
+        settled().await;
+        let flipped = Instant::now();
+        harness.worker.gate.send_replace(false);
+        harness.worker.gate.send_replace(true);
+        let (_, _, answer) = harness.next_claim().await;
+        assert!(flipped.elapsed() < poll / 2, "the empty wait outlived the reconnect");
+        let _ = answer.send(Vec::new());
+        harness.stop().await;
+    }
+
+    // SM-1830: a failed execution frees its slot, and another event wakes the loop before the
+    // error arrives. The loop does not claim for that slot, because the execution closed the
+    // claims first.
+    #[tokio::test]
+    async fn a_failed_execution_gets_no_claim_for_its_slot() {
+        let mut harness = Harness::start_plain(1, Duration::from_secs(60), false);
+        let (_, _, answer) = harness.next_claim().await;
+        let _ = answer.send(vec![FakeTask { settlement_fails: true, ..FakeTask::ready() }]);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(harness.claims.try_recv().is_err(), "the loop claimed the freed slot");
+        assert!(harness.ended().await.is_some(), "the failed execution did not end the run");
+    }
+
+    // SM-1830: a failed settlement write ends the run, as in the other six SDKs. Before, the Rust
+    // loop claimed again and gave the error only at the stop.
+    #[tokio::test]
+    async fn a_failed_settlement_write_ends_the_run() {
+        let mut harness = Harness::start_plain(1, Duration::from_secs(60), false);
+        let (_, _, answer) = harness.next_claim().await;
+        let _ = answer.send(vec![FakeTask { settlement_fails: true, ..FakeTask::ready() }]);
+        settled().await;
+        assert!(harness.claims.try_recv().is_err(), "the loop claimed again after the failure");
+        let error = harness.ended().await.map(|error| error.to_string());
+        assert!(
+            error.as_deref().is_some_and(|error| error.contains("the settlement write failed")),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]

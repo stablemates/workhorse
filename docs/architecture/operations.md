@@ -146,7 +146,7 @@ These failures stop the worker. `run()` rejects, and the process runner starts i
   the schema compatibility check refuses the installed schema. The startup budget is the larger of
   `heartbeatMs` and 5 seconds.
 - A failed claim statement. [Task lifecycle: Claim errors](lifecycle.md#claim-errors) states this
-  rule for each SDK. A Rust worker continues after a claim error.
+  rule for each SDK.
 - A failed maintenance statement: `tick_v1`, the schedule firing, or a maintenance routine. Since
   schema version 94, an error of one schedule definition does not fail the schedule firing. The
   pass records it on the definition row

@@ -1582,8 +1582,9 @@ across worker processes.
 
 A claim error is an error from a claim statement: `claim_many_v2`, or the fast-tier claim that
 sends `complete_many_and_claim_v2` with no completion. A lost connection, a failed connection
-checkout, and a cancelled statement are examples. A claim error ends the worker run in every SDK
-except Rust. Thus the caller and the process runner see the database failure.
+checkout, and a cancelled statement are examples. A claim error ends the worker run in each of the
+seven SDKs. Thus the caller and the process runner see the database failure. Before SM-1830, the
+Rust worker logged a claim error and continued.
 
 **Example.**
 
@@ -1594,7 +1595,7 @@ except Rust. Thus the caller and the process runner see the database failure.
    and drains.
 5. `Worker.run()` rejects with the claim error.
 
-In TypeScript, Python, Go, Ruby, the JVM, and .NET, a claim error has these results:
+In each SDK, a claim error has these results:
 
 1. The worker records the first claim error of the run. It starts no other claim, and it gives no
    new claim reservation to a fused completion. A fused completion that already has a reservation
@@ -1603,19 +1604,22 @@ In TypeScript, Python, Go, Ruby, the JVM, and .NET, a claim error has these resu
    lease ([Dispatch loop](#dispatch-loop)).
 3. The run waits for its claims in flight. Then it drains its active handlers as a stop does
    ([Pause, resume, and stop](#pause-resume-and-stop) and [Statement bounds](#statement-bounds)).
-4. The run then gives the claim error to its caller. Only TypeScript and Go can add other errors, as
-   the list below states. The run does not back off and claim again.
+4. The run then gives an error to its caller, as the list below states. The worker starts no
+   further claim.
 
-| SDK        | Function that records the error                                                      | Run that ends                                                |
-| ---------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| TypeScript | `claimNextMany`, then `settleClaim` in `dispatchLoop`, or `runBatch` for `runOnce()` | `Worker.run()` and `Worker.runOnce()` reject                 |
-| Python     | `_run_dispatch_claim`, then `_settle_claim_progress`                                 | `Worker.run()`, `Worker.run_once()`, and `AsyncWorker` raise |
-| Go         | `settleClaim` in `dispatch`, or `runOnce`                                            | `Worker.Run` and `Worker.RunOnce` return the error           |
-| Ruby       | `start_claim`, then `settle_claim_progress`, raised by `dispatch`                    | `Worker#run` and `Worker#run_once` raise                     |
-| JVM        | `startClaim`, then `settleClaimProgress`, thrown by `dispatch`                       | `Worker.run()` and `Worker.runOnce()` throw                  |
-| .NET       | `StartClaim`, then `SettleClaimProgress`, thrown by `DispatchAsync`                  | `Worker.RunAsync` and `Worker.RunOnceAsync` throw            |
+| SDK        | Function that records the error                                                      | Run that ends                                                                                |
+| ---------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| TypeScript | `claimNextMany`, then `settleClaim` in `dispatchLoop`, or `runBatch` for `runOnce()` | `Worker.run()` and `Worker.runOnce()` reject                                                 |
+| Python     | `_run_dispatch_claim`, then `_settle_claim_progress`                                 | `Worker.run()`, `Worker.run_once()`, and `AsyncWorker` raise                                 |
+| Go         | `settleClaim` in `dispatch`, or `runOnce`                                            | `Worker.Run` and `Worker.RunOnce` return the error                                           |
+| Ruby       | `start_claim`, then `settle_claim_progress`, raised by `dispatch`                    | `Worker#run` and `Worker#run_once` raise                                                     |
+| JVM        | `startClaim`, then `settleClaimProgress`, thrown by `dispatch`                       | `Worker.run()` and `Worker.runOnce()` throw                                                  |
+| .NET       | `StartClaim`, then `SettleClaimProgress`, thrown by `DispatchAsync`                  | `Worker.RunAsync` and `Worker.RunOnceAsync` throw                                            |
+| Rust       | `WorkerDispatch::claim`, then `Dispatcher::settle` in `dispatch`                     | `Worker::run` returns the error. `Worker::run_once` returns it if the claim returned no task |
 
-If the run also has another failure, each SDK gives one error to its caller:
+If the run also has another failure, each SDK gives an error to its caller. The error that a run
+gives in this case is not part of the contract (SM-1830). A caller must not depend on it. The SDKs
+give these errors at this time:
 
 - TypeScript gives the first failure that the run observes. A failed settlement write that comes
   after a claim error does not replace it. If the stop path of `run()` also fails, for example at
@@ -1626,6 +1630,9 @@ If the run also has another failure, each SDK gives one error to its caller:
   `Run` joins the error with `ErrShutdownIncomplete`.
 - Ruby, the JVM, and .NET give the claim error. It replaces a maintenance error, a failed settlement
   write, and the shutdown-incomplete error.
+- Rust gives a maintenance error first. Then it gives the first claim error or failed settlement
+  write that `dispatch` observes. If the drain abandoned a handler, `Worker::run` returns
+  `Error::ShutdownIncomplete` and logs the other error.
 - In a single pass, TypeScript `runOnce()` and Go `RunOnce` give a failed settlement write before the
   claim error. The single passes of the other SDKs use the order of their run.
 
@@ -1635,12 +1642,15 @@ Each SDK reports a claim error as follows:
   Python calls `_report_fatal_error`. The worker process runner of these two SDKs then starts its
   shutdown deadline at once ([Python worker processes](schema-and-protocol.md#python-worker-processes)).
 - Go, Ruby, the JVM, and .NET log no event for the claim error. The caller of the run receives it.
+- Rust logs the warning "task claim failed" without an event name. The caller of the run receives
+  the error. A claim task that panics is also a claim error: Rust logs "task claim panicked", and
+  the run ends, as Go turns the panic of a claim into an error.
 
-**Rust.** A claim error does not end the Rust worker run. `WorkerDispatch::claim` logs the warning
-"task claim failed" and keeps the tasks that the claim returned. If the claim returned no task that
-the worker can run, `Dispatcher::settle` waits as after an empty claim. The run continues.
-`Worker::run_once` returns the claim error if the claim returned no task. [ADR 0076](../decisions/0076-keep-overlapping-batched-claims-in-flight-to-fill-worker-slots.md),
-rule 9, records this difference and leaves its alignment to a separate decision.
+A failed settlement write also ends the run in each SDK. The run stops its claims and drains as for
+a claim error ([Database failures that stop a
+worker](operations.md#database-failures-that-stop-a-worker)). [ADR
+0076](../decisions/0076-keep-overlapping-batched-claims-in-flight-to-fill-worker-slots.md), rule 9,
+records this policy.
 
 These failures are not claim errors, and the run continues:
 
@@ -1651,11 +1661,11 @@ These failures are not claim errors, and the run continues:
 - The fast-tier claim fails with SQLSTATE `P1007` on a full-tier queue. The worker claims from that
   queue through `claim_many_v2` instead.
 - In the JVM and .NET, a claim fails with `IsolationLevelException`, SQLSTATE `0A000`. The worker logs
-  `workhorse.worker.claim_isolation` and treats the claim as empty. In TypeScript, Python, Go, and
-  Ruby, a `0A000` claim error ends the run.
+  `workhorse.worker.claim_isolation` and treats the claim as empty. In TypeScript, Python, Go, Rust,
+  and Ruby, a `0A000` claim error ends the run.
 
 A failed `complete_many_and_claim_v2` that completes a task is a failed settlement write, not a claim
-error. Except in Rust, it ends the run as a failed settlement write does
+error. It ends the run as a failed settlement write does
 ([Database failures that stop a worker](operations.md#database-failures-that-stop-a-worker)).
 
 #### Statement bounds
@@ -2402,8 +2412,7 @@ attempt's fence before the attempt ends (SM-1811, SM-1884):
 
 The reconciliation calls `expire_owned_telemetry_v1`. The answer gives the handler outcome. Each SDK
 writes the metric outcome in the `workhorse.task.execution_finished` log record for a known outcome.
-The span column states the values of TypeScript, Python, Go, Ruby, the JVM, and .NET. The Rust
-handler span has no outcome attribute.
+The span column states the values of each of the seven SDKs.
 
 | `expire_owned_telemetry_v1` answer                      | Metric outcome      | Span outcome        |
 | ------------------------------------------------------- | ------------------- | ------------------- |
@@ -2445,8 +2454,8 @@ handler span has no outcome attribute.
   worker catches the error, and the run continues.
 
 If `fail_v2` or `release_owned_v1` answers `cancel_requested` and `acknowledge_cancel_v1` refuses,
-the worker also settles nothing. Each SDK then reports `lease_lost` on the metric. TypeScript,
-Python, Go, Ruby, the JVM, and .NET report `stale` on the span (SM-1863, SM-1884).
+the worker also settles nothing. Each SDK then reports `lease_lost` on the metric and `stale` on
+the span (SM-1863, SM-1884, SM-2109).
 
 A lost lease ends only its activation, also for the release of a task that has no handler. Each SDK
 records `lease_lost` and writes it in the `workhorse.task.execution_finished` record, and the worker
@@ -2459,7 +2468,7 @@ A heartbeat or an expiry request can deliver a cancellation while the handler ru
 records `unknown`, `workhorse.handler.executions` does not count it, and the worker writes no
 `workhorse.task.execution_finished` record. The run continues. The handler span outcome is
 `canceled` only after PostgreSQL accepts the acknowledgement. A refused acknowledgement is `stale`,
-and a failed request is `unknown`. The Rust handler span has no outcome attribute. This rule covers
+and a failed request is `unknown`. This rule covers
 the direct settlement of a delivered cancellation, as [Structured logs](telemetry.md#structured-logs)
 states. During the reconciliation of a refused settlement, a refused acknowledgement is a lost
 lease, as the paragraph above states. This rule also applies when a heartbeat delivered the
@@ -2741,7 +2750,8 @@ A Go worker starts and claims under these rules (ADR 0071, SM-1576).
     connection also does not close it. A round that discards its connection closes the gate until
     the replacement arrives.
 12. When the replacement arrives, the loop wakes the dispatch loop of each worker on the pool. The
-    wake ends a poll wait, so the first claim starts at once, not at the next poll.
+    wake ends an ordinary poll wait, so the first claim starts at once, not at the next poll. A
+    release wait keeps its deadline (SM-2086).
 13. On stop, `dispatch` waits for every claim and every fused claim in flight before it returns. It
     has no deadline of its own. The drain context ends a claim statement at the end of the grace,
     and the execution context ends a fused completion. If claims are still in flight when the grace
@@ -3602,6 +3612,12 @@ that ignores the filter for the whole fixture. Their field `unfilteredClaim` hol
 body. The runner restores the function after the fixture.
 
 A pause ends a release wait. Thus a resume claims at once, as it does after an ordinary empty wait.
+
+The return of the heartbeat connection does not end a release wait. Each of the seven SDKs follows
+this rule (SM-2086). While the claim gate is closed, the worker starts no claim. When the gate
+opens, the worker waits for the deadline of the release wait. A claim at once would lease the
+released task again, and no handler of the worker can run it. The return of the connection ends an
+ordinary empty wait, so the worker then claims at once.
 
 A fused completion claim does not start while an empty wait is active. In every SDK, a fused claim
 that returns only tasks of unregistered types releases them and does not change the backoff.

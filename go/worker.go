@@ -1270,7 +1270,8 @@ func (worker *Worker) dispatch(ctx context.Context, environment dispatchEnvironm
 	// Set by a claim that found nothing to run. No claim starts until its deadline or a wake that
 	// arrived after that claim started. A release wait follows a claim that released every task it
 	// claimed. Each release notifies the queue, so a wake does not end that wait: only its
-	// deadline, a stop, a pause, or the return of the heartbeat connection does.
+	// deadline, a stop, or a pause does. The return of the heartbeat connection also does not end
+	// it.
 	var emptyWait *struct {
 		deadline    time.Time
 		wakeVersion int
@@ -1663,8 +1664,12 @@ func (worker *Worker) dispatch(ctx context.Context, environment dispatchEnvironm
 			wakeVersion++
 			notificationDelayPending = true
 		case <-environment.heartbeatWake:
-			// The heartbeat connection is back. Claims start now, not at the next poll.
-			emptyWait = nil
+			// The heartbeat connection is back. Claims start now, not at the next poll. A release
+			// wait keeps its deadline, because a claim now would lease again a task that no
+			// handler here can run.
+			if emptyWait != nil && !emptyWait.release {
+				emptyWait = nil
+			}
 		case <-worker.endedRunSlotFreed:
 			// An execution of an ended run freed its slot. A claim for it starts now, not at the
 			// next poll.

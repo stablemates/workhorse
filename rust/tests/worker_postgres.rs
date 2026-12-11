@@ -4166,3 +4166,58 @@ async fn a_failed_maintenance_pass_drains_the_tasks_in_flight_and_ends_the_run()
     // The draining run claims no more work.
     assert_eq!(harness.state(late).await, TaskState::Ready);
 }
+
+/// SM-1830: a claim error ends the run, as in the other six SDKs. Before, the Rust worker logged
+/// the error, waited as after an empty claim, and continued, so a supervisor saw a live worker that
+/// claimed nothing.
+#[tokio::test]
+async fn a_claim_error_ends_the_run() {
+    let Some(harness) = harness("worker_claim_error_ends_run").await else { return };
+    let observer = harness.database.connect().await;
+    let first = harness.enqueue("rust.first", json!({}), EnqueueOptions::default()).await;
+    let worker = harness.worker(options());
+    worker.handle("rust.first", |_: Value, _| async { Ok::<_, HandlerError>(json!(null)) });
+    let (_stop, running) = run(&worker);
+    harness.wait_for(first, TaskState::Succeeded).await;
+    // A full-tier queue claims through claim_many_v2, so each later claim fails.
+    observer
+        .batch_execute(
+            "ALTER FUNCTION workhorse.claim_many_v2 RENAME TO test_claim_many_v2_removed",
+        )
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(WAIT, running)
+        .await
+        .expect("the run continued after the claim error")
+        .unwrap();
+    let error = outcome.expect_err("the run ended without the claim error");
+    assert!(format!("{error:?}").contains("claim_many_v2"), "{error:?}");
+}
+
+/// SM-1830: a failed settlement write ends the run, as in the other six SDKs. Before, the Rust
+/// worker kept the error, continued to claim, and returned the error only at the stop.
+#[tokio::test]
+async fn a_failed_settlement_write_ends_the_run() {
+    let Some(harness) = harness("worker_settlement_error_ends_run").await else { return };
+    let observer = harness.database.connect().await;
+    observer
+        .batch_execute(
+            "CREATE OR REPLACE FUNCTION workhorse.complete_v1(
+               p_task_id uuid, p_worker_id text, p_fence_token bigint,
+               p_result jsonb DEFAULT 'null'::jsonb)
+               RETURNS boolean LANGUAGE plpgsql AS $body$
+               BEGIN RAISE EXCEPTION 'injected completion failure'; END $body$;",
+        )
+        .await
+        .unwrap();
+    harness.enqueue("rust.completes", json!({}), EnqueueOptions::default()).await;
+    let worker = harness.worker(options());
+    worker.handle("rust.completes", |_: Value, _| async { Ok::<_, HandlerError>(json!(null)) });
+    let (_stop, running) = run(&worker);
+    let outcome = tokio::time::timeout(WAIT, running)
+        .await
+        .expect("the run continued after the failed settlement write")
+        .unwrap();
+    let error = outcome.expect_err("the run ended without the error of the write");
+    assert!(format!("{error:?}").contains("injected completion failure"), "{error:?}");
+}

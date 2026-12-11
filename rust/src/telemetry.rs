@@ -142,6 +142,8 @@ pub(crate) fn record_redrive(status: &str, count: u64) {
 
 /// The `workhorse.handler` consumer span, parented on the task's stored W3C trace context.
 ///
+/// The worker records `workhorse.handler.outcome` when the attempt settles (SM-2109).
+///
 /// The `tracing` span keeps its contextual parent, so its log events still nest under the caller's
 /// span. Its OpenTelemetry parent is only the stored context: a task descends from the trace its
 /// enqueue stored, and a task without one starts a new trace.
@@ -154,6 +156,7 @@ pub(crate) fn handler_span(task: &ClaimedTask) -> tracing::Span {
         workhorse.task.id = %task.id,
         workhorse.task.type = %task.task_type,
         workhorse.task.attempt = task.attempt,
+        workhorse.handler.outcome = tracing::field::Empty,
     );
     #[cfg(feature = "opentelemetry")]
     {

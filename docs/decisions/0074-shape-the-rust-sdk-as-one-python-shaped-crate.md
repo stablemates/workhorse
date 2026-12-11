@@ -669,7 +669,7 @@ the spans and the instruments of the seven SDKs and found these facts:
    worker on a custom queue without `heartbeatMany` and without the shared heartbeat connection
    calls the `heartbeatStatus` of that queue. A span then comes only from the custom queue
    ([TypeScript spans](../architecture/telemetry.md#typescript-spans)).
-3. The handler span gets only the error status. It gets no `exception` event and no
+3. The handler span gets only the error status. It gets no `exception` event. SM-2109 gave it the
    `workhorse.handler.outcome` attribute.
 4. The worker records 14 instruments of the shared set, and the queue and `Admin` record the
    cancellation and redrive counters. The worker records no maintenance, schedule, or enqueue
@@ -677,8 +677,8 @@ the spans and the instruments of the seven SDKs and found these facts:
 
 The maintainer decided that the missing `workhorse.claim`, `workhorse.complete`,
 `workhorse.recovery`, and `workhorse.maintenance` spans and the missing `exception` event stay. Two
-of these decisions have a condition. The missing `workhorse.complete` span stays only if SM-2109
-adds the outcome attribute to the handler span. The missing recovery and maintenance spans stay only
+of these decisions have a condition. The missing `workhorse.complete` span stays only if the handler
+span carries the outcome attribute, which SM-2109 added. The missing recovery and maintenance spans stay only
 if SM-2107 adds the maintenance metrics. The missing `workhorse.claim` span has no condition.
 
 [Span and instrument differences](../parity.md#span-and-instrument-differences) states these

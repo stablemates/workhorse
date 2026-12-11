@@ -35,6 +35,37 @@ const EXPIRATION_SKEW: Duration = Duration::from_millis(1);
 /// The `handler.outcome` attribute, and the settlement one execution reached.
 type Outcome = &'static str;
 
+/// The `workhorse.handler.outcome` of the handler span (SM-2109). It has the values of the
+/// TypeScript span, not the metric outcome. A `fail_v1` or `release_owned_v1` answer sets the
+/// status that PostgreSQL returned, such as `ready`, `scheduled`, or `released`. A reconciliation
+/// sets the cause that it settled. A cancellation that a heartbeat or an expiry request delivered
+/// sets `canceled` only after PostgreSQL accepts its acknowledgement: a refusal sets `stale`, and a
+/// failed request sets `unknown`. Without a set value, the span names the metric outcome, where a
+/// lost lease is `stale` and an attempt timeout is `timeout_exceeded`. Thus an attempt without an
+/// outcome keeps the last status that PostgreSQL returned, or `unknown` when no status came.
+#[derive(Default)]
+struct SpanOutcome(std::sync::Mutex<Option<String>>);
+
+impl SpanOutcome {
+    fn set(&self, outcome: &str) {
+        *lock(&self.0) = Some(outcome.to_owned());
+    }
+
+    /// Records the span outcome on `span`, which settled with the metric outcome `settled`.
+    fn record(&self, span: &tracing::Span, settled: Outcome) {
+        let set = lock(&self.0).take();
+        let outcome = set.as_deref().unwrap_or(match settled {
+            "lease_lost" => "stale",
+            "timeout" => "timeout_exceeded",
+            other => other,
+        });
+        // A subscriber that panics must not unwind an attempt that PostgreSQL already settled.
+        telemetry::contain(|| {
+            span.record("workhorse.handler.outcome", outcome);
+        });
+    }
+}
+
 fn instant_at(at: DateTime<Utc>) -> Instant {
     Instant::now() + (at - Utc::now()).to_std().unwrap_or_default() + EXPIRATION_SKEW
 }
@@ -319,6 +350,7 @@ impl Inner {
             }
         }
         drop(membership);
+        let span_outcome = SpanOutcome::default();
         let result: HandlerResult = result
             .unwrap_or_else(|panic| Err(HandlerError::from_panic(&task.task_type, false, panic)));
 
@@ -344,12 +376,21 @@ impl Inner {
             }
             Ok("suspended")
         } else {
-            self.settle(&task, result, expired, rejected, token.reason_at_return(), slot)
-                .instrument(span.clone())
-                .await
+            self.settle(
+                &task,
+                result,
+                expired,
+                rejected,
+                token.reason_at_return(),
+                slot,
+                &span_outcome,
+            )
+            .instrument(span.clone())
+            .await
         };
         let settled = lease_lost_is_an_outcome(&span, settled);
         let outcome = *settled.as_ref().unwrap_or(&"unknown");
+        span_outcome.record(&span, outcome);
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         self.record_handler_metrics(&task, outcome, elapsed);
         // An attempt that settled nothing, such as a refused acknowledgement of a delivered
@@ -370,11 +411,13 @@ impl Inner {
         let started = Instant::now();
         let span = telemetry::handler_span(task);
         self.log_handler_started(task, &span);
+        let span_outcome = SpanOutcome::default();
         let released = lease_lost_is_an_outcome(
             &span,
-            self.release(task, true).instrument(span.clone()).await,
+            self.release(task, true, &span_outcome).instrument(span.clone()).await,
         );
         let outcome = released.as_ref().ok().copied();
+        span_outcome.record(&span, outcome.unwrap_or("unknown"));
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         // The release is the handler activation, so it records the handler metrics, as the
         // TypeScript worker does.
@@ -458,6 +501,9 @@ impl Inner {
         );
     }
 
+    /// Settles one attempt from what its supervision observed, and sets its span outcome.
+    // Each argument is one observation of the attempt that `execute` passes once.
+    #[allow(clippy::too_many_arguments)]
     async fn settle(
         self: &Arc<Self>,
         task: &ClaimedTask,
@@ -466,6 +512,7 @@ impl Inner {
         rejected: Option<OwnershipStatus>,
         reason: Option<CancelReason>,
         slot: Option<&ActiveSlot>,
+        span_outcome: &SpanOutcome,
     ) -> Result<Outcome, Error> {
         let (status, already_expired) = match expired {
             Some(Err(error)) => return Err(error),
@@ -474,14 +521,14 @@ impl Inner {
         };
         match status {
             Some(OwnershipStatus::CancelRequested) => {
-                return self.acknowledge_delivered(task).await
+                return self.acknowledge_delivered(task, span_outcome).await
             }
             Some(OwnershipStatus::DeadlineExceeded) if already_expired => {
                 return Ok("deadline_exceeded")
             }
             Some(OwnershipStatus::TimeoutExceeded) if already_expired => return Ok("timeout"),
             Some(OwnershipStatus::DeadlineExceeded | OwnershipStatus::TimeoutExceeded) => {
-                return self.settle_expiration(task).await
+                return self.settle_expiration(task, span_outcome).await
             }
             Some(OwnershipStatus::Stale) => return Ok("lease_lost"),
             Some(OwnershipStatus::NotDue) => {
@@ -491,15 +538,17 @@ impl Inner {
             Some(OwnershipStatus::Accepted) | None => {}
         }
         match (reason, &result) {
-            (Some(CancelReason::Requested), _) => return self.acknowledge_delivered(task).await,
+            (Some(CancelReason::Requested), _) => {
+                return self.acknowledge_delivered(task, span_outcome).await
+            }
             (Some(CancelReason::DeadlineExceeded | CancelReason::ExecutionTimeout), _) => {
-                return self.settle_expiration(task).await
+                return self.settle_expiration(task, span_outcome).await
             }
             (Some(CancelReason::LeaseLost), _) => return Ok("lease_lost"),
             // A handler that stopped for shutdown returns the task to the queue without an attempt
             // (ADR 0117). A panic still fails the attempt.
             (Some(CancelReason::Shutdown), Err(error)) if !error.is_panic() => {
-                let released = self.release(task, false).await;
+                let released = self.release(task, false, span_outcome).await;
                 return self.after_shutdown(task, released);
             }
             _ => {}
@@ -507,13 +556,14 @@ impl Inner {
         let after_shutdown = reason == Some(CancelReason::Shutdown);
         match result {
             Ok(value) => {
-                let completed = self.complete(task, value, slot, after_shutdown).await;
+                let completed =
+                    self.complete(task, value, slot, after_shutdown, span_outcome).await;
                 if after_shutdown {
                     return self.after_shutdown(task, completed);
                 }
                 completed
             }
-            Err(error) => self.fail_with_state(task, error).await,
+            Err(error) => self.fail_with_state(task, error, span_outcome).await,
         }
     }
 
@@ -551,11 +601,12 @@ impl Inner {
         task: &ClaimedTask,
         error: HandlerError,
         after_shutdown: bool,
+        span_outcome: &SpanOutcome,
     ) -> Result<Outcome, Error> {
         if after_shutdown {
-            return self.release(task, false).await;
+            return self.release(task, false, span_outcome).await;
         }
-        self.fail_with_state(task, error).await
+        self.fail_with_state(task, error, span_outcome).await
     }
 
     /// Asks PostgreSQL once to expire the task's ownership under its fence. If the expiry starts
@@ -630,9 +681,15 @@ impl Inner {
     /// Settles a deadline or an attempt timeout that a heartbeat or the handler cancellation
     /// reported, and returns the cause that PostgreSQL settled. A cancellation that won the fence
     /// before the expiry request is that cause.
-    async fn settle_expiration(&self, task: &ClaimedTask) -> Result<Outcome, Error> {
+    async fn settle_expiration(
+        &self,
+        task: &ClaimedTask,
+        span_outcome: &SpanOutcome,
+    ) -> Result<Outcome, Error> {
         match self.expire_ownership(task).await? {
-            OwnershipStatus::CancelRequested => self.acknowledge_delivered(task).await,
+            OwnershipStatus::CancelRequested => {
+                self.acknowledge_delivered(task, span_outcome).await
+            }
             OwnershipStatus::DeadlineExceeded => Ok("deadline_exceeded"),
             OwnershipStatus::TimeoutExceeded => Ok("timeout"),
             OwnershipStatus::NotDue => {
@@ -673,33 +730,78 @@ impl Inner {
     /// Settles a cancellation that a heartbeat or an expiry request outside a reconciliation
     /// delivered while the handler ran. If PostgreSQL refuses the acknowledgement, the attempt
     /// settled nothing, so it has no outcome and the worker continues, as TypeScript, Python, Ruby,
-    /// the JVM, and .NET do.
-    async fn acknowledge_delivered(&self, task: &ClaimedTask) -> Result<Outcome, Error> {
-        Ok(if self.acknowledge_cancel(task).await? { "canceled" } else { "unknown" })
+    /// the JVM, and .NET do. The span outcome is then `stale`, and `unknown` after a failed
+    /// request.
+    async fn acknowledge_delivered(
+        &self,
+        task: &ClaimedTask,
+        span_outcome: &SpanOutcome,
+    ) -> Result<Outcome, Error> {
+        match self.acknowledge_cancel(task).await {
+            Ok(true) => {
+                span_outcome.set("canceled");
+                Ok("canceled")
+            }
+            Ok(false) => {
+                span_outcome.set("stale");
+                Ok("unknown")
+            }
+            Err(error) => {
+                span_outcome.set("unknown");
+                Err(error)
+            }
+        }
     }
 
     /// Settles the cancellation that `fail_v1` or `release_owned_v1` answered with, or that
     /// `expire_owned_v1` answered with during the reconciliation of a refused settlement. If
-    /// PostgreSQL refuses it, the attempt reports a lost lease, as in TypeScript. An expiry request
-    /// outside a reconciliation uses `acknowledge_delivered`.
-    async fn acknowledge(&self, task: &ClaimedTask) -> Result<Outcome, Error> {
+    /// PostgreSQL refuses it, the attempt reports a lost lease, and the span outcome is `stale`, as
+    /// in TypeScript. An accepted acknowledgement keeps the span outcome `cancel_requested` of the
+    /// answer. An expiry request outside a reconciliation uses `acknowledge_delivered`.
+    async fn acknowledge(
+        &self,
+        task: &ClaimedTask,
+        span_outcome: &SpanOutcome,
+    ) -> Result<Outcome, Error> {
         if self.acknowledge_cancel(task).await? {
             Ok("canceled")
         } else {
+            span_outcome.set("stale");
             Err(Error::LeaseLost { task_id: task.id, operation: Operation::Heartbeat })
         }
     }
 
-    /// Explains a rejected settlement: a cancellation or expiration that won, or a lost lease.
-    async fn reconcile(&self, task: &ClaimedTask, operation: Operation) -> Result<Outcome, Error> {
+    /// Explains a rejected settlement: a cancellation or expiration that won, or a lost lease. It
+    /// sets the cause that it settled as the span outcome. A failed request keeps the span outcome
+    /// of the answer that it explains.
+    async fn reconcile(
+        &self,
+        task: &ClaimedTask,
+        operation: Operation,
+        span_outcome: &SpanOutcome,
+    ) -> Result<Outcome, Error> {
         if self.acknowledge_cancel(task).await? {
+            span_outcome.set("canceled");
             return Ok("canceled");
         }
         match self.expire_ownership(task).await? {
-            OwnershipStatus::CancelRequested => self.acknowledge(task).await,
-            OwnershipStatus::DeadlineExceeded => Ok("deadline_exceeded"),
-            OwnershipStatus::TimeoutExceeded => Ok("timeout"),
-            _ => Err(Error::LeaseLost { task_id: task.id, operation }),
+            OwnershipStatus::CancelRequested => {
+                let acknowledged = self.acknowledge(task, span_outcome).await?;
+                span_outcome.set("canceled");
+                Ok(acknowledged)
+            }
+            OwnershipStatus::DeadlineExceeded => {
+                span_outcome.set("deadline_exceeded");
+                Ok("deadline_exceeded")
+            }
+            OwnershipStatus::TimeoutExceeded => {
+                span_outcome.set("timeout_exceeded");
+                Ok("timeout")
+            }
+            _ => {
+                span_outcome.set("stale");
+                Err(Error::LeaseLost { task_id: task.id, operation })
+            }
         }
     }
 
@@ -709,10 +811,11 @@ impl Inner {
         result: Value,
         slot: Option<&ActiveSlot>,
         after_shutdown: bool,
+        span_outcome: &SpanOutcome,
     ) -> Result<Outcome, Error> {
         if let Some(version) = &task.contract_version {
             if let Err(error) = self.validate_result(task, version, &result).await {
-                return self.refuse_result(task, error, after_shutdown).await;
+                return self.refuse_result(task, error, after_shutdown, span_outcome).await;
             }
         }
         if holds_nul(&result) {
@@ -721,7 +824,9 @@ impl Inner {
                  jsonb cannot store",
                 task.task_type
             );
-            return self.refuse_result(task, HandlerError::new(message), after_shutdown).await;
+            return self
+                .refuse_result(task, HandlerError::new(message), after_shutdown, span_outcome)
+                .await;
         }
         if let Some(limit) = task.result_max_bytes {
             // PostgreSQL would refuse the completion, which ends the settlement rather than the
@@ -730,7 +835,7 @@ impl Inner {
                 let message =
                     format!("{} result exceeds its configured size limit", task.task_type);
                 let error = HandlerError::named("TaskValueSizeLimitError", message);
-                return self.refuse_result(task, error, after_shutdown).await;
+                return self.refuse_result(task, error, after_shutdown, span_outcome).await;
             }
         }
         let accepted = if task.fast_tier {
@@ -751,7 +856,7 @@ impl Inner {
                 workhorse.complete.accepted = false,
                 workhorse.worker.id = %self.worker_id
             );
-            return self.reconcile(task, Operation::Complete).await;
+            return self.reconcile(task, Operation::Complete, span_outcome).await;
         }
         self.metrics.add(
             Counter::Completed,
@@ -875,10 +980,15 @@ impl Inner {
     }
 
     /// Returns an owned task to its queue without consuming an attempt.
-    pub(super) async fn release(
+    ///
+    /// The worker writes `workhorse.task.release_processed` with the status that PostgreSQL
+    /// returned, for each answer, as the other six SDKs do (SM-2086). The status is also the span
+    /// outcome.
+    async fn release(
         &self,
         task: &ClaimedTask,
         missing: bool,
+        span_outcome: &SpanOutcome,
     ) -> Result<Outcome, Error> {
         if missing {
             crate::stdout_log::worker_log!(
@@ -900,20 +1010,7 @@ impl Inner {
         )
         .await?;
         let status: Option<String> = exactly_one(&rows, "release_owned_v1")?.try_get("status")?;
-        let outcome = match status.as_deref() {
-            Some("released") => "released",
-            Some("cancel_requested") => return self.acknowledge(task).await,
-            Some("deadline_exceeded") => "deadline_exceeded",
-            Some("timeout_exceeded") => "timeout",
-            Some("stale") => return self.reconcile(task, Operation::Release).await,
-            Some("not_due") => "lease_lost",
-            other => {
-                return Err(Error::UnexpectedStatus {
-                    operation: Operation::Release,
-                    status: other.unwrap_or_default().into(),
-                })
-            }
-        };
+        let status = status.unwrap_or_default();
         crate::stdout_log::worker_log!(
             self.log,
             info,
@@ -924,16 +1021,26 @@ impl Inner {
             workhorse.task.attempt = task.attempt,
             workhorse.queue.name = %task.queue,
             workhorse.worker.id = %self.worker_id,
-            workhorse.release.status = outcome
+            workhorse.release.status = status.as_str()
         );
-        Ok(outcome)
+        span_outcome.set(&status);
+        match status.as_str() {
+            "released" => Ok("released"),
+            "cancel_requested" => self.acknowledge(task, span_outcome).await,
+            "deadline_exceeded" => Ok("deadline_exceeded"),
+            "timeout_exceeded" => Ok("timeout"),
+            "stale" => self.reconcile(task, Operation::Release, span_outcome).await,
+            "not_due" => Ok("lease_lost"),
+            _ => Err(Error::UnexpectedStatus { operation: Operation::Release, status }),
+        }
     }
 
     /// Submits a failure; PostgreSQL applies the retry policy and returns the resulting state.
-    pub(super) async fn fail_with_state(
+    async fn fail_with_state(
         &self,
         task: &ClaimedTask,
         error: HandlerError,
+        span_outcome: &SpanOutcome,
     ) -> Result<Outcome, Error> {
         // The settlement runs under the handler span. The handler error gets the error status
         // before the write, so the status stays when PostgreSQL then reports a lost lease, as in
@@ -963,13 +1070,16 @@ impl Inner {
             }
         };
         drop(span);
+        // As in TypeScript, the span outcome is the state that fail_v1 returns, such as `ready` or
+        // `scheduled` for a retry, unless a refused acknowledgement or a reconciliation replaces it.
+        span_outcome.set(&state);
         match state.as_str() {
             "ready" | "scheduled" => Ok("retry"),
             "failed" => Ok("failed"),
-            "cancel_requested" => self.acknowledge(task).await,
+            "cancel_requested" => self.acknowledge(task, span_outcome).await,
             "deadline_exceeded" => Ok("deadline_exceeded"),
             "timeout_exceeded" => Ok("timeout"),
-            "stale" => self.reconcile(task, Operation::Fail).await,
+            "stale" => self.reconcile(task, Operation::Fail, span_outcome).await,
             _ => Err(Error::UnexpectedStatus { operation: Operation::Fail, status: state }),
         }
     }

@@ -2120,8 +2120,9 @@ handler goroutine. The queue cursor advances after every claim attempt. Thus a b
 prevent checks of another configured queue.
 
 While the pool holds no dedicated heartbeat connection, the worker starts no claim, and a fused
-completion claims nothing. When the connection returns, the worker claims at once
-([Heartbeat connection](lifecycle.md#heartbeat-connection)).
+completion claims nothing. When the connection returns, the worker claims at once, unless a release
+wait is active ([Heartbeat connection](lifecycle.md#heartbeat-connection)). A release wait keeps its
+deadline (SM-2086).
 
 An empty sweep waits for `PollInterval` or for a matching PostgreSQL notification. It stops the
 wait at the first of the two.
