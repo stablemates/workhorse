@@ -3153,9 +3153,11 @@ class Worker:
                 self._next_queue_index = (self._next_queue_index + 1) % len(self.queues)
                 self._queue_asked_at[queue_name] = monotonic()
             claim_started_at = monotonic()
+            # A closed gate withdraws the claim before it sends a statement, so it is no error.
             with _start_span(
                 "workhorse.claim",
                 {"workhorse.queue.name": queue_name},
+                signals=(_ClaimGateClosed,),
             ) as claim_span:
                 fast_claim = self._claim_queue(
                     queue_name,
@@ -3669,6 +3671,7 @@ class Worker:
                 has_error = row["error"] is not None
                 total_rows += rows_affected
                 _record_maintenance(
+                    "tick",
                     phase,
                     rows_affected,
                     duration_ms,
@@ -3722,7 +3725,9 @@ class Worker:
                 skipped_lock = row["skipped_lock"] is True
                 has_error = row["error"] is not None
                 total_rows += rows_affected
+                # As in TypeScript, a routine phase has its own loop label.
                 _record_maintenance(
+                    "statistics_rollup" if phase.startswith("stat_") else "background_routines",
                     phase,
                     rows_affected,
                     duration_ms,
@@ -4246,6 +4251,7 @@ class Worker:
             attributes,
             trace_context=task.trace_context,
             consumer=True,
+            marks_errors=False,
         ) as handler_span:
             self._log_sink.emit(
                 "DEBUG",
@@ -4903,22 +4909,17 @@ class Worker:
 
     def _settle_failure(self, task: ClaimedTask, error: Exception) -> tuple[_AttemptOutcome, str]:
         envelope = _error_envelope(error, task.redact_error_details)
+        # As in TypeScript, the worker reads the retry delay before the retry span starts. Thus an
+        # error of the retry delay marks only the handler span.
+        delay = (
+            -1 if _durable_replay_conflict(error) is not None else self._retry_delay_override(task)
+        )
         with _start_span("workhorse.retry", _task_span_attributes(task)) as retry_span:
             state = _require_lifecycle_row(
                 _fenced_write_rows(
                     self._executor,
                     _STATEMENTS.fail,
-                    (
-                        task.id,
-                        self.worker_id,
-                        task.fence_token,
-                        json.dumps(envelope),
-                        (
-                            -1
-                            if _durable_replay_conflict(error) is not None
-                            else self._retry_delay_override(task)
-                        ),
-                    ),
+                    (task.id, self.worker_id, task.fence_token, json.dumps(envelope), delay),
                 )
             )["state"]
             state_text = str(state)

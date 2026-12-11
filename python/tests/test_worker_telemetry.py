@@ -649,7 +649,7 @@ def test_a_failing_worker_instrument_loses_only_its_own_value(
     record.record_heartbeat_round_failure(ConnectionResetError("reset"))
     record.record_heartbeat_late_renewals(1)
     record.record_recovery(1, 1, [{"queue": "isolation", "type": "isolation"}])
-    record.record_maintenance("promote", 1, 1.0, False, True)
+    record.record_maintenance("tick", "promote", 1, 1.0, False, True)
     record.record_schedule_fired("isolation", "nightly", 1.0)
 
     assert seen == set(_WORKER_INSTRUMENTS) - {failing}
@@ -1064,6 +1064,50 @@ def test_a_failed_failure_write_records_the_handler_error_first(
     ]
     assert handler_span.status.status_code is StatusCode.ERROR
     assert _exception_types(handler_span) == ["RuntimeError", "OperationalError"]
+    # The failed write also leaves the retry span, as in TypeScript and Go (SM-2113).
+    [retry_span] = [
+        span
+        for span in SPAN_EXPORTER.get_finished_spans()
+        if span.name == "workhorse.retry" and span.attributes["workhorse.task.id"] == task_id
+    ]
+    assert retry_span.status.status_code is StatusCode.ERROR
+    assert retry_span.status.description is None
+    assert [dict(event.attributes or {}) for event in retry_span.events] == [
+        {"exception.type": "OperationalError", "exception.escaped": False}
+    ]
+
+
+def test_a_failed_completion_write_marks_the_complete_span(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    SPAN_EXPORTER.clear()
+    queue_name = _queue_name("failed-completion-write")
+    with psycopg.connect(database_url) as connection:
+        task_id = Queue(connection, queue_name).enqueue("completion.write", {})
+        connection.commit()
+    send = workhorse.worker._fenced_write_rows
+
+    def fenced_write_rows(executor: Any, statement: Any, parameters: Any) -> Any:
+        if statement is workhorse.worker._STATEMENTS.complete:
+            raise psycopg.OperationalError("the completion write failed")
+        return send(executor, statement, parameters)
+
+    monkeypatch.setattr(workhorse.worker, "_fenced_write_rows", fenced_write_rows)
+    worker = Worker(worker_pool, queue=queue_name, worker_id="python-failed-completion-write")
+    worker.handle("completion.write", lambda _payload, _context: None)
+    with suppress(psycopg.OperationalError):
+        worker.run_once()
+
+    [complete_span] = [
+        span
+        for span in SPAN_EXPORTER.get_finished_spans()
+        if span.name == "workhorse.complete" and span.attributes["workhorse.task.id"] == task_id
+    ]
+    assert complete_span.status.status_code is StatusCode.ERROR
+    assert complete_span.status.description is None
+    assert [dict(event.attributes or {}) for event in complete_span.events] == [
+        {"exception.type": "OperationalError", "exception.escaped": False}
+    ]
 
 
 # The lapsed-lease cases of the Go test worker_refused_completion_outcome_test.go: the boundary that
@@ -2032,6 +2076,13 @@ class _RecordingHistogram:
         self.records.append((amount, dict(attributes or {})))
 
 
+class _MeasurementLog(_RecordingHistogram):
+    """Keep each measurement of a counter or a histogram as (amount, attributes)."""
+
+    def add(self, amount: float, attributes: Mapping[str, object] | None = None) -> None:
+        self.record(amount, attributes)
+
+
 class _FailingHistogram:
     """An instrument whose every measurement raises, as a broken meter provider does."""
 
@@ -2045,19 +2096,29 @@ class _FailingHistogram:
 class _MaintenanceExecutor:
     """Answer the statements of a maintenance pass, and fire the occurrences of `fire`."""
 
-    def __init__(self, fire: Any = None, tick: list[dict[str, object]] | None = None) -> None:
+    def __init__(
+        self,
+        fire: Any = None,
+        tick: list[dict[str, object]] | None = None,
+        routines: list[dict[str, object]] | None = None,
+        fail: Any = None,
+    ) -> None:
         self.fire = fire
         self.tick = tick or []
+        self.routines = routines or []
+        self.fail = fail
         self.statements: list[Any] = []
 
     def rows(self, statement: Any, _parameters: Any = ()) -> list[dict[str, object]]:
         self.statements.append(statement)
+        if statement is self.fail:
+            raise psycopg.OperationalError("the maintenance statement failed")
         if statement is workhorse.worker._STATEMENTS.fire_due_schedules:
             return self.fire() if self.fire is not None else []
         if statement is workhorse.worker._STATEMENTS.tick:
             return self.tick
         if statement is workhorse.worker._STATEMENTS.run_maintenance:
-            return []
+            return self.routines
         raise AssertionError(f"unexpected statement {statement}")
 
 
@@ -2081,6 +2142,165 @@ def _fired(occurrence: datetime) -> list[dict[str, object]]:
             "task_id": "0190a6f8-0000-7000-8000-000000000001",
         }
     ]
+
+
+def _phase(phase: str) -> dict[str, object]:
+    return {
+        "phase": phase,
+        "rows_affected": 0,
+        "duration_ms": 1,
+        "skipped_lock": False,
+        "error": None,
+        "expired_leases": 0,
+        "retried": 0,
+        "retry_dimensions": [],
+    }
+
+
+def test_the_maintenance_metrics_label_each_phase_with_the_loop_of_typescript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tick phase is `tick`. A routine phase is `background_routines`, and a `stat_` phase is
+    `statistics_rollup`, as `recordMaintenance` in typescript/core/src/worker.ts labels them."""
+    instruments = {
+        name: _MeasurementLog()
+        for name in (
+            "_maintenance_runs",
+            "_maintenance_rows",
+            "_maintenance_duration",
+            "_maintenance_errors",
+        )
+    }
+    for name, instrument in instruments.items():
+        monkeypatch.setattr(workhorse._telemetry, name, instrument)
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    errored = {**_phase("terminal_storage"), "error": "never-record-this"}
+    executor = _MaintenanceExecutor(
+        tick=[_phase("promote"), _phase("recover")],
+        routines=[
+            _phase("history_retention"),
+            _phase("stat_rollup"),
+            errored,
+            {**_phase("stat_retention"), "error": "never-record-this"},
+        ],
+    )
+    worker = _maintenance_worker(executor)
+
+    assert worker._run_maintenance_if_due() is True
+
+    expected = [
+        ("tick", "promote"),
+        ("tick", "recover"),
+        ("background_routines", "history_retention"),
+        ("statistics_rollup", "stat_rollup"),
+        ("background_routines", "terminal_storage"),
+        ("statistics_rollup", "stat_retention"),
+    ]
+    for name in ("_maintenance_runs", "_maintenance_rows", "_maintenance_duration"):
+        assert [
+            (
+                attributes["workhorse.maintenance.loop"],
+                attributes["workhorse.maintenance.phase"],
+            )
+            for _, attributes in instruments[name].records
+        ] == expected
+    assert [
+        attributes["workhorse.maintenance.loop"]
+        for _, attributes in instruments["_maintenance_errors"].records
+    ] == ["background_routines", "statistics_rollup"]
+
+
+def test_a_span_keeps_the_error_that_overrides_its_class() -> None:
+    """The mark reads the runtime type, so an error that overrides __class__ reaches the caller."""
+    SPAN_EXPORTER.clear()
+
+    class _Hostile(OSError):
+        @property  # type: ignore[misc]
+        def __class__(self) -> type:  # type: ignore[override]
+            raise KeyboardInterrupt
+
+    error = _Hostile("the statement failed")
+    with pytest.raises(_Hostile) as raised:
+        with workhorse._telemetry.start_span("workhorse.claim", {}):
+            raise error
+
+    assert raised.value is error
+    [span] = _spans_named("workhorse.claim")
+    assert span.status.status_code is StatusCode.ERROR
+    assert _exception_types(span) == ["_Hostile"]
+
+
+def _spans_named(name: str) -> list[Any]:
+    return [span for span in SPAN_EXPORTER.get_finished_spans() if span.name == name]
+
+
+@pytest.mark.parametrize("failed_statement", ["tick", "run_maintenance"])
+def test_a_failed_maintenance_statement_marks_the_spans_that_it_leaves(
+    monkeypatch: pytest.MonkeyPatch, failed_statement: str
+) -> None:
+    """As the TypeScript `withSpan` does, an error that leaves a span sets the error status and
+    records one `exception` event with only the type."""
+    SPAN_EXPORTER.clear()
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    executor = _MaintenanceExecutor(fail=getattr(workhorse.worker._STATEMENTS, failed_statement))
+    worker = _maintenance_worker(executor)
+
+    with pytest.raises(psycopg.OperationalError):
+        worker._run_maintenance_if_due()
+
+    # The recovery span of a tick pass also covers the routines of that pass.
+    for name in ("workhorse.recovery", "workhorse.maintenance"):
+        [span] = _spans_named(name)
+        assert span.status.status_code is StatusCode.ERROR
+        assert span.status.description is None
+        assert [dict(event.attributes or {}) for event in span.events] == [
+            {"exception.type": "OperationalError", "exception.escaped": False}
+        ]
+
+
+def test_a_maintenance_pass_without_an_error_keeps_the_unset_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    SPAN_EXPORTER.clear()
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    worker = _maintenance_worker(_MaintenanceExecutor(tick=[_phase("recover")]))
+
+    assert worker._run_maintenance_if_due() is True
+
+    for name in ("workhorse.recovery", "workhorse.maintenance"):
+        [span] = _spans_named(name)
+        assert span.status.status_code is StatusCode.UNSET
+        assert span.events == ()
+
+
+def test_a_failed_claim_marks_the_claim_span_and_a_closed_gate_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    SPAN_EXPORTER.clear()
+    worker = _maintenance_worker(_MaintenanceExecutor())
+
+    def fail(*_arguments: object, **_keywords: object) -> None:
+        raise psycopg.OperationalError("the claim failed")
+
+    monkeypatch.setattr(worker, "_claim_queue", fail)
+    with pytest.raises(psycopg.OperationalError):
+        worker._claim_across_queues(1, [])
+
+    def gate_closed(*_arguments: object, **_keywords: object) -> None:
+        raise workhorse.worker._ClaimGateClosed("the gate closed")
+
+    monkeypatch.setattr(worker, "_claim_queue", gate_closed)
+    with pytest.raises(workhorse.worker._ClaimGateClosed):
+        worker._claim_across_queues(1, [])
+
+    failed, withdrawn = _spans_named("workhorse.claim")
+    assert failed.status.status_code is StatusCode.ERROR
+    assert [dict(event.attributes or {}) for event in failed.events] == [
+        {"exception.type": "OperationalError", "exception.escaped": False}
+    ]
+    # A closed gate withdraws the claim before it sends a statement. It is not a failed claim.
+    assert withdrawn.status.status_code is StatusCode.UNSET
+    assert withdrawn.events == ()
 
 
 def test_the_maintenance_loops_record_their_drift_with_the_loop_label(
@@ -2208,7 +2428,7 @@ def test_a_failing_instrument_loses_only_its_own_value(monkeypatch: pytest.Monke
     monkeypatch.setattr(workhorse._telemetry, "_retried", _RecordingCounter())
     monkeypatch.setattr(workhorse._telemetry, "_schedule_lag", lag)
 
-    workhorse._telemetry.record_maintenance("recover", 1, 2.0, False, False)
+    workhorse._telemetry.record_maintenance("tick", "recover", 1, 2.0, False, False)
     workhorse._telemetry.record_recovery(1, 1, [{"queue": "mail", "type": "send"}])
     workhorse._telemetry.record_schedule_fired("reports", "daily", 3.0)
 

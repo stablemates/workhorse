@@ -328,8 +328,18 @@ public sealed partial class Worker
         bool accepted;
         using (var span = WorkerTelemetry.StartComplete(task))
         {
-            accepted = await CompleteAttemptAsync(active, encoded, cancellationToken).ConfigureAwait(false);
-            WorkerTelemetry.Completed(span, task, accepted);
+            // An error that leaves the span marks it, also an error that reads the answer, as in
+            // TypeScript.
+            try
+            {
+                accepted = await CompleteAttemptAsync(active, encoded, cancellationToken).ConfigureAwait(false);
+                WorkerTelemetry.Completed(span, task, accepted);
+            }
+            catch (Exception error)
+            {
+                WorkerTelemetry.SpanFailed(span, error);
+                throw;
+            }
         }
 
         if (accepted)
@@ -468,8 +478,18 @@ public sealed partial class Worker
         Row row;
         using (var span = WorkerTelemetry.StartFailure(task))
         {
-            row = await FencedRowAsync(SqlCatalogue.FailV2, task, () => [Parameters.Json(envelope), Parameters.Integer(delay)], cancellationToken).ConfigureAwait(false);
-            WorkerTelemetry.Failed(span, task, row.Text("state"));
+            // An error that leaves the span marks it, also an error that reads the answer, as in
+            // TypeScript.
+            try
+            {
+                row = await FencedRowAsync(SqlCatalogue.FailV2, task, () => [Parameters.Json(envelope), Parameters.Integer(delay)], cancellationToken).ConfigureAwait(false);
+                WorkerTelemetry.Failed(span, task, row.Text("state"));
+            }
+            catch (Exception statementError)
+            {
+                WorkerTelemetry.SpanFailed(span, statementError);
+                throw;
+            }
         }
 
         var state = row.Text("state");

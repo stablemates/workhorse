@@ -24,6 +24,20 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### A withdrawn claim and a full-tier completion leave their span unmarked
+
+If the heartbeat connection closes the claim gate after a worker claim took its connection, the
+claim sends no statement. `Queue.claim`, `Queue.claimMany`, and `Queue.claimFast` then end the
+`workhorse.claim` span without the error status. The caller still gets `HeartbeatGateClosedError`.
+A fused completion statement can get a full-tier answer for the feature `batched completion`. The
+worker then completes the task through `complete_v1`, so the `workhorse.complete` span of that
+statement now ends without the error status. A direct call of `Queue.completeAndClaim` still
+rejects with `FastTierUnsupportedError`. A full-tier answer for another feature, or with no feature,
+still marks the span.
+
+Each other error that leaves one of these spans still sets the error status. The Python, Ruby, JVM,
+and .NET workers now mark their spans by the same rule (SM-2117).
+
 ### A metrics provider that throws no longer changes a queue or worker result
 
 Before, a value of a counter or a histogram went to the telemetry provider without a guard. A

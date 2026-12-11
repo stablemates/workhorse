@@ -475,7 +475,17 @@ def start_span(
     trace_context: object | None = None,
     parent_context: object | None = None,
     consumer: bool = False,
+    marks_errors: bool = True,
+    signals: tuple[type[BaseException], ...] = (),
 ) -> Iterator[Span]:
+    """Start a span that is current while the block runs.
+
+    OpenTelemetry would record the message and the stack of an error, so the span records no error
+    by itself. If ``marks_errors`` is true, an error that leaves the block sets the error status
+    and adds one ``exception`` event with only the type, as the TypeScript ``withSpan`` does. An
+    error of a type in ``signals`` is not a failure, so the span keeps its status. The handler span
+    sets ``marks_errors`` to false, because its own rule marks it.
+    """
     if not _OTEL_AVAILABLE:
         yield _NoOpSpan()
         return
@@ -500,7 +510,20 @@ def start_span(
         record_exception=False,
         set_status_on_exception=False,
     ) as active_span:
-        yield cast(Span, active_span)
+        span = cast(Span, active_span)
+        if not marks_errors:
+            yield span
+            return
+        try:
+            yield span
+        except signals:
+            raise
+        except BaseException as error:
+            # A failed mark must not replace the error of the block. type() reads the runtime type,
+            # which the error cannot override as it can override __class__.
+            with suppress(Exception):
+                record_span_error(span, type(error).__name__)
+            raise
 
 
 def current_context() -> object | None:
@@ -848,18 +871,21 @@ def record_recovery(expired_leases: int, retried: int, retry_dimensions: object)
 
 
 def record_maintenance(
+    loop: str,
     phase: str,
     rows_affected: int,
     duration_ms: float,
     skipped_lock: bool,
     has_error: bool,
 ) -> None:
-    """Record one maintenance phase result.
+    """Record one maintenance phase result of ``loop``.
 
-    Each instrument call is guarded, so an error of the meter loses only that value.
+    As in TypeScript, ``loop`` is ``tick`` for a phase of the tick. For a phase of the background
+    routines it is ``background_routines``, or ``statistics_rollup`` for a ``stat_`` phase. Each
+    instrument call is guarded, so an error of the meter loses only that value.
     """
     attributes: dict[str, AttributeValue] = {
-        "workhorse.maintenance.loop": "tick",
+        "workhorse.maintenance.loop": loop,
         "workhorse.maintenance.phase": phase,
         "workhorse.maintenance.skipped_lock": skipped_lock,
     }

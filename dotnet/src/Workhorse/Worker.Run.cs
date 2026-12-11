@@ -741,24 +741,32 @@ public sealed partial class Worker
     private async Task MaintenancePassAsync(long now, bool routineDue)
     {
         using (var pass = WorkerTelemetry.StartMaintenance())
-        await using (var connection = await DataSources.OpenAsync(_dataSource, CancellationToken.None).ConfigureAwait(false))
         {
-            foreach (var row in await Sql.RowsAsync(connection, SqlCatalogue.TickV1, [Parameters.Integer(100), Parameters.Integer(100)], CancellationToken.None)
-                .ConfigureAwait(false))
+            try
             {
-                pass.Phase(row);
-                LogMaintenancePhase("tick", row);
-            }
-
-            if (routineDue)
-            {
-                Interlocked.Exchange(ref _routineAt, now);
-                foreach (var row in await Sql.RowsAsync(connection, SqlCatalogue.RunMaintenanceV1, [Parameters.Text(DatabaseNow)], CancellationToken.None)
+                await using var connection = await DataSources.OpenAsync(_dataSource, CancellationToken.None).ConfigureAwait(false);
+                foreach (var row in await Sql.RowsAsync(connection, SqlCatalogue.TickV1, [Parameters.Integer(100), Parameters.Integer(100)], CancellationToken.None)
                     .ConfigureAwait(false))
                 {
-                    pass.Phase(row);
-                    LogMaintenancePhase("background_routines", row);
+                    pass.Phase("tick", row);
+                    LogMaintenancePhase("tick", row);
                 }
+
+                if (routineDue)
+                {
+                    Interlocked.Exchange(ref _routineAt, now);
+                    foreach (var row in await Sql.RowsAsync(connection, SqlCatalogue.RunMaintenanceV1, [Parameters.Text(DatabaseNow)], CancellationToken.None)
+                        .ConfigureAwait(false))
+                    {
+                        pass.Phase("background_routines", row);
+                        LogMaintenancePhase("background_routines", row);
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                pass.Failed(error);
+                throw;
             }
         }
 

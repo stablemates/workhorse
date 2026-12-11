@@ -814,9 +814,9 @@ RSpec.describe "Worker runtime against PostgreSQL" do
   # Whether the handler span of +task_id+ has the error status, and the types of its exception events.
   # As in TypeScript, only a handler error or a failed statement gives the span the error status. A
   # lost lease does not, also when it comes after a handler error.
-  def span_error(task_id)
+  def span_error(task_id, name = "workhorse.handler")
     span = RecordedTelemetry.spans.find do |recorded|
-      recorded.name == "workhorse.handler" && recorded.attributes["workhorse.task.id"] == task_id
+      recorded.name == name && recorded.attributes["workhorse.task.id"] == task_id
     end
     [span.status&.code == OpenTelemetry::Trace::Status::ERROR, span.exceptions]
   end
@@ -837,6 +837,26 @@ RSpec.describe "Worker runtime against PostgreSQL" do
     end
 
     expect(span_error(task_id)).to eq([true, ["RuntimeError", "PG::ConnectionBad"]])
+    # The failed write also leaves the retry span, as in TypeScript and Go (SM-2113).
+    expect(span_error(task_id, "workhorse.retry")).to eq([true, ["PG::ConnectionBad"]])
+  end
+
+  # SM-2117: as the TypeScript withSpan does, an error that leaves the complete span marks it.
+  it "marks the complete span of a failed completion write" do
+    task_id = queue.enqueue("completion-write", {}).task_id
+    subject = worker.handle("completion-write") { nil }
+    allow(subject.instance_variable_get(:@executor)).to receive(:fenced_rows).and_wrap_original do |original, sql, *arguments|
+      raise PG::ConnectionBad, "the completion write failed" if sql == W::SqlCatalogue::COMPLETE_V1
+
+      original.call(sql, *arguments)
+    end
+    begin
+      subject.run_once
+    rescue PG::ConnectionBad
+      nil
+    end
+
+    expect(span_error(task_id, "workhorse.complete")).to eq([true, ["PG::ConnectionBad"]])
   end
 
   # An ordinary lost lease: the fence moves while the handler runs, the heartbeat reports it, and the

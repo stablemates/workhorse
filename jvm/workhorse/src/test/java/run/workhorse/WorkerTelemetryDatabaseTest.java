@@ -26,6 +26,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -97,6 +98,20 @@ class WorkerTelemetryDatabaseTest {
         .filter(metric -> metric.getName().equals(name))
         .findFirst()
         .orElseThrow(() -> new AssertionError(name + " was not recorded"));
+  }
+
+  /** The loop label of each phase in {@code workhorse.maintenance.runs}, empty before a value. */
+  private Map<String, String> loopsByPhase() {
+    Map<String, String> loops = new HashMap<>();
+    recording.metrics().stream()
+        .filter(metric -> metric.getName().equals("workhorse.maintenance.runs"))
+        .flatMap(metric -> points(metric).stream())
+        .forEach(
+            point ->
+                loops.put(
+                    point.get(AttributeKey.stringKey(Names.MAINTENANCE_PHASE)),
+                    point.get(AttributeKey.stringKey(Names.MAINTENANCE_LOOP))));
+    return loops;
   }
 
   private static List<Attributes> points(MetricData metric) {
@@ -477,6 +492,10 @@ class WorkerTelemetryDatabaseTest {
         recording.spans(Names.SPAN_HANDLER).get(0),
         IllegalStateException.class.getName(),
         settlement.getClass().getName());
+    if (failure.equals("fail")) {
+      // The failed write also leaves the retry span, as in TypeScript and Go (SM-2113).
+      assertSpanErrors(recording.spans(Names.SPAN_RETRY).get(0), settlement.getClass().getName());
+    }
   }
 
   /**
@@ -724,10 +743,21 @@ class WorkerTelemetryDatabaseTest {
     assertEquals("tick", text(maintenance, Names.MAINTENANCE_OPERATION));
     SpanData recovery = recording.spans(Names.SPAN_RECOVERY).get(0);
     assertEquals(maintenance.getSpanId(), recovery.getParentSpanId());
-    assertTrue(
-        points(metric("workhorse.maintenance.runs")).stream()
-            .anyMatch(
-                point -> "tick".equals(point.get(AttributeKey.stringKey(Names.MAINTENANCE_LOOP)))));
+    // As in TypeScript, a tick phase is tick, a routine phase is background_routines, and a stat_
+    // phase of the routines is statistics_rollup (SM-2112). The test classes share one database,
+    // so a parallel class can keep the routine statement from returning in this window. Thus the
+    // routine labels are checked when the routines returned, and WorkerSpanErrorTest checks each
+    // value.
+    Map<String, String> loops = loopsByPhase();
+    assertEquals("tick", loops.get("recover"));
+    loops.forEach(
+        (phase, loop) -> {
+          if (phase.equals("worker_registry")) {
+            assertEquals("background_routines", loop, phase);
+          } else if (phase.startsWith("stat_")) {
+            assertEquals("statistics_rollup", loop, phase);
+          }
+        });
     recording.assertGoverned(Telemetry.TRACE_ATTRIBUTE_COUNT_LIMIT);
   }
 

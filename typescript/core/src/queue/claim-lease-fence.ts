@@ -1,4 +1,4 @@
-import { claimDatabase } from "../heartbeat-connection.js";
+import { claimDatabase, HeartbeatGateClosedError } from "../heartbeat-connection.js";
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { queryFencedWrite } from "./fenced-write.js";
 import { expectOneRow, FastTierUnsupportedError, fastTierRejection } from "../errors.js";
@@ -495,7 +495,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
   ): Promise<ClaimedTask<TPayload> | null> {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
-    return withSpan("workhorse.claim", { "workhorse.queue.name": queueName }, async (span) => {
+    return claimSpan(queueName, async (span) => {
       // The claim commits ownership before returning the payload. Handler code must run only after
       // this query resolves so no row lock or claim transaction spans user code. A claim with task
       // types is claim_many_v2 with a limit of 1, because claim_v1 takes no types (SM-2085).
@@ -530,7 +530,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
   ): Promise<ClaimedTask<TPayload>[]> {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
-    return withSpan("workhorse.claim", { "workhorse.queue.name": queueName }, async (span) => {
+    return claimSpan(queueName, async (span) => {
       const result = await claimDatabase(this.context.database).query<ClaimRow>(
         SQL_STATEMENTS["claim_many_v2"],
         [queueName, workerId, limit, options.leaseMs ?? 30_000, options.taskTypes ?? null],
@@ -811,28 +811,24 @@ export class ClaimLeaseFenceModule extends QueueModule {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
     // A full-tier answer is the probe working, so it ends the span without an error status.
-    const outcome = await withSpan(
-      "workhorse.claim",
-      { "workhorse.queue.name": queueName },
-      async (span) => {
-        try {
-          const { claimed } = await this.completeManyAndClaim(
-            workerId,
-            queueName,
-            options.leaseMs ?? 30_000,
-            [],
-            limit,
-            options.taskTypes ?? null,
-          );
-          this.recordClaims(span, claimed, queueName, workerId, startedAt, sink);
-          return { claimed: claimed as ClaimedTask<TPayload>[] };
-        } catch (error) {
-          if (!(error instanceof FastTierUnsupportedError)) throw error;
-          span.setAttribute("workhorse.queue.tier", "full");
-          return { rejection: error };
-        }
-      },
-    );
+    const outcome = await claimSpan(queueName, async (span) => {
+      try {
+        const { claimed } = await this.completeManyAndClaim(
+          workerId,
+          queueName,
+          options.leaseMs ?? 30_000,
+          [],
+          limit,
+          options.taskTypes ?? null,
+        );
+        this.recordClaims(span, claimed, queueName, workerId, startedAt, sink);
+        return { claimed: claimed as ClaimedTask<TPayload>[] };
+      } catch (error) {
+        if (!(error instanceof FastTierUnsupportedError)) throw error;
+        span.setAttribute("workhorse.queue.tier", "full");
+        return { rejection: error };
+      }
+    });
     if ("rejection" in outcome) throw outcome.rejection;
     return outcome.claimed;
   }
@@ -868,7 +864,9 @@ export class ClaimLeaseFenceModule extends QueueModule {
     const limit = entries.reduce((total, entry) => total + entry.limit, 0);
     let outcome: { accepted: ReadonlySet<string>; claimed: ClaimedTask[] };
     try {
-      outcome = await withSpan(
+      // A full-tier answer is no completion error: the worker then completes through complete_v1,
+      // as the other SDKs do in one completion span. Thus this span ends without the error status.
+      const result = await withSpan(
         "workhorse.complete",
         { "workhorse.queue.name": batch.queue, "workhorse.complete.batch_size": entries.length },
         async (span) => {
@@ -883,11 +881,25 @@ export class ClaimLeaseFenceModule extends QueueModule {
             );
           // A statement that only completes claims nothing, so only a statement that claims is
           // watched.
-          const result = await (limit > 0 && batch.watch ? batch.watch(send) : send());
-          this.recordClaimStatement(span, result.claimed, batch.queue, startedAt);
-          return result;
+          try {
+            const sent = await (limit > 0 && batch.watch ? batch.watch(send) : send());
+            this.recordClaimStatement(span, sent.claimed, batch.queue, startedAt);
+            return { sent };
+          } catch (error) {
+            // Only the answer that the worker completes through complete_v1 stays unmarked. The
+            // worker reads the same feature, so any other error ends the span with the error status.
+            if (
+              !(error instanceof FastTierUnsupportedError) ||
+              error.feature !== "batched completion"
+            ) {
+              throw error;
+            }
+            return { rejection: error };
+          }
         },
       );
+      if ("rejection" in result) throw result.rejection;
+      outcome = result.sent;
     } catch (error) {
       for (const entry of entries) entry.reject(error);
       return;
@@ -1018,4 +1030,29 @@ export class ClaimLeaseFenceModule extends QueueModule {
       return recovery.rows_affected;
     });
   }
+}
+
+/**
+ * Runs one claim in a `workhorse.claim` span. A closed claim gate withdraws the claim before it
+ * sends a statement, as the worker reads it, so the span ends without the error status. The caller
+ * still gets the `HeartbeatGateClosedError`. Any other error marks the span through `withSpan`.
+ */
+async function claimSpan<T>(
+  queueName: string,
+  operation: (span: WorkhorseTelemetrySpan) => Promise<T>,
+): Promise<T> {
+  const outcome = await withSpan(
+    "workhorse.claim",
+    { "workhorse.queue.name": queueName },
+    async (span): Promise<{ value: T } | { withdrawn: HeartbeatGateClosedError }> => {
+      try {
+        return { value: await operation(span) };
+      } catch (error) {
+        if (!(error instanceof HeartbeatGateClosedError)) throw error;
+        return { withdrawn: error };
+      }
+    },
+  );
+  if ("withdrawn" in outcome) throw outcome.withdrawn;
+  return outcome.value;
 }

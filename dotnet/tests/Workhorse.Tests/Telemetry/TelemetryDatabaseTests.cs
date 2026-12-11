@@ -280,6 +280,13 @@ public sealed class TelemetryDatabaseTests(ScratchDatabase database) : Telemetry
         Assert.IsType<bool>(recovery.GetTagItem(Names.RecoverySkipped));
         var runs = Recorder.Of("workhorse.maintenance.runs", measurement => measurement.Trace == trace);
         Assert.Contains(runs, measurement => Equals(measurement.Tags[Names.MaintenanceLoop], "tick") && Equals(measurement.Tags[Names.MaintenancePhase], "recover"));
+        // As in TypeScript, a routine phase is background_routines, and a stat_ phase of the
+        // routines is statistics_rollup (SM-2112). A fresh database can return no stat_ phase, so
+        // MaintenanceLoopTelemetryTests checks that value.
+        Assert.Contains(runs, measurement => Equals(measurement.Tags[Names.MaintenanceLoop], "background_routines") && Equals(measurement.Tags[Names.MaintenancePhase], "worker_registry"));
+        Assert.All(
+            runs.Where(measurement => measurement.Tags[Names.MaintenancePhase] is string phase && phase.StartsWith("stat_", StringComparison.Ordinal)),
+            measurement => Assert.Equal("statistics_rollup", measurement.Tags[Names.MaintenanceLoop]));
         Assert.Equal(runs.Count, Recorder.Of("workhorse.maintenance.duration", measurement => measurement.Trace == trace).Count);
         Recorder.AssertGoverned(Surface);
     }

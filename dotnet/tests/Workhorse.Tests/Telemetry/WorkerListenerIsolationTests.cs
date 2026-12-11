@@ -150,7 +150,7 @@ public sealed class WorkerListenerIsolationTests(ScratchDatabase database) : Tel
         WorkerTelemetry.MaintenanceDriftOf(Monotonic.Millis(80), 50, "tick");
         using (var pass = new WorkerTelemetry.MaintenancePass(null, null))
         {
-            pass.Phase(new Row(new Dictionary<string, object?>
+            pass.Phase("tick", new Row(new Dictionary<string, object?>
             {
                 ["phase"] = "recover",
                 ["rows_affected"] = 2L,
@@ -160,7 +160,7 @@ public sealed class WorkerListenerIsolationTests(ScratchDatabase database) : Tel
                 ["expired_leases"] = 1L,
                 ["retried"] = 1L,
             }));
-            pass.Phase(new Row(new Dictionary<string, object?>
+            pass.Phase("tick", new Row(new Dictionary<string, object?>
             {
                 ["phase"] = "promote",
                 ["rows_affected"] = 0L,
