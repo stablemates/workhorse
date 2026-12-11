@@ -175,6 +175,18 @@ description. The Python, Ruby, JVM, and .NET SDKs write the same fields (SM-2116
   failure envelope of the attempt keeps the error text, unless the task redacts its error details
   or the write of the failure failed.
 
+### A stop during the result check keeps one deadline for the check and the write
+
+If shutdown interrupts the query for the result contract, the worker checks the same bytes again.
+The check and the write share one unwind window. The worker encodes the result only once. If the
+query fails in that window, the worker reports the error to `Run` instead of failing the attempt.
+If the contract refuses a value that the handler returned before cancellation, the worker still
+fails the attempt (ADR 0117).
+
+If a completion starts after the shutdown cancellation and fails, `Run` reports the error.
+If the cancellation interrupts a completion already in progress, the worker does not retry the
+write or report a shutdown failure (ADR 0125).
+
 ## 1.3.0 — 2026-12-10
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

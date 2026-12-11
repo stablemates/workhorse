@@ -251,7 +251,7 @@ func TestARefusedAcknowledgementOfAShutdownReleaseIsALostLease(t *testing.T) {
 	}}
 
 	outcome, err := worker.settleAfterShutdown(
-		context.Background(), executor, task, nil, nil, errors.New("handler stopped"),
+		context.Background(), executor, task, nil, errors.New("handler stopped"),
 	)
 
 	if !errors.Is(err, ErrStaleLease) {
