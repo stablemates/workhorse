@@ -1751,10 +1751,23 @@ module Stablemates
       # restarts only after a pass succeeds, so a failed pass runs again on the next dispatch.
       def run_maintenance_if_due
         now = monotonic
-        return false if now - @last_maintenance_at.get < @maintenance_ms / 1000.0
+        last = @last_maintenance_at.get
+        return false if now - last < @maintenance_ms / 1000.0
 
+        # The first pass of a loop has no earlier run, so it records no drift.
+        record_drift("tick", now - last, @maintenance_ms) if last.finite?
+        if @last_routine_at.finite? && now - @last_routine_at >= @routine_ms / 1000.0
+          record_drift("background_routines", now - @last_routine_at, @routine_ms)
+        end
         @statement_watch.watch("maintenance") { run_maintenance_pass(now) }
         true
+      end
+
+      # Records how much later than its cadence of +cadence_ms+ a maintenance loop runs, from the
+      # +elapsed+ seconds since its last run. Telemetry.record discards an error of the meter.
+      def record_drift(loop, elapsed, cadence_ms)
+        Telemetry.record("workhorse.maintenance.drift", [(elapsed * 1000) - cadence_ms, 0].max.to_f,
+          "workhorse.maintenance.loop" => loop)
       end
 
       def run_maintenance_pass(now)
@@ -1836,12 +1849,14 @@ module Stablemates
           "workhorse.queue.name" => "unknown", "workhorse.task.type" => "unknown")
       end
 
+      # Fires the due schedule occurrences. The lag reads the host clock after the statement
+      # returns, and an occurrence after that reading records zero, as in TypeScript.
       def fire_schedules
-        now = Time.now
         rows = @executor.rows(SqlCatalogue::FIRE_DUE_SCHEDULES_V2, [
           Values.text_array(@schedule_namespaces, "schedule_namespaces"), nil, @schedule_catchup_limit.to_s,
           @maintenance_ms.to_s
         ])
+        now = Time.now
         rows.each do |row|
           attributes = {"workhorse.schedule.namespace" => row["namespace"], "workhorse.schedule.name" => row["schedule_name"]}
           if row["task_id"].nil?
@@ -1850,7 +1865,7 @@ module Stablemates
           end
           Telemetry.add("workhorse.schedule.fired", 1, attributes)
           occurrence = Values.parse_time(row["occurrence_at"])
-          Telemetry.record("workhorse.schedule.lag", now - occurrence, attributes) if occurrence
+          Telemetry.record("workhorse.schedule.lag", [now - occurrence, 0.0].max, attributes) if occurrence
           log(:info, "workhorse.schedule.fired", "Recurring schedule fired",
             attributes.merge("workhorse.task.id" => row["task_id"]))
         end

@@ -37,7 +37,8 @@ module Stablemates
         "workhorse.handler.batch.size" => [:histogram, "Tasks delivered in one batch handler invocation", "{task}"],
         "workhorse.handler.batch.linger" => [:histogram, "Time from the first batch member arriving until dispatch", "ms"],
         "workhorse.schedule.lag" => [:histogram, "Delay between a scheduled occurrence and its durable firing", "s"],
-        "workhorse.maintenance.duration" => [:histogram, "Workhorse maintenance phase duration", "ms"]
+        "workhorse.maintenance.duration" => [:histogram, "Workhorse maintenance phase duration", "ms"],
+        "workhorse.maintenance.drift" => [:histogram, "Delay beyond a worker maintenance loop's configured cadence", "ms"]
       }.freeze
       LEVELS = {debug: Logger::DEBUG, info: Logger::INFO, warn: Logger::WARN, error: Logger::ERROR}.freeze
       # The errors of the driver and the runtime that mean the round did not reach PostgreSQL or
