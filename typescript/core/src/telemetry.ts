@@ -246,19 +246,54 @@ export function logInfo(
   emitLog("info", eventName, body, attributes);
 }
 
-function lazyMetric<TInstrument, TArguments extends unknown[]>(
+/** One instrument on the registered provider, made on its first value and again after a change. */
+function lazyInstrument<TInstrument, TArguments extends unknown[]>(
   create: (provider: WorkhorseTelemetryProvider) => TInstrument,
-  invoke: (instrument: TInstrument, ...args: TArguments) => void,
-): (...args: TArguments) => void {
+  invoke: (instrument: TInstrument, ...args: TArguments) => unknown,
+): (...args: TArguments) => unknown {
   let instrument: TInstrument | undefined;
   let provider: WorkhorseTelemetryProvider | undefined;
   return (...args) => {
     if (instrument === undefined || telemetryProvider !== provider) {
+      // A failed create keeps no instrument, so the next value tries again.
+      instrument = undefined;
       provider = telemetryProvider;
       instrument = create(provider);
     }
-    invoke(instrument, ...args);
+    return invoke(instrument, ...args);
   };
+}
+
+/**
+ * A lazy instrument of the queue or the worker, with a guard on each value. A value observes an
+ * operation. A provider can throw when it makes the instrument or takes the value, or its
+ * instrument can return a promise that rejects. This must not change the result of the operation
+ * or stop a worker loop. The value is then lost, and the other instruments continue (SM-2110,
+ * SM-2111). The Go, Ruby, and JVM SDKs guard each value in the same way.
+ */
+function lazyMetric<TInstrument, TArguments extends unknown[]>(
+  create: (provider: WorkhorseTelemetryProvider) => TInstrument,
+  invoke: (instrument: TInstrument, ...args: TArguments) => void,
+): (...args: TArguments) => void {
+  const record = lazyInstrument(create, invoke);
+  return (...args) => {
+    try {
+      const result = record(...args);
+      // The contract is synchronous, but an async instrument can return a promise. Its rejection
+      // must not become an unhandled rejection, so the value is lost without a wait.
+      if (isThenable(result)) result.then(undefined, () => undefined);
+    } catch {
+      // The provider failed. The value is lost.
+    }
+  };
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 function lazyCounter(name: string, options: TelemetryMetricOptions): TelemetryCounter {
@@ -285,7 +320,8 @@ function lazyHistogram(name: string, options: TelemetryMetricOptions): Telemetry
  */
 export function lazyGauge(name: string, options: TelemetryMetricOptions): TelemetryRecorder {
   return {
-    record: lazyMetric(
+    // The gauges have no guard: the observer gives a failed collection to its `onError`.
+    record: lazyInstrument(
       (provider) => provider.createGauge(name, options),
       (instrument, ...args: Parameters<TelemetryRecorder["record"]>) => instrument.record(...args),
     ),
@@ -502,9 +538,20 @@ function* errorChain(
  * `idle_in_transaction_session_timeout` (`25P03`) are `timeout`. A socket error, SQLSTATE class
  * `08`, a server shutdown (`57P01` to `57P03`), a terminated `pg` connection, and a `pg-pool` wait
  * that ends at the pool's own limit are `connection`.
- * Any other SQLSTATE is `database`. Everything else is `other`.
+ * Any other SQLSTATE is `database`. Everything else is `other`, also an error that the classifier
+ * cannot read.
  */
 export function heartbeatRoundFailureReason(error: unknown): HeartbeatRoundFailureReason {
+  // The error can have a getter that throws, such as `cause`. The classifier then gives `other`,
+  // so the record and the count of the failed round stay, and the heartbeat continues.
+  try {
+    return classifyHeartbeatRoundFailure(error);
+  } catch {
+    return "other";
+  }
+}
+
+function classifyHeartbeatRoundFailure(error: unknown): HeartbeatRoundFailureReason {
   const chain = [...errorChain(error)];
   if (chain.some((entry) => entry instanceof HeartbeatRoundTimeoutError)) return "timeout";
   const sqlState = databaseErrorCode(error);
@@ -545,12 +592,8 @@ export function recordHeartbeatRoundFailure(error: unknown): void {
  * arrived. The counter has no attributes.
  */
 export function recordHeartbeatLateRenewals(count: number): void {
-  // The signal observes renewals that already happened. A failed provider must not change them.
-  try {
-    telemetryMetrics.heartbeatLateRenewals.add(count);
-  } catch {
-    // The measurement is lost.
-  }
+  // The signal observes renewals that already happened. lazyMetric keeps a failed provider out.
+  telemetryMetrics.heartbeatLateRenewals.add(count);
 }
 
 export function taskSpanAttributes(

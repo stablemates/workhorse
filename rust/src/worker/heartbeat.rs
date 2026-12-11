@@ -1676,6 +1676,105 @@ mod tests {
         }
     }
 
+    /// A worker whose meter panics on each value of an instrument in `panics_on`, with the names
+    /// of the instruments that got a value (SM-2110).
+    #[cfg(feature = "opentelemetry")]
+    fn panicking_worker(
+        interval: Duration,
+        panics_on: &'static [&'static str],
+    ) -> (Worker, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let meter = crate::telemetry::panicking_meter(panics_on, Arc::clone(&seen));
+        let mut worker = worker_with(interval, Duration::from_secs(30));
+        Arc::get_mut(&mut worker.0).expect("a new worker is not shared").metrics =
+            crate::telemetry::Metrics::with_meter(&meter);
+        (worker, seen)
+    }
+
+    // SM-2110: the meter panics on `workhorse.worker.heartbeat.failure`. The cancel request still
+    // reaches its lease, and the heartbeat continues with the next round.
+    #[cfg(feature = "opentelemetry")]
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_rejection_counter_does_not_change_the_settlement() {
+        let interval = Duration::from_secs(1);
+        let (worker, seen) = panicking_worker(interval, &["workhorse.worker.heartbeat.failure"]);
+        let canceled = Uuid::new_v4();
+        let cancel_requested = LeaseStatus::Owner(OwnershipStatus::CancelRequested);
+        let rounds = Rounds::install(&worker, Duration::ZERO, move |_, members| {
+            Ok(answer(members, ACCEPTED, &[(canceled, cancel_requested)]))
+        });
+        let started = Instant::now();
+        let mut membership =
+            worker.0.register_heartbeat(canceled, 1, started + Duration::from_secs(30));
+        tokio::time::sleep(interval * 25 / 10).await;
+
+        assert_eq!(rounds.calls().len(), 2, "the heartbeat continued after the panic");
+        assert!(matches!(
+            membership.beats.try_recv(),
+            Ok(Beat::Rejected(OwnershipStatus::CancelRequested))
+        ));
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "workhorse.worker.heartbeat.failure"));
+    }
+
+    // SM-2110: the meter panics on `workhorse.worker.heartbeat.round_failure`. The failed round
+    // still writes its record with the error of the round, and the next round renews the lease.
+    #[cfg(feature = "opentelemetry")]
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_round_failure_counter_keeps_the_round_error_and_the_heartbeat() {
+        let interval = Duration::from_secs(1);
+        let (mut worker, seen) =
+            panicking_worker(interval, &["workhorse.worker.heartbeat.round_failure"]);
+        let (log, captured) = crate::stdout_log::testing::capture(Some(5));
+        Arc::get_mut(&mut worker.0).expect("a new worker is not shared").log = log;
+        let rounds = Rounds::install(&worker, Duration::ZERO, |index, members| match index {
+            0 => Err(Error::invalid(DEADLINE_BEFORE_STATEMENT)),
+            _ => Ok(answer(members, ACCEPTED, &[])),
+        });
+        let started = Instant::now();
+        let mut membership =
+            worker.0.register_heartbeat(Uuid::new_v4(), 1, started + Duration::from_secs(30));
+        tokio::time::sleep(interval * 25 / 10).await;
+
+        assert_eq!(rounds.calls().len(), 2, "the heartbeat continued after the panic");
+        let failed = captured.events("workhorse.worker.heartbeat_round_failed");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(failed[0]["attributes"]["error.type"], "timeout");
+        assert!(matches!(membership.beats.try_recv(), Ok(Beat::Renewed { .. })));
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "workhorse.worker.heartbeat.round_failure"));
+    }
+
+    // SM-2110: the meter panics on `workhorse.worker.heartbeat.late_renewal`. The first round is
+    // late, as in `a_late_accepted_renewal_warns_once_for_its_round`, and the heartbeat continues.
+    #[cfg(feature = "opentelemetry")]
+    #[tokio::test(start_paused = true)]
+    async fn a_panicking_late_renewal_counter_does_not_stop_the_heartbeat() {
+        let interval = Duration::from_secs(1);
+        let (worker, seen) =
+            panicking_worker(interval, &["workhorse.worker.heartbeat.late_renewal"]);
+        let rounds = Rounds::install(&worker, Duration::from_millis(300), |_, members| {
+            Ok(answer(members, ACCEPTED, &[]))
+        });
+        let started = Instant::now();
+        let _membership =
+            worker.0.register_heartbeat(Uuid::new_v4(), 1, started + Duration::from_millis(1_500));
+        tokio::time::sleep(interval * 25 / 10).await;
+
+        assert_eq!(rounds.calls().len(), 2, "the heartbeat continued after the panic");
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "workhorse.worker.heartbeat.late_renewal"));
+    }
+
     // SM-2103: a renewal with more than one interval left in its window writes nothing.
     #[cfg(feature = "opentelemetry")]
     #[tokio::test(start_paused = true)]

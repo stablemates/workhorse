@@ -19,6 +19,9 @@ process-wide `WorkhorseTelemetryProvider`.
 - Every log, span, context, and synchronous metric operation reads the current provider.
 - If the provider identity changes, `lazyCounter`, `lazyHistogram`, and `lazyGauge` re-create their
   provider instrument. Thus registration can happen after core import.
+- If the provider throws when it makes a counter or a histogram, or when it takes a value,
+  `lazyCounter` and `lazyHistogram` discard that value ([Metric failures](#metric-failures)). A
+  gauge of the metrics observer has no guard: the observer gives the error to its `onError`.
 
 ADR 0024 records the measurement that selected this lifecycle over module-scope instrument
 creation.
@@ -180,20 +183,8 @@ The SDKs store the cadence markers at different points of the pass:
 
 Thus after a failed statement, the next drift value of a loop can differ between these SDKs.
 
-A failure of the meter also has different results:
-
-- The Python, Ruby, and JVM workers discard a value that the meter or an instrument cannot record.
-  This applies to the drift and to the phase, recovery, and schedule instruments of the pass. Each
-  instrument call has its own guard, so the other instruments still get their values, and the pass
-  continues.
-- The TypeScript and .NET workers have no such guard on a measurement of the pass. If the
-  TypeScript provider or a .NET listener throws at a measurement, the error ends the pass at that
-  measurement. A statement that returned before the error stays durable.
-- In these two SDKs, a throw at a drift value comes before the statement of its loop. A .NET throw
-  at a drift value comes before the first statement of the pass. A throw at a phase, recovery, or
-  schedule value comes after its statement returned.
-- A .NET listener that throws when the meter publishes an instrument is a different case. [.NET
-  worker metrics](#net-worker-metrics) describes it.
+If the meter fails at a drift, phase, recovery, or schedule value, each of the five workers
+discards that value, and the pass continues ([Metric failures](#metric-failures)).
 
 The Go and Rust workers record no drift. [Span and instrument
 differences](../parity.md#span-and-instrument-differences) names the issue that closes this
@@ -319,6 +310,57 @@ the same renewal on its own goroutine, so the shared window can lag behind the a
 the later of the two ends. The Go and Rust attempts judge a renewal by the arrival time of its
 answer ([Lease watchdog](lifecycle.md#lease-watchdog)). Thus a late warning that the loop writes
 after it sends the renewal cannot use up the window that the renewal moves.
+
+#### Metric failures
+
+A metric value observes an operation that already happened, such as a committed write or a
+heartbeat verdict. Thus a meter that fails must not change the result of that operation, and must
+not stop a worker loop or a handler task. Each of the seven SDKs has the same rule (SM-2110,
+SM-2111):
+
+- If the meter provider, an instrument, or a .NET `MeterListener` throws or panics when it takes a
+  value, the SDK discards that value.
+- Each instrument call has its own guard. Thus the other instruments of the same step still get
+  their values.
+- The operation keeps its result. A heartbeat still settles each lease with the status that
+  PostgreSQL returned. A failed heartbeat round keeps its own error in its record, and the next
+  round runs. A maintenance pass continues with its next statement.
+
+This applies to each queue and worker instrument of the table, and to the drift of the five SDKs
+that record it. Each SDK applies the rule in one place:
+
+| SDK        | Guard                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| TypeScript | `lazyCounter` and `lazyHistogram` in `typescript/core/src/telemetry.ts`                                            |
+| Go         | The recovering instrument types in `go/telemetry.go`, `cancellationmetric`, and `redrivemetric`                    |
+| Python     | `_guarded_add` and `_guarded_record` in `_telemetry.py`, and the lazy cancellation and redrive counters            |
+| Rust       | `Metrics::add` and `Metrics::record` in `rust/src/telemetry.rs`, `record_cancellation`, `record_redrive`           |
+| Ruby       | `Telemetry.add` and `Telemetry.record`                                                                             |
+| JVM        | The default and explicit telemetry, which discard a `RuntimeException` ([JVM worker metrics](#jvm-worker-metrics)) |
+| .NET       | `WorkerTelemetry.Measure`, `QueueTelemetry.Cancellation`, and `AdminTelemetry.Redrive`                             |
+
+The guard applies to a value. The SDKs make their instruments at different times, so a meter that
+fails when it makes an instrument has different results:
+
+- The TypeScript, Ruby, and JVM SDKs make each instrument on its first value, inside the guard. The
+  value is lost, and the next value tries again.
+- The Go worker makes its instruments when it is built. If the meter provider panics then, the
+  worker records no metric, and the worker is still built ([Go worker metrics](#go-worker-metrics)).
+- The Python SDK makes most worker instruments when `workhorse` is imported. If a meter provider
+  that raises at that time is already set, the import fails. The cancellation, redrive, and drift
+  instruments are made on their first value, inside the guard.
+- The Rust worker makes its instruments in `Worker::new`. If the meter provider panics then, the
+  panic reaches the caller of `Worker::new`.
+- A .NET listener can throw when the meter publishes an instrument. [.NET worker
+  metrics](#net-worker-metrics) describes that case.
+
+These cases also differ:
+
+- A Rust panic of the meter also goes to the panic hook of the process. The default hook writes it
+  to standard error. The heartbeat counts a rejected lease while it holds the lock of its members,
+  so the hook runs while the heartbeat holds that lock.
+- The gauges of the TypeScript metrics observer have no such guard. The observer gives a failed
+  collection to its `onError` ([Metrics observer](#metrics-observer)).
 
 ### Go worker metrics
 
@@ -506,9 +548,15 @@ when the meter publishes that counter, the redrive count is lost, and the spans 
 instruments stay usable. `WorkerTelemetry` declares each heartbeat counter apart from
 `Instrumentation` for the same reason. The meter publishes a heartbeat counter when the worker
 first records on it. If a listener throws at that publication, the counts of that counter are lost
-for the life of the process. If a listener throws at a heartbeat measurement, the worker catches
-the exception and the heartbeat continues (SM-2104). A listener that comes after the throwing
-listener can miss that measurement.
+for the life of the process. The other 19 instruments and the `ActivitySource` stay in
+`Instrumentation`. If a listener throws when the meter publishes one of them, `Instrumentation`
+stays broken, and each later span and metric of the SDK throws. No guard of a measurement covers
+that case.
+
+Each measurement of the worker goes through one guard, `WorkerTelemetry.Measure` (SM-2104,
+SM-2111). If a listener throws at a measurement, the guard catches the exception, and that value is
+lost ([Metric failures](#metric-failures)). A listener that comes after the throwing listener can
+miss that measurement.
 
 Recovery uses `unknown` for the queue and the task type of a retry that its result does not
 attribute. The worker records `workhorse.maintenance.drift` with the `tick` loop and the

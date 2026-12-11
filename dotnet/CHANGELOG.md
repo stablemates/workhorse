@@ -12,6 +12,23 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A throwing meter listener no longer changes a worker result
+
+Before, only the heartbeat counters had a guard (SM-2104). If a `MeterListener` threw at another
+worker measurement, the exception reached the worker step:
+
+- At `workhorse.tasks.claimed`, `workhorse.tasks.completed`, `workhorse.tasks.failed`, or
+  `workhorse.tasks.retried`, the worker reported an error after PostgreSQL committed the write.
+- At a batch measurement, the claimed members failed before their handler ran.
+- At a handler measurement, the handler task faulted after the settlement.
+- At `workhorse.maintenance.drift`, the pass failed before its first statement. At a phase,
+  recovery, or schedule measurement, the pass failed after a commit.
+
+Now each worker measurement goes through one guard, `WorkerTelemetry.Measure` (SM-2111). If a
+listener throws, that one value is lost, and the worker step keeps its result. A listener after the
+throwing listener can miss that measurement. A listener that throws when the meter publishes one of
+the instruments of `Instrumentation` is not covered.
+
 ### The dashboard host serves the statistics export
 
 The dashboard host serves the new read procedure `statsExport`. It passes the validated input to
