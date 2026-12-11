@@ -540,61 +540,69 @@ public sealed partial class Worker
             var queue = _queues[(start + offset) % _queues.Length];
             MarkAsked(queue);
             using var span = WorkerTelemetry.StartClaim(queue);
-            var probedAt = Monotonic.Now();
-            if (await ClaimFastAsync(run, queue, Math.Min(limit, fastLimit) - claimed.Count).ConfigureAwait(false) is { } fast)
-            {
-                WorkerTelemetry.Claimed(span, queue, probedAt, fast, 0, static entry => entry.Task, fullTier: false);
-                LogClaims(fast, 0, queue);
-                claimed.AddRange(fast);
-                continue;
-            }
-
-            // The local lease window starts when the claim goes out, after the wait for the pool, so a
-            // slow pool cannot spend the lease before PostgreSQL grants it.
-            var startedAt = 0L;
-            IReadOnlyList<Row> rows = [];
-            var permitted = false;
-            var watch = WatchStatement("claim");
             try
             {
-                await using var connection = await DataSources.OpenAsync(_dataSource, CancellationToken.None).ConfigureAwait(false);
-                // The gate is read again on the open connection, just before the claim goes out,
-                // because the heartbeat can lose its connection while the open waits for the pool.
-                permitted = run.AcquireClaimPermit();
-                if (permitted)
+                var probedAt = Monotonic.Now();
+                if (await ClaimFastAsync(run, queue, Math.Min(limit, fastLimit) - claimed.Count).ConfigureAwait(false) is { } fast)
                 {
-                    startedAt = Monotonic.Now();
-                    rows = await Sql.RowsAsync(
-                            connection,
-                            SqlCatalogue.ClaimManyV2,
-                            [
-                                Parameters.Text(queue),
-                                Parameters.Text(WorkerId),
-                                Parameters.Integer(limit - claimed.Count),
-                                Parameters.Integer(_leaseMs),
-                                Parameters.TextArray(ClaimTaskTypes()),
-                            ],
-                            CancellationToken.None)
-                        .ConfigureAwait(false);
+                    WorkerTelemetry.Claimed(span, queue, probedAt, fast, 0, static entry => entry.Task, fullTier: false);
+                    LogClaims(fast, 0, queue);
+                    claimed.AddRange(fast);
+                    continue;
                 }
-            }
-            finally
-            {
-                watch?.Dispose();
-                if (permitted)
-                {
-                    run.ReleaseClaimPermit();
-                }
-            }
 
-            var first = claimed.Count;
-            claimed.AddRange(rows.Select(row => ClaimedOf(row, queue, startedAt, fastClaimed: false)));
-            if (permitted)
+                // The local lease window starts when the claim goes out, after the wait for the pool, so a
+                // slow pool cannot spend the lease before PostgreSQL grants it.
+                var startedAt = 0L;
+                IReadOnlyList<Row> rows = [];
+                var permitted = false;
+                var watch = WatchStatement("claim");
+                try
+                {
+                    await using var connection = await DataSources.OpenAsync(_dataSource, CancellationToken.None).ConfigureAwait(false);
+                    // The gate is read again on the open connection, just before the claim goes out,
+                    // because the heartbeat can lose its connection while the open waits for the pool.
+                    permitted = run.AcquireClaimPermit();
+                    if (permitted)
+                    {
+                        startedAt = Monotonic.Now();
+                        rows = await Sql.RowsAsync(
+                                connection,
+                                SqlCatalogue.ClaimManyV2,
+                                [
+                                    Parameters.Text(queue),
+                                    Parameters.Text(WorkerId),
+                                    Parameters.Integer(limit - claimed.Count),
+                                    Parameters.Integer(_leaseMs),
+                                    Parameters.TextArray(ClaimTaskTypes()),
+                                ],
+                                CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    watch?.Dispose();
+                    if (permitted)
+                    {
+                        run.ReleaseClaimPermit();
+                    }
+                }
+
+                var first = claimed.Count;
+                claimed.AddRange(rows.Select(row => ClaimedOf(row, queue, startedAt, fastClaimed: false)));
+                if (permitted)
+                {
+                    // The claim duration starts at the probe, so it holds a rejected fast probe and the
+                    // wait for the pool, as on the JVM. The lease window starts at startedAt.
+                    WorkerTelemetry.Claimed(span, queue, probedAt, claimed, first, static entry => entry.Task, fullTier: true);
+                    LogClaims(claimed, first, queue);
+                }
+            }
+            catch (Exception error)
             {
-                // The claim duration starts at the probe, so it holds a rejected fast probe and the
-                // wait for the pool, as on the JVM. The lease window starts at startedAt.
-                WorkerTelemetry.Claimed(span, queue, probedAt, claimed, first, static entry => entry.Task, fullTier: true);
-                LogClaims(claimed, first, queue);
+                WorkerTelemetry.SpanFailed(span, error);
+                throw;
             }
         }
     }

@@ -31,6 +31,8 @@ import { registerQueueMetrics, type QueueMetricSource } from "../src/telemetry.j
 import { fullTierRead } from "./support/full-tier.js";
 import { answerSchemaCheck } from "./support/schema-check.js";
 import { unreservedQueue } from "../src/worker-internal.js";
+import { HeartbeatGateClosedError, withClaimGate } from "../src/heartbeat-connection.js";
+import { FastTierUnsupportedError } from "../src/errors.js";
 
 registerOpenTelemetry();
 
@@ -70,6 +72,11 @@ function exceptionEvents(spans: readonly ReadableSpan[]): unknown[] {
   return spans.flatMap((span) =>
     span.events.filter((event) => event.name === "exception").map((event) => event.attributes),
   );
+}
+
+// A claim gate that the heartbeat connection closed.
+function gateClosed(): boolean {
+  return false;
 }
 
 function queryable(
@@ -545,6 +552,158 @@ describe("OpenTelemetry", () => {
     expect(JSON.stringify(spans.map((span) => span.events))).not.toContain(secret);
     // The adapter reads the code once for a recording span, and not at all for the other span.
     expect(reads.length).toBe(recordingReads - 1);
+  });
+
+  it("marks the claim, complete, recovery, and maintenance spans that an error leaves", async () => {
+    spanExporter.reset();
+    const secret = "worker-span-error-secret";
+    const statementError = () =>
+      Object.assign(new Error(`statement failed (${secret})`), { name: "StatementError" });
+    let claims = 0;
+    const database = queryable(
+      vi.fn(async (sql: string) => {
+        if (sql.includes("claim_many_v2")) {
+          claims += 1;
+          if (claims > 1) throw statementError();
+          return {
+            rows: [
+              {
+                task_id: "00000000-0000-4000-8000-000000000021",
+                task_type: "mail.send",
+                payload: {},
+                contract_version: null,
+                result_max_bytes: 1_048_576,
+                redact_error_details: false,
+                trace_context: null,
+                attempt: 1,
+                max_attempts: 1,
+                retry_policy: null,
+                deadline_at: null,
+                execution_timeout_ms: null,
+                attempt_timeout_at: null,
+                fence_token: "5",
+                lease_expires_at: new Date(Date.now() + 30_000),
+              },
+            ] as never[],
+          };
+        }
+        if (
+          sql.includes("complete_v1") ||
+          sql.includes("tick_v1") ||
+          sql.includes("run_maintenance_v1")
+        ) {
+          throw statementError();
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      }),
+    );
+    const queue = new Queue(database, "mail");
+    const [task] = await queue.claimMany("worker-span-errors", 1);
+    await expect(queue.claimMany("worker-span-errors", 1)).rejects.toThrow(secret);
+    await expect(queue.complete(task!, "worker-span-errors", null)).rejects.toThrow(secret);
+    await expect(queue.tick()).rejects.toThrow(secret);
+    await expect(queue.runMaintenance()).rejects.toThrow(secret);
+
+    const spans = spanExporter.getFinishedSpans();
+    const marked = { "exception.type": "StatementError", "exception.escaped": false };
+    const [claimed, failedClaim] = spans.filter((span) => span.name === "workhorse.claim");
+    expect(claimed?.status).toEqual({ code: SpanStatusCode.UNSET });
+    expect(exceptionEvents([claimed!])).toEqual([]);
+    const failed = [
+      failedClaim!,
+      ...spans.filter((span) =>
+        ["workhorse.complete", "workhorse.recovery", "workhorse.maintenance"].includes(span.name),
+      ),
+    ];
+    expect(failed.map((span) => span.name)).toEqual([
+      "workhorse.claim",
+      "workhorse.complete",
+      "workhorse.recovery",
+      "workhorse.maintenance",
+      "workhorse.maintenance",
+    ]);
+    for (const span of failed) {
+      expect(span.status).toEqual({ code: SpanStatusCode.ERROR });
+      expect(exceptionEvents([span])).toEqual([marked]);
+    }
+    expect(JSON.stringify(spans.map((span) => [span.events, span.status]))).not.toContain(secret);
+  });
+
+  it("keeps the unset status of a withdrawn claim and of a full-tier completion that falls back", async () => {
+    spanExporter.reset();
+    let fused = 0;
+    const database = queryable(
+      vi.fn(async (sql: string) => {
+        if (sql.includes("complete_many_and_claim_v2")) {
+          fused += 1;
+          // The second answer has no detail, so its feature is unknown, and the worker does not
+          // complete through complete_v1. That answer is an error of the span.
+          throw Object.assign(
+            new Error("the queue is on the full tier"),
+            fused === 1
+              ? {
+                  code: "P1007",
+                  detail: JSON.stringify({ queue: "mail", feature: "batched completion" }),
+                }
+              : { code: "P1007" },
+          );
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      }),
+    );
+    const queue = new Queue(database, "mail");
+    // A closed claim gate withdraws the claim before it sends a statement, as the worker reads it.
+    await expect(
+      withClaimGate(gateClosed, () => queue.claimMany("worker-withdrawn", 1)),
+    ).rejects.toBeInstanceOf(HeartbeatGateClosedError);
+    await expect(
+      withClaimGate(gateClosed, () => queue.claim("worker-withdrawn")),
+    ).rejects.toBeInstanceOf(HeartbeatGateClosedError);
+    // The worker completes a full-tier answer through complete_v1, so the fused span is no error.
+    const task = {
+      id: "00000000-0000-4000-8000-000000000031",
+      queue: "mail",
+      type: "mail.send",
+      priority: 0,
+      payload: null,
+      contractVersion: null,
+      resultMaxBytes: 1_048_576,
+      redactErrorDetails: false,
+      traceContext: null,
+      attempt: 1,
+      maxAttempts: 1,
+      retryPolicy: null,
+      deadlineAt: null,
+      executionTimeoutMs: null,
+      attemptTimeoutAt: null,
+      fenceToken: 5n,
+      leaseExpiresAt: new Date(Date.now() + 30_000),
+    } satisfies ClaimedTask;
+    await expect(
+      queue.completeAndClaim(task, "worker-withdrawn", null, { queue: "mail", limit: 1 }),
+    ).rejects.toBeInstanceOf(FastTierUnsupportedError);
+    await expect(
+      queue.completeAndClaim(task, "worker-withdrawn", null, { queue: "mail", limit: 1 }),
+    ).rejects.toMatchObject({ feature: "unknown" });
+
+    const spans = spanExporter
+      .getFinishedSpans()
+      .filter((span) => ["workhorse.claim", "workhorse.complete"].includes(span.name));
+    expect(spans.map((span) => span.name)).toEqual([
+      "workhorse.claim",
+      "workhorse.claim",
+      "workhorse.complete",
+      "workhorse.complete",
+    ]);
+    const unknownFeature = spans.pop()!;
+    for (const span of spans) {
+      expect(span.status).toEqual({ code: SpanStatusCode.UNSET });
+      expect(exceptionEvents([span])).toEqual([]);
+    }
+    expect(unknownFeature.status).toEqual({ code: SpanStatusCode.ERROR });
+    expect(exceptionEvents([unknownFeature])).toEqual([
+      { "exception.type": "FastTierUnsupportedError", "exception.escaped": false },
+    ]);
   });
 
   it("emits recovery telemetry from the production tick path", async () => {

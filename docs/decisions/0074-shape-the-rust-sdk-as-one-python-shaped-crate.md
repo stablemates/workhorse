@@ -683,6 +683,7 @@ if SM-2107 adds the maintenance metrics. The missing `workhorse.claim` span has 
 
 [Span and instrument differences](../parity.md#span-and-instrument-differences) states these
 conditions and their scope once. It also records each other difference and its issue. For example,
-SM-2113 adds the error status to a failed retry write in four SDKs. The Rust `workhorse.retry` span
-keeps its error status and status description without an `exception` event.
+SM-2113 added the error status and an `exception` event to a failed retry write in four SDKs. The
+Rust `workhorse.retry` span keeps its error status and status description without an `exception`
+event.
 [Telemetry](../architecture/telemetry.md) states the current spans and instruments.

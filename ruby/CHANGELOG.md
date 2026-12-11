@@ -5,6 +5,26 @@ other SDKs carry, because every tag names one release of all of them.
 
 ## Unreleased
 
+### The worker spans mark an error, and the routine metrics get their own loop label
+
+A trace query on the error status now finds each failed statement in a worker span. If an error
+leaves a `workhorse.claim`, `workhorse.complete`, `workhorse.retry`, `workhorse.recovery`, or
+`workhorse.maintenance` span, the span gets the error status and one `exception` event (SM-2113,
+SM-2117). The event has only `exception.type`, the full name of the error class, such as
+`PG::ConnectionBad`, and `exception.escaped`. Before, these spans ended without a mark. The
+TypeScript worker marks these spans in the same way.
+
+A claim that a closed claim gate withdraws is not an error, so its span keeps the unset status. The
+worker now reads the retry delay before the `workhorse.retry` span starts, as TypeScript does. Thus
+an error of the retry delay marks only the handler span.
+
+The maintenance metrics `workhorse.maintenance.runs`, `.rows`, `.duration`, and `.errors` of a
+background routine now have a `workhorse.maintenance.loop` value of their own, as in TypeScript
+(SM-2112). The value is `background_routines`, or `statistics_rollup` for a `stat_` phase. Before,
+each phase had the value `tick`. A dashboard query or an alert that filters on `tick` now counts
+only the phases of the tick. If it must also count the routines, add the two new values to the
+filter.
+
 ### The worker records the maintenance drift and reads the host clock after schedule firing
 
 The worker records the histogram `workhorse.maintenance.drift`, in milliseconds, with the attribute

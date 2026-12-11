@@ -1071,11 +1071,16 @@ seven SDKs and found these facts:
    instrument.
 
 The maintainer decided that the missing heartbeat, enqueue, and schedule synchronization spans
-stay. Open issues add the drift histogram, the enqueue counters, the `background_routines` label of
-the maintenance metrics, and the error status of a failed retry write. SM-2117 also sets the error
-status on the claim, complete, recovery, and maintenance spans. [Span and instrument
-differences](../parity.md#span-and-instrument-differences) records each difference and its issue.
-[Telemetry](../architecture/telemetry.md) states the current spans and instruments.
+stay. The other differences of SM-2093 were open issues at that time. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) records each difference that stays, and
+the issue of each open difference. [Telemetry](../architecture/telemetry.md) states the current
+spans and instruments.
 
-SM-2108 later made the Ruby worker record `workhorse.maintenance.drift`. Thus fact 4 now applies
-only to the enqueue instruments.
+Later changes closed these Ruby differences:
+
+- SM-2108 made the Ruby worker record `workhorse.maintenance.drift`. Thus fact 4 now applies only
+  to the enqueue instruments.
+- SM-2112 gave the maintenance metrics of the background routines the labels
+  `background_routines` and `statistics_rollup`.
+- SM-2113 and SM-2117 set the error status on a failed retry write. They also set it on the
+  claim, complete, recovery, and maintenance spans.

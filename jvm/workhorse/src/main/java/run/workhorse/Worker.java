@@ -2857,7 +2857,7 @@ public final class Worker implements AutoCloseable {
                     lastRoutineAt.set(now);
                     for (Row row :
                         Sql.rows(connection, SqlCatalogue.RUN_MAINTENANCE_V1, DATABASE_NOW)) {
-                      telemetry.maintenancePhase(row);
+                      telemetry.maintenancePhase("background_routines", row);
                       logMaintenancePhase("background_routines", row);
                     }
                   }
@@ -2870,7 +2870,7 @@ public final class Worker implements AutoCloseable {
   }
 
   private void recordMaintenance(Row row) {
-    telemetry.maintenancePhase(row);
+    telemetry.maintenancePhase("tick", row);
     Long affected = row.longValue("rows_affected");
     if ("recover".equals(row.text("phase")) && affected != null && affected > 0) {
       Long expired = row.longValue("expired_leases");

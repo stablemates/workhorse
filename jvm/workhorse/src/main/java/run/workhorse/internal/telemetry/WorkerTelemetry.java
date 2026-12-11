@@ -72,17 +72,31 @@ public final class WorkerTelemetry {
 
   /**
    * Runs one claim from {@code queue} in a {@code workhorse.claim} span. The claim reports its
-   * tasks with {@link #claimed} on this thread.
+   * tasks with {@link #claimed} on this thread. An error that leaves the claim marks the span, as
+   * {@link #markError} states.
    */
   public void claim(String queue, Runnable claim) {
     try (TelemetrySpan span = telemetry.span(Names.SPAN_CLAIM, Map.of(Names.QUEUE_NAME, queue))) {
       CLAIMS.set(span);
       try {
         claim.run();
+      } catch (RuntimeException | Error error) {
+        markError(span, error);
+        throw error;
       } finally {
         CLAIMS.remove();
       }
     }
+  }
+
+  /**
+   * Marks {@code span} as failed with the full name of the type of {@code error}, the name that the
+   * handler span records for the same error. As the TypeScript {@code withSpan} does, a worker span
+   * that an error leaves gets the error status and one {@code exception} event. The event has only
+   * {@code exception.type} and {@code exception.escaped}.
+   */
+  private static void markError(TelemetrySpan span, Throwable error) {
+    span.recordError(error.getClass().getName());
   }
 
   /**
@@ -173,11 +187,19 @@ public final class WorkerTelemetry {
     }
   }
 
-  /** Runs one fenced completion in a {@code workhorse.complete} span. */
+  /**
+   * Runs one fenced completion in a {@code workhorse.complete} span. An error that leaves the
+   * completion marks the span, as {@link #markError} states.
+   */
   public boolean complete(ClaimedTask task, Supplier<Boolean> complete) {
     boolean accepted;
     try (TelemetrySpan span = telemetry.span(Names.SPAN_COMPLETE, span(task))) {
-      accepted = complete.get();
+      try {
+        accepted = complete.get();
+      } catch (RuntimeException | Error error) {
+        markError(span, error);
+        throw error;
+      }
       span.setAttribute(Names.COMPLETE_ACCEPTED, accepted);
     }
     if (accepted) {
@@ -188,12 +210,19 @@ public final class WorkerTelemetry {
 
   /**
    * Runs one fenced failure in a {@code workhorse.retry} span, and returns the state PostgreSQL
-   * chose. The handler span records that state. {@link #handlerFailure} records the error.
+   * chose. The handler span records that state. {@link #handlerFailure} records the error of the
+   * handler on the handler span. An error of the write marks the retry span, as {@link #markError}
+   * states.
    */
   public @Nullable String fail(ClaimedTask task, Supplier<@Nullable String> fail) {
     String state;
     try (TelemetrySpan span = telemetry.span(Names.SPAN_RETRY, span(task))) {
-      state = fail.get();
+      try {
+        state = fail.get();
+      } catch (RuntimeException | Error error) {
+        markError(span, error);
+        throw error;
+      }
       span.setAttribute(Names.RETRY_OUTCOME, state);
     }
     // The handler span names the state PostgreSQL chose, and the metrics name `retry`.
@@ -264,6 +293,7 @@ public final class WorkerTelemetry {
   /**
    * Runs one maintenance pass in a {@code workhorse.maintenance} span with a {@code
    * workhorse.recovery} span inside it. {@link #maintenancePhase} adds each phase row to the pass.
+   * An error that leaves the pass marks both spans, as {@link #markError} states.
    */
   public void maintenance(Runnable pass) {
     long rows;
@@ -274,6 +304,10 @@ public final class WorkerTelemetry {
         PASSES.set(current);
         try {
           pass.run();
+        } catch (RuntimeException | Error error) {
+          markError(recovery, error);
+          markError(span, error);
+          throw error;
         } finally {
           PASSES.remove();
         }
@@ -284,17 +318,30 @@ public final class WorkerTelemetry {
   }
 
   /**
-   * Records one {@code tick_v1} or {@code run_maintenance_v1} phase row. The {@code recover} phase
-   * also sets the recovery attributes and counts its expired leases and retried tasks.
+   * The {@code workhorse.maintenance.loop} of a phase of {@code operation}, as TypeScript labels
+   * it: {@code tick} for a phase of the tick, and for a phase of the background routines {@code
+   * background_routines}, or {@code statistics_rollup} for a {@code stat_} phase.
    */
-  public void maintenancePhase(Row row) {
+  private static String maintenanceLoop(String operation, @Nullable String phase) {
+    if ("tick".equals(operation)) {
+      return "tick";
+    }
+    return phase != null && phase.startsWith("stat_") ? "statistics_rollup" : "background_routines";
+  }
+
+  /**
+   * Records one phase row of {@code operation}: {@code tick} for a {@code tick_v1} row, or {@code
+   * background_routines} for a {@code run_maintenance_v1} row. The {@code recover} phase also sets
+   * the recovery attributes and counts its expired leases and retried tasks.
+   */
+  public void maintenancePhase(String operation, Row row) {
     String phase = row.text("phase");
     Long affected = row.longValue("rows_affected");
     long rows = affected == null ? 0 : affected;
     boolean skipped = "t".equals(row.text("skipped_lock"));
     boolean error = row.text("error") != null;
     Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
-    attributes.put(Names.MAINTENANCE_LOOP, "tick");
+    attributes.put(Names.MAINTENANCE_LOOP, maintenanceLoop(operation, phase));
     attributes.put(Names.MAINTENANCE_PHASE, phase);
     attributes.put(Names.MAINTENANCE_SKIPPED_LOCK, skipped);
     telemetry.add(Instrument.MAINTENANCE_RUNS, 1, attributes);

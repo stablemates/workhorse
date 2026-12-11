@@ -1082,7 +1082,8 @@ module Stablemates
       # a slow read cannot make a task look expired as soon as the worker leases it.
       def claim(queue, limit, fast_limit, gate)
         started_at = monotonic
-        Telemetry.span("workhorse.claim", {"workhorse.queue.name" => queue}) do |span|
+        # A closed gate withdraws the claim before it sends a statement, so it is no error.
+        Telemetry.span("workhorse.claim", {"workhorse.queue.name" => queue}, signals: [ClaimWithdrawn]) do |span|
           rows, leased_at = claim_queue(queue, limit, started_at, fast_limit, gate)
           if rows.nil?
             Telemetry.set_attribute(span, "workhorse.queue.tier", "full")
@@ -1797,8 +1798,8 @@ module Stablemates
         rows = Values.parse_integer(row["rows_affected"]) || 0
         skipped = row["skipped_lock"] == "t"
         error = !row["error"].nil?
-        attributes = {"workhorse.maintenance.loop" => "tick", "workhorse.maintenance.phase" => phase,
-                      "workhorse.maintenance.skipped_lock" => skipped}
+        attributes = {"workhorse.maintenance.loop" => maintenance_loop(operation, phase),
+                      "workhorse.maintenance.phase" => phase, "workhorse.maintenance.skipped_lock" => skipped}
         Telemetry.add("workhorse.maintenance.runs", 1, attributes)
         Telemetry.add("workhorse.maintenance.rows", rows, attributes)
         Telemetry.record("workhorse.maintenance.duration", row["duration_ms"].to_f, attributes)
@@ -1810,6 +1811,15 @@ module Stablemates
             "workhorse.maintenance.rows_affected" => rows, "workhorse.maintenance.skipped_lock" => skipped)
         end
         rows
+      end
+
+      # The +workhorse.maintenance.loop+ of a phase, as TypeScript labels it: +tick+ for a phase of
+      # the tick, and +background_routines+, or +statistics_rollup+ for a +stat_+ phase, for a phase
+      # of the background routines.
+      def maintenance_loop(operation, phase)
+        return "tick" if operation == "tick"
+
+        phase.to_s.start_with?("stat_") ? "statistics_rollup" : "background_routines"
       end
 
       def record_recovery(row, rows, skipped, error, span)
@@ -1879,7 +1889,8 @@ module Stablemates
         state = {span_outcome: nil, errors: [], raised: nil}
         started_at = monotonic
         attributes = {"workhorse.queue.name" => task.queue}.merge(Telemetry.task_span_attributes(task))
-        Telemetry.span("workhorse.handler", attributes, trace_context: task.trace_context, consumer: true) do |span|
+        Telemetry.span("workhorse.handler", attributes, trace_context: task.trace_context, consumer: true,
+          marks_errors: false) do |span|
           log(:debug, "workhorse.handler.started", "Task handler started", attributes)
           begin
             if handler.nil?
@@ -2364,8 +2375,10 @@ module Stablemates
       # answer.
       def settle_failure(task, error, arbiter, ownership)
         envelope = error_envelope(error, task.redact_error_details)
+        # As in TypeScript, the worker reads the retry delay before the retry span starts. Thus an
+        # error of the retry delay marks only the handler span.
+        delay = durable_replay_conflict(error) ? -1 : retry_delay_override(task)
         state = Telemetry.span("workhorse.retry", Telemetry.task_span_attributes(task)) do |span|
-          delay = durable_replay_conflict(error) ? -1 : retry_delay_override(task)
           state = fenced_row(SqlCatalogue::FAIL_V2, task, JSON.generate(envelope), delay&.to_s)["state"]
           Telemetry.set_attribute(span, "workhorse.retry.outcome", state.to_s)
           state
@@ -2466,11 +2479,7 @@ module Stablemates
       # The class name of +error+. An anonymous class has no name, so the worker uses the name of
       # its nearest named superclass. Thus +Class.new(StandardError)+ gives "StandardError", and no
       # envelope records a null name. +Exception+ has a name, so the walk ends.
-      def error_name(error)
-        klass = error.class
-        klass = klass.superclass until klass.name.is_a?(String)
-        klass.name
-      end
+      def error_name(error) = Telemetry.error_type(error)
 
       # +text+ as UTF-8 with each NUL and each byte that is not UTF-8 replaced by U+FFFD. PostgreSQL
       # jsonb stores no NUL, the JSON generator refuses text that is not UTF-8, and either refusal

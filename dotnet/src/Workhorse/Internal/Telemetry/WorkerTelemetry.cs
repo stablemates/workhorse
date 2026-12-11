@@ -210,6 +210,14 @@ internal static class WorkerTelemetry
         }
     }
 
+    /// <summary>
+    /// Marks a worker span that <paramref name="error"/> leaves, as the TypeScript <c>withSpan</c>
+    /// does: the error status and one <c>exception</c> event with only <c>exception.type</c> and
+    /// <c>exception.escaped</c>. The type is the full name, which the handler span records for the
+    /// same error.
+    /// </summary>
+    internal static void SpanFailed(Activity? span, Exception error) => RecordError(span, error.GetType().FullName ?? error.GetType().Name);
+
     /// <summary>Starts the <c>workhorse.complete</c> span of one fenced completion.</summary>
     internal static Activity? StartComplete(ClaimedTask task) => StartTaskSpan(Names.SpanComplete, task);
 
@@ -627,10 +635,12 @@ internal static class WorkerTelemetry
         private long _rows;
 
         /// <summary>
-        /// Records one <c>tick_v1</c> or <c>run_maintenance_v1</c> phase row. The <c>recover</c>
-        /// phase also sets the recovery attributes and counts its expired leases and retried tasks.
+        /// Records one phase row of <paramref name="operation"/>: <c>tick</c> for a <c>tick_v1</c>
+        /// row, or <c>background_routines</c> for a <c>run_maintenance_v1</c> row. The
+        /// <c>recover</c> phase also sets the recovery attributes and counts its expired leases and
+        /// retried tasks.
         /// </summary>
-        internal void Phase(Row row)
+        internal void Phase(string operation, Row row)
         {
             var phase = row.Text("phase");
             var rows = row.Long("rows_affected") ?? 0;
@@ -641,7 +651,7 @@ internal static class WorkerTelemetry
             {
                 var tags = new TagList
                 {
-                    { Names.MaintenanceLoop, "tick" },
+                    { Names.MaintenanceLoop, Loop(operation, phase) },
                     { Names.MaintenancePhase, phase },
                     { Names.MaintenanceSkippedLock, skipped },
                 };
@@ -659,6 +669,23 @@ internal static class WorkerTelemetry
                 Recovery(row, rows, skipped, error);
             }
         }
+
+        /// <summary>Marks the recovery span and the pass span that <paramref name="error"/> leaves.</summary>
+        internal void Failed(Exception error)
+        {
+            SpanFailed(recovery, error);
+            SpanFailed(span, error);
+        }
+
+        /// <summary>
+        /// The <c>workhorse.maintenance.loop</c> of a phase, as TypeScript labels it: <c>tick</c> for
+        /// a phase of the tick, and for a phase of the background routines
+        /// <c>background_routines</c>, or <c>statistics_rollup</c> for a <c>stat_</c> phase.
+        /// </summary>
+        private static string Loop(string operation, string? phase) =>
+            operation == "tick" ? "tick"
+            : phase?.StartsWith("stat_", StringComparison.Ordinal) == true ? "statistics_rollup"
+            : "background_routines";
 
         /// <summary>Ends the recovery span, then the pass span with the rows of every phase.</summary>
         public void Dispose()

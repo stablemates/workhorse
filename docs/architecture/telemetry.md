@@ -74,13 +74,19 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.maintenance.errors`             | counter, `{error}`      | Maintenance results whose `error` is non-null, with the same attributes.                                                                                                                                                                                                  |
 | `workhorse.maintenance.drift`              | histogram, `ms`         | Delay beyond a worker maintenance loop's configured cadence, by loop ([Maintenance drift observations](#maintenance-drift-observations)).                                                                                                                                 |
 
-The `workhorse.maintenance.loop` label of `workhorse.maintenance.runs`, `.rows`, `.duration`, and
-`.errors` differs between the SDKs. The TypeScript worker labels a phase of the background routines
-`background_routines`, or `statistics_rollup` for a `stat_` phase. The Python, Ruby, JVM, and .NET
-workers label each phase `tick`, also a phase of the background routines. The
-`workhorse.maintenance.phase` label names the phase in each SDK that records the metrics. [Span and
-instrument differences](../parity.md#span-and-instrument-differences) names the issue that makes the
-label the same.
+The TypeScript, Python, Ruby, JVM, and .NET workers give `workhorse.maintenance.runs`, `.rows`,
+`.duration`, and `.errors` the same `workhorse.maintenance.loop` label:
+
+- `tick` for a phase that `tick_v1` returns.
+- `background_routines` for a phase that `run_maintenance_v1` returns.
+- `statistics_rollup` for a phase of `run_maintenance_v1` whose name starts with `stat_`, such as
+  `stat_rollup` and `stat_retention`.
+
+The `workhorse.maintenance.phase` label names the phase. Before
+[SM-2112](https://linear.app/stablemates/issue/SM-2112), the Python, Ruby, JVM, and .NET workers
+labeled each phase `tick`, also a phase of the background routines. The Go and Rust workers record
+no maintenance metrics, as [Span and instrument
+differences](../parity.md#span-and-instrument-differences) states.
 
 #### Recovery counter zero values
 
@@ -968,8 +974,9 @@ Python, Go, Ruby, JVM, and .NET SDKs carries only two fields, and no error messa
 - `exception.escaped`, always `false`
 
 This rule applies to each span that records an error, such as the handler, retry, enqueue,
-heartbeat, and schedule synchronization spans. The task option that redacts the error details does
-not change it. These workers also set the error status without a status description. The Rust
+heartbeat, and schedule synchronization spans, and the worker spans that [Worker span
+errors](#worker-span-errors) names. The task option that redacts the error details does not change
+it. These workers also set the error status without a status description. The Rust
 handler span gets no `exception` event, as [Rust spans](#rust-spans) states.
 
 The value of `exception.type` follows the SDK. Each worker gives `RedactedTaskError` for a handler
@@ -985,8 +992,9 @@ error of a task that redacts its error details. For other errors, the values are
   OpenTelemetry.
 - Python: the short name of the exception type.
 - Ruby: the full name of the exception type, or of its first named parent type.
-- JVM and .NET: the full name of the exception type on the handler span, and the short name on the
-  queue spans.
+- JVM and .NET: the full name of the exception type on the spans of the worker, and the short name
+  on the queue spans. Thus the handler span and the retry span give the same name for an error of
+  `fail_v2`.
 
 A span that does not record gets no event, and the TypeScript adapter then does not read the error.
 
@@ -994,18 +1002,57 @@ Before [SM-2116](https://linear.app/stablemates/issue/SM-2116), a TypeScript eve
 `exception.message` and `exception.stacktrace`, and a Go event carried `exception.message`. The Go
 worker also set a status description, such as `handler failed` or the text of a failed statement.
 
-A failed write of the `workhorse.retry` span differs too. The TypeScript and Go spans get the error
-status and an `exception` event. The Rust span gets the error status and a status description. The
-Python, Ruby, JVM, and .NET spans get neither. [Span and instrument
-differences](../parity.md#span-and-instrument-differences) names the issue that closes this gap.
+#### Worker span errors
 
-The error status of the `workhorse.claim`, `workhorse.complete`, `workhorse.recovery`, and
-`workhorse.maintenance` spans differs too. If a statement in one of these spans fails, the
-TypeScript `withSpan` helper sets the error status and records the `exception` event. Python starts
-each span with `record_exception` and `set_status_on_exception` off. The Ruby, JVM, and .NET spans
-end without the error status. This difference changes:
-[SM-2117](https://linear.app/stablemates/issue/SM-2117) sets the error status on these spans in
-each SDK that emits them.
+A trace query or an alert on the error status must find each failed step of a worker that a span
+covers, in each SDK. If an error leaves one of these spans, the span gets the error status and one
+`exception` event, in the form that [Handler span status](#handler-span-status) states:
+
+- `workhorse.claim`
+- `workhorse.complete`
+- `workhorse.retry`
+- `workhorse.recovery`
+- `workhorse.maintenance`
+
+The TypeScript `withSpan` helper marks the span. The Python `start_span`, the Ruby `Telemetry.span`,
+the JVM `WorkerTelemetry`, and the .NET `WorkerTelemetry.SpanFailed` mark it in the same way. Each
+error that leaves the span counts, for example a failed statement, a lost connection, or an answer
+that the worker cannot read. A failed meter value is not such an error, because each SDK discards it
+([Metric failures](#metric-failures)). A span that ends without an error keeps the unset status. The
+handler span does not use this rule, because [Handler span status](#handler-span-status) states its
+own rule. An error outside these five spans marks none of them. For example, the Python, Ruby, JVM,
+and .NET claim span covers the read of the queue tier, but the TypeScript tier read has no span.
+
+These cases have a different result:
+
+1. A closed claim gate is not a claim error. The heartbeat connection can close the gate after the
+   claim took its connection. The TypeScript, Python, and Ruby claims then end with
+   `HeartbeatGateClosedError`, `_ClaimGateClosed`, or `ClaimWithdrawn`, and the claim span ends
+   without the error status. The JVM and .NET claims return no task in this case, and no error
+   leaves the span.
+2. A full-tier answer is not a completion error when the worker completes through `complete_v1`
+   after it. The Python, Ruby, JVM, and .NET workers do this in one `workhorse.complete` span.
+   TypeScript emits one span for each statement. Its fused statement span ends without the error
+   status only for a `FastTierUnsupportedError` with the feature `batched completion`, the answer
+   that the worker completes through `complete_v1`. A direct call of `Queue.completeAndClaim` still
+   rejects with that error. Another feature, or no feature, still marks the span.
+3. The TypeScript, Python, Ruby, JVM, and .NET workers read the retry delay before the
+   `workhorse.retry` span starts. Thus an error of the retry delay marks only the handler span.
+4. The Python, Ruby, JVM, and .NET `workhorse.recovery` span also covers the background routines of
+   its pass, as [Span and instrument differences](../parity.md#span-and-instrument-differences)
+   states. Thus a failed `run_maintenance_v1` marks the recovery span and the maintenance span of
+   the pass. A Python pass that runs only the routines has no recovery span, so it marks only the
+   maintenance span. A failed TypeScript `runMaintenance` marks only its own maintenance span.
+5. The Go `workhorse.retry` span gets the same error status and `exception` event. The Go worker
+   emits none of the other four spans.
+6. The Rust `workhorse.retry` span gets the error status and a status description, and no
+   `exception` event ([ADR 0074](../decisions/0074-shape-the-rust-sdk-as-one-python-shaped-crate.md)).
+   The Rust worker emits none of the other four spans.
+
+Before [SM-2113](https://linear.app/stablemates/issue/SM-2113) and
+[SM-2117](https://linear.app/stablemates/issue/SM-2117), only the TypeScript worker marked these
+spans, and the Go and Rust workers marked a failed retry write. The Python, Ruby, JVM, and .NET
+spans ended without the error status.
 
 #### Go spans
 
@@ -1048,12 +1095,13 @@ The Go worker does not emit `workhorse.enqueue`, `workhorse.claim`, `workhorse.c
 
 #### Python spans
 
-The synchronous Python worker emits `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
+The Python `Worker` and `AsyncWorker` emit `workhorse.claim`, `workhorse.handler`, `workhorse.retry`,
 `workhorse.complete`, `workhorse.recovery`, and `workhorse.maintenance`. They have the same names
-and parent relationships as the TypeScript spans. Their attributes and error status differ in some
-cases. One claim span covers a full queue probe, and one complete span covers one task. The recovery
-span covers the pass, and a failed statement does not set the error status. [Span and instrument
-differences](../parity.md#span-and-instrument-differences) lists each case.
+and parent relationships as the TypeScript spans. Their attributes differ in some cases. One claim
+span covers a full queue probe, and one complete span covers one task. The recovery span covers the
+pass. An error that leaves a span other than the handler span marks it, as [Worker span
+errors](#worker-span-errors) states. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) lists each difference.
 
 The Python worker does not emit `workhorse.heartbeat`. It records a rejected heartbeat only as a log
 record and in `workhorse.worker.heartbeat.failure`.

@@ -109,7 +109,11 @@ module Stablemates
       end
 
       # Yields a span, or nil without OpenTelemetry. A +trace_context+ carrier takes precedence
-      # over +parent+. The span records no exception by itself; +record_error+ marks a failure.
+      # over +parent+. The span records no error message and no stack. If +marks_errors+ is true,
+      # an exception that leaves the block sets the error status and adds one +exception+ event with
+      # only the type, as the TypeScript +withSpan+ does. An exception of a class in +signals+ is
+      # not a failure, so the span keeps its status. The handler span sets +marks_errors+ to false,
+      # because the worker marks it by its own rule with +record_error+.
       #
       # A consumer span runs a claimed task, which descends only from the trace its enqueue stored.
       # A span current where the worker runs is unrelated to the task, so a consumer span starts
@@ -118,7 +122,7 @@ module Stablemates
       # If the tracer provider, the tracer, or the context storage raises before the block, the
       # span is lost, and the block runs once without it. If the span raises later, the block keeps
       # its span and its result, and that signal is lost. The error of the block reaches the caller.
-      def span(name, attributes, trace_context: nil, parent: nil, consumer: false)
+      def span(name, attributes, trace_context: nil, parent: nil, consumer: false, marks_errors: true, signals: [])
         return yield(nil) unless tracing?
 
         span, context = start_span(name, attributes, trace_context, parent, consumer)
@@ -131,10 +135,37 @@ module Stablemates
         end
         begin
           yield span
+        rescue Exception => e # rubocop:disable Lint/RescueException
+          mark_escaped(span, e, signals) if marks_errors
+          raise
         ensure
           detach_context(token)
           finish_span(span)
         end
+      end
+
+      # Marks +span+ with the type of +error+ unless +error+ is one of +signals+. The check reads the
+      # runtime class, which +error+ cannot override as it can override +class+ or +is_a?+. Any error
+      # of the check or of the mark is lost, so the caller still raises +error+ itself.
+      def mark_escaped(span, error, signals)
+        klass = RUNTIME_CLASS.bind_call(error)
+        return if signals.any? { |signal| klass <= signal }
+
+        record_error(span, named_class(klass))
+      rescue Exception # rubocop:disable Lint/RescueException
+        nil
+      end
+
+      RUNTIME_CLASS = Object.instance_method(:class)
+      private_constant :RUNTIME_CLASS
+
+      # The full name of the class of +error+, or of its first named parent class.
+      def error_type(error) = named_class(error.class)
+
+      # The full name of +klass+, or of its first named parent class.
+      def named_class(klass)
+        klass = klass.superclass until klass.name.is_a?(String)
+        klass.name
       end
 
       def attach_context(context)

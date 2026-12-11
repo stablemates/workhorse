@@ -767,6 +767,30 @@ RSpec.describe "The current OpenTelemetry providers" do
     end
   end
 
+  # A tracer provider that keeps each span as a Hash of its name, status code, and events.
+  status_tracer_provider = Class.new(OpenTelemetry::Trace::TracerProvider) do
+    attr_reader :spans
+
+    def initialize
+      super
+      @spans = Concurrent::Array.new
+    end
+
+    def tracer(_name = nil, _version = nil)
+      spans = @spans
+      Class.new(OpenTelemetry::Trace::Tracer) do
+        define_method(:start_span) do |name, **|
+          record = {name: name, status: nil, events: []}
+          spans << record
+          span = OpenTelemetry::Trace.non_recording_span(OpenTelemetry::Trace::SpanContext.new)
+          span.define_singleton_method(:status=) { |status| record[:status] = status.code }
+          span.define_singleton_method(:add_event) { |event, attributes: nil, **| record[:events] << [event, attributes] }
+          span
+        end
+      end.new
+    end
+  end
+
   let(:cancel_row) do
     {"status" => "canceled", "state" => "canceled", "current_attempt" => "1", "requested_at" => nil,
      "requested_by" => nil, "reason" => nil, "finished_at" => nil}
@@ -896,6 +920,20 @@ RSpec.describe "The current OpenTelemetry providers" do
       .to raise_error(ArgumentError, "handler failed")
   end
 
+  it "keeps the error of the operation and names its runtime class when the error overrides its class" do
+    tracers = status_tracer_provider.new
+    OpenTelemetry.tracer_provider = tracers
+    error = IOError.new("the statement failed")
+    error.define_singleton_method(:class) { raise NotImplementedError, "type lookup failed" }
+    error.define_singleton_method(:is_a?) { |_| raise NotImplementedError, "type check failed" }
+
+    expect { W::Telemetry.span("workhorse.claim", {}) { raise error } }.to raise_error { |raised| expect(raised).to be(error) }
+    expect(tracers.spans).to eq([
+      {name: "workhorse.claim", status: OpenTelemetry::Trace::Status::ERROR,
+       events: [["exception", {"exception.type" => "IOError", "exception.escaped" => false}]]}
+    ])
+  end
+
   it "starts each span on the tracer provider that is current at the span" do
     first = recording_tracer_provider.new
     second = recording_tracer_provider.new
@@ -984,6 +1022,95 @@ RSpec.describe "The current OpenTelemetry providers" do
       expect(subject.send(:run_maintenance_if_due)).to be(true)
       expect(pool.statements.map(&:first)).to include(W::SqlCatalogue::TICK_V1, W::SqlCatalogue::RUN_MAINTENANCE_V1)
       expect(subject.instance_variable_get(:@last_maintenance_at).get).to eq(1_000.0)
+    end
+
+    def phase(name, error: nil)
+      {"phase" => name, "rows_affected" => "0", "duration_ms" => "1", "skipped_lock" => "f", "error" => error,
+       "expired_leases" => "0", "retried" => "0", "retry_dimensions" => "[]"}
+    end
+
+    # SM-2112: a tick phase is tick. A routine phase is background_routines, and a stat_ phase is
+    # statistics_rollup, as recordMaintenance in typescript/core/src/worker.ts labels them.
+    it "labels each maintenance phase with the loop of TypeScript" do
+      pool = pool_class.new do |sql, _params|
+        case sql
+        when W::SqlCatalogue::TICK_V1 then [phase("promote"), phase("recover")]
+        when W::SqlCatalogue::RUN_MAINTENANCE_V1
+          [phase("history_retention"), phase("stat_rollup"), phase("terminal_storage", error: "never-record-this"),
+            phase("stat_retention", error: "never-record-this")]
+        else []
+        end
+      end
+      subject = worker(pool)
+      allow(subject).to receive(:monotonic).and_return(1_000.0)
+      subject.send(:run_maintenance_if_due)
+
+      loops = ->(name) do
+        named(name).map { |measurement| measurement[2].values_at("workhorse.maintenance.loop", "workhorse.maintenance.phase") }
+      end
+      %w[runs rows duration].each do |instrument|
+        expect(loops.call("workhorse.maintenance.#{instrument}")).to eq([
+          %w[tick promote], %w[tick recover], %w[background_routines history_retention],
+          %w[statistics_rollup stat_rollup], %w[background_routines terminal_storage],
+          %w[statistics_rollup stat_retention]
+        ])
+      end
+      expect(loops.call("workhorse.maintenance.errors")).to eq([
+        %w[background_routines terminal_storage], %w[statistics_rollup stat_retention]
+      ])
+    end
+
+    # SM-2117: as the TypeScript withSpan does, an error that leaves a span sets the error status and
+    # adds one exception event with only the type.
+    {"tick_v1" => W::SqlCatalogue::TICK_V1, "run_maintenance_v1" => W::SqlCatalogue::RUN_MAINTENANCE_V1}.each do |label, failed|
+      it "marks the maintenance and recovery spans when #{label} fails" do
+        tracers = status_tracer_provider.new
+        OpenTelemetry.tracer_provider = tracers
+        pool = pool_class.new do |sql, _params|
+          raise IOError, "the maintenance statement failed" if sql == failed
+
+          []
+        end
+        subject = worker(pool)
+        allow(subject).to receive(:monotonic).and_return(1_000.0)
+
+        expect { subject.send(:run_maintenance_if_due) }.to raise_error(IOError)
+        marked = [["exception", {"exception.type" => "IOError", "exception.escaped" => false}]]
+        expect(tracers.spans).to eq([
+          {name: "workhorse.maintenance", status: OpenTelemetry::Trace::Status::ERROR, events: marked},
+          {name: "workhorse.recovery", status: OpenTelemetry::Trace::Status::ERROR, events: marked}
+        ])
+      end
+    end
+
+    it "keeps the unset status of a maintenance pass without an error" do
+      tracers = status_tracer_provider.new
+      OpenTelemetry.tracer_provider = tracers
+      subject = worker(pool_class.new)
+      allow(subject).to receive(:monotonic).and_return(1_000.0)
+      subject.send(:run_maintenance_if_due)
+
+      expect(tracers.spans).to eq([
+        {name: "workhorse.maintenance", status: nil, events: []},
+        {name: "workhorse.recovery", status: nil, events: []}
+      ])
+    end
+
+    it "marks a failed claim span, but not a claim that a closed gate withdrew" do
+      tracers = status_tracer_provider.new
+      OpenTelemetry.tracer_provider = tracers
+      subject = worker(pool_class.new)
+      allow(subject).to receive(:claim_queue).and_raise(IOError, "the claim failed")
+      expect { subject.send(:claim, "mail", 1, 1, nil) }.to raise_error(IOError)
+      withdrawn = W::Worker.const_get(:ClaimWithdrawn)
+      allow(subject).to receive(:claim_queue).and_raise(withdrawn)
+      expect { subject.send(:claim, "mail", 1, 1, nil) }.to raise_error(withdrawn)
+
+      expect(tracers.spans).to eq([
+        {name: "workhorse.claim", status: OpenTelemetry::Trace::Status::ERROR,
+         events: [["exception", {"exception.type" => "IOError", "exception.escaped" => false}]]},
+        {name: "workhorse.claim", status: nil, events: []}
+      ])
     end
 
     it "reads the clock for the schedule lag after fire_due_schedules_v2 returns" do
