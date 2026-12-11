@@ -550,6 +550,11 @@ impl ActiveSlot {
 
 impl Drop for ActiveSlot {
     fn drop(&mut self) {
+        // A panic of the execution also ends the run, so claims close before the ticket frees the
+        // slot.
+        if std::thread::panicking() {
+            self.ticket.close_claims();
+        }
         if *self.counted.get_mut() {
             self.inner.active.fetch_sub(1, Ordering::SeqCst);
         }
@@ -909,6 +914,11 @@ impl Worker {
     /// The worker stops its claims and drains as for a shutdown, and `run` then returns the error
     /// of the pass, unless it abandoned a task. A supervisor must start the worker again.
     ///
+    /// A claim error and a failed settlement write also end the run, as in the other six SDKs. The
+    /// worker starts no other claim, runs the tasks that its claims returned, and drains as for a
+    /// shutdown. `run` then returns the first of these errors, unless it abandoned a task. When a
+    /// run has more than one failure, the error that `run` returns is not part of the contract.
+    ///
     /// Dropping the future instead abandons every task it owns at once: renewals stop and the
     /// leases expire. The worker deregisters after the run, and its next run waits for that within
     /// its startup budget. If a registry statement of the dropped run still runs at the end of that
@@ -1050,12 +1060,14 @@ impl Worker {
                     workhorse.worker.id = %inner.worker_id
                 );
             }
+            // The first error of the dispatch loop is a claim error or a failed execution, and
+            // `run` does not return it here, so the record names neither source.
             if let Some(error) = first_error {
                 crate::stdout_log::worker_log!(
                     inner.log,
                     error,
                     _,
-                    "task execution failed",
+                    "worker run failed",
                     error.type = %error.type_name(),
                     workhorse.worker.id = %inner.worker_id
                 );
@@ -1070,16 +1082,16 @@ impl Worker {
             );
             return Err(Error::ShutdownIncomplete { abandoned });
         }
-        // The error of a failed maintenance pass ended the run, so it comes before the first
-        // execution error, as in the JVM and .NET workers.
+        // The error of a failed maintenance pass ended the run, so it comes before the first error
+        // of the dispatch loop. The order of the errors is not part of the contract.
         if let Some(error) = maintenance_error {
-            if let Some(execution) = first_error {
+            if let Some(dispatch_error) = first_error {
                 crate::stdout_log::worker_log!(
                     inner.log,
                     error,
                     _,
-                    "task execution failed",
-                    error.type = %execution.type_name(),
+                    "worker run failed",
+                    error.type = %dispatch_error.type_name(),
                     workhorse.worker.id = %inner.worker_id
                 );
             }
@@ -1288,12 +1300,12 @@ impl dispatch::Dispatch for WorkerDispatch {
         limit: usize,
         fast_limit: usize,
         asked: dispatch::AskedQueues<ClaimedTask>,
-    ) -> impl Future<Output = Vec<ClaimedTask>> + Send + 'static {
+    ) -> impl Future<Output = (Vec<ClaimedTask>, Option<Error>)> + Send + 'static {
         let inner = Arc::clone(&self.inner);
         async move {
             let asked = |queue| asked.record(queue);
             let (tasks, error) = inner.claim_asking(limit, fast_limit, &asked).await;
-            if let Some(error) = error {
+            if let Some(error) = &error {
                 crate::stdout_log::worker_log!(
                     inner.log,
                     warn,
@@ -1303,7 +1315,7 @@ impl dispatch::Dispatch for WorkerDispatch {
                     workhorse.worker.id = %inner.worker_id
                 );
             }
-            tasks
+            (tasks, error)
         }
     }
 
@@ -1425,6 +1437,11 @@ impl Inner {
                 Some(handler) => inner.execute(task, handler, shutdown, Some(&slot)).await,
                 None => inner.release_missing(&task).await,
             };
+            if result.is_err() {
+                // The error ends the run (SM-1830). Claims close before the slot is free, so the
+                // dispatch loop does not claim for this slot before it reads the error.
+                slot.ticket.close_claims();
+            }
             drop(slot);
             result
         });

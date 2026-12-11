@@ -1043,8 +1043,14 @@ The handler span carries `workhorse.queue.name`, `workhorse.task.id`, `workhorse
 [Handler span status](#handler-span-status) states, also for a task without a handler.
 `fail_with_state` records the handler error before the `fail_v1` write. `lease_lost_is_an_outcome`
 records a failed statement after the settlement. The worker sets only `otel.status_code`, so the
-span gets no `exception` event and no status description. The span carries no
-`workhorse.handler.outcome` attribute.
+span gets no `exception` event and no status description.
+
+The handler span also carries the bounded `workhorse.handler.outcome` (SM-2109). The span declares
+it empty, and `SpanOutcome::record` in `rust/src/worker/execute.rs` records it when the attempt
+settles. It has the values of the Go span, as [Go spans](#go-spans) states. Thus a `fail_v2` or
+`release_owned_v1` answer gives the status that PostgreSQL returned, such as `ready`, `scheduled`,
+or `released`. An attempt without an outcome keeps the last status that PostgreSQL returned, or
+`unknown` when no status came.
 
 The `workhorse.retry` span is a child of the handler span. It carries `workhorse.task.id`,
 `workhorse.task.type`, `workhorse.task.attempt`, and `workhorse.retry.outcome`, as the TypeScript
@@ -1157,11 +1163,9 @@ recovery settles the task later:
 | PostgreSQL refuses it | `stale`      | `unknown`                    | not counted                    |
 | The statement fails   | `unknown`    | `unknown`                    | not counted                    |
 
-The table describes the TypeScript, Python, Go, Ruby, JVM, and .NET workers, and the metrics of the
-Rust worker. A refused acknowledgement gives the span no error status, as
+The table describes each of the seven workers. A refused acknowledgement gives the span no error status, as
 [Handler span status](#handler-span-status) states. When the statement fails, the TypeScript span gets no outcome, as after any failed
-settlement, and the Python, Go, Ruby, JVM, and .NET spans get `unknown`. The Rust handler span
-carries no outcome, as [Rust spans](#rust-spans) states. The table covers the direct settlement of a
+settlement, and the Python, Go, Rust, Ruby, JVM, and .NET spans get `unknown`. The table covers the direct settlement of a
 delivered cancellation. During the reconciliation of a refused settlement, a refused acknowledgement
 is a lost lease: the metric outcome is `lease_lost` and the span outcome is `stale`, as
 [the lifecycle](lifecycle.md) states. This rule also applies when a heartbeat delivered the

@@ -143,6 +143,27 @@ func TestDispatchClaimsAtOnceWhenTheHeartbeatConnectionReturnsDuringAPollWait(t 
 	}
 }
 
+// SM-2086: the returning heartbeat connection does not end a release wait. A claim at once would
+// lease again a task that no handler of this worker serves, before the poll interval ends.
+func TestDispatchKeepsTheReleaseWaitWhenTheHeartbeatConnectionReturns(t *testing.T) {
+	harness := startDispatchOn(t, WorkerOptions{Concurrency: 1, PollInterval: time.Minute}, false, fullTierQueue)
+	unhandled := harness.tasks(1, "dispatch.unhandled")
+	harness.expectClaim(1).respond <- fakeClaimResponse{tasks: unhandled}
+	harness.expectExecutions(1)[0].finish <- nil
+	// The task comes back, so the loop starts the release wait.
+	harness.expectClaim(1).respond <- fakeClaimResponse{tasks: unhandled}
+	harness.expectExecutions(1)[0].finish <- nil
+	harness.expectNoClaim(50 * time.Millisecond)
+	harness.withoutHeartbeat.Store(true)
+	harness.expectNoClaim(50 * time.Millisecond)
+	harness.withoutHeartbeat.Store(false)
+	harness.heartbeat <- struct{}{}
+	harness.expectNoClaim(150 * time.Millisecond)
+	if err := harness.stop(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // SM-1576: a fused completion that the closed gate held to a claim limit of 0 says nothing about the
 // backlog. When the gate opens, the freed slot is claimed at once, not after a poll wait.
 func TestAGatedFusedCompletionDoesNotCountAsAnEmptyClaim(t *testing.T) {

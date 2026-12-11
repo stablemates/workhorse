@@ -11,6 +11,13 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A release wait keeps its deadline when the heartbeat connection returns
+
+Before, the return of the heartbeat connection ended a release wait. The worker then could claim
+again a task that no handler of the worker can run, before the poll interval ended. Now a release
+wait keeps its deadline, as in TypeScript, Python, Rust, Ruby, the JVM, and .NET (SM-2086). An
+ordinary empty wait still ends, so the worker claims new work at once.
+
 ### The repository builds the module with go1.26.12
 
 Advisory GO-2026-7052 affects `net/http/httputil` in go1.26.11: a `ReverseProxy` that forwards

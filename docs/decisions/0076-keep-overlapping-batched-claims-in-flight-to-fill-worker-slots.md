@@ -67,11 +67,12 @@ Every SDK implements the same rules, including Ruby.
    failure or after another claim failed. The worker still starts every task that claim returns,
    because each one holds a lease that only the worker can settle.
 9. **Shutdown.** On `stop`, the worker starts no further claim. It waits for every claim in
-   flight, runs the tasks they return, and then waits for every handler. Each SDK keeps the error
-   policy it had before this decision. The Node, Python and Go workers also shut down this way on a
-   fatal handler failure or a claim error, and report the handler failure first. The Rust worker
-   logs a claim error, backs off as after an empty claim, and keeps running after a handler error.
-   Aligning that policy is a separate decision.
+   flight, runs the tasks they return, and then waits for every handler. A claim error and a failed
+   settlement write also end the run in this way, in each of the seven SDKs. The run then gives an
+   error to its caller. When a run has more than one failure, the error that it gives is not part
+   of the contract. SM-1830 recorded this decision and aligned the Rust worker, which before logged
+   a claim error and continued after a failed settlement write. [Task lifecycle: Claim
+   errors](../architecture/lifecycle.md#claim-errors) states the error that each SDK gives.
 
 `run_once` and the other single-pass entry points keep their contracts. They end after one empty
 sweep and report whether a handler ran.

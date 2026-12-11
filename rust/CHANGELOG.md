@@ -12,6 +12,46 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A claim error or a failed settlement write ends the worker run
+
+Before, a Rust worker kept running after a claim error. It logged the warning "task claim failed",
+waited as after an empty claim, and claimed again. A supervisor and a readiness probe then saw a
+live worker that claimed nothing. The worker also kept running after a failed settlement write, and
+`Worker::run` returned that error only at the stop.
+
+Now each of these errors ends the run, as in the other six SDKs (SM-1830). A claim that panics is
+also a claim error, as in Go. The worker starts no
+other claim, runs the tasks that its claims already returned, and drains as for a shutdown.
+`Worker::run` then returns the first of these errors. A supervisor must start the worker again.
+When a run has more than one failure, the error that `Worker::run` returns is not part of the
+contract. If `Worker::run` returns a maintenance error or `Error::ShutdownIncomplete`, the worker
+logs the first claim error or failed execution as "worker run failed". Before, that record said
+"task execution failed".
+
+### The handler span records its outcome
+
+The `workhorse.handler` span now carries `workhorse.handler.outcome`, as the span of the other six
+SDKs does (SM-2109). The value has the rules of the TypeScript and Go spans, not of the metric
+outcome. A `fail_v2` or `release_owned_v1` answer gives the status that PostgreSQL returned, such as
+`ready`, `scheduled`, or `released`. A lost lease is `stale`, and an attempt timeout is
+`timeout_exceeded`.
+
+### A release writes its record for each answer
+
+The worker now writes `workhorse.task.release_processed` for each answer of `release_owned_v1`, as
+the other six SDKs do (SM-2086). Before, it wrote no record for `cancel_requested` and `stale`. The
+record now carries the answer of PostgreSQL in `workhorse.release.status`. Before, it carried
+`timeout` for `timeout_exceeded` and `lease_lost` for `not_due`.
+
+### A release wait keeps its deadline when the heartbeat connection returns
+
+Before, a closed claim gate ended a release wait. After the heartbeat connection returned, the
+worker could claim again a task that no handler of the worker can run, before the poll interval
+ended. Now a release wait keeps its deadline, as in the other six SDKs (SM-2086). An ordinary empty
+wait still ends, so the worker claims new work at once, also when the gate closes and opens again
+before the dispatch loop reads it. The dispatch loop now reads a pause before the claim gate, as
+TypeScript and Go do. Thus a pause and a resume while the gate is closed end a release wait.
+
 ### The dashboard host serves the statistics export
 
 The dashboard host serves the new read procedure `statsExport`. It passes the validated input to

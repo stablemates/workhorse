@@ -1379,6 +1379,52 @@ async fn a_lost_lease_of_a_release_lets_the_worker_continue() {
     assert!(executions.is_empty(), "{executions:?}");
 }
 
+/// SM-2086: the other six SDKs write `workhorse.task.release_processed` for each answer of
+/// `release_owned_v1`, with the answer as `workhorse.release.status`. The Rust worker wrote no
+/// record for `cancel_requested` and `stale`, and wrote `timeout` and `lease_lost` for
+/// `timeout_exceeded` and `not_due`.
+#[tokio::test]
+async fn a_release_logs_each_answer_of_postgres() {
+    let Some(database) = scratch_database("release_answer_log").await else { return };
+    // A worker claims only the types of its handlers (SM-2085). An unfiltered claim, as an older
+    // SDK sends, reaches the release of a task without a handler.
+    database.claim_every_task_type().await;
+    let (client, connection) = tokio_postgres::connect(database.url(), NoTls).await.unwrap();
+    tokio::spawn(connection);
+    for answer in ["cancel_requested", "stale", "deadline_exceeded", "timeout_exceeded", "not_due"]
+    {
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION workhorse.release_owned_v1(
+                   p_task_id uuid, p_worker_id text, p_fence_token bigint)
+                   RETURNS text LANGUAGE sql AS $body$ SELECT '{answer}'::text $body$;"
+            ))
+            .await
+            .unwrap();
+        let queue_name = format!("rust-release-answer-{answer}");
+        let queue = Queue::connect(database.url(), &queue_name).await.unwrap();
+        let missing =
+            queue.enqueue("missing", &json!({}), EnqueueOptions::default()).await.unwrap().task_id;
+        let worker = worker_on(database.url(), &queue_name);
+        worker.handle("handled", |_: Value, _| async { Ok::<_, HandlerError>(json!(null)) });
+        let events = Events::default();
+        let subscriber = events.install();
+        let worked =
+            tokio::time::timeout(Duration::from_secs(30), worker.run_once()).await.unwrap();
+        assert!(worked.is_ok(), "{answer}: {worked:?}");
+        events.one("workhorse.task.release_processed").expect(
+            Level::INFO,
+            &[
+                ("workhorse.task.id", text(missing)),
+                ("workhorse.task.type", text("missing")),
+                ("workhorse.queue.name", text(&queue_name)),
+                ("workhorse.release.status", text(answer)),
+            ],
+        );
+        drop(subscriber);
+    }
+}
+
 /// The records of one attempt carry the task identity themselves, as TypeScript writes them. The
 /// handler span also carries it, but an exporter of log records does not copy span fields.
 #[tokio::test]
@@ -1508,6 +1554,12 @@ impl<S: tracing::Subscriber> Layer<S> for PanickingLayer {
         if event.metadata().target().starts_with("workhorse") {
             std::panic::panic_any(SUBSCRIBER_PANIC);
         }
+    }
+
+    // The worker records `workhorse.handler.outcome` on the handler span at settlement (SM-2109).
+    // Only the spans of the worker get a recorded value in this test.
+    fn on_record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>, _: Context<'_, S>) {
+        std::panic::panic_any(SUBSCRIBER_PANIC);
     }
 }
 
