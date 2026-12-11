@@ -376,6 +376,10 @@ closes.
 The idiom of an SDK is not a difference. For example, Rust spans are `tracing` spans, and .NET uses
 an `ActivitySource` and a `Meter`.
 
+A meter that fails is not a difference. Each of the seven SDKs discards a value that the meter
+cannot take, and the operation keeps its result
+([Metric failures](architecture/telemetry.md#metric-failures)).
+
 Three rows of the first table are about the spans that the Go and Rust workers do not emit. They
 have different conditions:
 

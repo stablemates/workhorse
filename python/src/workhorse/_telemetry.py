@@ -570,8 +570,30 @@ def log_enabled(severity: Literal["DEBUG", "INFO", "WARN"]) -> bool:
         return False
 
 
+def _guarded_add(
+    counter: _Counter, amount: int | float, attributes: Attributes | None = None
+) -> None:
+    """Add one value of the worker, its heartbeat, or its maintenance loop.
+
+    A value observes a step that already happened. An error of the meter loses only this value, and
+    the step, the loop, and the other instruments continue, as in Ruby, the JVM, and Go
+    (SM-2110).
+    """
+    with suppress(Exception):
+        counter.add(amount, attributes)
+
+
+def _guarded_record(
+    histogram: _Histogram, amount: int | float, attributes: Attributes | None = None
+) -> None:
+    """Record one value, with the error rule of ``_guarded_add``."""
+    with suppress(Exception):
+        histogram.record(amount, attributes)
+
+
 def record_claim(queue: str, duration_ms: float, tasks: Sequence[TaskRecord]) -> None:
-    _claim_duration.record(
+    _guarded_record(
+        _claim_duration,
         duration_ms,
         {
             "workhorse.queue.name": queue,
@@ -583,22 +605,24 @@ def record_claim(queue: str, duration_ms: float, tasks: Sequence[TaskRecord]) ->
     for task in tasks:
         counts[task.type] = counts.get(task.type, 0) + 1
     for task_type, count in counts.items():
-        _claimed.add(count, {"workhorse.queue.name": queue, "workhorse.task.type": task_type})
+        _guarded_add(
+            _claimed, count, {"workhorse.queue.name": queue, "workhorse.task.type": task_type}
+        )
 
 
 def record_completion(task: TaskRecord) -> None:
-    _completed.add(1, task_metric_attributes(task))
+    _guarded_add(_completed, 1, task_metric_attributes(task))
 
 
 def record_failure(task: TaskRecord, outcome: str) -> None:
     attributes = {**task_metric_attributes(task), "workhorse.attempt.outcome": outcome}
-    _failed.add(1, attributes)
+    _guarded_add(_failed, 1, attributes)
     if outcome in {"ready", "scheduled"}:
-        _retried.add(1, task_metric_attributes(task))
+        _guarded_add(_retried, 1, task_metric_attributes(task))
 
 
 def record_retry(task: TaskRecord) -> None:
-    _retried.add(1, task_metric_attributes(task))
+    _guarded_add(_retried, 1, task_metric_attributes(task))
 
 
 def record_cancellation(status: str) -> None:
@@ -626,7 +650,11 @@ def record_redrive(status: str, count: int = 1) -> None:
 
 
 def record_heartbeat_failure(status: str) -> None:
-    _heartbeat_failures.add(1, {"workhorse.heartbeat.status": status})
+    """Count one heartbeat that PostgreSQL rejected with ``status``.
+
+    If the meter raises, the count is lost, and the status still settles the lease (SM-2110).
+    """
+    _guarded_add(_heartbeat_failures, 1, {"workhorse.heartbeat.status": status})
 
 
 HeartbeatRoundFailureReason = Literal["timeout", "connection", "database", "other"]
@@ -726,11 +754,12 @@ def record_heartbeat_round_failure(error: BaseException) -> None:
 
     The round gives no ownership verdict, so `workhorse.worker.heartbeat.failure` does not count
     it. The worker records one value for each failed round, so the rate stays bounded by the
-    heartbeat interval and its busy retries.
+    heartbeat interval and its busy retries. If the meter or the classifier raises, the count is
+    lost, and the heartbeat thread continues with the next round (SM-2110).
     """
-    _heartbeat_round_failures.add(
-        1, {"workhorse.heartbeat.failure_reason": heartbeat_round_failure_reason(error)}
-    )
+    with suppress(Exception):
+        reason = heartbeat_round_failure_reason(error)
+        _heartbeat_round_failures.add(1, {"workhorse.heartbeat.failure_reason": reason})
 
 
 def record_heartbeat_late_renewals(count: int) -> None:
@@ -740,8 +769,7 @@ def record_heartbeat_late_renewals(count: int) -> None:
     than one heartbeat interval left when the answer arrived. The counter has no attributes.
     """
     # The signal observes renewals that already happened. A failed meter must not change them.
-    with suppress(Exception):
-        _heartbeat_late_renewals.add(count)
+    _guarded_add(_heartbeat_late_renewals, count)
 
 
 def record_handler_execution(
@@ -750,15 +778,17 @@ def record_handler_execution(
     duration_ms: float,
 ) -> None:
     attributes = task_metric_attributes(task)
-    _handler_duration.record(
+    _guarded_record(
+        _handler_duration,
         duration_ms,
         {**attributes, "workhorse.handler.outcome": outcome},
     )
-    _handler_runtime.add(duration_ms, attributes)
+    _guarded_add(_handler_runtime, duration_ms, attributes)
     # An attempt whose settlement failed has no outcome. As in TypeScript, the duration records it
     # as unknown, and workhorse.handler.executions does not count it.
     if outcome != "unknown":
-        _handler_executions.add(
+        _guarded_add(
+            _handler_executions,
             1,
             {**attributes, "workhorse.handler.outcome": outcome},
         )
@@ -776,25 +806,8 @@ def record_batch(
         "workhorse.task.type": task_type,
         "workhorse.handler.batch.full": full,
     }
-    _handler_batch_size.record(size, attributes)
-    _handler_batch_linger.record(linger_ms, attributes)
-
-
-def _guarded_add(
-    counter: _Counter, amount: int | float, attributes: Attributes | None = None
-) -> None:
-    """Add one value of the maintenance loop. An error of the meter loses only this value, and the
-    loop and the other instruments continue, as in Ruby and the JVM."""
-    with suppress(Exception):
-        counter.add(amount, attributes)
-
-
-def _guarded_record(
-    histogram: _Histogram, amount: int | float, attributes: Attributes | None = None
-) -> None:
-    """Record one value of the maintenance loop, with the error rule of ``_guarded_add``."""
-    with suppress(Exception):
-        histogram.record(amount, attributes)
+    _guarded_record(_handler_batch_size, size, attributes)
+    _guarded_record(_handler_batch_linger, linger_ms, attributes)
 
 
 def record_recovery(expired_leases: int, retried: int, retry_dimensions: object) -> None:

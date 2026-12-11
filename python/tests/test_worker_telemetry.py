@@ -568,6 +568,224 @@ def test_a_failed_heartbeat_round_counts_by_reason_and_the_task_completes(
     assert _counter_values("workhorse.worker.heartbeat.failure") == heartbeat_failures_before
 
 
+class _FailingInstrument:
+    """An instrument whose meter raises on each value."""
+
+    def add(self, amount: int | float, attributes: Any = None) -> None:
+        raise RuntimeError("metric backend failed")
+
+    def record(self, amount: int | float, attributes: Any = None) -> None:
+        raise RuntimeError("metric backend failed")
+
+
+class _RecordingInstrument:
+    """An instrument that keeps the name of the module attribute that got a value."""
+
+    def __init__(self, name: str, seen: set[str]) -> None:
+        self._name = name
+        self._seen = seen
+
+    def add(self, amount: int | float, attributes: Any = None) -> None:
+        self._seen.add(self._name)
+
+    def record(self, amount: int | float, attributes: Any = None) -> None:
+        self._seen.add(self._name)
+
+
+# The worker, heartbeat, and maintenance instruments of workhorse._telemetry.
+_WORKER_INSTRUMENTS = (
+    "_claim_duration",
+    "_claimed",
+    "_completed",
+    "_failed",
+    "_retried",
+    "_expired_leases",
+    "_handler_duration",
+    "_handler_runtime",
+    "_handler_executions",
+    "_handler_batch_size",
+    "_handler_batch_linger",
+    "_heartbeat_failures",
+    "_heartbeat_round_failures",
+    "_heartbeat_late_renewals",
+    "_schedules_fired",
+    "_schedule_lag",
+    "_maintenance_runs",
+    "_maintenance_rows",
+    "_maintenance_duration",
+    "_maintenance_errors",
+)
+
+
+@pytest.mark.parametrize("failing", _WORKER_INSTRUMENTS)
+def test_a_failing_worker_instrument_loses_only_its_own_value(
+    failing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A meter that raises on one instrument loses only the value of that instrument (SM-2110).
+
+    Each recording function of the worker returns, and every other instrument gets its value, as in
+    Ruby, the JVM, Go, TypeScript, Rust, and .NET.
+    """
+    seen: set[str] = set()
+    for name in _WORKER_INSTRUMENTS:
+        instrument = _FailingInstrument() if name == failing else _RecordingInstrument(name, seen)
+        monkeypatch.setattr(workhorse._telemetry, name, instrument)
+    record = workhorse._telemetry
+
+    class _Task:
+        id = "isolation-task"
+        queue = "isolation"
+        type = "isolation"
+        attempt = 1
+
+    claimed = _Task()
+    record.record_claim("isolation", 1.0, [claimed])  # type: ignore[list-item]
+    record.record_completion(claimed)  # type: ignore[arg-type]
+    record.record_failure(claimed, "ready")  # type: ignore[arg-type]
+    record.record_retry(claimed)  # type: ignore[arg-type]
+    record.record_handler_execution(claimed, "succeeded", 1.0)  # type: ignore[arg-type]
+    record.record_batch("isolation", "isolation", 1, 1.0, True)
+    record.record_heartbeat_failure("stale")
+    record.record_heartbeat_round_failure(ConnectionResetError("reset"))
+    record.record_heartbeat_late_renewals(1)
+    record.record_recovery(1, 1, [{"queue": "isolation", "type": "isolation"}])
+    record.record_maintenance("promote", 1, 1.0, False, True)
+    record.record_schedule_fired("isolation", "nightly", 1.0)
+
+    assert seen == set(_WORKER_INSTRUMENTS) - {failing}
+
+
+def _cancel_running_task(database_url: str, queue: str, task_type: str) -> tuple[str, str | None]:
+    """Run one task until an operator cancels it, and return its outcome state and reason."""
+    handler_started = threading.Event()
+    with psycopg.connect(database_url) as connection:
+        task_id = Queue(connection, queue).enqueue(task_type, {})
+        connection.commit()
+
+    def wait_for_cancellation(_payload: object, context: HandlerContext) -> None:
+        handler_started.set()
+        assert context.cancellation.wait(timeout=30)
+
+    worker = Worker(
+        worker_pool,
+        queue=queue,
+        worker_id=f"python-{queue}",
+        lease_ms=30_000,
+        heartbeat_ms=200,
+    ).handle(task_type, wait_for_cancellation)
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            worker.run_once()
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert handler_started.wait(timeout=30)
+    with psycopg.connect(database_url, autocommit=True) as operator:
+        cancellation = operator.execute(
+            "SELECT status FROM workhorse.cancel_v1(%s::uuid, %s::text, %s::text)",
+            (task_id, "operator", "stopped"),
+        ).fetchone()
+        assert cancellation == ("cancel_requested",)
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        assert errors == []
+        outcome = operator.execute(
+            "SELECT state, error->>'reason' FROM workhorse.task_outcome WHERE task_id = %s",
+            (task_id,),
+        ).fetchone()
+    assert outcome is not None
+    return outcome[0], outcome[1]
+
+
+def test_a_failing_rejection_count_does_not_change_the_settlement(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A meter that raises on `workhorse.worker.heartbeat.failure` loses only the count (SM-2110).
+
+    The heartbeat round gets `cancel_requested` for the lease, and the cancel request still settles
+    the attempt as canceled.
+    """
+    monkeypatch.setattr(workhorse._telemetry, "_heartbeat_failures", _FailingInstrument())
+
+    assert _cancel_running_task(database_url, "rejection-metric", "rejection.metric") == (
+        "canceled",
+        "stopped",
+    )
+
+
+def test_a_failing_round_failure_count_does_not_stop_the_heartbeat(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A meter that raises on `workhorse.worker.heartbeat.round_failure` loses only the count.
+
+    The first round fails before PostgreSQL answers. The worker still writes the record of the
+    round with its own error, and a later round of the same heartbeat thread renews the lease of
+    the same attempt (SM-2110). The task has one attempt, so a second attempt cannot hide a
+    heartbeat thread that stopped.
+    """
+    monkeypatch.setattr(workhorse._telemetry, "_heartbeat_round_failures", _FailingInstrument())
+    thread_errors: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda hook: thread_errors.append(hook.exc_value))
+    with psycopg.connect(database_url) as connection:
+        task_id = Queue(connection, "round-failure-metric").enqueue(
+            "round.failure.metric", {}, EnqueueOptions(max_attempts=1)
+        )
+        connection.commit()
+    worker_id = f"python-round-failure-metric-{uuid4().hex[:8]}"
+    worker = Worker(
+        worker_pool,
+        queue="round-failure-metric",
+        worker_id=worker_id,
+        lease_ms=3_000,
+        heartbeat_ms=100,
+    )
+    send_round = worker._heartbeat_rows
+    rounds: list[threading.Thread] = []
+
+    def heartbeat_rows(*args: Any, **kwargs: Any) -> Any:
+        rounds.append(threading.current_thread())
+        if len(rounds) == 1:
+            raise psycopg.OperationalError("consuming input failed: server closed the connection")
+        return send_round(*args, **kwargs)
+
+    worker._heartbeat_rows = heartbeat_rows  # type: ignore[method-assign]
+    attempts: list[int] = []
+
+    def handle(_payload: object, context: HandlerContext) -> None:
+        attempts.append(context.task.attempt)
+        with psycopg.connect(database_url, autocommit=True) as connection:
+            eventually(
+                lambda: _renewed(connection, task_id),
+                "a heartbeat round after the failed one renewed the lease",
+                timeout_s=10,
+            )
+        assert not context.cancellation.cancelled
+
+    worker.handle("round.failure.metric", handle)
+    assert worker.run_once() is True
+
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "SELECT state FROM workhorse.task_outcome WHERE task_id = %s", (task_id,)
+        ).fetchone()
+    assert row == ("succeeded",)
+    assert attempts == [1]
+    assert thread_errors == []
+    # The round after the failed round came from the same heartbeat thread.
+    assert len(rounds) >= 2 and rounds[1] is rounds[0]
+    failed = [
+        record
+        for record in _log_records("workhorse.worker.heartbeat_round_failed")
+        if (record.attributes or {}).get("workhorse.worker.id") == worker_id
+    ]
+    assert failed, "the failed round wrote no record"
+    assert failed[0].attributes["error.type"] == "OperationalError"
+
+
 def _late_renewal_records(worker_id: str) -> list[Any]:
     return [
         record

@@ -20,10 +20,14 @@ macro_rules! log_event {
 pub(crate) use log_event;
 
 /// Runs `step` and discards a panic from it. The payload of that panic can also panic when it
-/// drops, so the SDK leaks it instead.
+/// drops. The SDK drops the payload inside a second guard, and leaks only the payload of that
+/// second panic. Thus a meter that panics on each value does not keep each payload in memory.
 pub(crate) fn contain(step: impl FnOnce()) {
     if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
-        std::mem::forget(payload);
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
+        if let Err(again) = dropped {
+            std::mem::forget(again);
+        }
     }
 }
 
@@ -81,17 +85,96 @@ impl Metrics {
         Self { instruments: otel::Instruments::with_meter(meter) }
     }
 
+    /// Adds `value` to `counter`. If the meter panics, the value is lost, and the worker step
+    /// keeps its own result: a heartbeat round still settles its leases and continues, and a
+    /// committed write stays committed (SM-2110). Each call has its own guard, so a panic loses
+    /// only that value.
     #[cfg_attr(not(feature = "opentelemetry"), allow(unused_variables))]
     pub(crate) fn add(&self, counter: Counter, value: f64, attributes: &Attributes<'_>) {
         #[cfg(feature = "opentelemetry")]
-        self.instruments.add(counter, value, attributes);
+        contain(|| self.instruments.add(counter, value, attributes));
     }
 
+    /// Records `value` in `histogram`, with the guard of [`Metrics::add`].
     #[cfg_attr(not(feature = "opentelemetry"), allow(unused_variables))]
     pub(crate) fn record(&self, histogram: Histogram, value: f64, attributes: &Attributes<'_>) {
         #[cfg(feature = "opentelemetry")]
-        self.instruments.record(histogram, value, attributes);
+        contain(|| self.instruments.record(histogram, value, attributes));
     }
+}
+
+/// A meter whose instruments panic on each value of an instrument that `panics_on` names. A test
+/// gives it to a worker through [`Metrics::with_meter`]. Each value goes to `seen` first.
+#[cfg(all(test, feature = "opentelemetry"))]
+pub(crate) fn panicking_meter(
+    panics_on: &'static [&'static str],
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) -> opentelemetry::metrics::Meter {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+
+    use opentelemetry::metrics::{
+        Counter as OtelCounter, Histogram as OtelHistogram, HistogramBuilder, InstrumentBuilder,
+        InstrumentProvider, Meter, SyncInstrument,
+    };
+    use opentelemetry::KeyValue;
+
+    struct Instrument {
+        name: Cow<'static, str>,
+        panics: bool,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl<T> SyncInstrument<T> for Instrument {
+        fn measure(&self, _measurement: T, _attributes: &[KeyValue]) {
+            self.seen.lock().unwrap().push(self.name.to_string());
+            assert!(!self.panics, "the meter panics on {}", self.name);
+        }
+    }
+
+    struct Provider {
+        panics_on: &'static [&'static str],
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Provider {
+        fn instrument(&self, name: Cow<'static, str>) -> Arc<Instrument> {
+            let panics = self.panics_on.contains(&name.as_ref());
+            Arc::new(Instrument { name, panics, seen: Arc::clone(&self.seen) })
+        }
+    }
+
+    impl InstrumentProvider for Provider {
+        fn u64_counter(
+            &self,
+            builder: InstrumentBuilder<'_, OtelCounter<u64>>,
+        ) -> OtelCounter<u64> {
+            OtelCounter::new(self.instrument(builder.name))
+        }
+
+        fn f64_counter(
+            &self,
+            builder: InstrumentBuilder<'_, OtelCounter<f64>>,
+        ) -> OtelCounter<f64> {
+            OtelCounter::new(self.instrument(builder.name))
+        }
+
+        fn f64_histogram(
+            &self,
+            builder: HistogramBuilder<'_, OtelHistogram<f64>>,
+        ) -> OtelHistogram<f64> {
+            OtelHistogram::new(self.instrument(builder.name))
+        }
+
+        fn u64_histogram(
+            &self,
+            builder: HistogramBuilder<'_, OtelHistogram<u64>>,
+        ) -> OtelHistogram<u64> {
+            OtelHistogram::new(self.instrument(builder.name))
+        }
+    }
+
+    Meter::new(Arc::new(Provider { panics_on, seen }))
 }
 
 /// Counts one `cancel_v1` result in `workhorse.tasks.cancellation`, by its durable status.
@@ -330,6 +413,33 @@ mod otel {
             state,
         );
         context.is_valid().then(|| Context::new().with_remote_span_context(context))
+    }
+}
+
+#[cfg(test)]
+mod contain_tests {
+    use std::sync::Arc;
+
+    use super::contain;
+
+    // A meter can panic on each value. The guard drops each payload, so no payload stays in memory.
+    #[test]
+    fn a_contained_panic_drops_its_payload() {
+        let payload = Arc::new(());
+        contain(|| std::panic::panic_any(Arc::clone(&payload)));
+        assert_eq!(Arc::strong_count(&payload), 1);
+    }
+
+    // A payload whose drop panics again is the one payload that the guard leaks.
+    #[test]
+    fn a_payload_that_panics_when_it_drops_does_not_escape() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the payload panics when it drops");
+            }
+        }
+        contain(|| std::panic::panic_any(PanicsOnDrop));
     }
 }
 

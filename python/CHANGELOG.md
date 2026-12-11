@@ -11,6 +11,20 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A failing meter no longer changes a worker result
+
+Before, the worker recorded its claim, completion, failure, handler, batch, and heartbeat values
+without a guard. If the meter raised at `workhorse.worker.heartbeat.failure`, the heartbeat thread
+gave the meter error to each attempt of the round, so a cancel request did not settle the attempt
+as canceled. If the meter raised at `workhorse.worker.heartbeat.round_failure`, the heartbeat thread
+stopped, and no later round renewed a lease.
+
+Now each of these instrument calls has its own guard, as the maintenance instruments and the late
+renewal counter already had. If the meter raises, the worker discards that one value, and the step
+keeps its result (SM-2110). The
+heartbeat still settles each lease with the status that PostgreSQL returned, and it continues after
+a failed round.
+
 ### The worker records the maintenance drift and reads the host clock after schedule firing
 
 The worker records the histogram `workhorse.maintenance.drift`, in milliseconds, with the attribute

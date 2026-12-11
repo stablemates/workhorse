@@ -12,6 +12,20 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A panicking meter no longer stops the heartbeat
+
+Before, with the `opentelemetry` feature, a meter that panicked at a worker value ended the task of
+that step. A panic at `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`,
+or `workhorse.worker.heartbeat.late_renewal` ended the heartbeat loop, so no later round renewed a
+lease. A panic at the rejection count also stopped the status of that lease, so a cancel request did
+not reach the attempt. A panic at the round failure count came before the warning of the round.
+
+Now the worker stops a panic of the meter at each instrument call, as `record_cancellation` and
+`record_redrive` do. The value is lost, and the step keeps its result (SM-2110). This applies to each
+worker instrument. The panic hook of the process still gets the panic. The SDK now also drops the
+payload of each panic that it stops. Before, it kept each payload in memory, also for a `tracing`
+subscriber that panics.
+
 ### A claim error or a failed settlement write ends the worker run
 
 Before, a Rust worker kept running after a claim error. It logged the warning "task claim failed",

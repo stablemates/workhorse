@@ -24,6 +24,27 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### A metrics provider that throws no longer changes a queue or worker result
+
+Before, a value of a counter or a histogram went to the telemetry provider without a guard. A
+provider that threw when it made the instrument or took the value then reached the operation. For
+example, a throw at `workhorse.worker.heartbeat.failure` rejected the heartbeat round, so the worker
+discarded the statuses that PostgreSQL returned, and a cancel request did not settle the attempt. A
+throw at `workhorse.worker.heartbeat.round_failure` gave an unhandled promise rejection. A throw at a
+maintenance value ended the pass, so `onMaintenance` did not get the phase.
+
+Now `lazyCounter` and `lazyHistogram` discard a value that the provider cannot take, and the
+operation keeps its result (SM-2110, SM-2111). Each value has its own guard, so the other
+instruments still get their values. This applies to each queue and worker instrument, the enqueue,
+claim, completion, failure, heartbeat, maintenance, drift, and schedule instruments included, as in
+the Go, Ruby, and JVM SDKs. An instrument that returns a promise that rejects loses its value too,
+without an unhandled rejection. A heartbeat round whose error has a getter that throws, such as
+`cause`, now gets the failure reason `other`. Before, that error stopped the record of the round.
+
+The gauges of `WorkhorseMetricsObserver` keep no guard: a failed collection still goes to
+`onError`. If the provider changes and then fails to make a gauge, the next value now tries to make
+the gauge again. Before, the observer could keep the gauge of the earlier provider.
+
 ### Export the statistics and settings for your own AI
 
 A user wants an AI to say what to change: rate limits, concurrency, worker slots, timeouts, and
