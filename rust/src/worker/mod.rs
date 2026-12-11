@@ -401,6 +401,9 @@ pub(crate) struct Inner {
     draining: AtomicBool,
     active: AtomicUsize,
     last_routine: Mutex<Option<Instant>>,
+    /// The start of the last pass whose tick statement succeeded. The drift of the tick loop
+    /// starts from it.
+    last_tick: Mutex<Option<Instant>>,
     next_queue: AtomicUsize,
     /// Compiled result schemas, keyed by task type and contract version.
     contracts: Mutex<HashMap<(String, String), Arc<ContractSchema>>>,
@@ -805,6 +808,7 @@ impl Worker {
             draining: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             last_routine: Mutex::new(None),
+            last_tick: Mutex::new(None),
             next_queue: AtomicUsize::new(0),
             full_tier_until: Mutex::new(HashMap::new()),
             fast_tier_queues: Mutex::default(),
@@ -2017,11 +2021,17 @@ impl Inner {
 
     /// Promotes and recovers tasks, fires due schedules, and runs the routine pass when due.
     async fn maintenance_pass(&self) -> Result<(), Error> {
+        // One clock reading for each loop of the pass, as in the other SDKs. The drift of the tick
+        // loop comes before the tick statement, as in TypeScript.
+        let pass_start = Instant::now();
+        let last_tick = *lock(&self.last_tick);
+        self.record_drift("tick", pass_start, last_tick, self.options.maintenance_interval);
         let rows = self.statements().rows(sql::TICK_V1, &[&PROMOTE_LIMIT, &RECOVER_LIMIT]).await?;
         if rows.is_empty() {
             return Err(Error::invalid("PostgreSQL returned an invalid maintenance result"));
         }
         for row in &rows {
+            self.record_maintenance("tick", row)?;
             self.log_maintenance("tick", row)?;
             if row.try_get::<_, Option<bool>>("skipped_lock")?.unwrap_or(false) {
                 continue;
@@ -2062,6 +2072,9 @@ impl Inner {
                 );
             }
         }
+        // The tick statement succeeded, so the next tick drift starts at this pass, as in
+        // TypeScript.
+        *lock(&self.last_tick) = Some(pass_start);
         if !self.options.schedule_namespaces.is_empty() {
             let catchup = self.options.schedule_catchup_limit;
             let interval =
@@ -2078,20 +2091,29 @@ impl Inner {
                     ],
                 )
                 .await?;
+            // The lag reads the clock once, after the statement returns, as in Python, Ruby, and
+            // .NET.
+            let now = Utc::now();
             for row in &fired {
                 let namespace: Option<String> = row.try_get("namespace")?;
                 let name: Option<String> = row.try_get("schedule_name")?;
                 let (namespace, name) = (namespace.unwrap_or_default(), name.unwrap_or_default());
                 match row.try_get::<_, Option<Uuid>>("task_id")? {
-                    Some(task_id) => crate::stdout_log::worker_log!(
-                        self.log,
-                        info,
-                        "workhorse.schedule.fired",
-                        "Recurring schedule fired",
-                        workhorse.schedule.namespace = %namespace,
-                        workhorse.schedule.name = %name,
-                        workhorse.task.id = %task_id
-                    ),
+                    Some(task_id) => {
+                        let occurrence: Option<DateTime<Utc>> = row.try_get("occurrence_at")?;
+                        if let Some(occurrence) = occurrence {
+                            self.record_schedule_fired(&namespace, &name, occurrence, now);
+                        }
+                        crate::stdout_log::worker_log!(
+                            self.log,
+                            info,
+                            "workhorse.schedule.fired",
+                            "Recurring schedule fired",
+                            workhorse.schedule.namespace = %namespace,
+                            workhorse.schedule.name = %name,
+                            workhorse.task.id = %task_id
+                        );
+                    }
                     None => crate::stdout_log::worker_log!(
                         self.log,
                         debug,
@@ -2103,23 +2125,104 @@ impl Inner {
                 }
             }
         }
-        let due = {
-            let mut last = lock(&self.last_routine);
-            let now = Instant::now();
-            let due =
-                last.is_none_or(|last| now >= last + self.options.maintenance_routine_interval);
-            if due {
-                *last = Some(now);
-            }
-            due
-        };
+        // The run permit keeps two passes apart, so the pass reads the marker here and stores it
+        // only after the routine statement succeeds, as in TypeScript. After a failed statement, a
+        // `run_once` caller that calls again gets the routines offered again.
+        let last_routine = *lock(&self.last_routine);
+        let due = last_routine
+            .is_none_or(|last| pass_start >= last + self.options.maintenance_routine_interval);
         if due {
+            // The drift of the routine loop comes before the routine statement, as in TypeScript.
+            self.record_drift(
+                "background_routines",
+                pass_start,
+                last_routine,
+                self.options.maintenance_routine_interval,
+            );
             let rows = self.statements().rows(sql::RUN_MAINTENANCE_V1, &[&DatabaseNow]).await?;
             for row in &rows {
+                self.record_maintenance("background_routines", row)?;
                 self.log_maintenance("background_routines", row)?;
             }
+            *lock(&self.last_routine) = Some(pass_start);
         }
         Ok(())
+    }
+
+    /// Records one phase result of `tick_v1` or `run_maintenance_v1` in the maintenance metrics:
+    /// one run, its rows, its SQL-reported duration, and one error if the phase returned one. A
+    /// tick phase has the loop `tick`. A routine phase has `background_routines`, or
+    /// `statistics_rollup` for a `stat_` phase, as `recordMaintenance` in
+    /// `typescript/core/src/worker.ts` labels it.
+    fn record_maintenance(
+        &self,
+        operation: &'static str,
+        row: &tokio_postgres::Row,
+    ) -> Result<(), Error> {
+        let phase = row.try_get::<_, Option<String>>("phase")?.unwrap_or_default();
+        let rows_affected = row.try_get::<_, Option<i32>>("rows_affected")?.unwrap_or(0);
+        let duration = row.try_get::<_, Option<i32>>("duration_ms")?.unwrap_or(0);
+        let skipped_lock = row.try_get::<_, Option<bool>>("skipped_lock")?.unwrap_or(false);
+        let failed = row.try_get::<_, Option<Value>>("error")?.is_some();
+        let maintenance_loop = match operation {
+            "tick" => "tick",
+            _ if phase.starts_with("stat_") => "statistics_rollup",
+            _ => "background_routines",
+        };
+        let attributes = [
+            ("workhorse.maintenance.loop", Attribute::Text(maintenance_loop)),
+            ("workhorse.maintenance.phase", Attribute::Text(&phase)),
+            ("workhorse.maintenance.skipped_lock", Attribute::Bool(skipped_lock)),
+        ];
+        self.metrics.add(Counter::MaintenanceRuns, 1.0, &attributes);
+        self.metrics.add(Counter::MaintenanceRows, f64::from(rows_affected.max(0)), &attributes);
+        self.metrics.record(Histogram::MaintenanceDuration, f64::from(duration), &attributes);
+        if failed {
+            self.metrics.add(Counter::MaintenanceErrors, 1.0, &attributes);
+        }
+        Ok(())
+    }
+
+    /// Records the delay of `maintenance_loop` beyond its cadence: the time since the start of its
+    /// last pass, minus the cadence. A loop without an earlier pass records nothing. The worker runs
+    /// the tick on each pass, also on each `run_once` call. The other SDKs run a loop only when it
+    /// is due, so a pass before the cadence records nothing here either.
+    fn record_drift(
+        &self,
+        maintenance_loop: &'static str,
+        pass_start: Instant,
+        last: Option<Instant>,
+        cadence: Duration,
+    ) {
+        let Some(last) = last else { return };
+        let elapsed = pass_start.saturating_duration_since(last);
+        if elapsed < cadence {
+            return;
+        }
+        let drift = elapsed - cadence;
+        self.metrics.record(
+            Histogram::MaintenanceDrift,
+            drift.as_secs_f64() * 1_000.0,
+            &[("workhorse.maintenance.loop", Attribute::Text(maintenance_loop))],
+        );
+    }
+
+    /// Counts one occurrence that fired with a new task ID, and records its lag: the time from the
+    /// planned occurrence to `now`, never below zero, in seconds.
+    fn record_schedule_fired(
+        &self,
+        namespace: &str,
+        name: &str,
+        occurrence: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) {
+        let attributes = [
+            ("workhorse.schedule.namespace", Attribute::Text(namespace)),
+            ("workhorse.schedule.name", Attribute::Text(name)),
+        ];
+        self.metrics.add(Counter::SchedulesFired, 1.0, &attributes);
+        let lag = (now - occurrence).to_std().unwrap_or_default();
+        self.metrics.record(Histogram::ScheduleLag, lag.as_secs_f64(), &attributes);
     }
 
     /// Writes `workhorse.maintenance.completed` for a maintenance phase that changed rows or

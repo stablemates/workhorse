@@ -381,9 +381,13 @@ type Worker struct {
 	maintenanceInterval  time.Duration
 	// maintenanceRoutineInterval and lastRoutineOffer gate the slow routines. RunOnce and the
 	// maintenance loop both offer them, so the last offer is shared state. lastRoutineOffer holds
-	// the routineClock reading of the last offer in nanoseconds, and 0 before the first offer.
+	// the routineClock reading at the start of the last pass whose routine statement succeeded, in
+	// nanoseconds, and 0 before it.
 	maintenanceRoutineInterval time.Duration
 	lastRoutineOffer           atomic.Int64
+	// lastTickStart holds the routineClock reading at the start of the last pass whose tick
+	// statement succeeded, and 0 before it. The drift of the tick loop starts from it.
+	lastTickStart atomic.Int64
 	// routineClock measures the routine cadence. It is sinceMonotonicEpoch, so a step of the wall
 	// clock does not change the cadence. Tests replace it.
 	routineClock         func() time.Duration
@@ -1988,6 +1992,16 @@ func (worker *Worker) runMaintenance(ctx context.Context) error {
 // runMaintenanceOn runs one maintenance pass on executor. A test gives it the rows of tick_v1.
 func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) error {
 	defer worker.warnWhenSlow(ctx, maintenanceStatementKind)()
+	// One clock reading for each loop of the pass, as in the other SDKs. The drift of the tick loop
+	// comes before the tick statement, as in TypeScript.
+	passStart := worker.routineClock()
+	worker.metrics.recordMaintenanceDrift(
+		ctx,
+		maintenanceTickOperation,
+		passStart,
+		time.Duration(worker.lastTickStart.Load()),
+		worker.maintenanceInterval,
+	)
 	rows, err := executor.Query(
 		ctx,
 		internalStatementRegistry[tickStatementName],
@@ -2006,6 +2020,7 @@ func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) e
 		if !phaseOK || !skippedOK {
 			return errors.New(invalidMaintenanceResultMessage)
 		}
+		worker.metrics.recordMaintenance(ctx, maintenanceTickOperation, phase, skipped, row)
 		worker.logMaintenancePhase(ctx, maintenanceTickOperation, phase, skipped, row)
 		if skipped {
 			continue
@@ -2029,14 +2044,25 @@ func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) e
 			worker.recordRecovery(ctx, row)
 		}
 	}
+	// The tick statement succeeded, so the next tick drift starts at this pass, as in TypeScript.
+	worker.lastTickStart.Store(int64(passStart))
 	if len(worker.scheduleNamespaces) > 0 {
 		if err := worker.fireDueSchedules(ctx, executor); err != nil {
 			return err
 		}
 	}
-	if !worker.dueForMaintenanceRoutines() {
+	due, lastOffer := worker.dueForMaintenanceRoutines(passStart)
+	if !due {
 		return nil
 	}
+	// The drift of the routine loop comes before the routine statement, as in TypeScript.
+	worker.metrics.recordMaintenanceDrift(
+		ctx,
+		maintenanceRoutinesOperation,
+		passStart,
+		lastOffer,
+		worker.maintenanceRoutineInterval,
+	)
 	// Maintenance writes shared due times and retention cutoffs, so the database clock chooses its
 	// time. pgx sends a string in text format, and PostgreSQL resolves "now" at the start of this
 	// autocommit statement.
@@ -2057,8 +2083,12 @@ func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) e
 		if !ok {
 			return errors.New(invalidMaintenanceResultMessage)
 		}
+		worker.metrics.recordMaintenance(ctx, maintenanceRoutinesOperation, phase, skipped, row)
 		worker.logMaintenancePhase(ctx, maintenanceRoutinesOperation, phase, skipped, row)
 	}
+	// The routine statement succeeded, so the next offer and the next routine drift start at this
+	// pass, as in TypeScript. After a failed statement, the next pass offers the routines again.
+	worker.lastRoutineOffer.Store(int64(passStart))
 	return nil
 }
 
@@ -2099,16 +2129,15 @@ func (worker *Worker) logMaintenancePhase(ctx context.Context, operation, phase 
 		})
 }
 
-// dueForMaintenanceRoutines reports whether this pass offers the slow routines, and claims the
-// offer when it does. The tick runs every second to bound dispatch latency, but ADR 0011 puts the
-// routines on their own cadence because PostgreSQL decides which phase is due.
-func (worker *Worker) dueForMaintenanceRoutines() bool {
-	now := int64(worker.routineClock())
+// dueForMaintenanceRoutines reports whether the pass that started at now offers the slow routines.
+// It also returns the routineClock reading of the last successful offer, 0 before the first one.
+// The pass stores its own reading only after the routine statement succeeds. Run and RunOnce hold
+// the run permit, so two passes never run at the same time. The tick runs every second to bound
+// dispatch latency, but ADR 0011 puts the routines on their own cadence because PostgreSQL decides
+// which phase is due.
+func (worker *Worker) dueForMaintenanceRoutines(now time.Duration) (bool, time.Duration) {
 	last := worker.lastRoutineOffer.Load()
-	if last != 0 && now-last < int64(worker.maintenanceRoutineInterval) {
-		return false
-	}
-	return worker.lastRoutineOffer.CompareAndSwap(last, now)
+	return last == 0 || int64(now)-last >= int64(worker.maintenanceRoutineInterval), time.Duration(last)
 }
 
 // monotonicEpoch is a fixed time.Time with a monotonic reading. UnixNano drops that reading, so a
@@ -2215,12 +2244,17 @@ func (worker *Worker) fireDueSchedules(ctx context.Context, executor Executor) e
 	if err != nil {
 		return err
 	}
+	// The lag reads the clock once, after the statement returns, as in Python, Ruby, and .NET.
+	now := time.Now()
 	// Each row is one occurrence. A task ID is a new task, and no task ID is an occurrence that an
 	// earlier evaluation already fired.
 	for _, row := range rows {
 		namespace, _ := row[rowNamespaceField].(string)
 		name, _ := row[rowScheduleNameField].(string)
 		if taskID, ok := uuidString(row[rowTaskIDField]); ok {
+			if occurrence, ok := row[rowOccurrenceAtField].(time.Time); ok {
+				worker.metrics.recordScheduleFired(ctx, namespace, name, occurrence, now)
+			}
 			logWorkerEvent(ctx, worker.logger, slog.LevelInfo, scheduleFiredEvent, scheduleFiredLogMessage,
 				func() []any {
 					return []any{

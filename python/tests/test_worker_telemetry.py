@@ -184,14 +184,20 @@ def test_worker_telemetry_matches_the_typescript_contract(database_url: str) -> 
     record_heartbeat_late_renewals(1)
 
     expected_metrics = _typescript_worker_metric_catalog()
-    # The queue records workhorse.tasks.cancellation and the admin records workhorse.tasks.redrive,
-    # not the worker, and other tests of this process can record them before this test reads the
-    # shared reader.
+    # The queue records workhorse.tasks.cancellation and the enqueue counters, and the admin
+    # records workhorse.tasks.redrive, not the worker. Other tests of this process can record them
+    # before this test reads the shared reader.
     exported_metrics = {
         metric.name: metric
         for metric in _metrics()
         if not metric.name.startswith(("workhorse.maintenance.", "workhorse.schedule."))
-        and metric.name not in {"workhorse.tasks.cancellation", "workhorse.tasks.redrive"}
+        and metric.name
+        not in {
+            "workhorse.tasks.cancellation",
+            "workhorse.tasks.redrive",
+            "workhorse.tasks.enqueued",
+            "workhorse.tasks.enqueue.outcomes",
+        }
     }
     observed_catalog = {
         name: {
@@ -1524,6 +1530,130 @@ def test_a_failed_cancellation_count_does_not_change_the_cancel_result(
         result = Queue(connection, _queue_name("cancel-metric")).cancel(str(uuid4()))
 
     assert result.status == "not_found"
+
+
+def _enqueue_counts(name: str, queues: set[str]) -> dict[tuple[tuple[str, object], ...], int]:
+    """The value of the enqueue counter ``name`` for each attribute set of the queues ``queues``."""
+    counts: dict[tuple[tuple[str, object], ...], int] = {}
+    if METRIC_READER.get_metrics_data() is None:
+        return counts
+    for metric in _metrics():
+        if metric.name != name:
+            continue
+        assert (metric.unit, metric.description) == _contract_instruments()[metric.name]
+        for point in metric.data.data_points:
+            if point.attributes["workhorse.queue.name"] not in queues:
+                continue
+            key = tuple(sorted(point.attributes.items()))
+            counts[key] = counts.get(key, 0) + int(point.value)
+    return counts
+
+
+def test_queue_enqueue_counts_each_outcome(database_url: str) -> None:
+    """SM-2106: the queue counts each enqueue_many_v1 result by queue and outcome, and each
+    accepted request by queue and task type, as TypeScript and the JVM do."""
+    queue_name = _queue_name("enqueue-metric")
+    typing = _queue_name("enqueue-metric-typing")
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        queue = Queue(connection, queue_name)
+        idempotent = EnqueueOptions(idempotency=Idempotency("one"))
+        debounce = EnqueueOptions(queue=typing, debounce=Debounce("digest", 60_000, "reset"))
+        throttle = EnqueueOptions(throttle=Throttle("account-42", 60_000))
+        rejected = EnqueueOptions(debounce=Debounce("account-42", 60_000, "reset"))
+        for task_type, options in (
+            ("mail.send", idempotent),
+            ("mail.send", idempotent),
+            ("mail.digest", debounce),
+            ("mail.digest", debounce),
+            ("mail.throttled", throttle),
+            ("mail.throttled", throttle),
+            ("mail.throttled", rejected),
+        ):
+            queue.enqueue_with_result(task_type, {}, options)
+        queue.enqueue_many([EnqueueRequest("batch", {}), EnqueueRequest("batch", {})])
+        # An empty queue name goes to the default queue, and the counters name that queue.
+        queue.enqueue_with_result("empty.queue", {}, EnqueueOptions(queue=""))
+
+    def outcome(queue: str, value: str) -> tuple[tuple[str, object], ...]:
+        return (("workhorse.enqueue.outcome", value), ("workhorse.queue.name", queue))
+
+    assert _enqueue_counts("workhorse.tasks.enqueue.outcomes", {queue_name, typing}) == {
+        outcome(queue_name, "accepted"): 5,
+        outcome(queue_name, "replayed"): 1,
+        outcome(queue_name, "coalesced"): 1,
+        outcome(queue_name, "non_replaceable"): 1,
+        outcome(typing, "accepted"): 1,
+        outcome(typing, "replaced"): 1,
+    }
+
+    def accepted(queue: str, task_type: str) -> tuple[tuple[str, object], ...]:
+        return (("workhorse.queue.name", queue), ("workhorse.task.type", task_type))
+
+    assert _enqueue_counts("workhorse.tasks.enqueued", {queue_name, typing}) == {
+        accepted(queue_name, "mail.send"): 1,
+        accepted(typing, "mail.digest"): 1,
+        accepted(queue_name, "mail.throttled"): 1,
+        accepted(queue_name, "batch"): 2,
+        accepted(queue_name, "empty.queue"): 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_async_queue_enqueue_counts_each_outcome(database_url: str) -> None:
+    queue_name = _queue_name("enqueue-metric-async")
+    async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as connection:
+        queue = AsyncQueue.from_psycopg(connection, queue_name)
+        idempotent = EnqueueOptions(idempotency=Idempotency("one"))
+        await queue.enqueue_with_result("mail.send", {}, idempotent)
+        await queue.enqueue_with_result("mail.send", {}, idempotent)
+
+    assert _enqueue_counts("workhorse.tasks.enqueue.outcomes", {queue_name}) == {
+        (("workhorse.enqueue.outcome", "accepted"), ("workhorse.queue.name", queue_name)): 1,
+        (("workhorse.enqueue.outcome", "replayed"), ("workhorse.queue.name", queue_name)): 1,
+    }
+    assert _enqueue_counts("workhorse.tasks.enqueued", {queue_name}) == {
+        (("workhorse.queue.name", queue_name), ("workhorse.task.type", "mail.send")): 1,
+    }
+
+
+def test_an_invalid_enqueue_answer_counts_nothing(database_url: str) -> None:
+    """A batch whose answer PostgreSQL gives without a valid reason raises before any count, as in
+    TypeScript, Go, Rust, Ruby, and .NET."""
+    queue_name = _queue_name("enqueue-metric-invalid")
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute(
+            """
+            CREATE OR REPLACE FUNCTION workhorse.enqueue_many_v1(p_requests jsonb)
+            RETURNS TABLE (ordinal integer, task_id uuid, outcome text, reason text)
+            LANGUAGE sql AS $body$
+              VALUES (1, gen_random_uuid(), 'accepted', NULL::text),
+                     (2, gen_random_uuid(), 'non_replaceable', NULL::text)
+            $body$
+            """
+        )
+        queue = Queue(connection, queue_name)
+        with pytest.raises(RuntimeError, match="non_replaceable without a valid reason"):
+            queue.enqueue_many([EnqueueRequest("mail.send", {}), EnqueueRequest("mail.send", {})])
+
+    assert _enqueue_counts("workhorse.tasks.enqueue.outcomes", {queue_name}) == {}
+    assert _enqueue_counts("workhorse.tasks.enqueued", {queue_name}) == {}
+
+
+def test_a_failed_enqueue_count_does_not_change_the_enqueue_result(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingCounter:
+        def add(self, amount: int | float, attributes: Any = None) -> None:
+            raise RuntimeError("metric backend failed")
+
+    monkeypatch.setattr(workhorse._telemetry, "_enqueue_outcomes", FailingCounter())
+    monkeypatch.setattr(workhorse._telemetry, "_enqueued", FailingCounter())
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        result = Queue(connection, _queue_name("enqueue-metric")).enqueue_with_result(
+            "mail.send", {}
+        )
+
+    assert result.outcome == "accepted"
 
 
 def test_a_meter_that_rejects_the_cancellation_counter_does_not_stop_the_import() -> None:

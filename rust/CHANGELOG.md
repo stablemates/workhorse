@@ -40,6 +40,24 @@ than one byte, so count bytes, not characters.
   limit. A stored row with a longer name stays, and the dashboard still reads it. A redrive of a
   failed task with a longer task type is an error.
 
+### The worker records the maintenance and schedule metrics, and the queue the enqueue counters
+
+Before, with the `opentelemetry` feature, the Rust worker wrote only log records for its
+maintenance passes and schedule firing. An alert on `workhorse.maintenance.errors` or
+`workhorse.schedule.lag` did not see a fleet of Rust workers. The Rust queue also recorded no
+enqueue counter.
+
+Now the worker records `workhorse.maintenance.runs`, `.rows`, `.duration`, `.errors`, and
+`.drift`, and `workhorse.schedule.fired` and `workhorse.schedule.lag`, with the names, units, and
+attributes of TypeScript (SM-2107). A routine phase carries the loop `background_routines`, or
+`statistics_rollup` for a `stat_` phase. The queue records `workhorse.tasks.enqueue.outcomes` and
+`workhorse.tasks.enqueued` for each enqueue, also for the members of a task group (SM-2106). If
+the meter panics at a value, that value is lost, and the pass or the enqueue keeps its result. For a request with an empty queue name, the counters and the debug record of the outcome now name the default queue, where the task goes. Before, the debug record named an empty queue.
+
+After a failed routine statement, the next `run_once` call now offers the background routines again,
+as TypeScript does. Before, it waited one full routine interval. The routine drift starts from the
+last pass whose routine statement succeeded.
+
 ### A panicking meter no longer stops the heartbeat
 
 Before, with the `opentelemetry` feature, a meter that panicked at a worker value ended the task of

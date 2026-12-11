@@ -613,7 +613,8 @@ pub(crate) fn validate_callback(request: &EnqueueRequest) -> Result<(), Error> {
 }
 
 impl EnqueueClient {
-    /// Writes the debug event of each enqueue result. Each path that enqueues tasks calls it: a
+    /// Writes the debug event of each enqueue result, and counts the results in the enqueue
+    /// counters (SM-2106). Each path that enqueues tasks calls it: a
     /// plain enqueue, and the creation of or an addition to a task group. `log` is the sink of the
     /// worker when a handler context adds the tasks: then each record is a worker record (ADR
     /// 0131 section 1). A `Queue` of the application gives no sink.
@@ -626,6 +627,18 @@ impl EnqueueClient {
         for (request, result) in requests.iter().zip(results) {
             log_enqueue(request, result, &self.default_queue, log);
         }
+        crate::telemetry::record_enqueue(requests.iter().zip(results).map(|(request, result)| {
+            (
+                request
+                    .options
+                    .queue
+                    .as_deref()
+                    .filter(|queue| !queue.is_empty())
+                    .unwrap_or(&self.default_queue),
+                request.task_type.as_str(),
+                result.outcome.as_str(),
+            )
+        }));
     }
 }
 
@@ -636,7 +649,9 @@ fn log_enqueue(
     default_queue: &str,
     log: Option<&WorkerLog>,
 ) {
-    let queue = request.options.queue.as_deref().unwrap_or(default_queue);
+    // An empty queue name goes to the default queue, as `task_input` sends it.
+    let queue =
+        request.options.queue.as_deref().filter(|queue| !queue.is_empty()).unwrap_or(default_queue);
     macro_rules! log {
         ($name:literal, $body:literal) => {
             match log {

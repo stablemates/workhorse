@@ -28,6 +28,9 @@ module Stablemates
           "Accepted lease renewals that found less than one heartbeat interval left", "{renewal}"],
         "workhorse.tasks.cancellation" => [:counter, "Task cancellation requests by durable result", "{request}"],
         "workhorse.tasks.redrive" => [:counter, "Task redrive requests by durable result", "{request}"],
+        "workhorse.tasks.enqueue.outcomes" => [:counter, "Enqueue requests by PostgreSQL acceptance outcome",
+          "{request}"],
+        "workhorse.tasks.enqueued" => [:counter, "Tasks accepted for durable execution", "{task}"],
         "workhorse.schedule.fired" => [:counter, "Recurring schedule occurrences durably fired", "{occurrence}"],
         "workhorse.maintenance.runs" => [:counter, "Workhorse maintenance phase executions", "{run}"],
         "workhorse.maintenance.rows" => [:counter, "Rows affected by Workhorse maintenance phases", "{row}"],
@@ -248,6 +251,21 @@ module Stablemates
       # change the cancel result.
       def record_cancellation(status)
         add("workhorse.tasks.cancellation", 1, {"workhorse.cancellation.status" => status.to_s})
+      rescue
+        nil
+      end
+
+      # Counts one enqueue_many_v1 result, as TypeScript and the JVM do: each result in
+      # +workhorse.tasks.enqueue.outcomes+, by queue and outcome, and an accepted result in
+      # +workhorse.tasks.enqueued+, by queue and task type. The queue calls this after PostgreSQL
+      # returned the result, so an error of the meter does not change the enqueue result. An outer
+      # caller transaction can still roll back. Each value has the guard of +add+.
+      def record_enqueue(queue, task_type, outcome)
+        add("workhorse.tasks.enqueue.outcomes", 1,
+          {"workhorse.queue.name" => queue, "workhorse.enqueue.outcome" => outcome.to_s})
+        return unless outcome.to_s == "accepted"
+
+        add("workhorse.tasks.enqueued", 1, {"workhorse.queue.name" => queue, "workhorse.task.type" => task_type})
       rescue
         nil
       end

@@ -89,9 +89,8 @@ public sealed class TelemetrySurfaceTests
     private static readonly string[] FusedCompletion = ["workhorse.complete.batch_size"];
 
     /// <summary>
-    /// The schedule sync and enqueue outcome names, which SM-1609 owns for every SDK, and the
-    /// attributes of the queue and admin log records, which the .NET SDK writes through
-    /// <c>ILogger</c>.
+    /// The schedule sync names, which SM-1609 owns for every SDK, and the attributes of the queue
+    /// and admin log records, which the .NET SDK writes through <c>ILogger</c>.
     /// </summary>
     private static readonly string[] QueueAndAdmin =
     [
@@ -103,8 +102,6 @@ public sealed class TelemetrySurfaceTests
         "workhorse.schedule.synchronize",
         "workhorse.task.count",
         "workhorse.task.state",
-        "workhorse.tasks.enqueue.outcomes",
-        "workhorse.tasks.enqueued",
     ];
 
     /// <summary>
@@ -237,6 +234,7 @@ public sealed class TelemetrySurfaceTests
     {
         RuntimeHelpers.RunClassConstructor(typeof(Instrumentation).TypeHandle);
         RuntimeHelpers.RunClassConstructor(typeof(AdminTelemetry.RedriveCounter).TypeHandle);
+        RuntimeHelpers.RunClassConstructor(typeof(QueueTelemetry.EnqueueCounters).TypeHandle);
         RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatFailureCounter).TypeHandle);
         RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatRoundFailureCounter).TypeHandle);
         RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatLateRenewalCounter).TypeHandle);

@@ -42,6 +42,14 @@ func ArmClaimMetricPanicForTest(worker *Worker) (arm func(), fired func() bool) 
 		batchLinger:            noop.Float64Histogram{},
 		heartbeatFailures:      noop.Int64Counter{},
 		heartbeatRoundFailures: noop.Int64Counter{},
+		heartbeatLateRenewals:  noop.Int64Counter{},
+		maintenanceRuns:        noop.Int64Counter{},
+		maintenanceRows:        noop.Int64Counter{},
+		maintenanceDuration:    noop.Float64Histogram{},
+		maintenanceErrors:      noop.Int64Counter{},
+		maintenanceDrift:       noop.Float64Histogram{},
+		schedulesFired:         noop.Int64Counter{},
+		scheduleLag:            noop.Float64Histogram{},
 	}
 	return func() { armed.Store(true) }, panicked.Load
 }

@@ -1,13 +1,80 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 
 namespace Workhorse.Internal.Telemetry;
 
 /// <summary>
-/// The <c>workhorse.enqueue</c> span and the <c>workhorse.tasks.cancellation</c> counter of the
-/// queue, as the TypeScript and JVM queues record them.
+/// The <c>workhorse.enqueue</c> span, the enqueue counters, and the
+/// <c>workhorse.tasks.cancellation</c> counter of the queue, as the TypeScript and JVM queues record
+/// them.
 /// </summary>
 internal static class QueueTelemetry
 {
+    /// <summary>
+    /// Holds the two enqueue counters in their own static class, as <see cref="AdminTelemetry"/>
+    /// holds the redrive counter. A listener can throw when the meter publishes a counter. Then only
+    /// this class stays broken, and the enqueue counts are lost. The spans and the other
+    /// instruments of <see cref="Instrumentation"/> stay usable.
+    /// </summary>
+    internal static class EnqueueCounters
+    {
+        internal static readonly Counter<long> Outcomes =
+            Instrumentation.Meter.CreateCounter<long>(
+                "workhorse.tasks.enqueue.outcomes", "{request}", "Enqueue requests by PostgreSQL acceptance outcome");
+
+        internal static readonly Counter<long> Enqueued =
+            Instrumentation.Meter.CreateCounter<long>("workhorse.tasks.enqueued", "{task}", "Tasks accepted for durable execution");
+    }
+
+    /// <summary>
+    /// Counts one <c>enqueue_many_v1</c> result, as TypeScript and the JVM do: each result in
+    /// <c>workhorse.tasks.enqueue.outcomes</c>, by queue and outcome, and an accepted result in
+    /// <c>workhorse.tasks.enqueued</c>, by queue and task type (SM-2106). The queue calls this after
+    /// PostgreSQL returned the result, so a listener that throws does not change the enqueue result,
+    /// and that value is lost. An outer caller transaction can still roll back.
+    /// </summary>
+    internal static void Enqueue(string queue, string taskType, EnqueueOutcome outcome)
+    {
+        // The first access to EnqueueCounters publishes the counters, and a listener can throw
+        // there too, so each check is inside its guard.
+        try
+        {
+            var outcomes = EnqueueCounters.Outcomes;
+            if (outcomes.Enabled)
+            {
+                outcomes.Add(
+                    1,
+                    new KeyValuePair<string, object?>(Names.QueueName, queue),
+                    new KeyValuePair<string, object?>(Names.EnqueueOutcome, Outcome(outcome)));
+            }
+        }
+        catch (Exception)
+        {
+            // A meter listener can throw. The enqueue result does not change.
+        }
+
+        if (outcome != EnqueueOutcome.Accepted)
+        {
+            return;
+        }
+
+        try
+        {
+            var enqueued = EnqueueCounters.Enqueued;
+            if (enqueued.Enabled)
+            {
+                enqueued.Add(
+                    1,
+                    new KeyValuePair<string, object?>(Names.QueueName, queue),
+                    new KeyValuePair<string, object?>(Names.TaskType, taskType));
+            }
+        }
+        catch (Exception)
+        {
+            // A meter listener can throw. The enqueue result does not change.
+        }
+    }
+
     /// <summary>
     /// Counts one <c>cancel_v1</c> result by its durable <paramref name="status"/>. The queue calls
     /// this after PostgreSQL made the cancellation durable, so a listener that throws does not

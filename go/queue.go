@@ -14,6 +14,7 @@ import (
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/stablemates/workhorse/go/internal/cancellationmetric"
+	"github.com/stablemates/workhorse/go/internal/enqueuemetric"
 )
 
 // MaxTaskDependencies is PostgreSQL's prerequisite fan-in limit for one task.
@@ -516,6 +517,7 @@ func (queue *Queue) submitEnqueueRequests(
 				return nil, err
 			}
 			queue.logEnqueueResults(ctx, requests, results)
+			queue.recordEnqueueResults(ctx, requests, results)
 			return results, nil
 		}
 		if err := queue.refreshPayloadContracts(ctx, taskTypes); err != nil {
@@ -561,6 +563,22 @@ func (queue *Queue) logEnqueueResults(ctx context.Context, requests []EnqueueReq
 			}
 		})
 	}
+}
+
+// recordEnqueueResults counts each result in workhorse.tasks.enqueue.outcomes and each accepted
+// result in workhorse.tasks.enqueued, as TypeScript does. An outer caller transaction can still
+// roll back after the statement returns.
+func (queue *Queue) recordEnqueueResults(ctx context.Context, requests []EnqueueRequest, results []EnqueueResult) {
+	values := make([]enqueuemetric.Result, len(results))
+	for index, result := range results {
+		request := requests[index]
+		queueName := request.Options.Queue
+		if queueName == emptyString {
+			queueName = queue.defaultQueue
+		}
+		values[index] = enqueuemetric.Result{Queue: queueName, TaskType: request.Type, Outcome: string(result.Outcome)}
+	}
+	enqueuemetric.Record(ctx, values)
 }
 
 // enqueueAttempt serializes the batch against the cached contracts and sends it through submit.

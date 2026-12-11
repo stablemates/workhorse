@@ -673,13 +673,14 @@ the spans and the instruments of the seven SDKs and found these facts:
    `workhorse.handler.outcome` attribute.
 4. The worker records 14 instruments of the shared set, and the queue and `Admin` record the
    cancellation and redrive counters. The worker records no maintenance, schedule, or enqueue
-   instrument.
+   instrument. SM-2107 later added the seven maintenance and schedule instruments to the worker,
+   and SM-2106 added the two enqueue counters to the queue.
 
 The maintainer decided that the missing `workhorse.claim`, `workhorse.complete`,
 `workhorse.recovery`, and `workhorse.maintenance` spans and the missing `exception` event stay. Two
 of these decisions have a condition. The missing `workhorse.complete` span stays only if the handler
 span carries the outcome attribute, which SM-2109 added. The missing recovery and maintenance spans stay only
-if SM-2107 adds the maintenance metrics. The missing `workhorse.claim` span has no condition.
+if SM-2107 adds the maintenance metrics, which it did. The missing `workhorse.claim` span has no condition.
 
 [Span and instrument differences](../parity.md#span-and-instrument-differences) states these
 conditions and their scope once. It also records each other difference and its issue. For example,
