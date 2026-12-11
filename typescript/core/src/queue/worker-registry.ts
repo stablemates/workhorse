@@ -9,6 +9,50 @@ import { QueueModule } from "./module-context.js";
 /** What this client library is, reported to the registry on every registration refresh. */
 const SDK_LANGUAGE = "typescript";
 
+const WORKER_PAUSE_COLUMNS = `worker_id, paused, paused_by, paused_reason,
+  floor(extract(epoch FROM paused_at) * 1000)::text AS paused_at_ms,
+  floor(extract(epoch FROM last_heartbeat_at) * 1000)::text AS last_heartbeat_at_ms`;
+const SET_WORKER_PAUSED = `SELECT ${WORKER_PAUSE_COLUMNS}
+  FROM (${SQL_STATEMENTS["set_worker_paused_v1"]}) registry`;
+const LIST_WORKERS = `SELECT ${WORKER_PAUSE_COLUMNS}, instance_id, hostname, pid, queue_names,
+  schedule_namespaces, queue_name, concurrency, active_slots, draining,
+  floor(extract(epoch FROM started_at) * 1000)::text AS started_at_ms
+  FROM (${SQL_STATEMENTS["worker_registry__worker_registry"]}) registry
+  ORDER BY registry.last_heartbeat_at DESC, worker_id`;
+
+interface WorkerPauseRow {
+  worker_id: string;
+  paused: boolean;
+  paused_by: string | null;
+  paused_reason: string | null;
+  paused_at_ms: string | null;
+  last_heartbeat_at_ms: string;
+}
+
+function registryTimestamp(value: string | null, field: string): Date {
+  const milliseconds =
+    typeof value === "string" && /^(?:0|-?[1-9]\d*)$/.test(value) ? Number(value) : NaN;
+  const timestamp = new Date(milliseconds);
+  if (!Number.isSafeInteger(milliseconds) || Number.isNaN(timestamp.getTime())) {
+    throw new TypeError(`Worker registry returned an invalid ${field} timestamp`);
+  }
+  return timestamp;
+}
+
+function workerPauseResult(row: WorkerPauseRow): WorkerPauseResult {
+  return {
+    workerId: row.worker_id,
+    paused: row.paused,
+    pausedBy: row.paused_by,
+    reason: row.paused_reason,
+    pausedAt:
+      row.paused_at_ms === null && !row.paused
+        ? null
+        : registryTimestamp(row.paused_at_ms, "paused_at"),
+    lastHeartbeatAt: registryTimestamp(row.last_heartbeat_at_ms, "last_heartbeat_at"),
+  };
+}
+
 /** Owns worker registration, operator pause, fleet reads, and pruning behind the Queue facade. */
 export class WorkerRegistryModule extends QueueModule {
   /**
@@ -84,14 +128,7 @@ export class WorkerRegistryModule extends QueueModule {
     paused: boolean,
     options: { requestedBy: string; reason: string; requestId: string },
   ): Promise<WorkerPauseResult | null> {
-    const result = await this.context.database.query<{
-      worker_id: string;
-      paused: boolean;
-      paused_by: string | null;
-      paused_reason: string | null;
-      paused_at: Date | null;
-      last_heartbeat_at: Date;
-    }>(SQL_STATEMENTS["set_worker_paused_v1"], [
+    const result = await this.context.database.query<WorkerPauseRow>(SET_WORKER_PAUSED, [
       workerId,
       paused,
       options.requestedBy,
@@ -105,53 +142,44 @@ export class WorkerRegistryModule extends QueueModule {
       paused ? "Worker paused" : "Worker resumed",
       { "workhorse.worker.id": workerId },
     );
-    return {
-      workerId: row.worker_id,
-      paused: row.paused,
-      pausedBy: row.paused_by,
-      reason: row.paused_reason,
-      pausedAt: row.paused_at,
-      lastHeartbeatAt: row.last_heartbeat_at,
-    };
+    try {
+      return workerPauseResult(row);
+    } catch (cause) {
+      throw new TypeError("Could not read the worker pause result. The change may have applied.", {
+        cause,
+      });
+    }
   }
 
   async listWorkers(): Promise<WorkerRegistryEntry[]> {
-    const result = await this.context.database.query<{
-      worker_id: string;
-      instance_id: string;
-      hostname: string;
-      pid: number;
-      queue_names: string[];
-      schedule_namespaces: string[];
-      queue_name: string;
-      concurrency: number;
-      active_slots: number;
-      draining: boolean;
-      paused: boolean;
-      paused_by: string | null;
-      paused_reason: string | null;
-      paused_at: Date | null;
-      started_at: Date;
-      last_heartbeat_at: Date;
-    }>(SQL_STATEMENTS["worker_registry__worker_registry"]);
-    return result.rows.map((row) => ({
-      workerId: row.worker_id,
-      instanceId: row.instance_id,
-      hostname: row.hostname,
-      pid: row.pid,
-      queues: row.queue_names,
-      scheduleNamespaces: row.schedule_namespaces,
-      queue: row.queue_name,
-      concurrency: row.concurrency,
-      activeSlots: row.active_slots,
-      draining: row.draining,
-      paused: row.paused,
-      pausedBy: row.paused_by,
-      reason: row.paused_reason,
-      pausedAt: row.paused_at,
-      startedAt: row.started_at,
-      lastHeartbeatAt: row.last_heartbeat_at,
-    }));
+    const result = await this.context.database.query<
+      WorkerPauseRow & {
+        instance_id: string;
+        hostname: string;
+        pid: number;
+        queue_names: string[];
+        schedule_namespaces: string[];
+        queue_name: string;
+        concurrency: number;
+        active_slots: number;
+        draining: boolean;
+        started_at_ms: string;
+      }
+    >(LIST_WORKERS);
+    return result.rows.map((row) =>
+      Object.assign(workerPauseResult(row), {
+        instanceId: row.instance_id,
+        hostname: row.hostname,
+        pid: row.pid,
+        queues: row.queue_names,
+        scheduleNamespaces: row.schedule_namespaces,
+        queue: row.queue_name,
+        concurrency: row.concurrency,
+        activeSlots: row.active_slots,
+        draining: row.draining,
+        startedAt: registryTimestamp(row.started_at_ms, "started_at"),
+      }),
+    );
   }
 
   async pruneWorkerRegistry(maxAgeMs: number, sink?: WorkerLogSink): Promise<number> {
