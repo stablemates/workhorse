@@ -211,6 +211,10 @@ function withApplicationName(url: string, name: string) {
 for (const { env } of commands) {
   env.WORKHORSE_DEMO_LOG_DIRECTORY = logDirectory;
   const name = env.WORKHORSE_DEMO_SERVICE_NAME;
+  // Each demo worker gets every record, the debug records too. While a demo worker gives the SDK
+  // its own logger, that logger wins and the level changes no output. The worker still checks the
+  // value (ADR 0131 section 7).
+  if (name?.startsWith("workhorse-demo-worker-") === true) env.WORKHORSE_LOG_LEVEL = "debug";
   for (const variable of ["DATABASE_URL_PRIMARY", "DATABASE_URL_SECONDARY"]) {
     const url = env[variable];
     if (url && name) env[variable] = withApplicationName(url, name);

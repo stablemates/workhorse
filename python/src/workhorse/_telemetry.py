@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from functools import cache
-from typing import Literal, Protocol, cast
+from typing import Final, Literal, Protocol, cast
 
 import psycopg
 
@@ -71,6 +73,7 @@ WorkhorseLogEvent = Literal[
     "workhorse.worker.deregistered",
     "workhorse.worker.expiration_request_failed",
     "workhorse.worker.heartbeat_late",
+    "workhorse.worker.heartbeat_round_failed",
     "workhorse.worker.paused",
     "workhorse.worker.polling_only",
     "workhorse.worker.registered",
@@ -143,7 +146,7 @@ class _NoOpInstrument:
 
 try:
     from opentelemetry import context as otel_context, metrics, trace
-    from opentelemetry._logs import SeverityNumber, get_logger
+    from opentelemetry._logs import SeverityNumber, get_logger, get_logger_provider
     from opentelemetry.context import Context
     from opentelemetry.trace import SpanKind, StatusCode
     from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -154,15 +157,178 @@ except ModuleNotFoundError as error:
 else:
     _OTEL_AVAILABLE = True
     _PROPAGATOR = TraceContextTextMapPropagator()
-    # The API returns proxies that follow a provider installed later, so resolving them once at
-    # import time is safe and saves a lookup per span and per log record.
+    # The API returns a proxy tracer that follows a provider installed later, so resolving it once
+    # at import time is safe and saves a lookup per span.
     _TRACER = trace.get_tracer(INSTRUMENTATION_NAME)
-    _LOGGER = get_logger(INSTRUMENTATION_NAME)
     _SEVERITY_NUMBERS = {
         "DEBUG": SeverityNumber.DEBUG,
         "INFO": SeverityNumber.INFO,
         "WARN": SeverityNumber.WARN,
     }
+
+# The class of the object that get_logger_provider() gives when no provider is set. It is not in
+# the public API of opentelemetry-api, so a missing name falls back to a compare of the class name.
+_PROXY_LOGGER_PROVIDER_TYPE: type | None
+try:
+    from opentelemetry._logs._internal import ProxyLoggerProvider as _ProxyLoggerProvider
+except ImportError:
+    _PROXY_LOGGER_PROVIDER_TYPE = None
+else:
+    _PROXY_LOGGER_PROVIDER_TYPE = _ProxyLoggerProvider
+
+
+class _OtelLogger(Protocol):
+    def emit(self, *args: object, **kwargs: object) -> None: ...
+
+    def enabled(self, *args: object, **kwargs: object) -> bool: ...
+
+
+# The lookup of the application logger provider (ADR 0131 section 3.1).
+#
+# get_logger_provider() can load the provider that OTEL_PYTHON_LOGGER_PROVIDER names, and the
+# get_logger() call of the provider can run a logger configurator. Both run application code,
+# which can raise or write a worker record, and the SDK holds its logger cache lock while the
+# configurator runs. Thus the lookup keeps a state:
+#
+# - not started: no lookup runs, and no provider was found yet. The next record looks up.
+# - loading: one thread calls get_logger_provider() and then get_logger() of the provider. Each
+#   other record goes to standard output, or for a Queue or Admin record, to no destination. It
+#   never waits.
+# - done: an application provider is set, and the logger of Workhorse is kept. A lookup takes no
+#   lock and loads nothing. A forked child keeps this state and the logger.
+# - failed: the lookup raised. The state is final for the process that made it, and each record
+#   goes to standard output, or to no destination. A forked child looks up again.
+#
+# The lock of the lookup guards only the change of the state. No thread holds it while application
+# code runs, and the lookup of a record takes it only with acquire(blocking=False). A signal handler
+# that writes a record while its thread holds the lock thus never waits for it.
+LOOKUP_NOT_STARTED: Final = 0
+LOOKUP_LOADING: Final = 1
+LOOKUP_DONE: Final = 2
+LOOKUP_FAILED: Final = 3
+# The lock was not free. Only a lookup result: the state never has this value.
+LOOKUP_BUSY: Final = 4
+
+
+class _ProviderLookup:
+    """The lookup state of this process, its lock, and the OpenTelemetry logger."""
+
+    def __init__(self) -> None:
+        self.lock: threading.Lock = threading.Lock()
+        self.state = LOOKUP_NOT_STARTED
+        # The OpenTelemetry logger. The lookup sets it before it sets the done state, so a record
+        # that reads done always finds it. A test can set it with the done state.
+        self.logger: _OtelLogger | None = None
+
+    def reset_after_fork(self) -> None:
+        """Give the child of a fork its own lock. Keep a done lookup, and reset each other state.
+
+        A thread of the parent can hold the lock or run the lookup at the fork, and that thread
+        does not exist in the child. Thus the child always gets a new lock.
+
+        In the done state, the child keeps the state and the logger of the parent. OpenTelemetry
+        sets one global logger provider for each process, so the child has no other provider to
+        find. The child also does not call ``get_logger()`` again. That call can wait for the
+        logger cache lock of the SDK, which a thread of the parent can hold at the fork. The SDK
+        gives the child a new cache lock only in its own at-fork hook, and another at-fork hook
+        can write a worker record before that hook runs.
+
+        In each other state, the child gets a not started state and no logger. A failed attempt is
+        final only in the process that made it: the child can register a provider of its own. The
+        reset sets the loading state first and the not started state last. A signal handler that
+        writes a record during the reset thus finds the loading state, and its record goes to
+        standard output. It never reads the lock or the logger of the parent.
+
+        Only ``os.register_at_fork`` calls this method. A fork that skips the hooks of Python, such
+        as a call to ``fork`` of the C library, is not supported (ADR 0131 section 5.8).
+        """
+        if self.state == LOOKUP_DONE:
+            # The record of a signal handler reads only the state and the logger, which stay.
+            self.lock = threading.Lock()
+            return
+        self.state = LOOKUP_LOADING
+        self.lock = threading.Lock()
+        self.logger = None
+        self.state = LOOKUP_NOT_STARTED
+
+
+_LOOKUP = _ProviderLookup()
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_LOOKUP.reset_after_fork)
+
+
+def _is_proxy(provider: object) -> bool:
+    if _PROXY_LOGGER_PROVIDER_TYPE is not None:
+        return isinstance(provider, _PROXY_LOGGER_PROVIDER_TYPE)
+    return type(provider).__name__ == "ProxyLoggerProvider"
+
+
+def lookup_logger_provider() -> int:
+    """Whether the application has an OpenTelemetry logger provider, with the rules of ADR 3.1.
+
+    The result is ``LOOKUP_DONE`` when an application provider is set. Each other result means
+    that no application logger gets the record: ``LOOKUP_NOT_STARTED`` (no provider, or the
+    OpenTelemetry API is not installed), ``LOOKUP_LOADING``, ``LOOKUP_FAILED``, or ``LOOKUP_BUSY``.
+    """
+    if not _OTEL_AVAILABLE:
+        return LOOKUP_NOT_STARTED
+    lookup = _LOOKUP
+    state = lookup.state
+    if state != LOOKUP_NOT_STARTED:
+        return state
+    lock = lookup.lock
+    if not lock.acquire(blocking=False):
+        return LOOKUP_BUSY
+    try:
+        state = lookup.state
+        if state != LOOKUP_NOT_STARTED:
+            return state
+        lookup.state = LOOKUP_LOADING
+    finally:
+        lock.release()
+    next_state = LOOKUP_FAILED
+    logger: _OtelLogger | None = None
+    try:
+        try:
+            provider = get_logger_provider()
+            # The proxy is not a provider of the application. A later call can still load one, so
+            # the next record looks up again.
+            if not _is_proxy(provider):
+                # The logger is made in the loading state too. The SDK can run a logger
+                # configurator of the application while it holds its logger cache lock. A record
+                # that the configurator or a signal handler writes then goes to standard output,
+                # and does not wait for that lock.
+                logger = cast(
+                    _OtelLogger, get_logger(INSTRUMENTATION_NAME, logger_provider=provider)
+                )
+        except Exception:
+            # One failed load is final: each new call loads again and logs an exception.
+            next_state = LOOKUP_FAILED
+        else:
+            next_state = LOOKUP_NOT_STARTED if logger is None else LOOKUP_DONE
+    except BaseException:
+        # An interrupt is not a result of the lookup, so the next record tries again.
+        next_state = LOOKUP_NOT_STARTED
+        raise
+    finally:
+        # This thread holds no lock while it waits. Another holder only changes the state.
+        with lookup.lock:
+            # The logger comes before the done state, so a record that reads done finds it.
+            lookup.logger = logger if next_state == LOOKUP_DONE else None
+            lookup.state = next_state
+    return next_state
+
+
+def _otel_logger() -> _OtelLogger | None:
+    """The OpenTelemetry logger of Workhorse, or None when no application provider is set.
+
+    The lookup makes the logger at the first record, not at import, so a provider that fails to
+    load cannot stop ``import workhorse``.
+    """
+    if lookup_logger_provider() != LOOKUP_DONE:
+        return None
+    return _LOOKUP.logger
 
 
 def _counter(name: str, description: str, unit: str) -> _Counter:
@@ -356,9 +522,13 @@ def emit_log(
     if not _OTEL_AVAILABLE:
         return
     # A log record observes an operation. If the logger raises, the operation result must not
-    # change, so the failure stops here and the record is lost.
+    # change, so the failure stops here and the record is lost. Without an application provider,
+    # the record goes to no destination.
     with suppress(Exception):
-        _LOGGER.emit(
+        logger = _otel_logger()
+        if logger is None:
+            return
+        logger.emit(
             severity_number=_SEVERITY_NUMBERS[severity],
             severity_text=severity,
             event_name=event_name,
@@ -376,7 +546,10 @@ def log_enabled(severity: Literal["DEBUG", "INFO", "WARN"]) -> bool:
     if not _OTEL_AVAILABLE:
         return False
     try:
-        return bool(_LOGGER.enabled(severity_number=_SEVERITY_NUMBERS[severity]))
+        logger = _otel_logger()
+        if logger is None:
+            return False
+        return bool(logger.enabled(severity_number=_SEVERITY_NUMBERS[severity]))
     except AttributeError:
         # An OpenTelemetry API without Logger.enabled. The record goes to emit.
         return True

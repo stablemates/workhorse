@@ -35,6 +35,20 @@ class CancellationTokenTest {
     assertEquals(CancellationReason.REQUESTED, error.reason());
   }
 
+  /** A callback that throws gives its error type to the worker, which writes a worker record. */
+  @Test
+  void givesTheErrorTypeOfAFailingCallbackToTheWorker() throws InterruptedException {
+    java.util.concurrent.BlockingQueue<String> failures =
+        new java.util.concurrent.LinkedBlockingQueue<>();
+    TaskCancellation token = new TaskCancellation(failures::add);
+    token.onCancel(
+        () -> {
+          throw new IllegalStateException("the message never reaches the record");
+        });
+    token.cancel(CancellationReason.REQUESTED);
+    assertEquals("java.lang.IllegalStateException", failures.poll(10, TimeUnit.SECONDS));
+  }
+
   @Test
   void runsEachCallbackOnceAndNotAfterItsHandleCloses() throws Exception {
     Thread caller = Thread.currentThread();

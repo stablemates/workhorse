@@ -144,14 +144,15 @@ impl Worker {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(task_type.into(), erased);
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.0.log,
             debug,
-            event.name = "workhorse.handler.registered",
+            "workhorse.handler.registered",
+            "Batch task handler registered",
             workhorse.task.type = task_type,
             workhorse.handler.batch.max_size = options.max_size,
             workhorse.handler.batch.linger_ms = options.linger.as_millis() as u64,
-            workhorse.worker.id = %self.0.worker_id,
-            "Batch task handler registered"
+            workhorse.worker.id = %self.0.worker_id
         );
         self
     }
@@ -295,16 +296,17 @@ impl<P: Send + 'static, R: Send + 'static> Coordinator<P, R> {
         let linger_ms = linger.as_secs_f64() * 1000.0;
         worker.metrics.record(Histogram::BatchSize, batch.len() as f64, &attributes);
         worker.metrics.record(Histogram::BatchLinger, linger_ms, &attributes);
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            worker.log,
             info,
-            event.name = "workhorse.handler.batch_dispatched",
+            "workhorse.handler.batch_dispatched",
+            "Task batch dispatched",
             workhorse.queue.name = %queue,
             workhorse.task.type = %self.task_type,
             workhorse.worker.id = %worker.worker_id,
             workhorse.handler.batch.size = batch.len(),
             workhorse.handler.batch.linger_ms = linger_ms,
-            workhorse.handler.batch.full = full,
-            "Task batch dispatched"
+            workhorse.handler.batch.full = full
         );
         let batch_id = Uuid::new_v4();
         let mut items = Vec::with_capacity(batch.len());
@@ -393,17 +395,18 @@ impl Evidence<'_> {
         let params: [&(dyn tokio_postgres::types::ToSql + Sync); 5] =
             [&self.batch_id, &ids, &attempts, &fences, &worker.worker_id];
         if let Err(error) = fenced_rows(&worker.statements(), statement, &params).await {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                worker.log,
                 warn,
-                event.name = "workhorse.handler.batch_evidence_failed",
+                "workhorse.handler.batch_evidence_failed",
+                "Batch execution evidence could not be persisted",
                 workhorse.queue.name = self.queue,
                 workhorse.task.type = self.task_type,
                 workhorse.handler.batch.full = self.full,
                 workhorse.handler.batch.size = tasks.len(),
                 workhorse.handler.batch.evidence_phase = phase,
                 workhorse.worker.id = %worker.worker_id,
-                error.r#type = %error.type_name(),
-                "Batch execution evidence could not be persisted"
+                error.type = %error.type_name()
             );
         }
     }
@@ -520,6 +523,7 @@ mod tests {
             pool(),
             Duration::from_secs(5),
             "worker".into(),
+            crate::stdout_log::WorkerLog::off(),
         );
         Arc::clone(coordinator).join(payload, context)
     }
@@ -697,6 +701,7 @@ mod tests {
             pool(),
             Duration::from_secs(5),
             "worker".into(),
+            crate::stdout_log::WorkerLog::off(),
         )
     }
 

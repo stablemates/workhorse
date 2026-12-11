@@ -48,6 +48,7 @@ use crate::fenced_write::fenced_rows;
 use crate::queue::Rows as _;
 use crate::queue::{exactly_one, BoundedPool};
 use crate::sql_catalogue_generated as sql;
+use crate::stdout_log::WorkerLog;
 use crate::telemetry::{contain, Attribute, Counter, Histogram, Metrics};
 use crate::HandlerContext;
 use crate::{Error, Operation};
@@ -375,6 +376,8 @@ fn default_cohorts(concurrency: usize, spare_connections: usize) -> usize {
 }
 
 pub(crate) struct Inner {
+    /// The sink of each worker record (ADR 0131). Each handler context holds a clone.
+    log: WorkerLog,
     options: WorkerOptions,
     pool: deadpool_postgres::Pool,
     worker_id: String,
@@ -454,15 +457,15 @@ impl ReporterFailures {
 
 /// Calls an application reporter callback so that its panic never reaches the run. A reporter
 /// observes the worker. It is not part of the dispatch contract, so its failure must not stop
-/// claims or change the result of the run. `tracing` is the diagnostic path, so the worker never
-/// calls the failed reporter again for its own failure.
+/// claims or change the result of the run. The worker log is the diagnostic path, so the worker
+/// never calls the failed reporter again for its own failure.
 ///
-/// `name` is the option name for the log text, and `value` is the bounded
-/// `workhorse.worker.reporter` value that every SDK shares. The worker logs
+/// `value` is the bounded `workhorse.worker.reporter` value that every SDK shares, and the body
+/// names the callback with it (ADR 0131 section 6, item 5). The worker logs
 /// `workhorse.worker.reporter_failed` with the error type `panic`. It never logs the panic payload,
 /// because that payload can hold an error message.
 fn call_reporter(
-    name: &str,
+    log: &WorkerLog,
     value: &str,
     worker_id: &str,
     failures: &Mutex<ReporterFailures>,
@@ -483,13 +486,14 @@ fn call_reporter(
     } else {
         String::new()
     };
-    crate::telemetry::log_event!(
+    crate::stdout_log::worker_log!(
+        log,
         error,
-        event.name = "workhorse.worker.reporter_failed",
+        "workhorse.worker.reporter_failed",
+        format!("Workhorse worker {value} reporter failed{detail}"),
         workhorse.worker.id = %worker_id,
         workhorse.worker.reporter = value,
-        error.r#type = "panic",
-        "Workhorse worker {name} reporter failed{detail}"
+        error.type = "panic"
     );
 }
 
@@ -671,7 +675,13 @@ impl RunScope {
             // The startup can still be in its first registration, which teardown cannot stop.
             if let Some(mut starting) = starting {
                 if !until(cleanup, &mut starting).await {
-                    crate::telemetry::log_event!(warn, workhorse.worker.id = %inner.worker_id, "the first registration outlived the shutdown cleanup window");
+                    crate::stdout_log::worker_log!(
+                        inner.log,
+                        warn,
+                        _,
+                        "the first registration outlived the shutdown cleanup window",
+                        workhorse.worker.id = %inner.worker_id
+                    );
                     inner.own_late(tokio::spawn(async move {
                         let _ = starting.await;
                     }));
@@ -679,7 +689,13 @@ impl RunScope {
             }
             for mut statement in [registry, refresh].into_iter().flatten() {
                 if !until(cleanup, &mut statement).await {
-                    crate::telemetry::log_event!(warn, workhorse.worker.id = %inner.worker_id, "a registry refresh outlived the shutdown cleanup window");
+                    crate::stdout_log::worker_log!(
+                        inner.log,
+                        warn,
+                        _,
+                        "a registry refresh outlived the shutdown cleanup window",
+                        workhorse.worker.id = %inner.worker_id
+                    );
                     inner.own_late(statement);
                 }
             }
@@ -725,7 +741,22 @@ impl std::fmt::Debug for Worker {
 
 impl Worker {
     /// Validates `options` against the pool; running the worker needs no other setup.
-    pub fn new(pool: deadpool_postgres::Pool, mut options: WorkerOptions) -> Result<Self, Error> {
+    ///
+    /// Without a `tracing` subscriber, the worker writes its records to standard output as JSON
+    /// lines. The worker reads `WORKHORSE_LOG_LEVEL` and `OTEL_SERVICE_NAME` here, and refuses an
+    /// invalid `WORKHORSE_LOG_LEVEL`, also when a subscriber is installed.
+    pub fn new(pool: deadpool_postgres::Pool, options: WorkerOptions) -> Result<Self, Error> {
+        Self::with_log(pool, options, WorkerLog::from_environment())
+    }
+
+    /// [`Worker::new`] with the sink of the worker records, or the error of the environment that
+    /// it came from.
+    pub(crate) fn with_log(
+        pool: deadpool_postgres::Pool,
+        mut options: WorkerOptions,
+        log: Result<WorkerLog, Error>,
+    ) -> Result<Self, Error> {
+        let log = log?;
         let heartbeat_interval = validate(&mut options, &pool)?;
         let hostname = hostname();
         let worker_id =
@@ -745,6 +776,7 @@ impl Worker {
             .cohorts
             .unwrap_or_else(|| default_cohorts(options.concurrency, spare_connections));
         Ok(Self(Arc::new(Inner {
+            log,
             options,
             pool,
             worker_id,
@@ -848,12 +880,13 @@ impl Worker {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(task_type.into(), erased);
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.0.log,
             debug,
-            event.name = "workhorse.handler.registered",
+            "workhorse.handler.registered",
+            "Task handler registered",
             workhorse.task.type = task_type,
-            workhorse.worker.id = %self.0.worker_id,
-            "Task handler registered"
+            workhorse.worker.id = %self.0.worker_id
         );
         self
     }
@@ -891,13 +924,14 @@ impl Worker {
             }
         };
         let mut scope = RunScope::new(inner, permit);
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            inner.log,
             info,
-            event.name = "workhorse.worker.started",
+            "workhorse.worker.started",
+            "Worker started",
             workhorse.worker.id = %inner.worker_id,
-            workhorse.worker.queues = %inner.queues_text(),
-            workhorse.worker.concurrency = inner.options.concurrency,
-            "Worker started"
+            workhorse.worker.queues = [queues] &inner.options.queues,
+            workhorse.worker.concurrency = inner.options.concurrency
         );
         let wake = Arc::new(Notify::new());
         // Startup observes the shutdown signal: teardown stops its waits.
@@ -974,7 +1008,13 @@ impl Worker {
         if timeout_at(deadline, refresh).await.is_ok() {
             scope.refresh = None;
         } else {
-            crate::telemetry::log_event!(warn, workhorse.worker.id = %inner.worker_id, "draining registration refresh outlived the shutdown grace period");
+            crate::stdout_log::worker_log!(
+                inner.log,
+                warn,
+                _,
+                "draining registration refresh outlived the shutdown grace period",
+                workhorse.worker.id = %inner.worker_id
+            );
             if let Some(refresh) = scope.refresh.take() {
                 inner.own_late(refresh);
             }
@@ -985,10 +1025,11 @@ impl Worker {
             let _ = maintenance.await;
             scope.loops.pop();
         }
-        drain(&mut executions, deadline, &mut first_error).await;
+        drain(&inner.log, &mut executions, deadline, &mut first_error).await;
         if !executions.is_empty() {
             shutdown_token.cancel();
-            drain(&mut executions, Instant::now() + UNWIND_WINDOW, &mut first_error).await;
+            drain(&inner.log, &mut executions, Instant::now() + UNWIND_WINDOW, &mut first_error)
+                .await;
         }
         let abandoned = executions.len();
         if abandoned > 0 {
@@ -1000,16 +1041,32 @@ impl Worker {
         let maintenance_error = lock(&maintenance_failure.error).take();
         if abandoned > 0 {
             if let Some(error) = maintenance_error {
-                crate::telemetry::log_event!(error, error.type = %error.type_name(), workhorse.worker.id = %inner.worker_id, "maintenance failed");
+                crate::stdout_log::worker_log!(
+                    inner.log,
+                    error,
+                    _,
+                    "maintenance failed",
+                    error.type = %error.type_name(),
+                    workhorse.worker.id = %inner.worker_id
+                );
             }
             if let Some(error) = first_error {
-                crate::telemetry::log_event!(error, error.type = %error.type_name(), workhorse.worker.id = %inner.worker_id, "task execution failed");
+                crate::stdout_log::worker_log!(
+                    inner.log,
+                    error,
+                    _,
+                    "task execution failed",
+                    error.type = %error.type_name(),
+                    workhorse.worker.id = %inner.worker_id
+                );
             }
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                inner.log,
                 warn,
+                _,
+                "Shutdown grace elapsed; abandoned tasks will be recovered after their leases expire",
                 workhorse.worker.id = %inner.worker_id,
-                workhorse.worker.abandoned = abandoned,
-                "Shutdown grace elapsed; abandoned tasks will be recovered after their leases expire"
+                workhorse.worker.abandoned = abandoned
             );
             return Err(Error::ShutdownIncomplete { abandoned });
         }
@@ -1017,7 +1074,14 @@ impl Worker {
         // execution error, as in the JVM and .NET workers.
         if let Some(error) = maintenance_error {
             if let Some(execution) = first_error {
-                crate::telemetry::log_event!(error, error.type = %execution.type_name(), workhorse.worker.id = %inner.worker_id, "task execution failed");
+                crate::stdout_log::worker_log!(
+                    inner.log,
+                    error,
+                    _,
+                    "task execution failed",
+                    error.type = %execution.type_name(),
+                    workhorse.worker.id = %inner.worker_id
+                );
             }
             return Err(error);
         }
@@ -1199,6 +1263,10 @@ impl dispatch::Dispatch for WorkerDispatch {
         self.inner.poll_delay(consecutive_empty, listening)
     }
 
+    fn log(&self) -> &WorkerLog {
+        &self.inner.log
+    }
+
     fn observe_empty_wait(&self, wait: Option<(Instant, bool)>) {
         *lock(&self.inner.empty_wait) = wait;
     }
@@ -1226,7 +1294,14 @@ impl dispatch::Dispatch for WorkerDispatch {
             let asked = |queue| asked.record(queue);
             let (tasks, error) = inner.claim_asking(limit, fast_limit, &asked).await;
             if let Some(error) = error {
-                crate::telemetry::log_event!(warn, error.type = %error.type_name(), workhorse.worker.id = %inner.worker_id, "task claim failed");
+                crate::stdout_log::worker_log!(
+                    inner.log,
+                    warn,
+                    _,
+                    "task claim failed",
+                    error.type = %error.type_name(),
+                    workhorse.worker.id = %inner.worker_id
+                );
             }
             tasks
         }
@@ -1250,6 +1325,7 @@ impl dispatch::Dispatch for WorkerDispatch {
 }
 
 fn record(
+    log: &WorkerLog,
     result: Result<Result<(), Error>, tokio::task::JoinError>,
     first_error: &mut Option<Error>,
 ) {
@@ -1261,17 +1337,24 @@ fn record(
         }
         Err(_) => return,
     };
-    crate::telemetry::log_event!(warn, error.type = %error.type_name(), "task execution failed");
+    crate::stdout_log::worker_log!(
+        log,
+        warn,
+        _,
+        "task execution failed",
+        error.type = %error.type_name()
+    );
     first_error.get_or_insert(error);
 }
 
 async fn drain(
+    log: &WorkerLog,
     executions: &mut JoinSet<Result<(), Error>>,
     deadline: Instant,
     first_error: &mut Option<Error>,
 ) {
     while let Ok(Some(result)) = timeout_at(deadline, executions.join_next()).await {
-        record(result, first_error);
+        record(log, result, first_error);
     }
 }
 
@@ -1401,7 +1484,12 @@ impl Inner {
         startup_deadline: Instant,
         listen: Option<shared::Listen>,
     ) -> shared::Request {
-        shared::Request { interval: self.heartbeat_interval, startup_deadline, listen }
+        shared::Request {
+            interval: self.heartbeat_interval,
+            startup_deadline,
+            listen,
+            log: self.log.clone(),
+        }
     }
 
     /// The startup budget: the larger of the heartbeat interval and 5 s.
@@ -1524,22 +1612,36 @@ impl Inner {
                             .and_then(|row| row.try_get::<_, Option<bool>>("deregistered").ok())
                             .flatten()
                             .unwrap_or(false);
-                        crate::telemetry::log_event!(
+                        crate::stdout_log::worker_log!(
+                            inner.log,
                             debug,
-                            event.name = "workhorse.worker.deregistered",
+                            "workhorse.worker.deregistered",
+                            "Worker deregistered",
                             workhorse.worker.id = %inner.worker_id,
-                            workhorse.worker.deregistered = deregistered,
-                            "Worker deregistered"
+                            workhorse.worker.deregistered = deregistered
                         );
                     }
                     Err(error) => {
-                        crate::telemetry::log_event!(warn, error.type = %error.type_name(), workhorse.worker.id = %inner.worker_id, "worker deregistration failed");
+                        crate::stdout_log::worker_log!(
+                            inner.log,
+                            warn,
+                            _,
+                            "worker deregistration failed",
+                            error.type = %error.type_name(),
+                            workhorse.worker.id = %inner.worker_id
+                        );
                     }
                 }
             }
         });
         if !until(deadline, &mut deregister).await {
-            crate::telemetry::log_event!(warn, workhorse.worker.id = %self.worker_id, "worker deregistration outlived the shutdown cleanup window");
+            crate::stdout_log::worker_log!(
+                self.log,
+                warn,
+                _,
+                "worker deregistration outlived the shutdown cleanup window",
+                workhorse.worker.id = %self.worker_id
+            );
             self.own_late(deregister);
         }
         self.release_subscription(deadline).await;
@@ -1566,13 +1668,14 @@ impl Inner {
     }
 
     fn log_polling_only(&self) {
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             warn,
-            event.name = "workhorse.worker.polling_only",
+            "workhorse.worker.polling_only",
+            "Worker has no notification listener and dispatches by polling",
             workhorse.worker.id = %self.worker_id,
-            workhorse.worker.queues = %self.queues_text(),
-            workhorse.worker.pool_max_size = self.pool.status().max_size,
-            "Worker has no notification listener and dispatches by polling"
+            workhorse.worker.queues = [queues] &self.options.queues,
+            workhorse.worker.pool_max_size = self.pool.status().max_size
         );
     }
 
@@ -1667,20 +1770,22 @@ impl Inner {
                 let was_paused = self.paused.swap(paused, Ordering::SeqCst);
                 if was_paused != paused {
                     if paused {
-                        crate::telemetry::log_event!(
+                        crate::stdout_log::worker_log!(
+                            self.log,
                             info,
-                            event.name = "workhorse.worker.paused",
+                            "workhorse.worker.paused",
+                            "Worker paused remotely",
                             workhorse.worker.id = %self.worker_id,
-                            workhorse.worker.queues = %self.queues_text(),
-                            "Worker paused remotely"
+                            workhorse.worker.queues = [queues] &self.options.queues
                         );
                     } else {
-                        crate::telemetry::log_event!(
+                        crate::stdout_log::worker_log!(
+                            self.log,
                             info,
-                            event.name = "workhorse.worker.resumed",
+                            "workhorse.worker.resumed",
+                            "Worker resumed remotely",
                             workhorse.worker.id = %self.worker_id,
-                            workhorse.worker.queues = %self.queues_text(),
-                            "Worker resumed remotely"
+                            workhorse.worker.queues = [queues] &self.options.queues
                         );
                     }
                 }
@@ -1688,13 +1793,14 @@ impl Inner {
             Err(error) => {
                 // The worker keeps its last pause state, and the event never carries the error.
                 // A subscriber that panics must not reach the worker on this path (SM-1696).
-                crate::telemetry::log_event!(
+                crate::stdout_log::worker_log!(
+                    self.log,
                     info,
-                    event.name = "workhorse.worker.registration_failed",
+                    "workhorse.worker.registration_failed",
+                    "Worker registration failed",
                     workhorse.worker.id = %self.worker_id,
-                    workhorse.worker.queues = %self.queues_text(),
-                    error.r#type = %error.type_name(),
-                    "Worker registration failed"
+                    workhorse.worker.queues = [queues] &self.options.queues,
+                    error.type = %error.type_name()
                 );
                 self.report_registration_error(&error);
             }
@@ -1711,44 +1817,43 @@ impl Inner {
             return;
         }
         let (active, draining, paused) = state;
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             debug,
-            event.name = "workhorse.worker.registered",
+            "workhorse.worker.registered",
+            "Worker registration changed",
             workhorse.worker.id = %self.worker_id,
-            workhorse.worker.queues = %self.queues_text(),
+            workhorse.worker.queues = [queues] &self.options.queues,
             workhorse.worker.concurrency = self.options.concurrency,
             workhorse.worker.active_slots = active,
             workhorse.worker.draining = draining,
-            workhorse.worker.paused = paused,
-            "Worker registration changed"
+            workhorse.worker.paused = paused
         );
     }
 
     /// The configured queues as the text of a JSON array. A `tracing` field holds no list value, so
     /// this text is the stable form of the TypeScript `workhorse.worker.queues` array.
-    fn queues_text(&self) -> String {
-        serde_json::to_string(&self.options.queues).unwrap_or_default()
-    }
-
     fn log_stop_requested(&self) {
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.worker.stop_requested",
+            "workhorse.worker.stop_requested",
+            "Worker stop requested",
             workhorse.worker.id = %self.worker_id,
-            workhorse.worker.queues = %self.queues_text(),
-            workhorse.worker.active_slots = self.active.load(Ordering::SeqCst),
-            "Worker stop requested"
+            workhorse.worker.queues = [queues] &self.options.queues,
+            workhorse.worker.active_slots = self.active.load(Ordering::SeqCst)
         );
     }
 
     fn log_stopped(&self) {
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.worker.stopped",
+            "workhorse.worker.stopped",
+            "Worker stopped",
             workhorse.worker.id = %self.worker_id,
-            workhorse.worker.queues = %self.queues_text(),
-            workhorse.worker.active_slots = self.active.load(Ordering::SeqCst),
-            "Worker stopped"
+            workhorse.worker.queues = [queues] &self.options.queues,
+            workhorse.worker.active_slots = self.active.load(Ordering::SeqCst)
         );
     }
 
@@ -1756,7 +1861,7 @@ impl Inner {
         match &self.options.on_registration_error {
             Some(hook) => {
                 call_reporter(
-                    "on_registration_error",
+                    &self.log,
                     "registration_error",
                     &self.worker_id,
                     &self.registration_reporter,
@@ -1764,7 +1869,14 @@ impl Inner {
                 );
             }
             None => {
-                crate::telemetry::log_event!(warn, error.type = %error.type_name(), workhorse.worker.id = %self.worker_id, "worker registration failed")
+                crate::stdout_log::worker_log!(
+                    self.log,
+                    warn,
+                    _,
+                    "worker registration failed",
+                    error.type = %error.type_name(),
+                    workhorse.worker.id = %self.worker_id
+                )
             }
         }
     }
@@ -1828,7 +1940,14 @@ impl Inner {
             tokio::select! {
                 () = stop.cancelled() => return,
                 result = self.run_maintenance() => if let Err(error) = result {
-                    crate::telemetry::log_event!(error, error.type = %error.type_name(), workhorse.worker.id = %self.worker_id, "maintenance failed; the worker stops");
+                    crate::stdout_log::worker_log!(
+                        self.log,
+                        error,
+                        _,
+                        "maintenance failed; the worker stops",
+                        error.type = %error.type_name(),
+                        workhorse.worker.id = %self.worker_id
+                    );
                     *lock(&failure.error) = Some(error);
                     failure.failed.cancel();
                     return;
@@ -1856,13 +1975,14 @@ impl Inner {
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         // A subscriber that panics must not fail the statement.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 warn,
-                event.name = "workhorse.worker.statement_slow",
+                "workhorse.worker.statement_slow",
+                "Worker statement is still waiting after the stop budget",
                 workhorse.worker.id = %self.worker_id,
                 workhorse.worker.statement = kind,
-                workhorse.worker.elapsed_ms = elapsed,
-                "Worker statement is still waiting after the stop budget"
+                workhorse.worker.elapsed_ms = elapsed
             );
         }));
         statement.await
@@ -1909,13 +2029,14 @@ impl Inner {
             }
             let recovered = row.try_get::<_, Option<i32>>("rows_affected")?.unwrap_or(0);
             if recovered > 0 {
-                crate::telemetry::log_event!(
+                crate::stdout_log::worker_log!(
+                    self.log,
                     info,
-                    event.name = "workhorse.leases.recovered",
+                    "workhorse.leases.recovered",
+                    "Expired leases recovered",
                     workhorse.recovery.rows_affected = recovered,
                     workhorse.recovery.expired_leases = expired,
-                    workhorse.recovery.retried = retried,
-                    "Expired leases recovered"
+                    workhorse.recovery.retried = retried
                 );
             }
         }
@@ -1940,20 +2061,22 @@ impl Inner {
                 let name: Option<String> = row.try_get("schedule_name")?;
                 let (namespace, name) = (namespace.unwrap_or_default(), name.unwrap_or_default());
                 match row.try_get::<_, Option<Uuid>>("task_id")? {
-                    Some(task_id) => crate::telemetry::log_event!(
+                    Some(task_id) => crate::stdout_log::worker_log!(
+                        self.log,
                         info,
-                        event.name = "workhorse.schedule.fired",
+                        "workhorse.schedule.fired",
+                        "Recurring schedule fired",
                         workhorse.schedule.namespace = %namespace,
                         workhorse.schedule.name = %name,
-                        workhorse.task.id = %task_id,
-                        "Recurring schedule fired"
+                        workhorse.task.id = %task_id
                     ),
-                    None => crate::telemetry::log_event!(
+                    None => crate::stdout_log::worker_log!(
+                        self.log,
                         debug,
-                        event.name = "workhorse.schedule.fire_replayed",
+                        "workhorse.schedule.fire_replayed",
+                        "Recurring schedule occurrence replayed",
                         workhorse.schedule.namespace = %namespace,
-                        workhorse.schedule.name = %name,
-                        "Recurring schedule occurrence replayed"
+                        workhorse.schedule.name = %name
                     ),
                 }
             }
@@ -1991,14 +2114,15 @@ impl Inner {
         }
         let phase = row.try_get::<_, Option<String>>("phase")?.unwrap_or_default();
         let skipped_lock = row.try_get::<_, Option<bool>>("skipped_lock")?.unwrap_or(false);
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.maintenance.completed",
+            "workhorse.maintenance.completed",
+            "Maintenance phase completed",
             workhorse.maintenance.operation = operation,
             workhorse.maintenance.phase = %phase,
             workhorse.maintenance.rows_affected = rows_affected,
-            workhorse.maintenance.skipped_lock = skipped_lock,
-            "Maintenance phase completed"
+            workhorse.maintenance.skipped_lock = skipped_lock
         );
         Ok(())
     }
@@ -2076,15 +2200,16 @@ impl Inner {
         for row in rows {
             let mut task = claimed_task(row, queue, sent_at)?;
             task.fast_tier = fast_tier;
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 debug,
-                event.name = "workhorse.task.claimed",
+                "workhorse.task.claimed",
+                "Task claimed",
                 workhorse.task.id = %task.id,
                 workhorse.task.type = %task.task_type,
                 workhorse.task.attempt = task.attempt,
                 workhorse.queue.name = %queue,
-                workhorse.worker.id = %self.worker_id,
-                "Task claimed"
+                workhorse.worker.id = %self.worker_id
             );
             self.metrics.add(
                 Counter::Claimed,
@@ -2421,7 +2546,7 @@ mod tests {
         assert!(!worker.0.registered.load(Ordering::SeqCst));
         let text = log.text();
         assert_eq!(
-            text.matches("Workhorse worker on_registration_error reporter failed").count(),
+            text.matches("Workhorse worker registration_error reporter failed").count(),
             1,
             "{text}"
         );
@@ -2444,6 +2569,80 @@ mod tests {
         worker.0.refresh_registration().await;
         let text = log.text();
         assert!(text.contains("reporter failed after 2 unreported failures"), "{text}");
+    }
+
+    /// [reporter severity] ADR 0131 section 4.3: with `WORKHORSE_LOG_LEVEL=warn` and no subscriber,
+    /// `workhorse.worker.reporter_failed` goes to standard output at WARN 13. Its body names the
+    /// callback with the shared `workhorse.worker.reporter` value (section 6, item 5).
+    #[tokio::test]
+    async fn a_failed_reporter_writes_a_warn_record_without_a_subscriber() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let options = WorkerOptions {
+            on_registration_error: Some(Arc::new(|_: &Error| panic!("alert client is offline"))),
+            ..WorkerOptions::default()
+        };
+        let (log, captured) = crate::stdout_log::testing::capture(Some(13));
+        let worker = Worker::with_log(silent_pool_on(port), options, Ok(log)).unwrap();
+
+        worker.0.refresh_registration().await;
+
+        // `workhorse.worker.registration_failed` is an info record, below the threshold.
+        let records = captured.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let record = &records[0];
+        assert_eq!(record["eventName"], "workhorse.worker.reporter_failed");
+        assert_eq!(record["severityText"], "WARN");
+        assert_eq!(record["severityNumber"], 13);
+        assert_eq!(record["body"], "Workhorse worker registration_error reporter failed");
+        assert_eq!(
+            record["attributes"],
+            serde_json::json!({
+                "error.type": "panic",
+                "workhorse.worker.id": worker.0.worker_id,
+                "workhorse.worker.reporter": "registration_error",
+            })
+        );
+    }
+
+    /// [invalid level] Each invalid value of `protocol/log-format/environment.json` stops the
+    /// constructor with `Error::InvalidArgument` and the shared message, also while a `tracing`
+    /// subscriber is current. `Worker::new` gives `with_log` the sink of the process environment.
+    #[test]
+    fn an_invalid_log_level_stops_the_constructor() {
+        let path =
+            format!("{}/../protocol/log-format/environment.json", env!("CARGO_MANIFEST_DIR"));
+        let environment: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut checked = 0;
+        for case in environment["levels"].as_array().unwrap() {
+            let Some(message) = case["error"].as_str() else { continue };
+            let value = std::ffi::OsStr::new(case["value"].as_str().unwrap());
+            for subscriber in [false, true] {
+                let _guard = subscriber
+                    .then(|| tracing::subscriber::set_default(tracing_subscriber::fmt().finish()));
+                let error = Worker::with_log(
+                    pool(4),
+                    WorkerOptions::default(),
+                    WorkerLog::from_values(Some(value), None),
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(&error, Error::InvalidArgument(text) if text == message),
+                    "{}: {error:?}",
+                    case["id"]
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked >= 8, "only {checked} invalid levels ran");
+        let valid = Worker::with_log(
+            pool(4),
+            WorkerOptions::default(),
+            WorkerLog::from_values(Some(std::ffi::OsStr::new("OFF")), None),
+        );
+        assert!(valid.is_ok());
     }
 
     /// A tracing writer that panics on each write.

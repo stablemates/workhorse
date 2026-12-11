@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The .NET probe of the log format gate (ADR 0131 section 8, scripts/log-format-gate.ts). With no
+    argument, it runs the gate scenario through the public API with no logger factory, so the worker
+    writes its records to standard output. Workhorse.Tests also starts it in a child process with a
+    mode argument, for the writer tests that need a real standard output. It is not a test project
+    and not in DOTNET_TEST_PROJECTS.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Workhorse.LogProbe</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Workhorse/Workhorse.csproj" />
+  </ItemGroup>
+</Project>

@@ -355,8 +355,13 @@ public final class DemoWorkerProgram {
   }
 
   /**
-   * Builds the worker with the telemetry that receives its log events, or the global telemetry when
-   * {@code telemetry} is empty.
+   * Builds the worker with the telemetry that receives its log records (ADR 0131, section 7).
+   *
+   * <p>With {@code telemetry}, the worker has no logger. Its telemetry has a logs bridge, so the
+   * bridge is the one destination of each worker record, with its attributes as data and at each
+   * level. {@link #main} gives the bridge of the demo log file. Without {@code telemetry}, the
+   * worker reads the global telemetry and writes each record to the {@code java.util.logging}
+   * logger {@code run.workhorse.Worker}. That logger skips debug records at its default level.
    */
   static Worker buildWorker(
       DataSource dataSource,
@@ -376,7 +381,9 @@ public final class DemoWorkerProgram {
             .heartbeat(HEARTBEAT)
             .shutdownGrace(Duration.ofSeconds(25));
     pollInterval.ifPresent(builder::pollInterval);
-    telemetry.ifPresent(builder::telemetry);
+    // One destination for each worker record, and never standard output (ADR 0131, section 7).
+    telemetry.ifPresentOrElse(
+        builder::telemetry, () -> builder.logger(System.getLogger(Worker.class.getName())));
     return builder
         .handle(
             LANGUAGE_TASK_TYPE,

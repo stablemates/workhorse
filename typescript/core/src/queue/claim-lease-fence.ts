@@ -2,10 +2,10 @@ import { claimDatabase } from "../heartbeat-connection.js";
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { queryFencedWrite } from "./fenced-write.js";
 import { expectOneRow, FastTierUnsupportedError, fastTierRejection } from "../errors.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import {
   taskMetricAttributes,
   taskSpanAttributes,
-  logDebug,
   logInfo,
   recordCancellation,
   recordHeartbeatFailure,
@@ -69,6 +69,8 @@ interface PendingCompletion {
   task: ClaimedTask;
   serializedResult: string;
   limit: number;
+  /** The log sink of the worker whose completion this is. */
+  sink: WorkerLogSink | undefined;
   resolve(result: CompletionClaimResult): void;
   reject(error: unknown): void;
 }
@@ -164,22 +166,33 @@ export function reportHeartbeatStatuses(
   tasks: readonly ClaimedTask[],
   workerId: string,
   statuses: ReadonlyMap<string, HeartbeatBatchStatus>,
+  sink?: WorkerLogSink,
 ): void {
   for (const task of tasks) {
-    const status = statuses.get(task.id) ?? "stale";
-    if (status !== "accepted") {
-      recordHeartbeatFailure(status);
-      logInfo("workhorse.task.heartbeat_rejected", "Task heartbeat rejected", {
-        ...taskSpanAttributes(task),
-        "workhorse.heartbeat.status": status,
-        "workhorse.worker.id": workerId,
-      });
-    } else {
-      logDebug("workhorse.task.heartbeat_accepted", "Task heartbeat accepted", {
-        ...taskSpanAttributes(task),
-        "workhorse.worker.id": workerId,
-      });
-    }
+    reportHeartbeatStatus(task, workerId, statuses.get(task.id) ?? "stale", sink);
+  }
+}
+
+function reportHeartbeatStatus(
+  task: ClaimedTask,
+  workerId: string,
+  status: HeartbeatBatchStatus,
+  sink: WorkerLogSink | undefined,
+): void {
+  if (status !== "accepted") {
+    recordHeartbeatFailure(status);
+    writeLog(sink, "info", "workhorse.task.heartbeat_rejected", "Task heartbeat rejected", {
+      ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
+      "workhorse.heartbeat.status": status,
+      "workhorse.worker.id": workerId,
+    });
+  } else {
+    writeLog(sink, "debug", "workhorse.task.heartbeat_accepted", "Task heartbeat accepted", {
+      ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
+      "workhorse.worker.id": workerId,
+    });
   }
 }
 
@@ -329,9 +342,9 @@ function storableText<T>(text: T): T | string {
 }
 
 /** Logs `workhorse.leases.recovered` for a recovery pass that changed rows. */
-export function logLeasesRecovered(recovery: RecoveryTelemetry): void {
+export function logLeasesRecovered(recovery: RecoveryTelemetry, sink?: WorkerLogSink): void {
   if (recovery.rows_affected === 0) return;
-  logInfo("workhorse.leases.recovered", "Expired leases recovered", {
+  writeLog(sink, "info", "workhorse.leases.recovered", "Expired leases recovered", {
     "workhorse.recovery.rows_affected": recovery.rows_affected,
     "workhorse.recovery.expired_leases": recovery.expired_leases,
     "workhorse.recovery.retried": recovery.retried,
@@ -408,15 +421,37 @@ export class ClaimLeaseFenceModule extends QueueModule {
     queueName: string,
     workerId: string,
     startedAt: number,
+    sink: WorkerLogSink | undefined,
+  ): void {
+    this.recordClaimStatement(span, tasks, queueName, startedAt);
+    this.logClaims(tasks, queueName, workerId, sink);
+  }
+
+  // The metrics and the span of one claim statement. A fused statement can claim for the callers of
+  // more than one worker, so these stay at the scope of the statement.
+  private recordClaimStatement(
+    span: WorkhorseTelemetrySpan,
+    tasks: readonly ClaimedTask[],
+    queueName: string,
+    startedAt: number,
   ): void {
     telemetryMetrics.claimDuration.record(performance.now() - startedAt, {
       "workhorse.queue.name": queueName,
       "workhorse.claim.result": tasks.length === 0 ? "empty" : "claimed",
     });
     if (tasks[0]) span.setAttributes(taskSpanAttributes(tasks[0]));
+    for (const task of tasks) telemetryMetrics.claimed.add(1, taskMetricAttributes(task));
+  }
+
+  // One record for each claimed task, through the sink of the caller that receives the task.
+  private logClaims(
+    tasks: readonly ClaimedTask[],
+    queueName: string,
+    workerId: string,
+    sink: WorkerLogSink | undefined,
+  ): void {
     for (const task of tasks) {
-      telemetryMetrics.claimed.add(1, taskMetricAttributes(task));
-      logDebug("workhorse.task.claimed", "Task claimed", {
+      writeLog(sink, "debug", "workhorse.task.claimed", "Task claimed", {
         ...taskSpanAttributes(task),
         "workhorse.queue.name": queueName,
         "workhorse.worker.id": workerId,
@@ -454,6 +489,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
   async claim<TPayload extends Json = Json>(
     workerId: string,
     options: ClaimOptions = {},
+    sink?: WorkerLogSink,
   ): Promise<ClaimedTask<TPayload> | null> {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
@@ -479,7 +515,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
             ]);
       const row = result.rows[0];
       const task = row ? this.claimedTask<TPayload>(row, queueName) : null;
-      this.recordClaims(span, task ? [task] : [], queueName, workerId, startedAt);
+      this.recordClaims(span, task ? [task] : [], queueName, workerId, startedAt, sink);
       return task;
     });
   }
@@ -488,6 +524,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     workerId: string,
     limit: number,
     options: ClaimOptions = {},
+    sink?: WorkerLogSink,
   ): Promise<ClaimedTask<TPayload>[]> {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
@@ -497,7 +534,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
         [queueName, workerId, limit, options.leaseMs ?? 30_000, options.taskTypes ?? null],
       );
       const tasks = result.rows.map((row) => this.claimedTask<TPayload>(row, queueName));
-      this.recordClaims(span, tasks, queueName, workerId, startedAt);
+      this.recordClaims(span, tasks, queueName, workerId, startedAt, sink);
       return tasks;
     });
   }
@@ -549,6 +586,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     task: ClaimedTask,
     workerId: string,
     leaseMs = 30_000,
+    sink?: WorkerLogSink,
   ): Promise<HeartbeatStatus> {
     // heartbeat_v1 waits for a row lock that another transaction holds, so it never reports busy.
     return (await this.heartbeatOneLease(
@@ -556,6 +594,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
       task,
       workerId,
       leaseMs,
+      sink,
     )) as HeartbeatStatus;
   }
 
@@ -572,6 +611,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     task: ClaimedTask,
     workerId: string,
     leaseMs: number,
+    sink?: WorkerLogSink,
   ): Promise<HeartbeatBatchStatus> {
     return withSpan("workhorse.heartbeat", taskSpanAttributes(task), async (span) => {
       const lease = FencedLease.from(task, workerId);
@@ -584,19 +624,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
       );
       const status = expectOneRow(result, `workhorse.${statement}`).status;
       span.setAttribute("workhorse.heartbeat.status", status);
-      if (status !== "accepted") {
-        recordHeartbeatFailure(status);
-        logInfo("workhorse.task.heartbeat_rejected", "Task heartbeat rejected", {
-          ...taskSpanAttributes(task),
-          "workhorse.heartbeat.status": status,
-          "workhorse.worker.id": workerId,
-        });
-      } else {
-        logDebug("workhorse.task.heartbeat_accepted", "Task heartbeat accepted", {
-          ...taskSpanAttributes(task),
-          "workhorse.worker.id": workerId,
-        });
-      }
+      reportHeartbeatStatus(task, workerId, status, sink);
       return status;
     });
   }
@@ -605,6 +633,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     tasks: readonly ClaimedTask[],
     workerId: string,
     leaseMs = 30_000,
+    sink?: WorkerLogSink,
   ): Promise<Map<string, HeartbeatBatchStatus>> {
     // A rejected fused completion keeps its lease registered while it waits for PostgreSQL, and
     // the tasks that it claimed register too, so a worker round can hold more leases than one
@@ -621,11 +650,15 @@ export class ClaimLeaseFenceModule extends QueueModule {
       ]);
       for (const row of result.rows) statuses.set(row.task_id, row.status);
     }
-    reportHeartbeatStatuses(tasks, workerId, statuses);
+    reportHeartbeatStatuses(tasks, workerId, statuses, sink);
     return statuses;
   }
 
-  async expireOwned(task: ClaimedTask, workerId: string): Promise<ExpireOwnedStatus> {
+  async expireOwned(
+    task: ClaimedTask,
+    workerId: string,
+    sink?: WorkerLogSink,
+  ): Promise<ExpireOwnedStatus> {
     const lease = FencedLease.from(task, workerId);
     const result = await queryFencedWrite<{
       status: ExpireOwnedStatus;
@@ -638,8 +671,9 @@ export class ClaimLeaseFenceModule extends QueueModule {
         telemetryMetrics.retried.add(1, taskMetricAttributes(task));
       });
     }
-    logInfo("workhorse.task.ownership_expired", "Owned task lease expired", {
+    writeLog(sink, "info", "workhorse.task.ownership_expired", "Owned task lease expired", {
       ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
       "workhorse.expiration.status": expiration.status,
       "workhorse.worker.id": workerId,
     });
@@ -653,7 +687,11 @@ export class ClaimLeaseFenceModule extends QueueModule {
    * claim would charge the attempt to a worker that never reached the handler, which during a
    * rolling deployment dead-letters every task type the new release introduced.
    */
-  async releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus> {
+  async releaseOwned(
+    task: ClaimedTask,
+    workerId: string,
+    sink?: WorkerLogSink,
+  ): Promise<ReleaseOwnedStatus> {
     const lease = FencedLease.from(task, workerId);
     const result = await queryFencedWrite<{ status: ReleaseOwnedStatus }>(
       this.context.database,
@@ -661,15 +699,20 @@ export class ClaimLeaseFenceModule extends QueueModule {
       lease.sqlParameters,
     );
     const status = expectOneRow(result, "workhorse.release_owned_v1").status;
-    logInfo("workhorse.task.release_processed", "Owned task release processed", {
+    writeLog(sink, "info", "workhorse.task.release_processed", "Owned task release processed", {
       ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
       "workhorse.release.status": status,
       "workhorse.worker.id": workerId,
     });
     return status;
   }
 
-  async acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean> {
+  async acknowledgeCancel(
+    task: ClaimedTask,
+    workerId: string,
+    sink?: WorkerLogSink,
+  ): Promise<boolean> {
     const lease = FencedLease.from(task, workerId);
     const result = await queryFencedWrite<{ accepted: boolean }>(
       this.context.database,
@@ -677,11 +720,18 @@ export class ClaimLeaseFenceModule extends QueueModule {
       lease.sqlParameters,
     );
     const accepted = expectOneRow(result, "workhorse.acknowledge_cancel_v1").accepted;
-    logInfo("workhorse.task.cancellation_acknowledged", "Task cancellation acknowledged", {
-      ...taskSpanAttributes(task),
-      "workhorse.cancel.accepted": accepted,
-      "workhorse.worker.id": workerId,
-    });
+    writeLog(
+      sink,
+      "info",
+      "workhorse.task.cancellation_acknowledged",
+      "Task cancellation acknowledged",
+      {
+        ...taskSpanAttributes(task),
+        "workhorse.queue.name": task.queue,
+        "workhorse.cancel.accepted": accepted,
+        "workhorse.worker.id": workerId,
+      },
+    );
     return accepted;
   }
 
@@ -690,6 +740,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     workerId: string,
     _result: TResult,
     validateResult: () => Promise<string>,
+    sink?: WorkerLogSink,
   ): Promise<boolean> {
     return withSpan("workhorse.complete", taskSpanAttributes(task), async (span) => {
       const serializedResult = await validateResult();
@@ -703,7 +754,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
       );
       const accepted = expectOneRow(query, "workhorse.complete_v1").accepted;
       span.setAttribute("workhorse.complete.accepted", accepted);
-      this.recordCompletion(task, workerId, accepted);
+      this.recordCompletion(task, workerId, accepted, sink);
       return accepted;
     });
   }
@@ -722,6 +773,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     workerId: string,
     serializedResult: string,
     claim: CompletionClaim,
+    sink?: WorkerLogSink,
   ): Promise<CompletionClaimResult> {
     const leaseMs = claim.leaseMs ?? 30_000;
     const limit = Math.max(0, Math.min(COMPLETION_BATCH_LIMIT, Math.floor(claim.limit)));
@@ -739,7 +791,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     batch.watch ??= (claim as WatchedCompletionClaim)[workerStatementWatch];
     const entries = batch.entries;
     return new Promise((resolve, reject) => {
-      entries.push({ task, serializedResult, limit, resolve, reject });
+      entries.push({ task, serializedResult, limit, sink, resolve, reject });
     });
   }
 
@@ -752,6 +804,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     workerId: string,
     limit: number,
     options: ClaimOptions = {},
+    sink?: WorkerLogSink,
   ): Promise<ClaimedTask<TPayload>[]> {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
@@ -769,7 +822,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
             limit,
             options.taskTypes ?? null,
           );
-          this.recordClaims(span, claimed, queueName, workerId, startedAt);
+          this.recordClaims(span, claimed, queueName, workerId, startedAt, sink);
           return { claimed: claimed as ClaimedTask<TPayload>[] };
         } catch (error) {
           if (!(error instanceof FastTierUnsupportedError)) throw error;
@@ -829,7 +882,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
           // A statement that only completes claims nothing, so only a statement that claims is
           // watched.
           const result = await (limit > 0 && batch.watch ? batch.watch(send) : send());
-          this.recordClaims(span, result.claimed, batch.queue, batch.workerId, startedAt);
+          this.recordClaimStatement(span, result.claimed, batch.queue, startedAt);
           return result;
         },
       );
@@ -840,9 +893,13 @@ export class ClaimLeaseFenceModule extends QueueModule {
     let next = 0;
     for (const entry of entries) {
       const accepted = outcome.accepted.has(entry.task.id);
-      this.recordCompletion(entry.task, batch.workerId, accepted);
+      // Each entry writes its records through the sink of its own caller: the record of its
+      // completion and one record for each task of its slice of the claim. A direct call of
+      // Queue.completeAndClaim has no sink, so its records never reach the writer of a worker.
+      this.recordCompletion(entry.task, batch.workerId, accepted, entry.sink);
       const claimed = outcome.claimed.slice(next, next + entry.limit);
       next += claimed.length;
+      this.logClaims(claimed, batch.queue, batch.workerId, entry.sink);
       entry.resolve({ accepted, claimed });
     }
   }
@@ -882,13 +939,23 @@ export class ClaimLeaseFenceModule extends QueueModule {
     return { accepted: new Set(first.accepted ?? []), claimed };
   }
 
-  private recordCompletion(task: ClaimedTask, workerId: string, accepted: boolean): void {
+  // An accepted completion is a debug record: workhorse.task.execution_finished is the info record
+  // of a successful task (ADR 0131 section 6).
+  private recordCompletion(
+    task: ClaimedTask,
+    workerId: string,
+    accepted: boolean,
+    sink: WorkerLogSink | undefined,
+  ): void {
     if (accepted) telemetryMetrics.completed.add(1, taskMetricAttributes(task));
-    logInfo(
+    writeLog(
+      sink,
+      accepted ? "debug" : "info",
       accepted ? "workhorse.task.completed" : "workhorse.task.completion_rejected",
       accepted ? "Task completed" : "Stale task completion rejected",
       {
         ...taskSpanAttributes(task),
+        "workhorse.queue.name": task.queue,
         "workhorse.complete.accepted": accepted,
         "workhorse.worker.id": workerId,
       },
@@ -900,6 +967,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     workerId: string,
     error: unknown,
     retryDelayMs?: number,
+    sink?: WorkerLogSink,
   ): Promise<FailureStatus> {
     return withSpan("workhorse.retry", taskSpanAttributes(task), async (span) => {
       const lease = FencedLease.from(task, workerId);
@@ -924,8 +992,9 @@ export class ClaimLeaseFenceModule extends QueueModule {
       if (state === "ready" || state === "scheduled") {
         telemetryMetrics.retried.add(1, taskMetricAttributes(task));
       }
-      logInfo("workhorse.task.failure_processed", "Task attempt failure processed", {
+      writeLog(sink, "info", "workhorse.task.failure_processed", "Task attempt failure processed", {
         ...taskSpanAttributes(task),
+        "workhorse.queue.name": task.queue,
         "workhorse.attempt.outcome": state,
         "workhorse.worker.id": workerId,
       });
@@ -933,7 +1002,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     });
   }
 
-  async recoverExpired(limit = 100, retryDelayMs?: number): Promise<number> {
+  async recoverExpired(limit = 100, retryDelayMs?: number, sink?: WorkerLogSink): Promise<number> {
     return withSpan("workhorse.recovery", {}, async (span) => {
       // Recovery may be called by many workers. SKIP LOCKED inside the function partitions work
       // between callers while fence checks prevent an old lease from recovering a newer attempt.
@@ -943,7 +1012,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
       );
       const recovery = expectOneRow(result, "workhorse.recover_expired_telemetry_v1");
       recordRecoveryTelemetry(span, recovery);
-      logLeasesRecovered(recovery);
+      logLeasesRecovered(recovery, sink);
       return recovery.rows_affected;
     });
   }

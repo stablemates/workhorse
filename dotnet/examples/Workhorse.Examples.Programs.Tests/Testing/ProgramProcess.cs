@@ -40,6 +40,9 @@ public sealed class ProgramProcess : IAsyncDisposable
         start.ArgumentList.Add(typeof(QuickstartProgram).Assembly.Location);
         start.ArgumentList.Add(scenario);
         start.Environment["WORKHORSE_DATABASE_URL"] = databaseUrl;
+        // A worker without a logger factory writes its records to standard output (ADR 0131). The
+        // tests read only the lines of the program, so the worker writes no record.
+        start.Environment["WORKHORSE_LOG_LEVEL"] = "off";
         var process = new Process { StartInfo = start };
         var program = new ProgramProcess(process, cancellation);
         process.OutputDataReceived += (_, line) => Append(program._output, line.Data);

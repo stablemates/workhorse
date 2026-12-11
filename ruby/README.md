@@ -117,6 +117,35 @@ The gem is `stablemates-workhorse`, and its namespace is `Stablemates::Workhorse
 
 The gem never installs or migrates the shared PostgreSQL schema.
 
+## Worker log records
+
+A worker writes its log records to standard output, one JSON object on each line. These are the
+records of its runs, claims, heartbeats, settlements, maintenance, and handler contexts. The format
+is the same in each Workhorse SDK
+([ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  Without a value, the worker writes its `INFO` and `WARN` records. For another value,
+  `Worker.new` raises `ArgumentError`, also when you give a `logger:`.
+- If you give `Worker.new` a `logger:` that is not nil, each record goes to that `Logger` and not
+  to standard output. The logger keeps its own level.
+- `ActiveJob.handle` gives `Rails.logger` to a worker without a `logger:`. Call it before the
+  first run of the worker. A record that the worker wrote before the call went to standard output.
+- To write no record to standard output, set `WORKHORSE_LOG_LEVEL=off`, or give a `Logger` that
+  writes to `File::NULL`. A process that writes data to standard output and also runs a worker
+  must do one of these.
+- A `Queue` or `Admin` object that the application makes, also in a handler, writes no record to
+  standard output.
+- The worker writes each line on the thread that writes the record, and waits for the write. If
+  the reader of standard output stops, the worker waits too. If the reader closes standard output,
+  the worker stops writing records, and the process continues.
+- A child of a fork of Ruby writes its own records. It does not wait for a write of its parent.
+  The forks of Ruby are `Kernel#fork`, `Process.fork`, `Process.daemon`, and each server or
+  supervisor that forks through Ruby, such as `run_worker_processes`.
+- Workhorse does not support Ruby code in a child of a fork of the C library, for example through
+  Fiddle or a native extension. Such a child can wait for a write of its parent, or write no
+  record.
+
 ## Next
 
 - Follow the [quickstart](https://workhorse.run/docs/quickstart) and deploy

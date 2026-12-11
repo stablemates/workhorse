@@ -2316,8 +2316,15 @@ func executeWorkerMaintenancePhaseErrorFixture(t *testing.T, fixture workerRunti
 		if processed, err := worker.RunOnce(ctx); err != nil || !processed {
 			t.Fatalf("a maintenance phase error stopped the pass: processed=%t err=%v", processed, err)
 		}
-		if !strings.Contains(logs.String(), fixture.Injection.Message) {
-			t.Fatalf("the worker logged no phase failure: %s", logs.String())
+		// The warning has a fixed body and the SQLSTATE. The error message can hold data of a row, so
+		// the record never holds it (ADR 0131 section 6.2).
+		text := logs.String()
+		if !strings.Contains(text, `msg="Maintenance phase failed; the next tick retries it"`) ||
+			!strings.Contains(text, "db.response.status_code="+fixture.Injection.ErrorCode) {
+			t.Fatalf("the worker logged no phase failure: %s", text)
+		}
+		if strings.Contains(text, fixture.Injection.Message) {
+			t.Fatalf("the phase failure record holds the error message: %s", text)
 		}
 		assertWorkerFixtureTaskState(t, ctx, pool, taskID, fixture.ExpectedState)
 	})

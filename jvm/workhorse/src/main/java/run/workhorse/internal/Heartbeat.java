@@ -153,6 +153,14 @@ public final class Heartbeat {
      * left, and it can be negative.
      */
     default void lateRenewals(int count, long marginNanos) {}
+
+    /**
+     * Writes the {@code workhorse.worker.heartbeat_round_failed} record of this member's worker for
+     * a round that did not renew its leases (ADR 0131, 6.1). A round calls it once for each
+     * distinct worker, through one of its members. {@code errorType} is {@code timeout} when the
+     * round reached its own deadline.
+     */
+    default void roundFailed(String reason, String errorType) {}
   }
 
   /** The most exceptions that {@link #roundFailureReason} reads in one failure. */
@@ -1087,14 +1095,37 @@ public final class Heartbeat {
   private static void roundFailed(List<Batch> batches, Throwable error, boolean deadlineReached) {
     String reason = roundFailureReason(error, deadlineReached);
     Set<Telemetry> targets = Collections.newSetFromMap(new IdentityHashMap<>());
+    // The statement fails as one unit, so each distinct worker of the round gets one record. The
+    // record does not depend on the metric.
+    Map<String, Member> workers = new LinkedHashMap<>();
     for (Batch batch : batches) {
       for (Member member : batch.members()) {
         targets.add(member.telemetry());
+        workers.putIfAbsent(member.workerId(), member);
       }
     }
     for (Telemetry target : targets) {
       WorkerTelemetry.heartbeatRoundFailed(target, reason);
     }
+    String errorType = roundErrorType(error);
+    for (Member member : workers.values()) {
+      try {
+        member.roundFailed(reason, errorType);
+      } catch (RuntimeException ignored) {
+        // A log record must not change the round.
+      }
+    }
+  }
+
+  /**
+   * The {@code error.type} of a failed round. The heartbeat makes {@link RoundExpired} and {@link
+   * RoundDeadline} only for its own deadline, so their value is {@code timeout}, as the TypeScript
+   * worker gives for its own round timeout.
+   */
+  static String roundErrorType(Throwable error) {
+    return error instanceof RoundExpired || error instanceof RoundDeadline
+        ? "timeout"
+        : error.getClass().getName();
   }
 
   /**

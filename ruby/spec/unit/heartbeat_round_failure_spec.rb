@@ -92,6 +92,81 @@ RSpec.describe "Failed heartbeat rounds" do
     end
   end
 
+  describe "[heartbeat round failed record]" do
+    def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    def claimed(number)
+      W::ClaimedTask.new(
+        id: format("00000000-0000-4000-8000-%012d", number), queue: "default", type: "t", priority: 0, payload: {},
+        contract_version: nil, result_max_bytes: nil, redact_error_details: false, trace_context: nil,
+        attempt: 1, max_attempts: 3, retry_policy: nil, deadline_at: nil, execution_timeout_ms: nil,
+        attempt_timeout_at: nil, fence_token: 7, lease_expires_at: nil
+      )
+    end
+
+    def member(worker_id, number, route)
+      W::Worker::Heartbeat::Member.new(worker_id: worker_id, task: claimed(number), lease_ms: 30_000, interval: 10.0,
+        logger: route, renew: ->(_sent_at) {}, settle: ->(_status) {}, fail: ->(_error) {},
+        lease_ends_at: -> { monotonic + 60 })
+    end
+
+    def failed_records(output) = output.records.select { |record| record["eventName"] == "workhorse.worker.heartbeat_round_failed" }
+
+    def record(worker_id, reason, error_type)
+      {"severityText" => "WARN", "severityNumber" => 13, "body" => "Heartbeat round failed; the worker retries",
+       "attributes" => {"error.type" => error_type, "workhorse.heartbeat.failure_reason" => reason,
+                        "workhorse.worker.id" => worker_id}}
+    end
+
+    def shape(records) = records.map { |entry| entry.slice("severityText", "severityNumber", "body", "attributes") }
+
+    let(:heartbeat) { W::Worker::Heartbeat.new(OneRunPool.new) }
+    let(:first) { RecordingOutput.new }
+    let(:second) { RecordingOutput.new }
+    let(:first_route) { stdout_route(first, threshold: 13) }
+    let(:second_route) { stdout_route(second, threshold: 13) }
+
+    # The metric is off: no meter provider. The record does not depend on it.
+    before { allow(W::Telemetry).to receive(:meter_provider).and_return(nil) }
+
+    it "writes one record for each worker of a shared round, through the route of that worker" do
+      members = [member("first", 1, first_route), member("second", 2, second_route), member("first", 3, first_route)]
+      expect {
+        heartbeat.send(:send_round, members, monotonic + 5, 10.0) { raise PG::ConnectionBad, "server closed the connection" }
+      }.to raise_error(PG::ConnectionBad)
+
+      expect(shape(failed_records(first))).to eq([record("first", "connection", "PG::ConnectionBad")])
+      expect(shape(failed_records(second))).to eq([record("second", "connection", "PG::ConnectionBad")])
+    end
+
+    it "writes error.type timeout for a round that reaches its deadline before its statement" do
+      members = [member("first", 1, first_route), member("second", 2, second_route)]
+      heartbeat.send(:send_round, members, monotonic - 1, 10.0) { raise "the round must send nothing" }
+      heartbeat.send(:send_round, members, monotonic + 5, 10.0) { raise W::Worker::Heartbeat::RoundExpired }
+
+      expect(shape(failed_records(first))).to eq([record("first", "timeout", "timeout")] * 2)
+      expect(shape(failed_records(second))).to eq([record("second", "timeout", "timeout")] * 2)
+    end
+
+    it "writes the error class for another failure that the round skips" do
+      heartbeat.send(:send_round, [member("first", 1, first_route)], monotonic + 5, 10.0) { raise ArgumentError, "bad" }
+
+      expect(shape(failed_records(first))).to eq([record("first", "other", "ArgumentError")])
+    end
+
+    it "[split batches] writes one record for a worker whose leases fill more than one batch" do
+      members = (1..101).map { |number| member("first", number, first_route) }
+      batches = nil
+      heartbeat.send(:send_round, members, monotonic + 5, 10.0) do |_sql, params, _timeout|
+        batches = JSON.parse(params.first).map { |batch| [batch["workerId"], batch["leases"].size] }
+        raise W::DatabaseError.new("deadlock detected", "40P01")
+      end
+
+      expect(batches).to eq([["first", 100], ["first", 1]])
+      expect(shape(failed_records(first))).to eq([record("first", "database", "Stablemates::Workhorse::DatabaseError")])
+    end
+  end
+
   describe "a worker" do
     let(:round_failure) { "workhorse.worker.heartbeat.round_failure" }
     let(:verdict_failure) { "workhorse.worker.heartbeat.failure" }
@@ -196,6 +271,28 @@ RSpec.describe "Failed heartbeat rounds" do
       expect(completed).to eq([task_id])
       expect(pool.statements.map(&:first)).not_to include(W::SqlCatalogue::FAIL_V2)
       expect_one_round_failure("connection")
+    end
+
+    it "[heartbeat round failed record] writes one warning for the failed round to standard output" do
+      counter = heartbeats
+      pool.connection_class = Class.new(FakeHeartbeatConnection) do
+        define_method(:get_last_result) do
+          kind, = @pending
+          raise PG::ConnectionBad, "server closed the connection unexpectedly" if kind == :heartbeat && counter.increment == 1
+
+          super()
+        end
+      end
+      capture_stdout_records(level: "warn") do |output|
+        expect(run_until_three_heartbeats).to be(false)
+
+        failed = output.records.select { |record| record["eventName"] == "workhorse.worker.heartbeat_round_failed" }
+        expect(failed.size).to eq(1)
+        expect(failed.first.values_at("severityText", "body")).to eq(["WARN", "Heartbeat round failed; the worker retries"])
+        expect(failed.first["attributes"]).to include("workhorse.heartbeat.failure_reason" => "connection",
+          "error.type" => "PG::ConnectionBad")
+        expect(failed.first.dig("attributes", "workhorse.worker.id")).to be_a(String)
+      end
     end
   end
 end

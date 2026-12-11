@@ -151,6 +151,39 @@ so [size the pool for them](https://workhorse.run/docs/pgbouncer#budget-the-conn
 after `run` returns; the worker never closes it. The clients and workers never install or migrate
 the shared PostgreSQL schema. Only `workhorse.schema` and the `workhorse-schema` command do.
 
+## Worker log records
+
+A worker writes its log records to standard output, one JSON object on each line. These are the
+records of its runs, claims, heartbeats, settlements, maintenance, and handler contexts. The format
+is the same in each Workhorse SDK
+([ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  Without a value, the worker writes its `INFO` and `WARN` records. The `Worker` constructor, which
+  `AsyncWorker` also uses, raises `ValueError` for another value. The variable does not filter the
+  records that go to an OpenTelemetry logger provider.
+- If the application sets an OpenTelemetry logger provider, with `set_logger_provider` or with
+  `OTEL_PYTHON_LOGGER_PROVIDER`, each record goes to that provider and not to standard output. The
+  worker checks this for each record, so a provider that the application sets later gets the next
+  record. If the provider of `OTEL_PYTHON_LOGGER_PROVIDER` fails to load, the worker writes to
+  standard output for the life of the process. A child process of `os.fork` looks up the provider
+  again.
+- To write no record to standard output, set `WORKHORSE_LOG_LEVEL=off`, or set a provider without a
+  log exporter. A process that writes data to standard output and also runs a worker must do one of
+  these.
+- A `Queue` or `Admin` object that the application calls, also from a handler, writes no record to
+  standard output. Its records go to the provider, or nowhere.
+- The worker writes each line to descriptor 1 on the thread that writes the record, under one lock
+  of the process, and not through `sys.stdout`. If the reader of standard output stalls, that
+  thread waits, and the heartbeat and the stop of the worker can wait with it. A non-blocking
+  standard output is not supported: a line that the descriptor does not accept is lost.
+- A child process of `os.fork`, of `multiprocessing` with the `fork` start method, or of a forking
+  server that uses them gets its own lock and writes its own records. A `fork` call of the C
+  library, which skips `os.register_at_fork`, is not supported if the child continues to run Python
+  code. Such a child can deadlock.
+- The enqueue records of `context.task_group.add()` are worker records. The records of a
+  `Queue.add_to_task_group()` call of the application are not.
+
 ## Next
 
 - Follow the [quickstart](https://workhorse.run/docs/quickstart) and deploy

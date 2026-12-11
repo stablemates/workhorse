@@ -7,15 +7,26 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 
 /** The worker's {@link CancellationToken}. Only the worker cancels it. */
 final class TaskCancellation implements CancellationToken {
-  private static final System.Logger LOGGER = System.getLogger(Worker.class.getName());
-
   private final AtomicReference<@Nullable CancellationReason> reason = new AtomicReference<>();
   private final CountDownLatch cancelled = new CountDownLatch(1);
   private final List<Callback> callbacks = new CopyOnWriteArrayList<>();
+  // Gets the error type of a callback that threw. The worker writes it as a worker record.
+  private final Consumer<String> callbackFailed;
+
+  /** A token whose callback failures go nowhere, for tests. */
+  TaskCancellation() {
+    this(errorType -> {});
+  }
+
+  /** A token that gives the error type of each callback that throws to {@code callbackFailed}. */
+  TaskCancellation(Consumer<String> callbackFailed) {
+    this.callbackFailed = callbackFailed;
+  }
 
   @Override
   public boolean isCancelled() {
@@ -53,7 +64,7 @@ final class TaskCancellation implements CancellationToken {
 
   @Override
   public AutoCloseable onCancel(Runnable callback) {
-    Callback entry = new Callback(callback);
+    Callback entry = new Callback(callback, callbackFailed);
     callbacks.add(entry);
     if (reason.get() != null) {
       entry.run();
@@ -88,10 +99,12 @@ final class TaskCancellation implements CancellationToken {
   /** A callback that runs at most once, whichever of a cancel and a registration runs it. */
   private static final class Callback {
     private final Runnable body;
+    private final Consumer<String> failed;
     private final AtomicBoolean ran = new AtomicBoolean();
 
-    Callback(Runnable body) {
+    Callback(Runnable body, Consumer<String> failed) {
       this.body = body;
+      this.failed = failed;
     }
 
     void run() {
@@ -104,9 +117,7 @@ final class TaskCancellation implements CancellationToken {
         // The record names the error type only, because the message can hold application data.
         // A logger that throws must not reach the cancellation.
         try {
-          LOGGER.log(
-              System.Logger.Level.WARNING,
-              "Cancellation callback failed {error.type=" + error.getClass().getName() + "}");
+          failed.accept(error.getClass().getName());
         } catch (RuntimeException ignored) {
           // The logger failed.
         }

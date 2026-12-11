@@ -60,9 +60,15 @@ RSpec.describe "Worker inside a Rails application" do
         .and include('"workhorse.active_record.pool_size":1')
     end
 
-    it "warns on standard error without a logger" do
-      expect { run_briefly(worker(concurrency: 2)) }
-        .to output(/workhorse: Active Record pool size 1 is smaller than worker concurrency 2/).to_stderr
+    # SM-2105: without a logger, the warning is a record on standard output (ADR 0131 section 3.3).
+    it "writes a warning record to standard output without a logger" do
+      capture_stdout_records(level: "warn") do |records|
+        expect { run_briefly(worker(concurrency: 2)) }.not_to output.to_stderr
+        warning = records.records.find { |record| record["eventName"] == "workhorse.worker.active_record_pool_too_small" }
+        expect(warning.values_at("severityText", "body"))
+          .to eq(["WARN", "Active Record pool size 1 is smaller than worker concurrency 2"])
+        expect(warning["attributes"]).to include("workhorse.active_record.pool_size" => 1, "workhorse.worker.concurrency" => 2)
+      end
     end
 
     it "stays quiet when the pool covers concurrency" do

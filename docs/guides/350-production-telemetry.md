@@ -8,17 +8,130 @@ selects the SDK, the log handler, and the backend. Telemetry does not change the
 queue.
 
 A telemetry provider is the one destination in a process for Workhorse traces, metrics, and logs.
-If no provider is registered, Workhorse discards these records. The queue and the worker operate
-as usual.
+If no provider is registered, Workhorse discards traces and metrics, and a worker writes its log
+records to standard output. The queue and the worker operate as usual.
+
+## Read worker logs on standard output
+
+**Example.** A Python worker runs in a container and processes the queue `billing`. The application
+gives Workhorse no logger.
+
+1. The worker starts and writes `workhorse.worker.started` as one JSON line on standard output.
+2. The worker runs an `invoice.send` task. It writes `workhorse.task.execution_finished` with the
+   outcome `succeeded`.
+3. The container platform collects each line, and its log agent sends the line to your log
+   aggregator.
+4. The aggregator parses the line as JSON. An operator finds the task by its `workhorse.task.id`.
+
+A worker writes a log record when it starts, claims a task, runs a handler, settles a task, and
+stops. If your application gives Workhorse no logger, the worker writes each record to standard
+output as one line of JSON. Each SDK writes the same format. Thus one parse rule reads the workers
+of all languages.
+
+Each line holds one record. `eventName` names the event, `severityText` gives the severity, and
+`attributes` holds the identity of the task, the queue, and the worker. A line never holds a
+payload, a result, or an error message.
+
+Only the worker writes to standard output. A `Queue` or `Admin` object that your application
+creates never writes to it. Thus a web server or a command-line tool that enqueues tasks keeps its
+own output.
+
+### Set the log level
+
+`WORKHORSE_LOG_LEVEL` sets which records the worker writes to standard output. Set it in the
+environment of the worker process:
+
+- `info` is the default. The worker writes info and warning records.
+- `debug` adds the frequent records, such as claims, heartbeats, and handler boundaries.
+- `warn` writes only warnings.
+- `off` writes no record.
+
+The worker reads the variable when you create it. If the value is not one of these four, the
+constructor stops with an error. Thus a mistake in the value is never silent. The variable does not
+change the level of a logger that you give Workhorse.
+
+### Send the lines to a log aggregator
+
+A log aggregator, such as Splunk, collects the log lines of many processes and makes them
+searchable. Each Workhorse line is a complete JSON object, so the aggregator needs one parse rule:
+
+1. Collect the standard output of each worker process. A container platform does this for each
+   container.
+2. Tell the aggregator to parse each line as JSON. For example, give the Splunk input the source
+   type `_json`.
+3. Use `timestamp` as the time of the event, and `severityText` as its level.
+4. Set `OTEL_SERVICE_NAME` in the environment of each worker. The `resource` of each line then
+   names your service.
+
+If the reader of standard output stops reading, each write of the worker waits. Then a heartbeat
+can be late, and a stop can take longer. A container platform reads standard output all the time.
+If your reader can stop, set `WORKHORSE_LOG_LEVEL=off`, or give Workhorse a logger that has its own
+buffer. On Linux and macOS, the TypeScript worker does not wait for a pipe or a socket. It keeps a
+bounded buffer, drops the lines above it, and later writes one `workhorse.log.records_dropped`
+record with the count. On Linux and macOS, a write of the TypeScript worker to a file or a
+terminal waits.
+
+### Use your own logger instead
+
+If you give Workhorse a logger, or register a telemetry provider, the worker writes each record
+there. It then writes no record to standard output. Workhorse never writes one record to both
+destinations. Each SDK has its own option, as the reference block lists. A provider that you
+register after you create a TypeScript, Python, Rust, or Java worker gets the next record.
+
+If your application also writes its own data to standard output, give Workhorse a logger, or set
+`WORKHORSE_LOG_LEVEL=off`. Then your data and the Workhorse lines do not mix.
+
+<details>
+<summary>Reference: standard output records</summary>
+
+**Line.** One JSON object and one `\n`. The keys come in this order: `timestamp`,
+`observedTimestamp`, `severityText`, `severityNumber`, `eventName`, `body`, `attributes`,
+`resource`, and `scope`.
+
+| Key            | Value                                                                                                     |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| `timestamp`    | UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`. `observedTimestamp` is the same text.                             |
+| `severityText` | `DEBUG`, `INFO`, or `WARN`, with `severityNumber` 5, 9, or 13.                                            |
+| `eventName`    | The Workhorse event name, such as `workhorse.task.execution_finished`.                                    |
+| `attributes`   | The attributes of the record, sorted by key.                                                              |
+| `resource`     | `service.name` from `OTEL_SERVICE_NAME`, else `unknown_service:<language>`, and `telemetry.sdk.language`. |
+| `scope`        | `{"name":"workhorse"}`.                                                                                   |
+
+**`WORKHORSE_LOG_LEVEL`.** `debug`, `info`, `warn`, or `off`, in any ASCII case. Not set or empty is
+`info`. Another value stops the worker constructor with
+`WORKHORSE_LOG_LEVEL must be debug, info, warn, or off`.
+
+**The logger that wins over standard output:**
+
+| SDK        | Logger                                                                                                                                                                                                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript | A registered telemetry provider, such as `registerOpenTelemetry()`                                                                                                                                                                                                                          |
+| Python     | An OpenTelemetry logger provider                                                                                                                                                                                                                                                            |
+| Go         | `WorkerOptions.Logger`                                                                                                                                                                                                                                                                      |
+| Rust       | A `tracing` subscriber                                                                                                                                                                                                                                                                      |
+| Ruby       | The `logger:` of `Worker.new`. `ActiveJob.handle` gives `Rails.logger`.                                                                                                                                                                                                                     |
+| JVM        | `Worker.Builder.logger`, else an OpenTelemetry instance with a logs bridge. If the context has no `OpenTelemetry` bean and no `WorkhorseTelemetry` bean, the Spring Boot starter gives a logger on SLF4J. With one of these beans and no logs bridge, the worker writes to standard output. |
+| .NET       | `WorkerOptions.LoggerFactory`. `Workhorse.Hosting` gives the factory of the host, and `NullLoggerFactory.Instance` writes no record.                                                                                                                                                        |
+
+**Writer.** Each process has one writer. Except in TypeScript, it writes each line on the thread of
+the record, under one lock, and waits for the write. On POSIX, the TypeScript writer waits only for
+a file or a terminal. For a pipe or a socket, it drops a line while the buffer of `process.stdout`
+holds more than 1,048,576 bytes. If standard output is closed, the writer stops writing and reports
+once to standard error. The .NET and Rust writers cannot always detect a closed output. In each
+case, the workers continue.
+
+More detail: [Telemetry: Standard output records](../architecture/telemetry.md#standard-output-records) and [Telemetry: Structured logs](../architecture/telemetry.md#structured-logs).
+
+</details>
 
 ## Register a telemetry provider
 
 **Example.** A TypeScript worker process starts, runs tasks, and stops.
 
 1. At startup, the process imports core and creates a worker. No provider is registered, so core
-   discards each span, log, and metric.
+   discards each span and metric. The worker writes its log records to standard output.
 2. The process configures the global OpenTelemetry SDK. Then it calls `registerOpenTelemetry()`.
-   Core now sends its records to that SDK.
+   Core now sends its records to that SDK, and the worker writes no more lines to standard output.
 3. Later, another library tries to register its own provider. Workhorse rejects it. The first
    provider continues to get the records.
 4. At shutdown, the process stops its workers and metric observers. Then it calls the cleanup
@@ -36,15 +149,16 @@ import { registerOpenTelemetry } from "@stablemates/workhorse-otel";
 const unregisterTelemetry = registerOpenTelemetry();
 ```
 
-An import of either package does not register a provider. Core stays silent until a provider is
-registered. At shutdown, stop the workers and metric observers first. Then call
+An import of either package does not register a provider. Until a provider is registered, core
+sends no span or metric. At shutdown, stop the workers and metric observers first. Then call
 `unregisterTelemetry()`.
 
 Workhorse rejects a second active provider. Thus, two libraries cannot replace the telemetry of each
 other.
 
 Python workers use the optional `telemetry` package extra. Go applications install their own
-providers, and the Go worker uses `log/slog` for logs.
+providers. The Go worker writes its logs to the `*slog.Logger` that you give it, or else to standard
+output.
 
 The .NET SDK emits through the `ActivitySource` and the `Meter` of the runtime. Both are named
 `workhorse`, and the SDK depends on no OpenTelemetry package. An application that uses the
@@ -63,7 +177,8 @@ listener, the SDK starts no span and records no measurement.
 `registerOpenTelemetry()` calls `registerTelemetryProvider(provider)` and returns its cleanup
 function.
 
-- Until a provider registers, core's permanent no-op provider discards every record.
+- Until a provider registers, core's permanent no-op provider discards every record. A worker
+  writes its log records to standard output instead.
 - Registration rejects another active provider.
 - The cleanup function is idempotent and restores the no-op provider.
 - Core re-creates its instruments when the provider changes, so registration can occur after
@@ -84,7 +199,7 @@ More detail: [Telemetry: Telemetry provider contract](../architecture/telemetry.
 - The enqueue injects W3C trace context through `DistributedContextPropagator.Current`. The worker
   extracts it and starts the handler span with the enqueue as its parent.
 - The worker logs through the `ILoggerFactory` in `WorkerOptions.LoggerFactory`. Without one, it
-  uses `NullLoggerFactory`.
+  writes JSON lines to standard output at the `WORKHORSE_LOG_LEVEL` threshold.
 
 More detail: [Schema and SQL protocol: .NET telemetry](../architecture/schema-and-protocol.md#net-telemetry).
 
@@ -193,7 +308,8 @@ At the same time, another worker looks for expired leases and finds none. That w
 
 Info logs show state changes that are important to an operator. Examples are worker lifecycle,
 execution outcomes, cancellation, recovery, routines, and schedule changes. Debug logs show
-frequent details, such as claims, heartbeats, handler boundaries, checkpoints, and progress.
+frequent details, such as claims, heartbeats, handler boundaries, completions, checkpoints, and
+progress.
 
 If a routine finds nothing to change, Workhorse records it only in metrics. This includes an
 expected lock conflict between workers. Thus, a routine log shows changed rows or a failed phase.
@@ -225,11 +341,11 @@ a Generic Host, `Workhorse.Hosting` gives all three the logger factory of the ho
 <details>
 <summary>Reference: log severities and content</summary>
 
-| Severity | Records cover                                                                                                                                                                                                                                                            |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, checkpoints, progress, schedule replay, and worker deregistration.                                                                                            |
-| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, and redrive.                                                                                   |
-| Warning  | `workhorse.handler.signal_swallowed`, `workhorse.handler.missing`, `workhorse.handler.batch_evidence_failed`, `workhorse.worker.polling_only`, `workhorse.worker.reporter_failed`, `workhorse.worker.shutdown_settlement_failed`, and `workhorse.worker.statement_slow`. |
+| Severity | Records cover                                                                                                                                                                                                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, task completion, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                      |
+| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, rejected completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, and redrive.                                                                                                                     |
+| Warning  | `workhorse.handler.signal_swallowed`, `workhorse.handler.missing`, `workhorse.handler.batch_evidence_failed`, `workhorse.worker.polling_only`, `workhorse.worker.reporter_failed`, `workhorse.worker.shutdown_settlement_failed`, `workhorse.worker.statement_slow`, and `workhorse.worker.heartbeat_round_failed`. |
 
 `workhorse.maintenance.completed` is info, and only when the phase changes rows or returns an error.
 Successful no-ops and skipped advisory locks emit no log. Maintenance counters and duration
@@ -239,13 +355,16 @@ histograms still record them.
 progress and checkpoint values in a lifecycle record. The other records that this section names can
 keep error text.
 
-**Go.** A nil `WorkerOptions.Logger` selects `slog.Default()`. `Queue.WithLogger` and
-`Admin.WithLogger` set the logger of the queue and the operator client. Without one, they write no
-record.
+**Go.** A nil `WorkerOptions.Logger` writes each worker record to standard output as one JSON
+line. `WORKHORSE_LOG_LEVEL` sets the threshold: `debug`, `info`, `warn`, or `off`. The worker does
+not read `slog.Default()`. To use it, pass `slog.Default()` as `WorkerOptions.Logger`.
+`Queue.WithLogger` and `Admin.WithLogger` set the logger of the queue and the operator client.
+Without one, they write no record.
 
-**.NET.** A null `WorkerOptions.LoggerFactory` uses `NullLoggerFactory`, so the worker logs nothing.
-A null `QueueOptions.LoggerFactory` or `AdminOptions.LoggerFactory` does the same for the queue and
-`Admin`.
+**.NET.** A null `WorkerOptions.LoggerFactory` makes the worker write JSON lines to standard
+output. `WORKHORSE_LOG_LEVEL=off` or `NullLoggerFactory.Instance` turns the records off. A null
+`QueueOptions.LoggerFactory` or `AdminOptions.LoggerFactory` uses `NullLoggerFactory`, so the queue
+and `Admin` log nothing.
 
 More detail: [Telemetry: Structured logs](../architecture/telemetry.md#structured-logs), [Telemetry: Log content limits](../architecture/telemetry.md#log-content-limits), and [Schema and SQL protocol: .NET telemetry](../architecture/schema-and-protocol.md#net-telemetry).
 

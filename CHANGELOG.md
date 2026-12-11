@@ -57,6 +57,54 @@ Workhorse supplies the data only. It does not analyze the data and does not appl
 - The `queues` table has the default retry policy of each queue (`defaultRetryPolicy`, its source,
   and the time of the latest change), so an AI can compare it with the retry policies on the tasks.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without a registered telemetry provider discarded its log records. Now it writes
+each worker record to standard output, one JSON object on each line, in the format that each
+Workhorse SDK writes
+([ADR 0131](docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)). To
+write no record, set `WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output and
+also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or register a provider.
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold: `debug`, `info`, `warn`, or `off`. The default is
+  `info`. The `Worker` constructor now throws `WORKHORSE_LOG_LEVEL must be debug, info, warn, or
+  off` for another value, also when a provider is registered.
+- A registered telemetry provider still gets each record, and standard output then gets none. A
+  record of a `Queue` or `Admin` object that the application calls keeps its route: the provider,
+  or nowhere. An override of a `Queue` method takes the records of that method away from standard
+  output.
+- The worker now calls an override of `Queue.complete` or `Queue.completeAndClaim`. It calls each
+  one only on its own completion path. If a fast-tier queue left the fast tier, the fused
+  completion falls back to `complete`, also when the application overrides either method.
+- An override gets a deeply frozen plain JSON copy of the result that the worker already checked,
+  not the object that the handler returned. The copy has the ordinary object and array prototypes,
+  and no class or `toJSON` method of the handler object. A `JSON.rawJSON` number or string whose
+  decoded value would encode to other text stays a raw token. When the override gives that copy to
+  `super`, the queue stores the checked text and does not encode the value again. Thus a `toJSON`
+  method of the handler result runs one time only, and a deep result that the worker accepted does
+  not fail in `super`. To store another result, give `super` a new value. An assignment to the
+  frozen copy throws a `TypeError` in strict code, such as an ES module. That error fails the
+  completion write: the attempt stays leased until lease recovery.
+- A handler result that holds a literal unpaired surrogate in a `JSON.rawJSON` string token now
+  fails the attempt, as an escaped unpaired surrogate already did. Before, the driver sent it as
+  U+FFFD, so PostgreSQL stored other text.
+- `workhorse.task.completed` is now a debug record in each channel. A successful task gives one
+  info record, `workhorse.task.execution_finished`.
+- Each task record of a worker now carries `workhorse.queue.name`.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed`. The
+  `WorkhorseLogEvent` union has the new member. A minor release can add a member to this union, so
+  do not map it exhaustively.
+- A failed reporter callback writes `workhorse.worker.reporter_failed` to one destination, and no
+  longer calls `console.error`. The body names the reporter with its shared value, such as
+  `Workhorse worker registration_error reporter failed`.
+- `runWorkerProcess` writes its own messages, such as `[workhorse] Received SIGTERM`, to standard
+  error. Standard output holds only JSON lines.
+- On POSIX, Node.js writes to a pipe or a socket asynchronously. A file, a POSIX terminal, and a
+  Windows pipe get synchronous writes, which block the event loop. If a reader does not keep up,
+  the worker drops each line while the buffer of `process.stdout` holds more than 1,048,576 bytes
+  (1 MiB). The buffer can hold 1 MiB, one accepted line, and one drop record. Before the next line
+  that it writes, the worker writes one `workhorse.log.records_dropped` warning with the count.
+
 ### The dashboard shows the task group name in its own column
 
 Before, the Task groups page of the dashboard showed the name of a group above the short ID, in the

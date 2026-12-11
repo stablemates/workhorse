@@ -35,6 +35,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from eventual_conditions import eventually
+from log_capture import (
+    ProviderRecords,
+    RecordingOutput,
+    provider_records as provider_records,
+    stdout_records as stdout_records,
+)
 from reservations import ScriptedHeartbeats, ScriptedPool
 from workhorse import (
     Admin,
@@ -2273,11 +2279,18 @@ class _DisabledLogger:
         self.calls += 1
 
 
+def _use_logger(monkeypatch: pytest.MonkeyPatch, logger: object) -> None:
+    """Make ``logger`` the OpenTelemetry logger of Workhorse: the lookup is done and keeps it."""
+    lookup = workhorse._telemetry._LOOKUP
+    monkeypatch.setattr(lookup, "logger", logger)
+    monkeypatch.setattr(lookup, "state", workhorse._telemetry.LOOKUP_DONE)
+
+
 def test_a_failing_logger_does_not_change_a_queue_or_worker_result(
     database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logger = _FailingLogger()
-    monkeypatch.setattr(workhorse._telemetry, "_LOGGER", logger)
+    _use_logger(monkeypatch, logger)
     queue_name = _queue_name("failing-logger")
     with psycopg.connect(database_url) as connection:
         queue = Queue(connection, queue_name)
@@ -2299,7 +2312,7 @@ def test_a_disabled_logger_gets_no_record_from_the_queue(
     database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logger = _DisabledLogger()
-    monkeypatch.setattr(workhorse._telemetry, "_LOGGER", logger)
+    _use_logger(monkeypatch, logger)
     with psycopg.connect(database_url) as connection:
         queue = Queue(connection, _queue_name("disabled-logger"))
         task_id = queue.enqueue("logger.disabled", {})
@@ -2480,3 +2493,319 @@ def test_a_lost_lease_in_the_reconciliation_after_the_shutdown_abort_writes_no_r
     assert arbiter.outcome == "lease_expired"
     assert len(_log_records("workhorse.task.completion_rejected")) == 1
     assert _log_records("workhorse.worker.shutdown_settlement_failed") == []
+
+
+# ADR 0131: the worker log sink. Each test selects the route with a fixture of log_capture, because
+# this module sets a global logger provider when pytest imports it.
+
+
+def _task_records(output: RecordingOutput, task_id: str) -> list[dict[str, Any]]:
+    return [
+        record
+        for record in output.records()
+        if record["attributes"].get("workhorse.task.id") == task_id
+    ]
+
+
+def test_no_logger_sends_each_worker_record_to_standard_output_only(
+    database_url: str, monkeypatch: pytest.MonkeyPatch, stdout_records: RecordingOutput
+) -> None:
+    """[no logger] and [application queue]. A Queue call from a handler writes nothing to the
+    writer, and no worker record reaches the provider."""
+    monkeypatch.setenv("WORKHORSE_LOG_LEVEL", "debug")
+    LOG_EXPORTER.clear()
+    queue_name = _queue_name("no-logger")
+    with psycopg.connect(database_url) as connection:
+        task_id = Queue(connection, queue_name).enqueue("stdout.task", {})
+        connection.commit()
+
+    def handle(_payload: object, _context: HandlerContext) -> dict[str, bool]:
+        with psycopg.connect(database_url) as connection:
+            Queue(connection, queue_name).enqueue("stdout.other", {})
+            connection.commit()
+        return {"done": True}
+
+    worker = Worker(worker_pool, queue=queue_name, worker_id="python-no-logger")
+    worker.handle("stdout.task", handle)
+    assert worker.run_once() is True
+
+    assert [
+        (record["eventName"], record["severityText"])
+        for record in _task_records(stdout_records, task_id)
+    ] == [
+        ("workhorse.task.claimed", "DEBUG"),
+        ("workhorse.handler.started", "DEBUG"),
+        ("workhorse.task.completed", "DEBUG"),
+        ("workhorse.task.execution_finished", "INFO"),
+        ("workhorse.handler.finished", "DEBUG"),
+    ]
+    assert "workhorse.task.enqueued" not in stdout_records.events()
+    assert LOG_EXPORTER.get_finished_logs() == ()
+
+
+def test_a_successful_task_gives_one_info_record_at_the_default_level(
+    database_url: str, stdout_records: RecordingOutput
+) -> None:
+    queue_name = _queue_name("default-level")
+    with psycopg.connect(database_url) as connection:
+        task_id = Queue(connection, queue_name).enqueue("stdout.task", {})
+        connection.commit()
+    worker = Worker(worker_pool, queue=queue_name, worker_id="python-default-level")
+    worker.handle("stdout.task", lambda _payload, _context: {})
+    assert worker.run_once() is True
+
+    records = _task_records(stdout_records, task_id)
+    assert [(record["eventName"], record["severityText"]) for record in records] == [
+        ("workhorse.task.execution_finished", "INFO")
+    ]
+    assert records[0]["attributes"]["workhorse.handler.outcome"] == "succeeded"
+    assert all(record["severityText"] != "DEBUG" for record in stdout_records.records())
+
+
+def test_a_logger_provider_wins_over_standard_output(
+    database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_records: ProviderRecords,
+    stdout_records: RecordingOutput,
+) -> None:
+    """[logger wins] Each worker record goes to the provider only. The writer gets nothing."""
+    monkeypatch.setenv("WORKHORSE_LOG_LEVEL", "debug")
+    queue_name = _queue_name("logger-wins")
+    with psycopg.connect(database_url) as connection:
+        Queue(connection, queue_name).enqueue("stdout.task", {})
+        connection.commit()
+    worker = Worker(worker_pool, queue=queue_name, worker_id="python-logger-wins")
+    worker.handle("stdout.task", lambda _payload, _context: {})
+    assert worker.run_once() is True
+
+    assert stdout_records.lines() == []
+    events = provider_records.events()
+    assert {
+        "workhorse.handler.registered",
+        "workhorse.task.claimed",
+        "workhorse.task.completed",
+        "workhorse.task.execution_finished",
+    } <= set(events)
+    completed = next(
+        record for record in provider_records.records if record[1] == "workhorse.task.completed"
+    )
+    # A completion is a debug record in each channel (ADR 0131 section 6).
+    assert completed[0] == "DEBUG"
+
+
+def test_each_task_record_carries_the_queue_name(
+    database_url: str, monkeypatch: pytest.MonkeyPatch, stdout_records: RecordingOutput
+) -> None:
+    """[task queue name] and the child [body variants]. Each task record of the worker carries
+    workhorse.queue.name with the queue of the claimed task."""
+    monkeypatch.setenv("WORKHORSE_LOG_LEVEL", "debug")
+    queue_name = _queue_name("queue-name")
+    child_queue = _queue_name("queue-name-children")
+    with psycopg.connect(database_url) as connection:
+        queue = Queue(connection, queue_name)
+        task_ids = [
+            queue.enqueue("queue-name.durable", {}, EnqueueOptions(queue=queue_name)),
+            queue.enqueue("queue-name.children", {}, EnqueueOptions(queue=queue_name)),
+            queue.enqueue("queue-name.wait", {}, EnqueueOptions(queue=queue_name)),
+            queue.enqueue("queue-name.succeed", {}, EnqueueOptions(queue=queue_name)),
+            queue.enqueue("queue-name.fail", {}, EnqueueOptions(queue=queue_name, max_attempts=1)),
+            queue.enqueue("queue-name.cancel", {}, EnqueueOptions(queue=queue_name)),
+            queue.enqueue(
+                "queue-name.expire",
+                {},
+                EnqueueOptions(
+                    queue=queue_name,
+                    max_attempts=1,
+                    deadline=datetime.now(UTC) + timedelta(hours=1),
+                ),
+            ),
+        ]
+        connection.commit()
+
+    def durable(_payload: object, context: HandlerContext) -> Json:
+        context.checkpoint("first", lambda: 1)
+        context.set_progress({"step": 1})
+        # The heartbeat renews the lease while the handler waits.
+        sleep(0.5)
+        return context.run_child("one", "child", {}, EnqueueOptions(queue=child_queue))
+
+    def children(_payload: object, context: HandlerContext) -> Json:
+        return context.run_children(
+            (
+                workhorse.ChildTaskRequest("a", "child", {}, EnqueueOptions(queue=child_queue)),
+                workhorse.ChildTaskRequest("b", "child", {}, EnqueueOptions(queue=child_queue)),
+            )
+        )
+
+    def wait(_payload: object, context: HandlerContext) -> None:
+        context.sleep("nap", 60_000)
+
+    def fail(_payload: object, _context: HandlerContext) -> None:
+        raise RuntimeError("queue name failure")
+
+    def cancel(_payload: object, context: HandlerContext) -> None:
+        # The next heartbeat answers cancel_requested, and the worker acknowledges the cancel.
+        with psycopg.connect(database_url) as connection:
+            assert Queue(connection, queue_name).cancel(context.task.id).status == (
+                "cancel_requested"
+            )
+            connection.commit()
+        eventually(
+            lambda: context.cancellation.cancelled,
+            "the heartbeat never reported the cancel request",
+            timeout_s=10,
+        )
+
+    def expire(_payload: object, context: HandlerContext) -> None:
+        # The deadline is due, so fail_v1 refuses the write and expire_owned_v1 settles it.
+        _lapse(database_url, context.task.id, "deadline_at")
+        raise RuntimeError("queue name expiry")
+
+    worker = Worker(
+        worker_pool,
+        queue=queue_name,
+        worker_id="python-queue-name",
+        lease_ms=3_000,
+        heartbeat_ms=100,
+    )
+    worker.handle("queue-name.durable", durable)
+    worker.handle("queue-name.children", children)
+    worker.handle("queue-name.wait", wait)
+    worker.handle("queue-name.succeed", lambda _payload, _context: {})
+    worker.handle("queue-name.fail", fail)
+    worker.handle("queue-name.cancel", cancel)
+    worker.handle("queue-name.expire", expire)
+    for _ in range(2 * len(task_ids)):
+        if not worker.run_once():
+            break
+
+    assert {task_id for task_id in task_ids if _task_records(stdout_records, task_id)} == set(
+        task_ids
+    )
+    task_records = [
+        record for task_id in task_ids for record in _task_records(stdout_records, task_id)
+    ]
+    assert task_records
+    for record in task_records:
+        assert record["attributes"].get("workhorse.queue.name") == queue_name, record
+    events = {record["eventName"] for record in task_records}
+    assert {
+        "workhorse.task.checkpoint_saved",
+        "workhorse.task.progress_updated",
+        "workhorse.task.heartbeat_accepted",
+        "workhorse.task.child_processed",
+        "workhorse.task.wait_processed",
+        "workhorse.task.completed",
+        "workhorse.task.failure_processed",
+        "workhorse.task.heartbeat_rejected",
+        "workhorse.task.ownership_expired",
+        "workhorse.task.cancellation_acknowledged",
+    } <= events
+    bodies = {
+        record["body"]
+        for record in task_records
+        if record["eventName"] == "workhorse.task.child_processed"
+    }
+    assert bodies == {"Child task processed", "Child set processed"}
+
+
+def _member_add_worker(database_url: str, label: str) -> tuple[Worker, str, str]:
+    """A worker, and a task group with one member whose handler adds one task through its
+    context. Returns the worker, the queue, and the ID of the group."""
+    queue_name = _queue_name(label)
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        queue = Queue(connection, queue_name)
+        with queue.task_group() as builder:
+            builder.add([EnqueueRequest("group.member", 1, EnqueueOptions(max_attempts=1))])
+        group_id = builder.result.group.id
+
+    def handle(payload: int, context: HandlerContext) -> None:
+        if payload == 1:
+            added = EnqueueRequest("group.added", 2, EnqueueOptions(max_attempts=1))
+            [result] = context.task_group.add([added])
+            assert result.outcome == "accepted"
+
+    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{label}")
+    worker.handle("group.member", handle)
+    worker.handle("group.added", lambda _payload, _context: None)
+    return worker, queue_name, group_id
+
+
+def test_a_member_add_writes_its_enqueue_record_to_standard_output(
+    database_url: str, monkeypatch: pytest.MonkeyPatch, stdout_records: RecordingOutput
+) -> None:
+    """[no logger] for a durable call of a handler context. A task that a running member adds
+    through context.task_group.add() is a worker record, so the writer gets its enqueue record."""
+    monkeypatch.setenv("WORKHORSE_LOG_LEVEL", "debug")
+    worker, queue_name, _group_id = _member_add_worker(database_url, "member-add-stdout")
+    assert worker.run_once() is True
+
+    enqueued = [
+        record
+        for record in stdout_records.records()
+        if record["eventName"] == "workhorse.task.enqueued"
+    ]
+    assert [
+        (record["severityText"], record["attributes"]["workhorse.task.type"]) for record in enqueued
+    ] == [("DEBUG", "group.added")]
+    assert enqueued[0]["attributes"]["workhorse.queue.name"] == queue_name
+
+
+def test_a_member_add_writes_its_enqueue_record_to_the_provider_only(
+    database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_records: ProviderRecords,
+    stdout_records: RecordingOutput,
+) -> None:
+    """[logger wins] for a durable call of a handler context. The enqueue record of a member add
+    goes to the provider through the sink of the worker, and the writer gets nothing."""
+    monkeypatch.setenv("WORKHORSE_LOG_LEVEL", "debug")
+    worker, queue_name, _group_id = _member_add_worker(database_url, "member-add-provider")
+    assert worker.run_once() is True
+
+    assert stdout_records.lines() == []
+    enqueued = [
+        record for record in provider_records.records if record[1] == "workhorse.task.enqueued"
+    ]
+    assert [(record[0], record[3]["workhorse.task.type"]) for record in enqueued] == [
+        ("DEBUG", "group.added")
+    ]
+    assert enqueued[0][3]["workhorse.queue.name"] == queue_name
+
+
+def test_each_body_variant_comes_from_its_call_site(
+    monkeypatch: pytest.MonkeyPatch, stdout_records: RecordingOutput
+) -> None:
+    """[body variants] The handler, pause, and resume events give the body of their call site
+    (ADR 0131 section 6.3)."""
+    monkeypatch.setenv("WORKHORSE_LOG_LEVEL", "debug")
+    executor = _RegistryExecutor()
+    worker = _registry_worker(executor)
+    worker.handle("variant.single", lambda _payload, _context: None)
+    worker.handle_batch("variant.batch", lambda _payloads, _contexts: [], max_size=2, linger_ms=10)
+    worker.pause()
+    worker.resume()
+    worker._refresh_registration(force=True)
+    executor.paused = True
+    worker._refresh_registration(force=True)
+    executor.paused = False
+    worker._refresh_registration(force=True)
+
+    bodies = [
+        (record["eventName"], record["body"])
+        for record in stdout_records.records()
+        if record["eventName"]
+        in {
+            "workhorse.handler.registered",
+            "workhorse.worker.paused",
+            "workhorse.worker.resumed",
+        }
+    ]
+    assert bodies == [
+        ("workhorse.handler.registered", "Task handler registered"),
+        ("workhorse.handler.registered", "Batch task handler registered"),
+        ("workhorse.worker.paused", "Worker paused locally"),
+        ("workhorse.worker.resumed", "Worker resumed locally"),
+        ("workhorse.worker.paused", "Worker paused remotely"),
+        ("workhorse.worker.resumed", "Worker resumed remotely"),
+    ]

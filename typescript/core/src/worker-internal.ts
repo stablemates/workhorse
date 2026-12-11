@@ -5,6 +5,44 @@ import type {
   HeartbeatBatchStatus,
   Json,
 } from "./types.js";
+import type { WorkerLogSink } from "./stdout-log.js";
+
+/**
+ * Runs one built-in `Queue` operation for a worker, with the log sink of that worker (ADR 0131
+ * section 1). The arguments are the arguments of the public method. The records of the operation
+ * go to the sink. The public method runs the same code without a sink.
+ */
+export const workerOperation = Symbol("workhorse.worker.operation");
+
+/** The `Queue` operations that write worker records, and so have a form with a sink. */
+export const WORKER_OPERATIONS = [
+  "acknowledgeCancel",
+  "addToTaskGroupAsMember",
+  "claim",
+  "claimFast",
+  "claimMany",
+  "complete",
+  "completeAndClaim",
+  "createChild",
+  "createChildren",
+  "createChildrenAll",
+  "deregisterWorker",
+  "expireOwned",
+  "fail",
+  "fireDueSchedules",
+  "heartbeatMany",
+  "heartbeatStatus",
+  "pruneWorkerRegistry",
+  "recoverExpired",
+  "releaseOwned",
+  "runMaintenance",
+  "saveCheckpoint",
+  "scheduleWait",
+  "tick",
+  "updateProgress",
+] as const;
+
+export type WorkerOperationName = (typeof WORKER_OPERATIONS)[number];
 
 /** Package-internal Queue capabilities used to build one handler activation snapshot. */
 export const workerCheckpointsRead = Symbol("workhorse.worker.checkpoints-read");
@@ -24,6 +62,26 @@ export interface WorkerCompletionPreparation {
     workerId: string,
     result: Json,
   ): Promise<(claim?: CompletionClaim) => Promise<CompletionClaimResult>>;
+}
+
+/**
+ * The form of {@link workerCompletionPrepare} that takes the log sink of the worker and the
+ * completion methods that the application replaced. The worker calls it only while
+ * `[workerCompletionPrepare]` of the queue is the method of `Queue.prototype`.
+ */
+export const workerCompletionPrepareFor = Symbol("workhorse.worker.completion-prepare-for");
+
+/**
+ * The replaced completion methods of a `Queue`, bound to the task, the worker, and the `Queue`
+ * object. The prepared write uses each one only on its own path: `complete` for the ordinary write,
+ * and `completeAndClaim` for the fused write. A path without a replacement uses the built-in write
+ * with the log sink of the worker. Each one gets a plain copy of the result that the worker already
+ * checked, so an override that calls `super` encodes the same text again and runs no `toJSON` of
+ * the handler result a second time.
+ */
+export interface WorkerCompletionWrites {
+  complete?: (result: Json) => Promise<boolean>;
+  completeAndClaim?: (claim: CompletionClaim, result: Json) => Promise<CompletionClaimResult>;
 }
 
 /**
@@ -71,6 +129,14 @@ export interface WorkerHeartbeatChannel {
   /** A short description of the pool, as a refusal names it. */
   readonly pool: string;
   heartbeatMany(
+    tasks: readonly ClaimedTask[],
+    workerId: string,
+    leaseMs: number,
+    timeoutMs: number,
+  ): Promise<Map<string, HeartbeatBatchStatus>>;
+  /** @internal The same round, with the log sink of the worker for the record of each lease. */
+  heartbeatManyFor?(
+    sink: WorkerLogSink,
     tasks: readonly ClaimedTask[],
     workerId: string,
     leaseMs: number,

@@ -105,7 +105,15 @@ export default {
     running.child.kill("SIGTERM");
     await expect(running.exited).resolves.toEqual({ code: 0, signal: null });
     expect(await readFile(marker, "utf8")).toBe("started\nstopped\nclosed\n");
-    expect(running.output().stderr).toBe("");
+    // Standard output holds only worker records, and this worker writes none. The process runner
+    // writes its own messages to standard error (ADR 0131 section 3.3), and no error.
+    expect(running.output().stdout).toBe("");
+    const messages = running
+      .output()
+      .stderr.split("\n")
+      .filter((line) => line.length > 0);
+    expect(messages.length).toBeGreaterThan(0);
+    for (const message of messages) expect(message).toMatch(/^\[workhorse\] /);
   });
 
   it("hard exits when the graceful drain exceeds the CLI deadline", async () => {

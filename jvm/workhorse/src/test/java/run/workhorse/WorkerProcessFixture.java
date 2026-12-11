@@ -82,7 +82,7 @@ final class WorkerProcessFixture {
     System.out.flush();
   }
 
-  private static Properties credentials() {
+  static Properties credentials() {
     Properties properties = new Properties();
     String source = System.getenv().getOrDefault("DATABASE_URL_TEST", "");
     String userInfo = source.isEmpty() ? null : URI.create(source).getRawUserInfo();
@@ -141,7 +141,7 @@ final class WorkerProcessFixture {
   }
 
   /** A data source that opens a new connection for each call. */
-  private static class Direct implements DataSource {
+  static class Direct implements DataSource {
     private final String url;
     private final Properties credentials;
 
@@ -193,7 +193,7 @@ final class WorkerProcessFixture {
   }
 
   /** A data source that refuses every connection, so the run throws without a signal. */
-  private static final class Refusing extends Direct {
+  static final class Refusing extends Direct {
     Refusing() {
       super("", new Properties());
     }

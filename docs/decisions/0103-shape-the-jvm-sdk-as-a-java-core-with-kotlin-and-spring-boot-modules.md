@@ -8,6 +8,9 @@
   [ADR 0059](0059-assemble-the-1-0-0-specification.md)
 - **Amended by:** [ADR 0106](0106-keep-the-release-lines-in-lockstep-after-1-0-0.md) (the lines stay in
   lockstep after 1.0.0)
+- **Amended:** 2026-12-10 (SM-2105): [ADR 0131](0131-write-worker-log-records-to-standard-output-as-json-lines.md) supersedes the log channels of the
+  worker in the Telemetry section. A worker record goes to one destination: the logger of
+  `Worker.Builder.logger`, else OpenTelemetry, else standard output.
 - **Related:** [ADR 0018](0018-framework-neutral-dashboard-host.md),
   [ADR 0023](0023-language-sdks-and-http-boundaries.md),
   [ADR 0028](0028-flat-per-language-repository-layout.md),
@@ -873,6 +876,10 @@ construct it.
 ### Telemetry
 
 _Open detail: the optional OpenTelemetry dependency. Recommendation._
+
+[ADR 0131](0131-write-worker-log-records-to-standard-output-as-json-lines.md) supersedes the next paragraph for the records of a worker. A worker
+record goes to one destination, and the default is standard output. The paragraph stays as the
+record of the original decision.
 
 The worker and queue log through `System.Logger`, the JDK logging facade. A caller routes it to
 their logging library through the JDK's `LoggerFinder`. The SDK adds no logging dependency.

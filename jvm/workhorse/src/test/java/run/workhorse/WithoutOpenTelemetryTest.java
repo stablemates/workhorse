@@ -42,6 +42,22 @@ class WithoutOpenTelemetryTest {
     assertSame(Telemetry.NOOP, QueueOptions.defaults().telemetry().telemetry());
   }
 
+  /** ADR 0131: without the API, a worker record goes to standard output. */
+  @Test
+  void writesWorkerRecordsToStandardOutput() {
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker worker =
+          Worker.builder(dataSource)
+              .queues(queueName)
+              .pollingOnly(true)
+              .disableRegistry(true)
+              .handle("echo", String.class, (context, payload) -> payload)
+              .build();
+      worker.pause();
+      assertEquals(1, stdout.events("workhorse.worker.paused").size(), stdout.lines.toString());
+    }
+  }
+
   @Test
   void enqueuesAndRunsATaskWithoutTraceContext() throws Exception {
     Queue queue = new Queue(ConnectionSource.of(dataSource));

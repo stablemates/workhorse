@@ -1,5 +1,6 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { expectOneRow } from "../errors.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import { logInfo, withSpan } from "../telemetry.js";
 import type {
   ColdExportDataset,
@@ -254,8 +255,9 @@ function auditParameters(audit: PolicyChangeAudit | undefined): string[] {
 export class RetentionMaintenanceModule extends QueueModule {
   async tick(
     options: { promoteLimit?: number; recoverLimit?: number } = {},
+    sink?: WorkerLogSink,
   ): Promise<MaintenancePhaseResult[]> {
-    return this.maintenanceSpan("tick", () =>
+    return this.maintenanceSpan("tick", sink, () =>
       withSpan("workhorse.recovery", {}, async (span) => {
         const result = await this.context.database.query<MaintenancePhaseRow>(
           SQL_STATEMENTS["tick_v1"],
@@ -267,7 +269,7 @@ export class RetentionMaintenanceModule extends QueueModule {
           if (!recovery.skipped_lock && recovery.error === null) {
             recordRecoveryTelemetry(span, recovery);
             // Every worker logs the recovery of its tick, as the other SDKs do.
-            logLeasesRecovered(recovery);
+            logLeasesRecovered(recovery, sink);
           }
         }
         return result.rows.map(maintenancePhaseResult);
@@ -275,8 +277,11 @@ export class RetentionMaintenanceModule extends QueueModule {
     );
   }
 
-  async runMaintenance(options: { now?: Date } = {}): Promise<MaintenancePhaseResult[]> {
-    return this.maintenanceSpan("background_routines", async () => {
+  async runMaintenance(
+    options: { now?: Date } = {},
+    sink?: WorkerLogSink,
+  ): Promise<MaintenancePhaseResult[]> {
+    return this.maintenanceSpan("background_routines", sink, async () => {
       const result = await this.context.database.query<MaintenancePhaseRow>(RUN_MAINTENANCE_SQL, [
         options.now ?? DATABASE_NOW,
       ]);
@@ -287,7 +292,7 @@ export class RetentionMaintenanceModule extends QueueModule {
   async prepareHistoryPartitions(
     options: { force?: boolean; now?: Date } = {},
   ): Promise<MaintenancePhaseResult[]> {
-    return this.maintenanceSpan("history_partitions", async () => {
+    return this.maintenanceSpan("history_partitions", undefined, async () => {
       const result = await this.context.database.query<MaintenancePhaseRow>(
         SQL_STATEMENTS["prepare_history_partitions_v1"],
         [options.force ?? false, options.now ?? DATABASE_NOW],
@@ -299,7 +304,7 @@ export class RetentionMaintenanceModule extends QueueModule {
   async rollupStatistics(
     options: { force?: boolean; now?: Date; maxBuckets?: number } = {},
   ): Promise<MaintenancePhaseResult[]> {
-    return this.maintenanceSpan("statistics_rollup", async () => {
+    return this.maintenanceSpan("statistics_rollup", undefined, async () => {
       const result = await this.context.database.query<MaintenancePhaseRow>(
         SQL_STATEMENTS["rollup_stats_v1"],
         [options.force ?? false, options.now ?? DATABASE_NOW, options.maxBuckets ?? 240],
@@ -311,7 +316,7 @@ export class RetentionMaintenanceModule extends QueueModule {
   async retainHistory(
     options: { force?: boolean; now?: Date } = {},
   ): Promise<MaintenancePhaseResult[]> {
-    return this.maintenanceSpan("history_retention", async () => {
+    return this.maintenanceSpan("history_retention", undefined, async () => {
       const result = await this.context.database.query<MaintenancePhaseRow>(
         SQL_STATEMENTS["retain_history_v1"],
         [options.force ?? false, options.now ?? DATABASE_NOW],
@@ -323,7 +328,7 @@ export class RetentionMaintenanceModule extends QueueModule {
   async pruneTerminalStorage(
     options: { force?: boolean; now?: Date } = {},
   ): Promise<MaintenancePhaseResult[]> {
-    return this.maintenanceSpan("terminal_storage", async () => {
+    return this.maintenanceSpan("terminal_storage", undefined, async () => {
       const result = await this.context.database.query<MaintenancePhaseRow>(
         SQL_STATEMENTS["prune_terminal_storage_v1"],
         [options.force ?? false, options.now ?? DATABASE_NOW],
@@ -518,6 +523,7 @@ export class RetentionMaintenanceModule extends QueueModule {
 
   private maintenanceSpan(
     operation: string,
+    sink: WorkerLogSink | undefined,
     run: () => Promise<MaintenancePhaseResult[]>,
   ): Promise<MaintenancePhaseResult[]> {
     return withSpan(
@@ -537,7 +543,13 @@ export class RetentionMaintenanceModule extends QueueModule {
             "workhorse.maintenance.skipped_lock": result.skippedLock,
           };
           if (result.rowsAffected === 0 && result.error === null) continue;
-          logInfo("workhorse.maintenance.completed", "Maintenance phase completed", attributes);
+          writeLog(
+            sink,
+            "info",
+            "workhorse.maintenance.completed",
+            "Maintenance phase completed",
+            attributes,
+          );
         }
         return results;
       },

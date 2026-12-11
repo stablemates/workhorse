@@ -134,6 +134,7 @@ pub(super) async fn listen(
     on_listening: impl Fn(bool) + Send + 'static,
     listening: Arc<AtomicBool>,
     stop: CancellationToken,
+    log: crate::stdout_log::WorkerLog,
 ) {
     let connector: Arc<dyn Connector> = tls
         .map_or_else(|| Arc::new(TlsConnector(NoTls)) as Arc<dyn Connector>, |tls| tls.connector);
@@ -184,10 +185,12 @@ pub(super) async fn listen(
                     if let Ok(Err(error)) =
                         tokio::time::timeout(CLEANUP_TIMEOUT, client.batch_execute(UNLISTEN)).await
                     {
-                        crate::telemetry::log_event!(
+                        crate::stdout_log::worker_log!(
+                            log,
                             warn,
-                            error.r#type = %postgres_error_type(error),
-                            "task notification listener stopped"
+                            _,
+                            "task notification listener stopped",
+                            error.type = %postgres_error_type(error)
                         );
                     }
                 }
@@ -198,10 +201,12 @@ pub(super) async fn listen(
         if stop.is_cancelled() {
             return;
         }
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            log,
             warn,
-            error.r#type = %error,
-            "task notification listener stopped"
+            _,
+            "task notification listener stopped",
+            error.type = %error
         );
         tokio::select! {
             () = stop.cancelled() => return,
@@ -235,6 +240,7 @@ mod tests {
             |_| {},
             Arc::new(AtomicBool::new(false)),
             stop.clone(),
+            crate::stdout_log::WorkerLog::off(),
         ));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !log.text().contains("task notification listener stopped") {
@@ -286,6 +292,7 @@ mod tests {
             |_| {},
             Arc::clone(&listening),
             stop.clone(),
+            crate::stdout_log::WorkerLog::off(),
         ));
         tokio::time::timeout(Duration::from_secs(5), accepted.recv())
             .await
@@ -346,6 +353,7 @@ mod tests {
             |_| {},
             Arc::new(AtomicBool::new(false)),
             stop.clone(),
+            crate::stdout_log::WorkerLog::off(),
         ));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while calls.load(Ordering::SeqCst) == 0 {

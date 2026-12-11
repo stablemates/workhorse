@@ -372,6 +372,26 @@ try {
     throw new Error(`Out-of-process demo workers never registered: ${workersText}`);
   }
 
+  // Each demo worker gives the SDK its own logger, and that logger wins over standard output. Thus
+  // no console line of a worker is a Workhorse JSON record, and no record goes to two files
+  // (ADR 0131 section 7).
+  const recordLines = demoOutput.split("\n").filter((line) => {
+    const separator = line.indexOf(" | ");
+    const text = separator === -1 ? line : line.slice(separator + 3);
+    if (!text.startsWith("{")) return false;
+    try {
+      const value = JSON.parse(text) as { scope?: { name?: unknown } } | null;
+      return value?.scope?.name === "workhorse";
+    } catch {
+      return false;
+    }
+  });
+  if (recordLines.length > 0) {
+    throw new Error(
+      `A demo worker wrote Workhorse records to its console:\n${recordLines.slice(0, 5).join("\n")}`,
+    );
+  }
+
   passed = true;
   console.log(
     `JCODE_CHECKPOINT ${JSON.stringify({

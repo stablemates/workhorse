@@ -195,6 +195,48 @@ off by default. A worker process sets `workhorse.worker.enabled=true`, and the s
 registers every `TaskHandler` bean. Keep `spring.lifecycle.timeout-per-shutdown-phase` above
 `workhorse.worker.shutdown-grace` plus 2 seconds. Then Spring waits for the drain and the cleanup.
 
+## Worker log records
+
+A worker writes its log records to standard output, one JSON object on each line. These are the
+records of its runs, claims, heartbeats, settlements, maintenance, and handler contexts. The format
+is the same in each Workhorse SDK
+([ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+The worker writes each record to one destination, in this order:
+
+1. If you call `Worker.Builder.logger`, each record goes to that `System.Logger` only. Use
+   `System.getLogger("run.workhorse.Worker")` to send the records to `java.util.logging`, or to
+   SLF4J through a `LoggerFinder` bridge. A root handler of `java.util.logging` without this call
+   does not count.
+2. Else, if the OpenTelemetry instance of the worker telemetry has a logs bridge, each record goes
+   to OpenTelemetry only. The worker checks this for each record, so a `GlobalOpenTelemetry` that
+   the application registers after `build()` gets the next record.
+3. Else each record goes to standard output.
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  Without a value, the worker writes its `INFO` and `WARN` records. `Worker.Builder.build()` throws
+  `IllegalStateException` for another value, also with a logger. The variable does not filter the
+  records that go to a logger or to OpenTelemetry.
+- To write no record to standard output, set `WORKHORSE_LOG_LEVEL=off`, or give a logger. A
+  process that writes data to standard output and also runs a worker must do one of these.
+- A `Queue` or `Admin` object that the application calls, also from a handler, writes no record to
+  standard output.
+- The worker writes each line on the thread of the record, and waits for the write. If the reader
+  of standard output stops, the worker waits for it, also in its heartbeat and its stop. If
+  standard output is closed, also by `System.out.close()`, the worker stops writing lines and
+  reports this once to standard error.
+- A logger gets each record through `log(level, null, text, attributes)`. The text names the body
+  and the attributes. The one parameter is a map of the attributes, with `event.name` first.
+- The Spring Boot starter gives the worker a logger on the SLF4J logger `run.workhorse.Worker` when
+  the context has no `OpenTelemetry` bean and no `WorkhorseTelemetry` bean. The records go to the
+  logging of the application, such as Logback, at their levels, with each attribute as a key-value
+  pair. With one of these beans, the starter gives no logger. The worker uses the
+  `WorkhorseTelemetry` bean if the context has one. Else, if the context has one `OpenTelemetry`
+  bean that Spring can select (the only one, or the `@Primary` one), the starter makes the telemetry
+  on that bean. Else the worker uses the default telemetry, which reads `GlobalOpenTelemetry`.
+  OpenTelemetry gets the records only when the instance of that telemetry has a logs bridge. Without
+  one, the records go to standard output. A `WorkerCustomizer` bean that calls `builder.logger(...)`
+  sets another logger.
+
 ## Next
 
 - Follow the [quickstart](https://workhorse.run/docs/quickstart) and deploy

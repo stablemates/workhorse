@@ -108,7 +108,11 @@ class BatchCoordinatorDatabaseTest {
       this.active =
           (Worker.Active)
               constructor.newInstance(
-                  new Worker.Claimed(task, "{}", 0L, () -> false, false), null, 0, order);
+                  new Worker.Claimed(task, "{}", 0L, () -> false, false),
+                  null,
+                  0,
+                  order,
+                  (java.util.function.Consumer<String>) errorType -> {});
       this.context =
           (HandlerContext)
               Proxy.newProxyInstance(

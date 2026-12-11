@@ -317,25 +317,6 @@ public final class WorkerTelemetry {
   }
 
   /**
-   * Emits one worker log event to OpenTelemetry. {@code System.Logger} levels map to the TypeScript
-   * severities: {@code TRACE} and {@code DEBUG} to debug, {@code INFO} to info, and {@code WARNING}
-   * and {@code ERROR} to warn.
-   */
-  public void log(
-      System.Logger.Level level,
-      String event,
-      String body,
-      Map<String, ? extends @Nullable Object> attributes) {
-    Telemetry.Severity severity =
-        switch (level) {
-          case ALL, TRACE, DEBUG -> Telemetry.Severity.DEBUG;
-          case INFO -> Telemetry.Severity.INFO;
-          case WARNING, ERROR, OFF -> Telemetry.Severity.WARN;
-        };
-    telemetry.log(severity, event, body, attributes);
-  }
-
-  /**
    * Records how much later than {@code cadenceMs} a maintenance {@code loop} runs, from the {@code
    * elapsedNanos} since its last run, as the TypeScript worker records it.
    */

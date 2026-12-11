@@ -80,8 +80,20 @@ public sealed partial class Worker : IAsyncDisposable
     /// <exception cref="ArgumentException">An option is out of its range, the data source multiplexes,
     /// or its pool is smaller than 3.</exception>
     /// <exception cref="InvalidOperationException">The process turned on the Npgsql legacy timestamp
-    /// switch.</exception>
+    /// switch, or <c>WORKHORSE_LOG_LEVEL</c> is not <c>debug</c>, <c>info</c>, <c>warn</c>, or
+    /// <c>off</c>.</exception>
     public Worker(NpgsqlDataSource dataSource, WorkerOptions options)
+        : this(dataSource, options, Environment.GetEnvironmentVariable, null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a worker that reads <c>WORKHORSE_LOG_LEVEL</c> and <c>OTEL_SERVICE_NAME</c> through
+    /// <paramref name="environment"/>. Without a logger factory, the worker writes its records to
+    /// <paramref name="stdoutWriter"/>, or to the standard output writer of the process when it is
+    /// <c>null</c>. A test gives both, so it changes no process state.
+    /// </summary>
+    internal Worker(NpgsqlDataSource dataSource, WorkerOptions options, Func<string, string?> environment, Func<StdoutLogWriter>? stdoutWriter)
     {
         ArgumentNullException.ThrowIfNull(options);
         _dataSource = DataSources.Require(dataSource, nameof(dataSource));
@@ -132,7 +144,11 @@ public sealed partial class Worker : IAsyncDisposable
         _shutdownGraceNanos = Monotonic.Millis(Values.Milliseconds(options.ShutdownGrace, nameof(options.ShutdownGrace), 0, 86_400_000));
         _retryDelay = options.RetryDelay;
         _codec = new JsonCodec(options.Json);
-        _logger = ContainedLogger.Create<Worker>(options.LoggerFactory);
+        // The worker reads the level also when it has a logger factory, so a mistake in the value is
+        // never silent. A logger factory of the application wins, also NullLoggerFactory.Instance:
+        // the records go to that factory, and not to standard output (ADR 0131 section 3).
+        var stdout = StdoutLogger.FromEnvironment(environment, stdoutWriter);
+        _logger = options.LoggerFactory is null ? stdout : ContainedLogger.Create<Worker>(options.LoggerFactory);
 
         // The data source reports its pool size, so rule 4 of the ADR 0071 amendment applies at
         // construction. Without pooling the size is unknown, and the readiness check is the check.
@@ -283,17 +299,33 @@ public sealed partial class Worker : IAsyncDisposable
     /// <summary>Stops the worker, and waits for a run in progress to drain. It never throws the run's error.</summary>
     public async ValueTask DisposeAsync()
     {
+        // With no run in progress, the disposal holds the gate, so no run can start while it
+        // requests the stop. It writes no workhorse.worker.stop_requested: after a completed run,
+        // that record would follow workhorse.worker.stopped (ADR 0131).
+        if (await _runGate.WaitAsync(0).ConfigureAwait(false))
+        {
+            RequestStop(log: false);
+            _runGate.Release();
+            return;
+        }
+
         Stop();
         await _runGate.WaitAsync().ConfigureAwait(false);
         _runGate.Release();
     }
 
     /// <summary>Ends claiming. A run in progress drains its handlers and returns.</summary>
-    internal void Stop()
+    internal void Stop() => RequestStop(log: true);
+
+    private void RequestStop(bool log)
     {
         Interlocked.CompareExchange(ref _stopDeadline, Monotonic.Now() + _shutdownGraceNanos, Never);
         Interlocked.Increment(ref _stopVersion);
-        WorkerLog.StopRequested(_logger, WorkerId, _queues, _active.Count);
+        if (log)
+        {
+            WorkerLog.StopRequested(_logger, WorkerId, _queues, _active.Count);
+        }
+
         _wake.Bump();
     }
 

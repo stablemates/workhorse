@@ -114,6 +114,7 @@ impl Inner {
             self.pool.clone(),
             self.statement_checkout(),
             self.worker_id.clone(),
+            self.log.clone(),
         );
         let future = AssertUnwindSafe(handler(task.payload.clone(), context.clone()))
             .catch_unwind()
@@ -164,12 +165,17 @@ impl Inner {
                     rejected.get_or_insert(OwnershipStatus::Stale);
                     token.cancel(CancelReason::LeaseLost);
                     membership.leave();
-                    crate::telemetry::log_event!(
+                    crate::stdout_log::worker_log!(
+                        self.log,
                         warn,
                         parent: &span,
-                        event.name = "workhorse.task.lease_expired",
-                        workhorse.worker.id = %self.worker_id,
-                        "No heartbeat was accepted within the task lease"
+                        "workhorse.task.lease_expired",
+                        "No heartbeat was accepted within the task lease",
+                        workhorse.task.id = %task.id,
+                        workhorse.task.type = %task.task_type,
+                        workhorse.task.attempt = task.attempt,
+                        workhorse.queue.name = %task.queue,
+                        workhorse.worker.id = %self.worker_id
                     );
                 }
                 () = &mut expiry, if expires.is_some() && expired.is_none() && expiring.is_none()
@@ -184,17 +190,18 @@ impl Inner {
                     // The handler still runs, so each failed request gets its record, also when
                     // a stale heartbeat that arrived during the request ends the attempt next.
                     if let Err(error) = &answer {
-                        crate::telemetry::log_event!(
+                        crate::stdout_log::worker_log!(
+                            self.log,
                             warn,
                             parent: &span,
-                            event.name = "workhorse.worker.expiration_request_failed",
+                            "workhorse.worker.expiration_request_failed",
+                            "Ownership expiration request failed; the worker asks again",
                             workhorse.task.id = %task.id,
                             workhorse.task.type = %task.task_type,
                             workhorse.task.attempt = task.attempt,
                             workhorse.queue.name = %task.queue,
                             workhorse.worker.id = %self.worker_id,
-                            error.r#type = %error.type_name(),
-                            "Ownership expiration request failed; the worker asks again"
+                            error.type = %error.type_name()
                         );
                     }
                     match answer {
@@ -251,17 +258,18 @@ impl Inner {
                         // (SM-2067). The handler ended, so the worker does not ask again. The body is
                         // the TypeScript body of this case.
                         if let Err(error) = &answer {
-                            crate::telemetry::log_event!(
+                            crate::stdout_log::worker_log!(
+                                self.log,
                                 warn,
                                 parent: &span,
-                                event.name = "workhorse.worker.expiration_request_failed",
+                                "workhorse.worker.expiration_request_failed",
+                                "Worker settles a task without the answer of its expiry request",
                                 workhorse.task.id = %task.id,
                                 workhorse.task.type = %task.task_type,
                                 workhorse.task.attempt = task.attempt,
                                 workhorse.queue.name = %task.queue,
                                 workhorse.worker.id = %self.worker_id,
-                                error.r#type = %error.type_name(),
-                                "Worker settles a task without the answer of its expiry request"
+                                error.type = %error.type_name()
                             );
                         }
                         match answer {
@@ -320,17 +328,18 @@ impl Inner {
             // still suspends, and the warning is the only record that the handler swallowed it
             // (SM-2016).
             if !matches!(&result, Err(error) if error.is_suspension()) {
-                crate::telemetry::log_event!(
+                crate::stdout_log::worker_log!(
+                    self.log,
                     warn,
                     parent: &span,
-                    event.name = "workhorse.handler.signal_swallowed",
+                    "workhorse.handler.signal_swallowed",
+                    "Task handler swallowed its abort signal",
                     workhorse.task.id = %task.id,
                     workhorse.task.type = %task.task_type,
                     workhorse.task.attempt = task.attempt,
                     workhorse.queue.name = %task.queue,
                     workhorse.worker.id = %self.worker_id,
-                    workhorse.handler.outcome = "suspended",
-                    "Task handler swallowed its abort signal"
+                    workhorse.handler.outcome = "suspended"
                 );
             }
             Ok("suspended")
@@ -395,16 +404,17 @@ impl Inner {
     /// Writes `workhorse.handler.started`. Each record carries the task identity itself: an
     /// exporter of log records does not copy the fields of the handler span.
     fn log_handler_started(&self, task: &ClaimedTask, span: &tracing::Span) {
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             debug,
             parent: span,
-            event.name = "workhorse.handler.started",
+            "workhorse.handler.started",
+            "Task handler started",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
             workhorse.queue.name = %task.queue,
-            workhorse.worker.id = %self.worker_id,
-            "Task handler started"
+            workhorse.worker.id = %self.worker_id
         );
     }
 
@@ -419,30 +429,32 @@ impl Inner {
         elapsed: f64,
     ) {
         if let Some(outcome) = outcome {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 info,
                 parent: span,
-                event.name = "workhorse.task.execution_finished",
+                "workhorse.task.execution_finished",
+                "Task execution finished",
                 workhorse.task.id = %task.id,
                 workhorse.task.type = %task.task_type,
                 workhorse.task.attempt = task.attempt,
                 workhorse.queue.name = %task.queue,
                 workhorse.worker.id = %self.worker_id,
-                workhorse.handler.outcome = outcome,
-                "Task execution finished"
+                workhorse.handler.outcome = outcome
             );
         }
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             debug,
             parent: span,
-            event.name = "workhorse.handler.finished",
+            "workhorse.handler.finished",
+            "Task handler finished",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
             workhorse.queue.name = %task.queue,
             workhorse.worker.id = %self.worker_id,
-            workhorse.handler.duration_ms = elapsed,
-            "Task handler finished"
+            workhorse.handler.duration_ms = elapsed
         );
     }
 
@@ -515,16 +527,17 @@ impl Inner {
     ) -> Result<Outcome, Error> {
         match &settled {
             Ok(_) | Err(Error::LeaseLost { .. }) => {}
-            Err(error) => crate::telemetry::log_event!(
+            Err(error) => crate::stdout_log::worker_log!(
+                self.log,
                 warn,
-                event.name = "workhorse.worker.shutdown_settlement_failed",
+                "workhorse.worker.shutdown_settlement_failed",
+                "Worker could not settle a task after the shutdown abort",
                 workhorse.task.id = %task.id,
                 workhorse.task.type = %task.task_type,
                 workhorse.task.attempt = task.attempt,
                 workhorse.queue.name = %task.queue,
                 workhorse.worker.id = %self.worker_id,
-                error.r#type = %error.type_name(),
-                "Worker could not settle a task after the shutdown abort"
+                error.type = %error.type_name()
             ),
         }
         settled
@@ -571,15 +584,17 @@ impl Inner {
                 ],
             );
         }
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.task.ownership_expired",
+            "workhorse.task.ownership_expired",
+            "Owned task lease expired",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
+            workhorse.queue.name = %task.queue,
             workhorse.expiration.status = status.as_str(),
-            workhorse.worker.id = %self.worker_id,
-            "Owned task lease expired"
+            workhorse.worker.id = %self.worker_id
         );
         Ok(status)
     }
@@ -601,11 +616,14 @@ impl Inner {
     }
 
     fn warn_not_due(&self, task: &ClaimedTask) {
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             warn,
+            _,
+            "PostgreSQL did not accept ownership expiration before the retry budget elapsed",
             workhorse.task.id = %task.id,
-            workhorse.worker.id = %self.worker_id,
-            "PostgreSQL did not accept ownership expiration before the retry budget elapsed"
+            workhorse.queue.name = %task.queue,
+            workhorse.worker.id = %self.worker_id
         );
     }
 
@@ -637,15 +655,17 @@ impl Inner {
         )
         .await?;
         let accepted = accepted(&rows, "acknowledge_cancel_v1")?;
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.task.cancellation_acknowledged",
+            "workhorse.task.cancellation_acknowledged",
+            "Task cancellation acknowledged",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
+            workhorse.queue.name = %task.queue,
             workhorse.cancel.accepted = accepted,
-            workhorse.worker.id = %self.worker_id,
-            "Task cancellation acknowledged"
+            workhorse.worker.id = %self.worker_id
         );
         Ok(accepted)
     }
@@ -719,15 +739,17 @@ impl Inner {
             self.complete_full(task, &result).await?
         };
         if !accepted {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 info,
-                event.name = "workhorse.task.completion_rejected",
+                "workhorse.task.completion_rejected",
+                "Stale task completion rejected",
                 workhorse.task.id = %task.id,
                 workhorse.task.type = %task.task_type,
                 workhorse.task.attempt = task.attempt,
+                workhorse.queue.name = %task.queue,
                 workhorse.complete.accepted = false,
-                workhorse.worker.id = %self.worker_id,
-                "Stale task completion rejected"
+                workhorse.worker.id = %self.worker_id
             );
             return self.reconcile(task, Operation::Complete).await;
         }
@@ -739,15 +761,19 @@ impl Inner {
                 ("workhorse.task.type", Attribute::Text(&task.task_type)),
             ],
         );
-        crate::telemetry::log_event!(
-            info,
-            event.name = "workhorse.task.completed",
+        // A debug record: a successful task gives one info record, execution_finished (ADR 0131
+        // section 6, item 1).
+        crate::stdout_log::worker_log!(
+            self.log,
+            debug,
+            "workhorse.task.completed",
+            "Task completed",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
+            workhorse.queue.name = %task.queue,
             workhorse.complete.accepted = true,
-            workhorse.worker.id = %self.worker_id,
-            "Task completed"
+            workhorse.worker.id = %self.worker_id
         );
         Ok("succeeded")
     }
@@ -855,15 +881,16 @@ impl Inner {
         missing: bool,
     ) -> Result<Outcome, Error> {
         if missing {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 warn,
-                event.name = "workhorse.handler.missing",
+                "workhorse.handler.missing",
+                "No handler registered for the claimed task type",
                 workhorse.task.id = %task.id,
                 workhorse.task.type = %task.task_type,
                 workhorse.task.attempt = task.attempt,
                 workhorse.queue.name = %task.queue,
-                workhorse.worker.id = %self.worker_id,
-                "No handler registered for the claimed task type"
+                workhorse.worker.id = %self.worker_id
             );
         }
         let rows = fenced_rows(
@@ -887,15 +914,17 @@ impl Inner {
                 })
             }
         };
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.task.release_processed",
+            "workhorse.task.release_processed",
+            "Owned task release processed",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
+            workhorse.queue.name = %task.queue,
             workhorse.worker.id = %self.worker_id,
-            workhorse.release.status = outcome,
-            "Owned task release processed"
+            workhorse.release.status = outcome
         );
         Ok(outcome)
     }
@@ -965,15 +994,17 @@ impl Inner {
         let state = state.unwrap_or_default();
         tracing::Span::current().record("workhorse.retry.outcome", state.as_str());
         // TypeScript writes this record for each answer, also for cancel_requested and stale.
-        crate::telemetry::log_event!(
+        crate::stdout_log::worker_log!(
+            self.log,
             info,
-            event.name = "workhorse.task.failure_processed",
+            "workhorse.task.failure_processed",
+            "Task attempt failure processed",
             workhorse.task.id = %task.id,
             workhorse.task.type = %task.task_type,
             workhorse.task.attempt = task.attempt,
+            workhorse.queue.name = %task.queue,
             workhorse.attempt.outcome = %state,
-            workhorse.worker.id = %self.worker_id,
-            "Task attempt failure processed"
+            workhorse.worker.id = %self.worker_id
         );
         if !matches!(
             state.as_str(),

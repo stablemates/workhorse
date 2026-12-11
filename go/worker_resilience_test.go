@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,7 +150,13 @@ func TestWorkerLogsAFailingMaintenancePhaseAndKeepsRunning(t *testing.T) {
 	workerResult := make(chan error, 1)
 	go func() { workerResult <- worker.Run(runContext) }()
 
-	waitForWorkerLog(t, &logs, "injected promote failure")
+	// The record has a fixed body and the SQLSTATE. The error message can hold data of a row, so it
+	// is never in the record (ADR 0131 section 6.2).
+	waitForWorkerLog(t, &logs, "db.response.status_code=55P03")
+	if text := logs.String(); !strings.Contains(text, `msg="Maintenance phase failed; the next tick retries it"`) ||
+		strings.Contains(text, "injected promote failure") {
+		t.Fatalf("the maintenance warning must have the fixed body and no error message:\n%s", text)
+	}
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
 	if _, err := queue.Enqueue(ctx, "after-phase-error", map[string]any{"value": "still-running"}); err != nil {
 		t.Fatal(err)
@@ -164,47 +171,6 @@ func TestWorkerLogsAFailingMaintenancePhaseAndKeepsRunning(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("worker did not claim after a maintenance phase error")
 	}
-	stop()
-	if err := awaitSignal(t, workerResult, "Run to return after the stop"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestWorkerWithoutALoggerWritesToTheDefaultLogger(t *testing.T) {
-	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "worker-default-logger")
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-
-	var logs lockedBuffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-
-	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue:               "go-worker-default-logger",
-		WorkerID:            "default-logger-worker",
-		LeaseDuration:       time.Second,
-		HeartbeatInterval:   100 * time.Millisecond,
-		PollInterval:        10 * time.Millisecond,
-		MaintenanceInterval: 100 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runContext, stop := context.WithCancel(ctx)
-	defer stop()
-	workerResult := make(chan error, 1)
-	go func() { workerResult <- worker.Run(runContext) }()
-
-	listenerPID := waitForNotificationListener(t, ctx, pool, 0)
-	if _, err := pool.Exec(ctx, "SELECT pg_terminate_backend($1)", listenerPID); err != nil {
-		t.Fatal(err)
-	}
-	waitForWorkerLog(t, &logs, "notification listener unavailable")
 	stop()
 	if err := awaitSignal(t, workerResult, "Run to return after the stop"); err != nil {
 		t.Fatal(err)

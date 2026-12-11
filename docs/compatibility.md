@@ -604,7 +604,10 @@ Some facts of this comparison need more words:
 ## What SemVer governs
 
 A major release can make a breaking change. [What SemVer governs](versioning.md) states which
-artifacts are governed, what a breaking change is for each one, and what 1.0.0 changes.
+artifacts are governed, what a breaking change is for each one, and what 1.0.0 changes. A minor
+release can add a member to the TypeScript union `WorkhorseLogEvent`, so caller code must not map
+that union exhaustively
+([ADR 0131](decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
 
 ## Protocol and schema compatibility
 

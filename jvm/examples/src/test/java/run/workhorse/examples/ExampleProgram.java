@@ -47,4 +47,22 @@ final class ExampleProgram {
       Files.deleteIfExists(errors);
     }
   }
+
+  /**
+   * The lines of {@code output} that the program wrote. A worker without a logger writes its
+   * records to standard output as JSON lines (ADR 0131), so the snippet output also holds them.
+   * This method removes each such line, and checks that it is a complete record.
+   */
+  static String withoutWorkerRecords(String output) {
+    StringBuilder program = new StringBuilder();
+    for (String line : output.split("\n", -1)) {
+      if (line.startsWith("{\"timestamp\":")) {
+        assertTrue(line.endsWith(",\"scope\":{\"name\":\"workhorse\"}}"), line);
+        continue;
+      }
+      program.append(line).append('\n');
+    }
+    // The split gives one empty item after the last line end.
+    return program.substring(0, program.length() - 1);
+  }
 }

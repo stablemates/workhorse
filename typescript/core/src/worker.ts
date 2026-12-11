@@ -19,7 +19,7 @@ import {
 import { terminalReplayError } from "./queue/replay-conflicts.js";
 import { jitterDuration } from "./notifications.js";
 import type { TaskNotificationSubscription } from "./notifications.js";
-import { heartbeatRoundBoundMs } from "./heartbeat-round.js";
+import { heartbeatRoundBoundMs, HeartbeatRoundTimeoutError } from "./heartbeat-round.js";
 import {
   HeartbeatGateClosedError,
   heartbeatStartupBudgetMs,
@@ -35,13 +35,12 @@ import type { ExternalWaitOptions } from "./queue/external-waits.js";
 import type { WaitForSignalResult } from "./queue/signals.js";
 import type { StoredSchedule } from "./queue/cron-schedules.js";
 import type { MaintenancePhaseResult } from "./queue/retention-maintenance.js";
+import { WorkerLogSink } from "./stdout-log.js";
 import {
   extractTraceContext,
+  heartbeatRoundFailureReason,
   taskMetricAttributes,
   taskSpanAttributes,
-  logDebug,
-  logInfo,
-  logWarn,
   recordHeartbeatLateRenewals,
   recordHeartbeatRoundFailure,
   recordMaintenanceMetrics,
@@ -84,8 +83,10 @@ import {
   type WorkerQueueTierRead,
   workerCheckpointsRead,
   workerCompletionPrepare,
+  workerCompletionPrepareFor,
   workerStatementWatch,
   type WatchedCompletionClaim,
+  type WorkerCompletionWrites,
   type WorkerStatementWatch,
   workerHeartbeatReservation,
   rejectRemovedWorkerOptions,
@@ -97,6 +98,8 @@ import {
   workerSchemaCheck,
   workerWaitsRead,
   type WorkerSchemaCheck,
+  WORKER_OPERATIONS,
+  workerOperation,
 } from "./worker-internal.js";
 import {
   onWorkerShutdownAbort,
@@ -562,8 +565,8 @@ export interface WorkerOptions {
    * claiming. It must not be invisible either: a worker that cannot register disappears from every
    * operator surface while continuing to run, which is indistinguishable from being dead.
    *
-   * If the callback throws or returns a promise that rejects, the worker writes the failure to the
-   * console and continues. It writes at most one such report for each callback in each minute.
+   * If the callback throws or returns a promise that rejects, the worker writes one log record about
+   * the failure and continues. It writes at most one such record for each callback in each minute.
    */
   onRegistrationError?: (error: unknown) => void;
   /**
@@ -684,13 +687,33 @@ export interface WorkerRuntimeState {
   draining: boolean;
 }
 
-function queueAsWorkerApi(queue: Queue): WorkerQueueApi {
+const workerOperationNames: ReadonlySet<string> = new Set(WORKER_OPERATIONS);
+
+// Reports whether `queue` uses the method of Queue.prototype for `name`. A subclass override or an
+// instance property replaces it.
+function usesBuiltInMethod(queue: Queue, name: keyof Queue): boolean {
+  return Reflect.get(queue, name, queue) === Queue.prototype[name];
+}
+
+// The worker view of a Workhorse Queue (ADR 0131 section 1). The trap runs at each property read,
+// so a method that the application replaces after the constructor counts. A built-in method that
+// writes worker records runs through the internal path with the sink of the worker. Each other
+// method, also an override, runs on the Queue object without a sink, as before.
+function queueAsWorkerApi(queue: Queue, sink: WorkerLogSink): WorkerQueueApi {
   return new Proxy(queue, {
     get(target, property) {
       if (property === "listCheckpoints") return target[workerCheckpointsRead].bind(target);
       if (property === "getProgress") return target[workerProgressRead].bind(target);
       if (property === "listWaits") return target[workerWaitsRead].bind(target);
       const value: unknown = Reflect.get(target, property, target);
+      if (
+        typeof property === "string" &&
+        workerOperationNames.has(property) &&
+        value === Queue.prototype[property as keyof Queue]
+      ) {
+        const name = property as (typeof WORKER_OPERATIONS)[number];
+        return (...args: unknown[]) => target[workerOperation](sink, name, args);
+      }
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as unknown as WorkerQueueApi;
@@ -704,6 +727,12 @@ function queueAsWorkerApi(queue: Queue): WorkerQueueApi {
  */
 export class Worker {
   private readonly queue: WorkerQueueApi;
+  // The Workhorse Queue that the application gave, or undefined for a custom WorkerQueueApi. Only
+  // a Workhorse Queue gets the internal path with the log sink.
+  private readonly builtInQueue: Queue | undefined;
+  // Each worker record goes through this sink: to a registered telemetry provider, or to standard
+  // output (ADR 0131).
+  private readonly logSink: WorkerLogSink;
   private readonly handlers = new Map<string, Handler>();
   private readonly workerId: string;
   private readonly queueNames: readonly string[];
@@ -866,7 +895,7 @@ export class Worker {
     const timer = setTimeout(
       () => {
         try {
-          logWarn(
+          this.logSink.warn(
             "workhorse.worker.statement_slow",
             "Worker statement is still waiting after the stop budget",
             {
@@ -1019,12 +1048,20 @@ export class Worker {
     // A round on the reserved connection is bounded by heartbeatRoundMs, so a statement stuck on
     // it cannot hold back the next round.
     const heartbeat: Promise<Map<string, HeartbeatBatchStatus>> = channel
-      ? channel.heartbeatMany(
-          leases.map((lease) => lease.task),
-          this.workerId,
-          this.leaseMs,
-          roundMs,
-        )
+      ? this.builtInQueue === undefined || channel.heartbeatManyFor === undefined
+        ? channel.heartbeatMany(
+            leases.map((lease) => lease.task),
+            this.workerId,
+            this.leaseMs,
+            roundMs,
+          )
+        : channel.heartbeatManyFor(
+            this.logSink,
+            leases.map((lease) => lease.task),
+            this.workerId,
+            this.leaseMs,
+            roundMs,
+          )
       : this.queue.heartbeatMany
         ? this.queue.heartbeatMany(
             leases.map((lease) => lease.task),
@@ -1071,7 +1108,7 @@ export class Worker {
           if (late > 0) {
             // One warning for the round. The margin is in whole milliseconds and at least 0.
             recordHeartbeatLateRenewals(late);
-            logWarn(
+            this.logSink.warn(
               "workhorse.worker.heartbeat_late",
               "Worker renewed leases with less than one heartbeat interval left",
               {
@@ -1086,7 +1123,9 @@ export class Worker {
         (error: unknown) => {
           // A failed round proves nothing about ownership, so every task keeps running and the
           // next regular round retries. Each attempt's lease watchdog aborts it once its last
-          // accepted renewal is a full lease old.
+          // accepted renewal is a full lease old. The record does not depend on the metric. The
+          // round renewed none of the leases of this worker, so the worker writes one record.
+          this.logHeartbeatRoundFailed(error);
           recordHeartbeatRoundFailure(error);
         },
       )
@@ -1094,6 +1133,22 @@ export class Worker {
         this.heartbeatInFlight = false;
         this.scheduleHeartbeatBatch();
       });
+  }
+
+  // A failed heartbeat round (ADR 0131 section 6.1). A round that reached its deadline has no error of
+  // PostgreSQL, so error.type is timeout, the text of the failure reason.
+  private logHeartbeatRoundFailed(error: unknown): void {
+    const reason = heartbeatRoundFailureReason(error);
+    this.logSink.warn(
+      "workhorse.worker.heartbeat_round_failed",
+      "Heartbeat round failed; the worker retries",
+      {
+        "workhorse.worker.id": this.workerId,
+        "workhorse.heartbeat.failure_reason": reason,
+        "error.type":
+          error instanceof HeartbeatRoundTimeoutError ? "timeout" : safeErrorType(error),
+      },
+    );
   }
 
   private addHeartbeatLease(
@@ -1135,7 +1190,11 @@ export class Worker {
     private readonly options: WorkerOptions = {},
   ) {
     rejectRemovedWorkerOptions(options);
-    this.queue = queue instanceof Queue ? queueAsWorkerApi(queue) : queue;
+    // The level is read here, also when the application gives a provider, so a wrong value is
+    // never silent.
+    this.logSink = WorkerLogSink.fromEnvironment();
+    this.builtInQueue = queue instanceof Queue ? queue : undefined;
+    this.queue = queue instanceof Queue ? queueAsWorkerApi(queue, this.logSink) : queue;
     this.workerId = options.workerId ?? defaultWorkerId();
     if (options.queue !== undefined && options.queues !== undefined) {
       throw new Error("queue and queues cannot be configured together");
@@ -1230,7 +1289,7 @@ export class Worker {
     handler: Handler<TPayload, TResult>,
   ): this {
     this.handlers.set(type, handler as unknown as Handler);
-    logDebug("workhorse.handler.registered", "Task handler registered", {
+    this.logSink.debug("workhorse.handler.registered", "Task handler registered", {
       "workhorse.task.type": type,
       "workhorse.worker.id": this.workerId,
     });
@@ -1305,7 +1364,7 @@ export class Worker {
       };
       telemetryMetrics.handlerBatchSize.record(batch.length, attributes);
       telemetryMetrics.handlerBatchLinger.record(actualLingerMs, attributes);
-      logInfo("workhorse.handler.batch_dispatched", "Task batch dispatched", {
+      this.logSink.info("workhorse.handler.batch_dispatched", "Task batch dispatched", {
         ...attributes,
         "workhorse.handler.batch.size": batch.length,
         "workhorse.handler.batch.linger_ms": actualLingerMs,
@@ -1322,7 +1381,7 @@ export class Worker {
         operation: (() => Promise<void>) | undefined,
       ): Promise<void> => {
         if (operation === undefined) {
-          logWarn(
+          this.logSink.warn(
             "workhorse.handler.batch_evidence_failed",
             "Batch execution evidence is not supported by the queue implementation",
             {
@@ -1338,7 +1397,7 @@ export class Worker {
         try {
           await operation();
         } catch (error) {
-          logWarn(
+          this.logSink.warn(
             "workhorse.handler.batch_evidence_failed",
             "Batch execution evidence could not be persisted",
             {
@@ -1455,7 +1514,7 @@ export class Worker {
       });
 
     this.handlers.set(type, adapter as unknown as Handler);
-    logDebug("workhorse.handler.registered", "Batch task handler registered", {
+    this.logSink.debug("workhorse.handler.registered", "Batch task handler registered", {
       "workhorse.task.type": type,
       "workhorse.handler.batch.max_size": maxSize,
       "workhorse.handler.batch.linger_ms": lingerMs,
@@ -1486,7 +1545,7 @@ export class Worker {
       this.pendingStopRegistrationRefresh = pendingRefresh;
       void pendingRefresh.catch(() => undefined);
     }
-    logInfo("workhorse.worker.stop_requested", "Worker stop requested", {
+    this.logSink.info("workhorse.worker.stop_requested", "Worker stop requested", {
       ...this.workerQueueAttributes,
       "workhorse.worker.id": this.workerId,
       "workhorse.worker.active_slots": this.activeSlots,
@@ -1507,7 +1566,7 @@ export class Worker {
   /** Stop claiming new tasks while leaving maintenance and any in-flight handler running. */
   pause(): void {
     this.locallyPaused = true;
-    logInfo("workhorse.worker.paused", "Worker paused locally", {
+    this.logSink.info("workhorse.worker.paused", "Worker paused locally", {
       ...this.workerQueueAttributes,
       "workhorse.worker.id": this.workerId,
     });
@@ -1517,7 +1576,7 @@ export class Worker {
   /** Resume claims immediately instead of waiting for the previous idle poll deadline. */
   resume(): void {
     this.locallyPaused = false;
-    logInfo("workhorse.worker.resumed", "Worker resumed locally", {
+    this.logSink.info("workhorse.worker.resumed", "Worker resumed locally", {
       ...this.workerQueueAttributes,
       "workhorse.worker.id": this.workerId,
     });
@@ -1841,7 +1900,7 @@ export class Worker {
         ...taskSpanAttributes(task),
       },
       async (span) => {
-        logDebug("workhorse.handler.started", "Task handler started", {
+        this.logSink.debug("workhorse.handler.started", "Task handler started", {
           ...taskSpanAttributes(task),
           "workhorse.queue.name": task.queue,
           "workhorse.worker.id": this.workerId,
@@ -1856,7 +1915,7 @@ export class Worker {
             "workhorse.handler.outcome": activation.outcome,
           });
           telemetryMetrics.handlerRuntime.add(durationMs, attributes);
-          logDebug("workhorse.handler.finished", "Task handler finished", {
+          this.logSink.debug("workhorse.handler.finished", "Task handler finished", {
             ...taskSpanAttributes(task),
             "workhorse.queue.name": task.queue,
             "workhorse.worker.id": this.workerId,
@@ -1879,6 +1938,7 @@ export class Worker {
       {
         workerId: this.workerId,
         leaseMs: this.leaseMs,
+        logSink: this.logSink,
         acknowledgeCancel: (claimed, workerId) => this.queue.acknowledgeCancel(claimed, workerId),
         expireOwned: (claimed, workerId) => this.queue.expireOwned(claimed, workerId),
         addHeartbeatLease: (claimed, status, leaseEndsAt) =>
@@ -1908,11 +1968,15 @@ export class Worker {
         // what keeps a release's new task types from being retried away by the old one. The
         // release runs outside the handler's try: a database error here propagates like a
         // failing fail_v1 and does not charge the attempt, as in the other SDKs (SM-1944).
-        logWarn("workhorse.handler.missing", "No handler registered for the claimed task type", {
-          ...taskSpanAttributes(task),
-          "workhorse.queue.name": task.queue,
-          "workhorse.worker.id": this.workerId,
-        });
+        this.logSink.warn(
+          "workhorse.handler.missing",
+          "No handler registered for the claimed task type",
+          {
+            ...taskSpanAttributes(task),
+            "workhorse.queue.name": task.queue,
+            "workhorse.worker.id": this.workerId,
+          },
+        );
         await this.releaseOwned(task, span, attempt);
         return;
       }
@@ -1996,20 +2060,55 @@ export class Worker {
   // Validates the result as the handler's responsibility and returns the fenced completion write.
   // A queue without the internal capability validates inside complete(), so its errors count as
   // settlement failures.
+  // For a Workhorse Queue, the ordinary write and the fused write select their method
+  // independently. A path whose method the application replaced calls that method on the Queue
+  // object, so the override runs, without the sink of the worker (ADR 0131 section 1). Each other
+  // path uses the built-in write with the sink. If the fused write finds that the queue left the
+  // fast tier, it falls back to the ordinary write, also when an override sent it.
   private async prepareCompletion(
     task: ClaimedTask,
     result: Json,
   ): Promise<(claim?: CompletionClaim) => Promise<CompletionClaimResult>> {
+    const builtIn = this.builtInQueue;
+    if (
+      builtIn !== undefined &&
+      Reflect.get(builtIn, workerCompletionPrepare, builtIn) ===
+        Queue.prototype[workerCompletionPrepare]
+    ) {
+      const writes: WorkerCompletionWrites = {};
+      if (!usesBuiltInMethod(builtIn, "complete")) {
+        writes.complete = (checked) => builtIn.complete(task, this.workerId, checked);
+      }
+      if (!usesBuiltInMethod(builtIn, "completeAndClaim")) {
+        writes.completeAndClaim = (claim, checked) =>
+          this.watchedCompleteAndClaim(claim, (plain) =>
+            builtIn.completeAndClaim(task, this.workerId, checked, plain),
+          );
+      }
+      return builtIn[workerCompletionPrepareFor](this.logSink, task, this.workerId, result, writes);
+    }
     const prepare = (this.queue as Partial<WorkerCompletionPreparation>)[workerCompletionPrepare];
     if (prepare) return prepare(task, this.workerId, result);
     return async (claim) => {
       if (claim && this.queue.completeAndClaim) {
-        const send = () => this.queue.completeAndClaim!(task, this.workerId, result, claim);
-        // A custom queue gets no watch from the claim, so the worker watches its call here.
-        return claim.limit > 0 ? this.warnIfSlow("claim", send) : send();
+        return this.watchedCompleteAndClaim(claim, (plain) =>
+          this.queue.completeAndClaim!(task, this.workerId, result, plain),
+        );
       }
       return { accepted: await this.queue.complete(task, this.workerId, result), claimed: [] };
     };
+  }
+
+  // A completeAndClaim that the application gives gets a copy of the claim without the statement
+  // watch. The worker watches the call itself, so a call that reaches the built-in fused statement
+  // is watched one time only.
+  private watchedCompleteAndClaim(
+    claim: CompletionClaim,
+    send: (claim: CompletionClaim) => Promise<CompletionClaimResult>,
+  ): Promise<CompletionClaimResult> {
+    // The spread copies only the enumerable fields, so the watch symbol stays behind.
+    const plain: CompletionClaim = { ...claim };
+    return claim.limit > 0 ? this.warnIfSlow("claim", () => send(plain)) : send(plain);
   }
 
   // A fast-tier completion goes through the fused statement. When the dispatch loop can use them,
@@ -2085,18 +2184,22 @@ export class Worker {
   // A handler caught the suspension signal of a durable call and then returned or threw. The task
   // still suspends. The record carries no part of the value or the error of the handler.
   private logSignalSwallowed(task: ClaimedTask): void {
-    logWarn("workhorse.handler.signal_swallowed", "Task handler swallowed its abort signal", {
-      ...taskSpanAttributes(task),
-      "workhorse.queue.name": task.queue,
-      "workhorse.worker.id": this.workerId,
-      "workhorse.handler.outcome": "suspended",
-    });
+    this.logSink.warn(
+      "workhorse.handler.signal_swallowed",
+      "Task handler swallowed its abort signal",
+      {
+        ...taskSpanAttributes(task),
+        "workhorse.queue.name": task.queue,
+        "workhorse.worker.id": this.workerId,
+        "workhorse.handler.outcome": "suspended",
+      },
+    );
   }
 
   // A completion or a release after the shutdown abort failed. Lease recovery settles the task, and
   // the error then ends the run.
   private logShutdownSettlementFailure(task: ClaimedTask, error: unknown): void {
-    logWarn(
+    this.logSink.warn(
       "workhorse.worker.shutdown_settlement_failed",
       "Worker could not settle a task after the shutdown abort",
       {
@@ -2298,7 +2401,7 @@ export class Worker {
       }));
     } catch (error) {
       // Keep the last known pause decision rather than silently resuming a paused worker.
-      logInfo("workhorse.worker.registration_failed", "Worker registration failed", {
+      this.logSink.info("workhorse.worker.registration_failed", "Worker registration failed", {
         ...this.workerQueueAttributes,
         "workhorse.worker.id": this.workerId,
         "error.type": error instanceof Error ? error.name : typeof error,
@@ -2313,7 +2416,7 @@ export class Worker {
       this.loggedRegistrationState.draining !== registrationState.draining ||
       this.loggedRegistrationState.paused !== registrationState.paused
     ) {
-      logDebug("workhorse.worker.registered", "Worker registration changed", {
+      this.logSink.debug("workhorse.worker.registered", "Worker registration changed", {
         ...this.workerQueueAttributes,
         "workhorse.worker.id": this.workerId,
         "workhorse.worker.concurrency": this.concurrency,
@@ -2326,7 +2429,7 @@ export class Worker {
     this.registered = true;
     this.remotelyPaused = paused;
     if (wasRemotelyPaused !== paused) {
-      logInfo(
+      this.logSink.info(
         paused ? "workhorse.worker.paused" : "workhorse.worker.resumed",
         paused ? "Worker paused remotely" : "Worker resumed remotely",
         {
@@ -2449,9 +2552,10 @@ export class Worker {
     }
   }
 
-  // The log record and the console are the diagnostic path, so a failed reporter is never called
-  // again for its own failure. The interval bounds the output of a reporter that always fails.
-  // The report names the error type only, never the error message.
+  // The log record is the diagnostic path, so a failed reporter is never called again for its own
+  // failure. The interval bounds the output of a reporter that always fails. The report names the
+  // error type only, never the error message. The record goes to one destination: the registered
+  // provider, or standard output (ADR 0131 section 3.3).
   private reporterFailed(name: ReporterName, failure: unknown): void {
     const nowMs = monotonicNow();
     const state = this.reporterFailures.get(name);
@@ -2462,7 +2566,7 @@ export class Worker {
     const suppressed = state?.suppressed ?? 0;
     this.reporterFailures.set(name, { reportedAt: nowMs, suppressed: 0 });
     const detail = suppressed > 0 ? ` after ${suppressed} unreported failures` : "";
-    const body = `Workhorse worker ${name} reporter failed${detail}`;
+    const body = `Workhorse worker ${REPORTER_ATTRIBUTE_VALUES[name]} reporter failed${detail}`;
     let attributes: Record<string, string>;
     try {
       attributes = {
@@ -2477,18 +2581,8 @@ export class Worker {
         "workhorse.worker.reporter": REPORTER_ATTRIBUTE_VALUES[name],
       };
     }
-    // Each path has its own guard, so a failure of one path does not stop the other. The
-    // diagnostic path must not become a second failure.
-    try {
-      logWarn("workhorse.worker.reporter_failed", body, attributes);
-    } catch {
-      // The telemetry provider failed.
-    }
-    try {
-      console.error(body, { "event.name": "workhorse.worker.reporter_failed", ...attributes });
-    } catch {
-      // The console failed.
-    }
+    // The sink never throws, so the diagnostic path cannot become a second failure.
+    this.logSink.warn("workhorse.worker.reporter_failed", body, attributes);
   }
 
   /**
@@ -2514,7 +2608,7 @@ export class Worker {
     this.shutdownAborted = false;
     this.draining = false;
     this.running = true;
-    logInfo("workhorse.worker.started", "Worker started", {
+    this.logSink.info("workhorse.worker.started", "Worker started", {
       ...this.workerQueueAttributes,
       "workhorse.worker.id": this.workerId,
       "workhorse.worker.concurrency": this.concurrency,
@@ -2700,7 +2794,7 @@ export class Worker {
     );
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Worker shutdown failed");
-    logInfo("workhorse.worker.stopped", "Worker stopped", {
+    this.logSink.info("workhorse.worker.stopped", "Worker stopped", {
       ...this.workerQueueAttributes,
       "workhorse.worker.id": this.workerId,
       "workhorse.worker.active_slots": this.activeSlots,
@@ -3204,7 +3298,7 @@ export class Worker {
   }
 
   private logPollingOnly(): void {
-    logWarn(
+    this.logSink.warn(
       "workhorse.worker.polling_only",
       "Worker has no notification listener and dispatches by polling",
       {

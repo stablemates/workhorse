@@ -4,9 +4,8 @@ import {
   ExecutionTimeoutError,
 } from "./errors.js";
 import type { FailureStatus } from "./queue/claim-lease-fence.js";
+import type { WorkerLogSink } from "./stdout-log.js";
 import {
-  logInfo,
-  logWarn,
   recordHandlerExecution,
   taskSpanAttributes,
   type TaskExecutionOutcome,
@@ -94,6 +93,8 @@ export interface TaskAttemptServices {
   workerId: string;
   /** The lease duration each claim and accepted heartbeat grants. */
   leaseMs: number;
+  /** The log sink of the worker. Each record of the attempt goes through it. */
+  logSink: WorkerLogSink;
   acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean>;
   expireOwned(task: ClaimedTask, workerId: string): Promise<ExpireOwnedStatus>;
   /**
@@ -415,7 +416,7 @@ export class TaskAttempt {
   }
 
   private logExpirationRequestFailure(message: string, errorType: string): void {
-    logWarn("workhorse.worker.expiration_request_failed", message, {
+    this.services.logSink.warn("workhorse.worker.expiration_request_failed", message, {
       ...taskSpanAttributes(this.task),
       "workhorse.queue.name": this.task.queue,
       "workhorse.worker.id": this.services.workerId,
@@ -428,7 +429,7 @@ export class TaskAttempt {
     if (this.activation.outcome !== "unknown") return;
     this.activation.outcome = outcome;
     recordHandlerExecution(this.task.queue, this.task.type, outcome);
-    logInfo("workhorse.task.execution_finished", "Task execution finished", {
+    this.services.logSink.info("workhorse.task.execution_finished", "Task execution finished", {
       ...taskSpanAttributes(this.task),
       "workhorse.queue.name": this.task.queue,
       "workhorse.worker.id": this.services.workerId,

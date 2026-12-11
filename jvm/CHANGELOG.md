@@ -28,6 +28,62 @@ TypeScript host, and sends those doubles to SQL. A value past the double range, 
 about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
 to these two fields only. Other numbers in a request do not change.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without a logger wrote each record to `System.getLogger("run.workhorse.Worker")`
+as text, and an event of the TypeScript catalogue also to OpenTelemetry. Now a worker writes each
+record to one destination
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+Without a logger and without an OpenTelemetry logs bridge, that destination is standard output, one
+JSON object on each line, in the format that each Workhorse SDK writes. To write no record, set
+`WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output and also runs a worker
+must set `WORKHORSE_LOG_LEVEL=off` or call `Worker.Builder.logger`.
+
+- The worker selects the destination for each record. If the application called
+  `Worker.Builder.logger`, the record goes to that `System.Logger` only. Else, if the OpenTelemetry
+  instance of the worker telemetry has a logs bridge, the record goes to OpenTelemetry only. Else it
+  goes to standard output. A root handler of `java.util.logging` does not count as a logger. To keep
+  the text records of before, call
+  `Worker.Builder.logger(System.getLogger("run.workhorse.Worker"))`.
+- A worker with `Worker.Builder.logger` and an OpenTelemetry logs bridge no longer writes to
+  OpenTelemetry. A worker with only an OpenTelemetry logs bridge no longer writes to
+  `System.Logger`, also for `workhorse.worker.run_failed` after a failed run of `start()`.
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  The default is `info`. `Worker.Builder.build()` now throws `IllegalStateException` with the
+  message `WORKHORSE_LOG_LEVEL must be debug, info, warn, or off` for another value, also with a
+  logger.
+- `workhorse.task.completed` is now a debug record in each channel. A successful task gives one
+  info record, `workhorse.task.execution_finished`.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed`, once
+  for each worker of the round, with `workhorse.heartbeat.failure_reason` and `error.type`.
+- The five worker events that only the JVM writes now also go to OpenTelemetry:
+  `workhorse.task.release_failed`, `workhorse.worker.claim_isolation`,
+  `workhorse.worker.claims_abandoned`, `workhorse.worker.run_failed`, and
+  `workhorse.worker.stop_step_abandoned`.
+- The body of `workhorse.worker.reporter_failed` names the reporter with its shared value, such as
+  `Workhorse worker registration_error reporter failed`. Standard output and OpenTelemetry get the
+  record at warn, and a logger gets it at `ERROR`.
+- The worker writes `workhorse.handler.registered` in the order of registration, not in the order of
+  the task type names.
+- The enqueue records of a task group add in a handler context are worker records. They go to the
+  destination of the worker. So does `workhorse.connection.release_failed` when the internal queue
+  of the worker writes it.
+- A `System.Logger` from `Worker.Builder.logger` gets each record through
+  `log(level, null, text, attributes)`. The text is the same as before. The one parameter is an
+  unmodifiable map of the attributes, with `event.name` first.
+- If the application calls `System.out.close()`, the worker stops writing lines and reports this
+  once to standard error.
+- The Spring Boot starter gives the worker a logger on the SLF4J logger `run.workhorse.Worker` when
+  the context has no `OpenTelemetry` bean and no `WorkhorseTelemetry` bean. The records then go to
+  the logging of the application, such as Logback, at their levels, with each attribute as a
+  key-value pair. With one of these beans, the starter gives no logger. The worker uses the
+  `WorkhorseTelemetry` bean if the context has one. Else, if the context has one `OpenTelemetry`
+  bean that Spring can select (the only one, or the `@Primary` one), the starter makes the telemetry
+  on that bean. Else the worker uses the default telemetry, which reads `GlobalOpenTelemetry`.
+  OpenTelemetry gets the records only when the instance of that telemetry has a logs bridge. Without
+  one, the records go to standard output. A `WorkerCustomizer` bean that calls `builder.logger(...)`
+  still sets the logger.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

@@ -875,7 +875,7 @@ public sealed partial class Worker
 
         public void Renew(long sentAt)
         {
-            WorkerLog.HeartbeatAccepted(worker._logger, task.Task.Id, task.Task.Type, task.Task.Attempt, worker.WorkerId);
+            WorkerLog.HeartbeatAccepted(worker._logger, task.Task.Id, task.Task.Type, task.Task.Attempt, task.Task.Queue, worker.WorkerId);
             if (ownership.Renew(sentAt))
             {
                 ExpireLease(ownership, arbiter, task.Cancellation);
@@ -885,7 +885,7 @@ public sealed partial class Worker
         public void Settle(string status)
         {
             WorkerTelemetry.HeartbeatRejected(status);
-            WorkerLog.HeartbeatRejected(worker._logger, task.Task.Id, task.Task.Type, task.Task.Attempt, worker.WorkerId, status);
+            WorkerLog.HeartbeatRejected(worker._logger, task.Task.Id, task.Task.Type, task.Task.Attempt, task.Task.Queue, worker.WorkerId, status);
             // Another transaction held the row. The round renewed nothing and gave no verdict.
             if (status == "busy")
             {
@@ -944,5 +944,12 @@ public sealed partial class Worker
             WorkerTelemetry.HeartbeatLateRenewals(count);
             WorkerLog.HeartbeatLate(worker._logger, worker.WorkerId, count, Math.Max(0, marginNanos / Monotonic.Millis(1)), worker._heartbeatMs);
         }
+
+        /// <summary>
+        /// Writes the failed-round record through the sink of this worker. The heartbeat calls it
+        /// outside the <c>Enabled</c> check of the round failure instrument (ADR 0131 section 6.1).
+        /// </summary>
+        public void RoundFailed(string failureReason, string errorType) =>
+            WorkerLog.HeartbeatRoundFailed(worker._logger, worker.WorkerId, failureReason, errorType);
     }
 }

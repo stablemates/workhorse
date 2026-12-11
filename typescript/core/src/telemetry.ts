@@ -102,6 +102,15 @@ const noOpTelemetryProvider: WorkhorseTelemetryProvider = {
 };
 
 let telemetryProvider: WorkhorseTelemetryProvider = noOpTelemetryProvider;
+
+/**
+ * True while the application has a telemetry provider registered. A worker then writes its log
+ * records to the provider and not to standard output (ADR 0131 section 3).
+ */
+export function telemetryProviderRegistered(): boolean {
+  return telemetryProvider !== noOpTelemetryProvider;
+}
+
 const queueMetricRegistrations = new Set<QueueMetricRegistration>();
 
 /** Register the one process-wide telemetry provider. */
@@ -138,6 +147,11 @@ export const TRACE_ATTRIBUTE_COUNT_LIMIT = 8;
 /** Upper bound applications should configure on each SDK metric stream. */
 export const METRIC_ATTRIBUTE_CARDINALITY_LIMIT = 2_000;
 
+/**
+ * The event names of the Workhorse log records. A minor release can add a member, so caller code
+ * must not map this union exhaustively, for example with a `Record<WorkhorseLogEvent, …>` or a
+ * `switch` with a `never` check.
+ */
 export type WorkhorseLogEvent =
   | "workhorse.handler.batch_dispatched"
   | "workhorse.handler.batch_evidence_failed"
@@ -187,6 +201,7 @@ export type WorkhorseLogEvent =
   | "workhorse.worker.deregistered"
   | "workhorse.worker.expiration_request_failed"
   | "workhorse.worker.heartbeat_late"
+  | "workhorse.worker.heartbeat_round_failed"
   | "workhorse.worker.paused"
   | "workhorse.worker.polling_only"
   | "workhorse.worker.registered"
@@ -200,7 +215,7 @@ export type WorkhorseLogEvent =
   | "workhorse.worker.stopped"
   | "workhorse.worker_registry.pruned";
 
-function emitLog(
+export function emitLog(
   severity: "debug" | "info" | "warn",
   eventName: WorkhorseLogEvent,
   body: string,
@@ -229,14 +244,6 @@ export function logInfo(
   attributes: TelemetryAttributes = {},
 ): void {
   emitLog("info", eventName, body, attributes);
-}
-
-export function logWarn(
-  eventName: WorkhorseLogEvent,
-  body: string,
-  attributes: TelemetryAttributes = {},
-): void {
-  emitLog("warn", eventName, body, attributes);
 }
 
 function lazyMetric<TInstrument, TArguments extends unknown[]>(

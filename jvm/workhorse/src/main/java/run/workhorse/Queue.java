@@ -37,6 +37,7 @@ import run.workhorse.internal.telemetry.Instrument;
 import run.workhorse.internal.telemetry.Names;
 import run.workhorse.internal.telemetry.Telemetry;
 import run.workhorse.internal.telemetry.TelemetrySpan;
+import run.workhorse.internal.telemetry.WorkerLogSink;
 
 /**
  * Submits and controls tasks. The counterpart of Ruby's {@code Stablemates::Workhorse::Queue}.
@@ -83,6 +84,9 @@ public final class Queue {
   private final String defaultQueue;
   private final JsonCodec codec;
   private final Telemetry telemetry;
+  // The log sink of the worker that owns this queue, or null for a queue of the application. Each
+  // record of a worker-owned queue is a worker record (ADR 0131, section 1).
+  private final @Nullable WorkerLogSink workerSink;
   private final ReentrantLock lock = new ReentrantLock();
   private final CompatibilityCache compatibility = new CompatibilityCache();
   private boolean contractsEnabled;
@@ -100,11 +104,20 @@ public final class Queue {
    *     reports a version that the SDK cannot read
    */
   public Queue(ConnectionSource connections, QueueOptions options) {
+    this(connections, options, null);
+  }
+
+  /**
+   * The internal queue of a worker. The worker reaches it only from its own code and from the
+   * handler context, so each record of the queue goes to {@code workerSink}.
+   */
+  Queue(ConnectionSource connections, QueueOptions options, @Nullable WorkerLogSink workerSink) {
     PgjdbcVersion.require();
     this.connections = Objects.requireNonNull(connections, "connections");
     this.defaultQueue = options.defaultQueue();
     this.codec = options.codec();
     this.telemetry = options.telemetry().telemetry();
+    this.workerSink = workerSink;
   }
 
   /** The queue of a request that names none. */
@@ -221,37 +234,32 @@ public final class Queue {
 
   /**
    * Records the enqueue metrics and debug log record of each enqueue outcome, as the TypeScript
-   * queue does for every enqueue and every task group member. The queue writes the log record only
-   * to OpenTelemetry. It never carries the payload or the idempotency key.
+   * queue does for every enqueue and every task group member. The queue of the application writes
+   * the log record only to OpenTelemetry, and checks the level one time for each batch. The
+   * internal queue of a worker writes each log record as a worker record to the destination of the
+   * worker (ADR 0131, section 1). It selects that destination and checks the level for each record,
+   * so a logger that the application registers during a batch gets the next record. A record never
+   * carries the payload or the idempotency key.
    */
   private void recordEnqueued(List<Row> rows, List<EnqueueRequest> requests) {
-    boolean debugLog = telemetry.logEnabled(Telemetry.Severity.DEBUG);
+    WorkerLogSink sink = workerSink;
+    boolean debugLog = sink == null && telemetry.logEnabled(Telemetry.Severity.DEBUG);
     for (Row row : rows) {
       EnqueueRequest request = requests.get((int) row.requiredLong("ordinal") - 1);
       EnqueueOutcome outcome = enqueueResult(row).outcome();
       String queueName = queueOf(request);
-      if (debugLog) {
-        String event =
-            switch (outcome) {
-              case ACCEPTED -> "workhorse.task.enqueued";
-              case REPLAYED -> "workhorse.task.enqueue_replayed";
-              case REPLACED -> "workhorse.task.debounced";
-              case NON_REPLACEABLE -> "workhorse.task.debounce_rejected";
-              case COALESCED -> "workhorse.task.throttled";
-            };
-        String body =
-            switch (outcome) {
-              case ACCEPTED -> "Task enqueued";
-              case REPLAYED -> "Idempotent enqueue replayed";
-              case REPLACED -> "Pending task replaced";
-              case NON_REPLACEABLE -> "Debounced task not replaceable";
-              case COALESCED -> "Throttled enqueue coalesced";
-            };
-        Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
-        attributes.put(Names.TASK_ID, row.requiredUuid("task_id").toString());
-        attributes.put(Names.TASK_TYPE, request.taskType());
-        attributes.put(Names.QUEUE_NAME, queueName);
-        telemetry.log(Telemetry.Severity.DEBUG, event, body, attributes);
+      if (sink != null) {
+        sink.log(
+            System.Logger.Level.DEBUG,
+            enqueueEvent(outcome),
+            enqueueBody(outcome),
+            () -> enqueueRecordAttributes(row, request, queueName));
+      } else if (debugLog) {
+        telemetry.log(
+            Telemetry.Severity.DEBUG,
+            enqueueEvent(outcome),
+            enqueueBody(outcome),
+            enqueueRecordAttributes(row, request, queueName));
       }
       telemetry.add(
           Instrument.TASKS_ENQUEUE_OUTCOMES,
@@ -268,6 +276,35 @@ public final class Queue {
             Map.of(Names.QUEUE_NAME, queueName, Names.TASK_TYPE, request.taskType()));
       }
     }
+  }
+
+  private static String enqueueEvent(EnqueueOutcome outcome) {
+    return switch (outcome) {
+      case ACCEPTED -> "workhorse.task.enqueued";
+      case REPLAYED -> "workhorse.task.enqueue_replayed";
+      case REPLACED -> "workhorse.task.debounced";
+      case NON_REPLACEABLE -> "workhorse.task.debounce_rejected";
+      case COALESCED -> "workhorse.task.throttled";
+    };
+  }
+
+  private static String enqueueBody(EnqueueOutcome outcome) {
+    return switch (outcome) {
+      case ACCEPTED -> "Task enqueued";
+      case REPLAYED -> "Idempotent enqueue replayed";
+      case REPLACED -> "Pending task replaced";
+      case NON_REPLACEABLE -> "Debounced task not replaceable";
+      case COALESCED -> "Throttled enqueue coalesced";
+    };
+  }
+
+  private static Map<String, @Nullable Object> enqueueRecordAttributes(
+      Row row, EnqueueRequest request, String queueName) {
+    Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
+    attributes.put(Names.TASK_ID, row.requiredUuid("task_id").toString());
+    attributes.put(Names.TASK_TYPE, request.taskType());
+    attributes.put(Names.QUEUE_NAME, queueName);
+    return attributes;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -621,7 +658,8 @@ public final class Queue {
   /**
    * Adds {@code requests} to the group of {@code task}, a running member task, under its fenced
    * lease. A request with no queue goes to the queue of {@code task}, as in the other SDKs. The
-   * counterpart of Ruby's {@code Queue#add_to_task_group_as_member}.
+   * counterpart of Ruby's {@code Queue#add_to_task_group_as_member}. The worker calls it on its
+   * internal queue, so the enqueue records are worker records.
    */
   List<EnqueueResult> addToTaskGroupAsMember(
       ClaimedTask task, String workerId, List<EnqueueRequest> requests) {
@@ -2130,20 +2168,37 @@ public final class Queue {
     try {
       connections.release(connection, transactional);
     } catch (SQLException | RuntimeException error) {
-      // The record names the error type only, because a driver message can hold a host or a
-      // value. A logger that throws must not turn the committed call into a failure.
-      try {
-        LOGGER.log(
-            System.Logger.Level.WARNING,
-            "Connection release failed after a successful call {event.name="
-                + "workhorse.connection.release_failed, error.type="
-                + error.getClass().getName()
-                + "}");
-      } catch (RuntimeException ignored) {
-        // The logger failed.
-      }
+      releaseFailed(error);
     }
     return result;
+  }
+
+  /**
+   * Records a release that failed after a successful call. The record names the error type only,
+   * because a driver message can hold a host or a value. A logger that throws must not turn the
+   * committed call into a failure. In the internal queue of a worker, the record is a worker
+   * record.
+   */
+  private void releaseFailed(Exception error) {
+    WorkerLogSink sink = workerSink;
+    if (sink != null) {
+      sink.log(
+          System.Logger.Level.WARNING,
+          "workhorse.connection.release_failed",
+          "Connection release failed after a successful call",
+          Map.of("error.type", error.getClass().getName()));
+      return;
+    }
+    try {
+      LOGGER.log(
+          System.Logger.Level.WARNING,
+          "Connection release failed after a successful call {event.name="
+              + "workhorse.connection.release_failed, error.type="
+              + error.getClass().getName()
+              + "}");
+    } catch (RuntimeException ignored) {
+      // The logger failed.
+    }
   }
 
   /** Releases a connection after {@code failure}, which keeps any release error as suppressed. */

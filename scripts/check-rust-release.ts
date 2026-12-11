@@ -73,12 +73,12 @@ interface CargoMetadata {
 function run(
   command: string,
   args: readonly string[],
-  options: { cwd?: string; capture?: boolean } = {},
+  options: { cwd?: string; capture?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, [...args], {
       cwd: options.cwd ?? root,
-      env: process.env,
+      env: options.env ?? process.env,
       stdio: ["ignore", options.capture ? "pipe" : "inherit", "inherit"],
     });
     let output = "";
@@ -185,6 +185,51 @@ function databaseUrl(): string | undefined {
   return undefined;
 }
 
+/**
+ * The task ID that the consumer prints. Its worker has no `tracing` subscriber, so the worker also
+ * writes its records to standard output as JSON lines (ADR 0131). Each other line must be such a
+ * record, and one of them must be the `workhorse.task.execution_finished` record of the task.
+ */
+export function consumerTaskId(output: string): string {
+  const lines = output.split("\n").filter((line) => line !== "");
+  const data = lines.filter((line) => !line.startsWith("{"));
+  if (data.length !== 1) {
+    throw new Error(
+      `The consumer printed ${data.length} lines that are not log records: ${output}`,
+    );
+  }
+  const taskId = data[0]!.trim();
+  let finished = false;
+  for (const line of lines.filter((candidate) => candidate.startsWith("{"))) {
+    const record = JSON.parse(line) as {
+      eventName?: unknown;
+      attributes?: Record<string, unknown>;
+      scope?: { name?: unknown };
+    };
+    if (record.scope?.name !== "workhorse") {
+      throw new Error(`The consumer printed a line that is not a Workhorse record: ${line}`);
+    }
+    finished ||=
+      record.eventName === "workhorse.task.execution_finished" &&
+      record.attributes?.["workhorse.task.id"] === taskId;
+  }
+  if (!finished) {
+    throw new Error(
+      `The consumer's worker wrote no execution record for task ${taskId}: ${output}`,
+    );
+  }
+  return taskId;
+}
+
+/**
+ * The environment of the consumer run. `consumerTaskId` needs the info record
+ * `workhorse.task.execution_finished`, so the run sets `WORKHORSE_LOG_LEVEL=info`. An outer value
+ * such as `warn` or an invalid level thus cannot remove that record or stop the worker.
+ */
+export function consumerEnvironment(outer: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...outer, WORKHORSE_LOG_LEVEL: "info" };
+}
+
 async function runTaskThroughConsumer(
   binary: string,
   sourceUrl: string,
@@ -193,7 +238,11 @@ async function runTaskThroughConsumer(
   const source = decodeURIComponent(new URL(sourceUrl).pathname.slice(1));
   const scratch = scratchDatabaseName(source, process.pid);
   await withReleaseScratchDatabase(sourceUrl, scratch, async (scratchUrl, database) => {
-    const taskId = (await run(binary, [scratchUrl, transport], { capture: true })).trim();
+    const output = await run(binary, [scratchUrl, transport], {
+      capture: true,
+      env: consumerEnvironment(process.env),
+    });
+    const taskId = consumerTaskId(output);
     const { rows } = await database.query<{
       queue_name: string;
       task_type: string;

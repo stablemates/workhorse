@@ -909,3 +909,62 @@ RSpec.describe "The current OpenTelemetry providers" do
     expect(second.names).to eq(["workhorse.claim"])
   end
 end
+
+# SM-2105: the stdout sink of a worker gets each record as data (ADR 0131).
+RSpec.describe "Telemetry.log with a log route" do
+  let(:sink) { W::StdoutLog::Sink.new(5, W::StdoutLog.resource("unknown_service:ruby"), writer: -> { raise "unused" }) }
+
+  it "gives a stdout target the event, the severity, the body, and the attribute Hash, not text" do
+    received = []
+    allow(sink).to receive(:emit) { |*arguments| received << arguments }
+    attributes = {"workhorse.worker.id" => "w", "workhorse.task.count" => 2}
+
+    W::Telemetry.log(W::Telemetry::LogRoute.new(sink, nil), :warn, "workhorse.worker.heartbeat_late", "Body", attributes)
+
+    expect(received).to eq([[:warn, "workhorse.worker.heartbeat_late", "Body", attributes]])
+    expect(received.first.last).to be(attributes)
+  end
+
+  it "gives the logger of a route the text record, and the sink nothing" do
+    logger = RecordingLogger.new
+    allow(sink).to receive(:emit)
+
+    W::Telemetry.log(W::Telemetry::LogRoute.new(sink, logger), :info, "workhorse.test.event", "Body", {"k" => 1})
+
+    expect(logger.records).to eq([[:info, "workhorse.test.event", "Body", {"k" => 1}]])
+    expect(sink).not_to have_received(:emit)
+  end
+
+  it "answers log? with the threshold of the stdout target" do
+    warn = W::Telemetry::LogRoute.new(W::StdoutLog::Sink.new(13, sink.resource), nil)
+    off = W::Telemetry::LogRoute.new(W::StdoutLog::Sink.new(nil, sink.resource), nil)
+
+    expect(%i[debug info warn error].map { |severity| W::Telemetry.log?(warn, severity) }).to eq([false, false, true, true])
+    expect(%i[debug info warn error].map { |severity| W::Telemetry.log?(off, severity) }).to eq([false] * 4)
+  end
+
+  it "changes the target of a route without a logger only before the seal" do
+    route = W::Telemetry::LogRoute.new(sink, nil)
+    logger = Logger.new(IO::NULL)
+
+    expect(route.adopt { nil }).to be(false)
+    expect(route.adopt { logger }).to be(true)
+    expect(route.target).to be(logger)
+    expect(route.adopt { raise "a route with a logger never calls the block" }).to be(false)
+    expect(route.target).to be(logger)
+
+    sealed = W::Telemetry::LogRoute.new(sink, nil)
+    sealed.seal
+    expect { sealed.adopt { logger } }.to raise_error(ArgumentError, "the logger of a worker can change only before its first run")
+    expect(sealed.adopt { nil }).to be(false)
+    expect(sealed.target).to be(sink)
+  end
+
+  it "selects the logger route for each logger that is not nil, also false" do
+    route = W::Telemetry::LogRoute.new(sink, false)
+
+    expect(route.target).to be(false)
+    expect(route.stdout?).to be(false)
+    expect(route.adopt { Logger.new(IO::NULL) }).to be(false)
+  end
+end

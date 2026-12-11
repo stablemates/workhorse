@@ -28,32 +28,33 @@ RSpec.describe "A worker reporter callback that raises" do
     W::Worker.new(offline_pool, queues: ["default"], polling_only: true, worker_id: "reporter-worker", **options)
   end
 
+  # SM-2105: without a logger, the report is a record on standard output, not a warning on standard
+  # error (ADR 0131 section 3.3).
   it "does not stop registration, and reports once in each interval" do
-    subject = worker(on_registration_error: reporter)
     allow(Kernel).to receive(:warn)
+    capture_stdout_records(level: "info") do |output|
+      subject = worker(on_registration_error: reporter)
 
-    3.times { subject.send(:refresh_registration, force: true) }
+      3.times { subject.send(:refresh_registration, force: true) }
 
-    expect(calls.map(&:class)).to eq([IOError] * 3)
-    expect(subject.instance_variable_get(:@registered)).not_to be_true
-    expect(Kernel).to have_received(:warn).once.with(
-      "workhorse: workhorse.worker.reporter_failed: Workhorse worker on_registration_error reporter failed " \
-      '{"workhorse.worker.id":"reporter-worker","workhorse.worker.reporter":"registration_error",' \
-      '"error.type":"RuntimeError"}'
-    )
+      expect(calls.map(&:class)).to eq([IOError] * 3)
+      expect(subject.instance_variable_get(:@registered)).not_to be_true
+      reports = output.records.select { |record| record["eventName"] == "workhorse.worker.reporter_failed" }
+      expect(reports.map { |record| record.slice("severityText", "body", "attributes") }).to eq([
+        {"severityText" => "WARN", "body" => "Workhorse worker registration_error reporter failed",
+         "attributes" => {"error.type" => "RuntimeError", "workhorse.worker.id" => "reporter-worker",
+                          "workhorse.worker.reporter" => "registration_error"}}
+      ])
 
-    # After the interval, the next report states the failures that the worker did not log.
-    failures = subject.instance_variable_get(:@reporter_failures)
-    reported_at, count = failures[:on_registration_error]
-    failures[:on_registration_error] = [reported_at - 60.0, count]
-    subject.send(:refresh_registration, force: true)
-    expect(Kernel).to have_received(:warn).with(
-      a_string_starting_with(
-        "workhorse: workhorse.worker.reporter_failed: " \
-        "Workhorse worker on_registration_error reporter failed after 2 unreported failures {"
-      )
-    )
-    expect(Kernel).not_to have_received(:warn).with(a_string_including("alert client is offline"))
+      # After the interval, the next report states the failures that the worker did not log.
+      failures = subject.instance_variable_get(:@reporter_failures)
+      reported_at, count = failures[:on_registration_error]
+      failures[:on_registration_error] = [reported_at - 60.0, count]
+      subject.send(:refresh_registration, force: true)
+      expect(output.records.last["body"]).to eq("Workhorse worker registration_error reporter failed after 2 unreported failures")
+      expect(output.text).not_to include("alert client is offline")
+    end
+    expect(Kernel).not_to have_received(:warn)
   end
 
   it "reports a notification reporter failure through the logger" do
@@ -65,10 +66,10 @@ RSpec.describe "A worker reporter callback that raises" do
         IOError.new("listener is offline"))
     end
 
-    expect(output.string.scan("Workhorse worker on_notification_error reporter failed").size).to eq(1)
+    expect(output.string.scan("Workhorse worker notification_error reporter failed").size).to eq(1)
     expect(output.string).to include("ERROR")
     expect(output.string).to include(
-      "workhorse.worker.reporter_failed: Workhorse worker on_notification_error reporter failed " \
+      "workhorse.worker.reporter_failed: Workhorse worker notification_error reporter failed " \
       '{"workhorse.worker.id":"reporter-worker","workhorse.worker.reporter":"notification_error",' \
       '"error.type":"RuntimeError"}'
     )

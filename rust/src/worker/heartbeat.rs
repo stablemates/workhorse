@@ -283,7 +283,7 @@ const FAILURE_CHAIN_LIMIT: usize = 16;
 ///
 /// A round never uses sqlx, so no sqlx error is classified. A round that joined the transaction
 /// of another worker gets a text copy of the failure (`Error::share`), so the lead classifies the
-/// original error for it (`RoundFailure::shared`).
+/// original error for it, and also reads its `error.type` (`RoundFailure::shared`).
 pub(super) fn heartbeat_round_failure_reason(error: &Error) -> RoundFailureReason {
     let mut deadline = false;
     let mut connection = false;
@@ -329,24 +329,53 @@ pub(super) fn heartbeat_round_failure_reason(error: &Error) -> RoundFailureReaso
     }
 }
 
-/// A failed round, and the reason of the error that ended it.
+/// The `error.type` of a failed round. A round that reached its own deadline has no error of
+/// PostgreSQL or of the driver, so its type is `timeout`, the same text as its reason. Each other
+/// failure gives the type of its error.
+fn round_error_type(error: &Error) -> String {
+    match error {
+        Error::InvalidArgument(message)
+            if [DEADLINE_EXCEEDED, DEADLINE_BEFORE_STATEMENT, DEADLINE_AFTER_COMMIT]
+                .contains(&message.as_str()) =>
+        {
+            RoundFailureReason::Timeout.as_str().to_owned()
+        }
+        other => other.type_name(),
+    }
+}
+
+/// A failed round, and the reason and the `error.type` of the error that ended it.
 #[derive(Debug)]
 pub(super) struct RoundFailure {
+    /// The error. A record never holds its text, so only the tests read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) error: Error,
     pub(super) reason: RoundFailureReason,
+    /// The `error.type` of the original error (`round_error_type`).
+    pub(super) error_type: String,
 }
 
 impl RoundFailure {
     /// The failure of a round that joined the transaction that `error` ended. The error is the
-    /// text copy of `Error::share`, so the reason comes from the original error.
+    /// text copy of `Error::share`, which turns a driver error into `InvalidArgument`. So the
+    /// reason and the `error.type` come from the original error, and each worker in the
+    /// transaction logs the same values as the lead.
     pub(super) fn shared(error: &Error) -> Self {
-        Self { error: error.share(), reason: heartbeat_round_failure_reason(error) }
+        Self {
+            error: error.share(),
+            reason: heartbeat_round_failure_reason(error),
+            error_type: round_error_type(error),
+        }
     }
 }
 
 impl From<Error> for RoundFailure {
     fn from(error: Error) -> Self {
-        Self { reason: heartbeat_round_failure_reason(&error), error }
+        Self {
+            reason: heartbeat_round_failure_reason(&error),
+            error_type: round_error_type(&error),
+            error,
+        }
     }
 }
 
@@ -645,18 +674,35 @@ impl Inner {
                     Some((Instant::now() + busy_retry_delay(interval), busy))
                 }
                 Ok(_) => None,
-                Err(RoundFailure { error, reason }) => {
-                    // The round gave no verdict, so `Counter::HeartbeatFailures` does not count it.
-                    self.metrics.add(
-                        Counter::HeartbeatRoundFailures,
-                        1.0,
-                        &[("workhorse.heartbeat.failure_reason", Attribute::Text(reason.as_str()))],
-                    );
-                    crate::telemetry::log_event!(warn, error.type = %error.type_name(), workhorse.worker.id = %self.worker_id, "heartbeat round failed; retrying");
+                Err(failure) => {
+                    self.round_failed(&failure);
                     None
                 }
             };
         }
+    }
+
+    /// Counts one failed round and writes `workhorse.worker.heartbeat_round_failed` for it (ADR
+    /// 0131 section 6.1). The round gave no verdict, so `Counter::HeartbeatFailures` does not count
+    /// it. A Rust round carries only the leases of its worker, and a failed round renews none of
+    /// them, so the worker gets one record, through its own sink. The record does not depend on
+    /// the metric. It holds the error type, never the error text.
+    fn round_failed(&self, failure: &RoundFailure) {
+        let reason = failure.reason.as_str();
+        self.metrics.add(
+            Counter::HeartbeatRoundFailures,
+            1.0,
+            &[("workhorse.heartbeat.failure_reason", Attribute::Text(reason))],
+        );
+        crate::stdout_log::worker_log!(
+            self.log,
+            warn,
+            "workhorse.worker.heartbeat_round_failed",
+            "Heartbeat round failed; the worker retries",
+            workhorse.worker.id = %self.worker_id,
+            workhorse.heartbeat.failure_reason = reason,
+            error.type = %failure.error_type
+        );
     }
 
     /// The deadline of one round on the reserved connection (`heartbeat_round_bound_for`). Rounds
@@ -793,14 +839,16 @@ impl Inner {
                 .unwrap_or(LeaseStatus::Owner(OwnershipStatus::Stale));
             let beat = match status {
                 LeaseStatus::Owner(OwnershipStatus::Accepted) => {
-                    crate::telemetry::log_event!(
+                    crate::stdout_log::worker_log!(
+                        self.log,
                         debug,
-                        event.name = "workhorse.task.heartbeat_accepted",
+                        "workhorse.task.heartbeat_accepted",
+                        "Task heartbeat accepted",
                         workhorse.task.id = %sent.task,
+                        workhorse.queue.name = %member.task.queue,
                         workhorse.task.type = %member.task.task_type,
                         workhorse.task.attempt = member.task.attempt,
-                        workhorse.worker.id = %self.worker_id,
-                        "Task heartbeat accepted"
+                        workhorse.worker.id = %self.worker_id
                     );
                     let remaining = member.lease_ends_at.saturating_duration_since(now);
                     if remaining < self.heartbeat_interval {
@@ -829,15 +877,17 @@ impl Inner {
                 1.0,
                 &[("workhorse.heartbeat.status", Attribute::Text(status.as_str()))],
             );
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 info,
-                event.name = "workhorse.task.heartbeat_rejected",
+                "workhorse.task.heartbeat_rejected",
+                "Task heartbeat rejected",
                 workhorse.task.id = %sent.task,
+                workhorse.queue.name = %member.task.queue,
                 workhorse.task.type = %member.task.task_type,
                 workhorse.task.attempt = member.task.attempt,
                 workhorse.worker.id = %self.worker_id,
-                workhorse.heartbeat.status = status.as_str(),
-                "Task heartbeat rejected"
+                workhorse.heartbeat.status = status.as_str()
             );
             if let Some(beat) = beat {
                 let _ = member.sender.try_send(beat);
@@ -859,14 +909,15 @@ impl Inner {
         let interval_ms = u64::try_from(self.heartbeat_interval.as_millis()).unwrap_or(u64::MAX);
         // A subscriber that panics must not stop the heartbeat loop.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log,
                 warn,
-                event.name = "workhorse.worker.heartbeat_late",
+                "workhorse.worker.heartbeat_late",
+                "Worker renewed leases with less than one heartbeat interval left",
                 workhorse.worker.id = %self.worker_id,
                 workhorse.task.count = late,
                 workhorse.heartbeat.margin_ms = margin_ms,
-                workhorse.heartbeat.interval_ms = interval_ms,
-                "Worker renewed leases with less than one heartbeat interval left"
+                workhorse.heartbeat.interval_ms = interval_ms
             );
         }));
     }
@@ -1468,6 +1519,50 @@ mod tests {
         assert_eq!(verdicts, 0, "a failed round counted as a heartbeat verdict");
     }
 
+    // [heartbeat round failed record] ADR 0131 section 6.1: each failed round writes one
+    // `workhorse.worker.heartbeat_round_failed` record at warn, through the sink of the worker. The
+    // worker records no metric here, so the record does not depend on it. A round that reached its
+    // own deadline has no error of PostgreSQL, so its `error.type` is `timeout`. The accepted round
+    // after them writes `workhorse.task.heartbeat_accepted` with the queue of the task.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_round_writes_one_record_through_the_sink() {
+        let interval = Duration::from_secs(1);
+        let mut worker = worker_with(interval, Duration::from_secs(30));
+        let (log, captured) = crate::stdout_log::testing::capture(Some(5));
+        Arc::get_mut(&mut worker.0).expect("a new worker is not shared").log = log;
+        let rounds = Rounds::install(&worker, Duration::ZERO, |index, members| match index {
+            0 => Err(Error::invalid(DEADLINE_BEFORE_STATEMENT)),
+            1 => Err(Error::invalid("an answer that the worker cannot read")),
+            _ => Ok(answer(members, ACCEPTED, &[])),
+        });
+        let task = Uuid::new_v4();
+        let _membership =
+            worker.0.register_heartbeat(task, 1, Instant::now() + Duration::from_secs(30));
+        tokio::time::sleep(interval * 35 / 10).await;
+        assert_eq!(rounds.calls().len(), 3, "two failed and one accepted round ran");
+
+        let failed = captured.events("workhorse.worker.heartbeat_round_failed");
+        let expected = [("timeout", "timeout"), ("InvalidArgument", "other")];
+        assert_eq!(failed.len(), expected.len(), "{failed:?}");
+        for (record, (error_type, reason)) in failed.iter().zip(expected) {
+            assert_eq!(record["severityText"], "WARN");
+            assert_eq!(record["severityNumber"], 13);
+            assert_eq!(record["body"], "Heartbeat round failed; the worker retries");
+            assert_eq!(
+                record["attributes"],
+                serde_json::json!({
+                    "error.type": error_type,
+                    "workhorse.heartbeat.failure_reason": reason,
+                    "workhorse.worker.id": worker.0.worker_id,
+                })
+            );
+        }
+        let accepted = captured.events("workhorse.task.heartbeat_accepted");
+        assert_eq!(accepted.len(), 1, "{accepted:?}");
+        assert_eq!(accepted[0]["attributes"]["workhorse.queue.name"], "unused");
+        assert_eq!(accepted[0]["attributes"]["workhorse.task.id"], task.to_string());
+    }
+
     /// The value of each `workhorse.worker.heartbeat.late_renewal` point, after a flush.
     #[cfg(feature = "opentelemetry")]
     fn late_renewal_points(
@@ -1845,5 +1940,92 @@ mod tests {
         // The scratch database drop blocks this runtime, so the replacement must not be half open.
         worker.0.heartbeat_connection().unwrap().wait_ready().await;
         worker.0.release_subscription(None).await;
+    }
+
+    /// A worker on `pool` with the sink `log`, whose rounds use the reserved connection.
+    async fn pool_worker(
+        pool: &deadpool_postgres::Pool,
+        worker_id: &str,
+        log: crate::stdout_log::WorkerLog,
+    ) -> Worker {
+        let options = WorkerOptions {
+            queues: vec!["unused".into()],
+            worker_id: Some(worker_id.into()),
+            polling_only: true,
+            heartbeat_interval: Some(Duration::from_secs(1)),
+            ..WorkerOptions::default()
+        };
+        let worker = Worker::with_log(pool.clone(), options, Ok(log)).unwrap();
+        worker.0.reserve_for_test().await;
+        worker
+    }
+
+    // [shared round failure type] Two workers on one pool share one failed heartbeat transaction.
+    // The lead gets the driver error, and the joined round gets its text copy (`Error::share`).
+    // Each worker writes one `workhorse.worker.heartbeat_round_failed` record through its own
+    // sink, with the type of the original error. Before, the joined worker wrote `InvalidArgument`.
+    #[tokio::test]
+    async fn workers_that_share_a_failed_transaction_log_the_original_error_type() {
+        let Some(database) = scratch::scratch_database("heartbeat_shared_failure_type").await
+        else {
+            return;
+        };
+        let mut locker = database.connect().await;
+        let manager =
+            deadpool_postgres::Manager::new(database.url().parse().unwrap(), tokio_postgres::NoTls);
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(4).build().unwrap();
+        let (lead_log, lead_captured) = crate::stdout_log::testing::capture(Some(5));
+        let (joined_log, joined_captured) = crate::stdout_log::testing::capture(Some(13));
+        let lead = pool_worker(&pool, "heartbeat-shared-lead", lead_log).await;
+        let joined = pool_worker(&pool, "heartbeat-shared-joined", joined_log).await;
+        let connection = lead.0.heartbeat_connection().unwrap();
+        assert!(Arc::ptr_eq(&connection, &joined.0.heartbeat_connection().unwrap()));
+
+        let lock = locker.transaction().await.unwrap();
+        // `heartbeat_pool_v1` waits on this lock until its statement timeout ends it.
+        lock.batch_execute("LOCK TABLE workhorse.fast_task_runtime IN EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let (lead_members, joined_members) = (unowned(), unowned());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // The delay holds the lead before its statement, so the second round waits and joins it.
+        let leading = SETTINGS_DELAY
+            .scope(Duration::from_millis(200), lead.0.send_heartbeats(&lead_members, deadline));
+        let joining = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            joined.0.send_heartbeats(&joined_members, deadline + Duration::from_millis(100)).await
+        };
+        let (lead_failure, joined_failure) = tokio::join!(leading, joining);
+        let (lead_failure, joined_failure) =
+            (lead_failure.unwrap_err(), joined_failure.unwrap_err());
+        assert!(matches!(lead_failure.error, Error::Postgres(_)), "{:?}", lead_failure.error);
+        assert!(
+            matches!(&joined_failure.error, Error::InvalidArgument(text) if *text == lead_failure.error.to_string()),
+            "the second round did not join the transaction: {:?}",
+            joined_failure.error
+        );
+        assert_eq!(lead_failure.reason, RoundFailureReason::Timeout);
+        assert_eq!(joined_failure.reason, RoundFailureReason::Timeout);
+
+        lead.0.round_failed(&lead_failure);
+        joined.0.round_failed(&joined_failure);
+        for (worker, captured) in [(&lead, &lead_captured), (&joined, &joined_captured)] {
+            let failed = captured.events("workhorse.worker.heartbeat_round_failed");
+            assert_eq!(failed.len(), 1, "{:?}", captured.names());
+            assert_eq!(
+                failed[0]["attributes"],
+                serde_json::json!({
+                    "error.type": "Postgres",
+                    "workhorse.heartbeat.failure_reason": "timeout",
+                    "workhorse.worker.id": worker.0.worker_id,
+                })
+            );
+        }
+
+        lock.rollback().await.unwrap();
+        // The scratch database drop blocks this runtime, so the replacement must not be half open.
+        connection.wait_ready().await;
+        joined.0.release_subscription(None).await;
+        lead.0.release_subscription(None).await;
     }
 }

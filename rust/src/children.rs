@@ -132,14 +132,16 @@ impl HandlerContext {
                 }
                 let status = status(&row)?;
                 if status == "completed" || status == "created" {
-                    crate::telemetry::log_event!(
+                    crate::stdout_log::worker_log!(
+                        self.log(),
                         info,
-                        event.name = "workhorse.task.child_processed",
+                        "workhorse.task.child_processed",
+                        "Child task processed",
                         workhorse.task.id = %self.task().id,
+                        workhorse.queue.name = %self.task().queue,
                         workhorse.child.name = name,
                         workhorse.child.status = status.as_str(),
-                        workhorse.worker.id = %self.worker_id(),
-                        "Child task processed"
+                        workhorse.worker.id = %self.worker_id()
                     );
                 }
                 match status.as_str() {
@@ -229,14 +231,16 @@ impl HandlerContext {
                 }
                 let status = status(&row)?;
                 if status == "completed" || status == "created" {
-                    crate::telemetry::log_event!(
+                    crate::stdout_log::worker_log!(
+                        self.log(),
                         info,
-                        event.name = "workhorse.task.child_processed",
+                        "workhorse.task.child_processed",
+                        "Child set processed",
                         workhorse.task.id = %self.task().id,
+                        workhorse.queue.name = %self.task().queue,
                         workhorse.child.count = children.len(),
                         workhorse.child.status = status.as_str(),
-                        workhorse.worker.id = %self.worker_id(),
-                        "Child set processed"
+                        workhorse.worker.id = %self.worker_id()
                     );
                 }
                 match status.as_str() {

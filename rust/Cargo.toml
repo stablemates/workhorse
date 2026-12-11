@@ -156,3 +156,9 @@ required-features = ["sqlx"]
 [[example]]
 name = "sqlx_transaction"
 required-features = ["sqlx"]
+
+# The Rust probe of the log format gate (`scripts/log-format-gate.ts`, ADR 0131 section 8). It is a
+# test program, not a user example, so it is not in `examples/`.
+[[example]]
+name = "log_probe"
+path = "tests/support/log_probe.rs"

@@ -1043,7 +1043,7 @@ public sealed partial class Worker
                 catch (Exception error) when (error is WorkhorseException or OperationCanceledException or NpgsqlException)
                 {
                     // The record names the error type only, because the message can hold application data.
-                    WorkerLog.ReleaseFailed(_logger, task.Task.Id, error.GetType().FullName ?? error.GetType().Name);
+                    WorkerLog.ReleaseFailed(_logger, task.Task.Id, task.Task.Queue, error.GetType().FullName ?? error.GetType().Name);
                 }
             }
         });

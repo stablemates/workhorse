@@ -93,9 +93,22 @@ final class ProgramProcess implements AutoCloseable {
     return terminate();
   }
 
-  /** The standard output of the program. */
+  /**
+   * The lines that the program wrote to standard output. A worker without a logger also writes its
+   * records there as JSON lines (ADR 0131). This method removes each such line, and checks that it
+   * is a complete record.
+   */
   String output() throws IOException {
-    return Files.readString(output);
+    StringBuilder program = new StringBuilder();
+    for (String line : Files.readString(output).split("\n", -1)) {
+      if (line.startsWith("{\"timestamp\":")) {
+        assertTrue(line.endsWith(",\"scope\":{\"name\":\"workhorse\"}}"), line);
+        continue;
+      }
+      program.append(line).append('\n');
+    }
+    // The split gives one empty item after the last line end.
+    return program.substring(0, program.length() - 1);
   }
 
   /** The standard output and the standard error, for an assertion message. */

@@ -35,10 +35,10 @@ func (failures *reporterFailures) admit(now time.Time) (bool, int) {
 	return true, suppressed
 }
 
-// reporterCallback names one reporter callback: its option name for the log text, and its bounded
-// workhorse.worker.reporter value, which every SDK shares.
+// reporterCallback names one reporter callback by its bounded workhorse.worker.reporter value, which
+// every SDK shares. The body of workhorse.worker.reporter_failed names the callback with the same
+// value (ADR 0131 section 6, item 5).
 type reporterCallback struct {
-	name  string
 	value string
 }
 
@@ -80,12 +80,14 @@ func reportReporterFailure(
 	if suppressed > 0 {
 		detail = fmt.Sprintf(reporterFailureDetail, suppressed)
 	}
+	// The application logger gets slog.LevelError. The standard output sink writes it at WARN,
+	// because the catalogue has no error record (ADR 0131 section 4.3).
 	logWorkerEvent(
 		context.Background(),
 		logger,
 		slog.LevelError,
 		reporterFailedEvent,
-		fmt.Sprintf(reporterFailureMessage, callback.name, detail),
+		fmt.Sprintf(reporterFailureMessage, callback.value, detail),
 		func() []any {
 			return []any{
 				slog.String(workerIDAttribute, workerID),

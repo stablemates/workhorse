@@ -1,7 +1,7 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { queryFencedWrite } from "./fenced-write.js";
 import { WorkhorseError } from "../errors.js";
-import { logInfo } from "../telemetry.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import type {
   ChildTask,
   ChildTaskOptions,
@@ -351,6 +351,7 @@ export class ChildTasksModule extends QueueModule {
     type: string,
     payload: EncodedJson,
     options: ChildTaskOptions = {},
+    sink?: WorkerLogSink,
   ): Promise<CreateChildResult<TResult>> {
     const build: BuildChildRequest = async (versions) =>
       this.childRequest(
@@ -378,8 +379,9 @@ export class ChildTasksModule extends QueueModule {
     if (row.status !== "created" && row.status !== "completed") {
       throw new Error(`Unexpected child status: ${row.status}`);
     }
-    logInfo("workhorse.task.child_processed", "Child task processed", {
+    writeLog(sink, "info", "workhorse.task.child_processed", "Child task processed", {
       "workhorse.task.id": parent.id,
+      "workhorse.queue.name": parent.queue,
       "workhorse.child.name": name,
       "workhorse.child.status": row.status,
       "workhorse.worker.id": workerId,
@@ -391,12 +393,14 @@ export class ChildTasksModule extends QueueModule {
     parent: ClaimedTask,
     workerId: string,
     children: readonly EncodedChildRequest[],
+    sink?: WorkerLogSink,
   ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
     return this.createChildrenWithMode<ChildOutcomes<TResult>>(
       parent,
       workerId,
       children,
       "settled",
+      sink,
     );
   }
 
@@ -404,8 +408,9 @@ export class ChildTasksModule extends QueueModule {
     parent: ClaimedTask,
     workerId: string,
     children: readonly EncodedChildRequest[],
+    sink?: WorkerLogSink,
   ): Promise<CreateChildrenResult<TResult>> {
-    return this.createChildrenWithMode<TResult>(parent, workerId, children, "all_success");
+    return this.createChildrenWithMode<TResult>(parent, workerId, children, "all_success", sink);
   }
 
   private async createChildrenWithMode<TResult extends Record<string, Json>>(
@@ -413,6 +418,7 @@ export class ChildTasksModule extends QueueModule {
     workerId: string,
     children: readonly EncodedChildRequest[],
     mode: "settled" | "all_success",
+    sink: WorkerLogSink | undefined,
   ): Promise<CreateChildrenResult<TResult>> {
     const build: BuildChildRequest = async (versions) => {
       const members = await Promise.all(
@@ -464,8 +470,9 @@ export class ChildTasksModule extends QueueModule {
       joinedAt: child.joinedAt === null ? null : new Date(child.joinedAt),
       result: child.result ?? null,
     }));
-    logInfo("workhorse.task.child_processed", "Child set processed", {
+    writeLog(sink, "info", "workhorse.task.child_processed", "Child set processed", {
       "workhorse.task.id": parent.id,
+      "workhorse.queue.name": parent.queue,
       "workhorse.child.count": mapped.length,
       "workhorse.child.status": row.status,
       "workhorse.worker.id": workerId,

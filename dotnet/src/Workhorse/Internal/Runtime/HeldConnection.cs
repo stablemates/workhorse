@@ -102,9 +102,14 @@ internal sealed class HeldConnection
     /// the connection stays clean.</exception>
     /// <exception cref="RoundLostException">The deadline passed while the round ran. The connection
     /// is lost.</exception>
-    internal IReadOnlyList<Row> Round(long deadline, SqlCatalogue.Statement statement, NpgsqlParameter[] parameters)
+    /// <remarks>
+    /// The round marks <paramref name="send"/> just before its heartbeat statement goes out, and when
+    /// the connection is lost, because the statement can still go out then. A round that fails with
+    /// <paramref name="send"/> unmarked sent no heartbeat statement.
+    /// </remarks>
+    internal IReadOnlyList<Row> Round(long deadline, SqlCatalogue.Statement statement, NpgsqlParameter[] parameters, RoundSend send)
     {
-        var request = new Request(deadline, statement, parameters);
+        var request = new Request(deadline, statement, parameters, send);
         var lost = false;
         lock (_lock)
         {
@@ -136,6 +141,8 @@ internal sealed class HeldConnection
         {
             // The statement still runs, so the connection cannot serve the next round. The worker
             // does not wait for it: the cleanup task cancels it and disposes of the connection.
+            // The connection thread can still send the heartbeat statement, so it counts as sent.
+            send.MarkStatementSent();
             Released.TrySetResult();
             _ = Task.Run(CleanupAsync);
             throw new RoundLostException();
@@ -307,6 +314,9 @@ internal sealed class HeldConnection
                 throw new RoundExpiredException("Heartbeat round reached its deadline");
             }
 
+            // From here, PostgreSQL can have the heartbeat statement, also when the round fails later,
+            // for example when its COMMIT ends after the deadline.
+            request.Send.MarkStatementSent();
             var rows = Sql.Rows(_connection, request.Statement, request.Parameters, TimeoutSeconds(deadline), command => _cancel = command.Cancel);
             Execute(SessionCommands.Commit, deadline);
 
@@ -404,9 +414,11 @@ internal sealed class HeldConnection
     private static int TimeoutSeconds(long deadline) =>
         (int)Math.Min(int.MaxValue, Math.Max(1, (deadline - Monotonic.Now() + 999_999_999) / 1_000_000_000) + 1);
 
-    private sealed class Request(long deadline, SqlCatalogue.Statement statement, NpgsqlParameter[] parameters)
+    private sealed class Request(long deadline, SqlCatalogue.Statement statement, NpgsqlParameter[] parameters, RoundSend send)
     {
         internal long Deadline { get; } = deadline;
+
+        internal RoundSend Send { get; } = send;
 
         internal SqlCatalogue.Statement Statement { get; } = statement;
 
@@ -418,6 +430,24 @@ internal sealed class HeldConnection
 
         internal bool Done { get; set; }
     }
+}
+
+/// <summary>
+/// Whether the heartbeat statement of one batch can have gone out to PostgreSQL. The send path marks
+/// it just before the statement goes out. The failure report of the round reads it, and not the
+/// type of the error: a <see cref="RoundDeadlineException"/> can come before the statement, when the
+/// round got no connection, or after it, when its <c>COMMIT</c> ended after the deadline (ADR 0131
+/// section 6.1).
+/// </summary>
+internal sealed class RoundSend
+{
+    private volatile bool _statementSent;
+
+    /// <summary>Whether the heartbeat statement can have gone out.</summary>
+    internal bool StatementSent => _statementSent;
+
+    /// <summary>Records that the heartbeat statement goes out, or can still go out.</summary>
+    internal void MarkStatementSent() => _statementSent = true;
 }
 
 /// <summary>

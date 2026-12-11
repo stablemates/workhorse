@@ -34,7 +34,8 @@ import run.workhorse.testing.ScratchDatabase;
 /**
  * SM-1696: a reporter callback that throws never stops the worker, and the worker logs its failures
  * at most once in each interval. SM-1726: the log is the catalogued {@code
- * workhorse.worker.reporter_failed} record, and each report path has its own guard.
+ * workhorse.worker.reporter_failed} record. ADR 0131: the record goes to one destination, and its
+ * body names the callback with its shared {@code workhorse.worker.reporter} value.
  */
 @ExtendWith(ScratchDatabase.class)
 @Timeout(value = 60, unit = TimeUnit.SECONDS)
@@ -176,12 +177,12 @@ class WorkerReporterDatabaseTest {
       worker.close();
     }
 
-    assertEquals(1, logger.reports("onRegistrationError"), String.valueOf(logger.messages));
+    assertEquals(1, logger.reports("registration_error"), String.valueOf(logger.messages));
     // SM-1726: the report is the catalogued event with the callback and the error type. It never
     // carries the error message.
     assertTrue(
         logger.messages.contains(
-            "Workhorse worker onRegistrationError reporter failed {event.name=workhorse.worker"
+            "Workhorse worker registration_error reporter failed {event.name=workhorse.worker"
                 + ".reporter_failed, workhorse.worker.id="
                 + worker.workerId()
                 + ", workhorse.worker.reporter=registration_error,"
@@ -197,7 +198,7 @@ class WorkerReporterDatabaseTest {
     worker.start();
     try {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (logger.reports("onRegistrationError") < 2 && System.nanoTime() < deadline) {
+      while (logger.reports("registration_error") < 2 && System.nanoTime() < deadline) {
         Thread.sleep(10);
       }
     } finally {
@@ -254,12 +255,12 @@ class WorkerReporterDatabaseTest {
       worker.close();
     }
 
-    assertEquals(1, logger.reports("onNotificationError"), String.valueOf(logger.messages));
+    assertEquals(1, logger.reports("notification_error"), String.valueOf(logger.messages));
     assertTrue(
         logger.messages.stream()
             .anyMatch(
                 message ->
-                    message.startsWith("Workhorse worker onNotificationError reporter failed {")
+                    message.startsWith("Workhorse worker notification_error reporter failed {")
                         && message.contains("workhorse.worker.reporter=notification_error")
                         && message.contains("error.type=java.lang.IllegalStateException")),
         String.valueOf(logger.messages));
@@ -267,7 +268,7 @@ class WorkerReporterDatabaseTest {
         logger.messages.stream().noneMatch(message -> message.contains("alert is offline")),
         String.valueOf(logger.messages));
     // Each callback has its own limit, so the notification reports do not hide this one.
-    assertEquals(1, logger.reports("onRegistrationError"), String.valueOf(logger.messages));
+    assertEquals(1, logger.reports("registration_error"), String.valueOf(logger.messages));
   }
 
   /** A log processor that throws for each {@code workhorse.worker.reporter_failed} record. */
@@ -283,8 +284,43 @@ class WorkerReporterDatabaseTest {
     }
   }
 
+  private Worker reporterWorker(
+      @Nullable RecordingLogger logger, OpenTelemetrySdk sdk, AtomicInteger calls) {
+    Worker.Builder builder =
+        Worker.builder(offlineRegistry())
+            .queues(queueName)
+            .pollingOnly(true)
+            .pollInterval(Duration.ofMillis(10))
+            .registryInterval(Duration.ofMillis(100))
+            .shutdownGrace(Duration.ZERO)
+            .telemetry(WorkhorseTelemetry.of(sdk))
+            .onRegistrationError(
+                error -> {
+                  calls.incrementAndGet();
+                  throw new IllegalStateException("alert client is offline");
+                });
+    if (logger != null) {
+      builder.logger(logger);
+    }
+    return builder.build();
+  }
+
+  private static void runUntilTwoCalls(Worker worker, AtomicInteger calls) throws Exception {
+    worker.start();
+    try {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (calls.get() < 2 && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+      assertTrue(calls.get() >= 2, "the worker keeps refreshing its registration");
+    } finally {
+      worker.close();
+    }
+  }
+
+  /** ADR 0131: with a logger and an OpenTelemetry logs bridge, only the logger gets the record. */
   @Test
-  void aThrowingOpenTelemetryLogPathStillGivesTheLoggerRecord() throws Exception {
+  void theLoggerGetsTheReporterRecordAndOpenTelemetryDoesNot() throws Exception {
     FailingReporterLogs logs = new FailingReporterLogs();
     RecordingLogger logger = new RecordingLogger();
     try (OpenTelemetrySdk sdk =
@@ -292,43 +328,33 @@ class WorkerReporterDatabaseTest {
             .setLoggerProvider(SdkLoggerProvider.builder().addLogRecordProcessor(logs).build())
             .build()) {
       AtomicInteger calls = new AtomicInteger();
-      Worker worker =
-          Worker.builder(offlineRegistry())
-              .queues(queueName)
-              .pollingOnly(true)
-              .pollInterval(Duration.ofMillis(10))
-              .registryInterval(Duration.ofMillis(100))
-              .shutdownGrace(Duration.ZERO)
-              .logger(logger)
-              .telemetry(WorkhorseTelemetry.of(sdk))
-              .onRegistrationError(
-                  error -> {
-                    calls.incrementAndGet();
-                    throw new IllegalStateException("alert client is offline");
-                  })
-              .build();
-      worker.start();
-      try {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (calls.get() < 2 && System.nanoTime() < deadline) {
-          Thread.sleep(10);
-        }
-        assertTrue(calls.get() >= 2, "the worker keeps refreshing its registration");
-      } finally {
-        worker.close();
-      }
+      Worker worker = reporterWorker(logger, sdk, calls);
+      runUntilTwoCalls(worker, calls);
 
-      // The OpenTelemetry path threw, and System.Logger still has the one bounded record.
-      assertEquals(1, logs.attempts.get(), "the OpenTelemetry path received the record");
-      assertEquals(1, logger.reports("onRegistrationError"), String.valueOf(logger.messages));
+      assertEquals(0, logs.attempts.get(), "OpenTelemetry gets no record");
+      assertEquals(1, logger.reports("registration_error"), String.valueOf(logger.messages));
       assertTrue(
           logger.messages.contains(
-              "Workhorse worker onRegistrationError reporter failed {event.name=workhorse.worker"
+              "Workhorse worker registration_error reporter failed {event.name=workhorse.worker"
                   + ".reporter_failed, workhorse.worker.id="
                   + worker.workerId()
                   + ", workhorse.worker.reporter=registration_error,"
                   + " error.type=java.lang.IllegalStateException}"),
           String.valueOf(logger.messages));
+    }
+  }
+
+  /** An OpenTelemetry log path that throws never reaches the worker, and gets one record. */
+  @Test
+  void aThrowingOpenTelemetryLogPathDoesNotStopTheWorker() throws Exception {
+    FailingReporterLogs logs = new FailingReporterLogs();
+    try (OpenTelemetrySdk sdk =
+        OpenTelemetrySdk.builder()
+            .setLoggerProvider(SdkLoggerProvider.builder().addLogRecordProcessor(logs).build())
+            .build()) {
+      AtomicInteger calls = new AtomicInteger();
+      runUntilTwoCalls(reporterWorker(null, sdk, calls), calls);
+      assertEquals(1, logs.attempts.get(), "the OpenTelemetry path received the one record");
     }
   }
 }

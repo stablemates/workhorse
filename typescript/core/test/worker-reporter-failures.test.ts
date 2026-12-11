@@ -6,7 +6,8 @@ import { Worker, type WorkerOptions, type WorkerQueueApi } from "../src/worker.j
 
 // SM-1655: onRegistrationError, onNotificationError and onMaintenance observe the worker. A throw
 // or a rejected promise from one of them must not stop the run, and the report of such a failure
-// is bounded. SM-1726: the report is the catalogued workhorse.worker.reporter_failed record.
+// is bounded. SM-1726: the report is the catalogued workhorse.worker.reporter_failed record. ADR
+// 0131: the record goes to one destination, and never to the console.
 
 const tickPhase: MaintenancePhaseResult = {
   phase: "promote",
@@ -178,22 +179,13 @@ describe("worker reporter failures", () => {
         expect((call[0] as Error).message).toBe("registry offline");
       }
       // Within one interval, the worker reports each reporter once, with the catalogued name, the
-      // callback, and the error type. The report never carries the error message.
-      expect(consoleError.mock.calls.map((call) => call[0])).toEqual([
-        "Workhorse worker onRegistrationError reporter failed",
-        "Workhorse worker onMaintenance reporter failed",
-      ]);
-      expect(consoleError.mock.calls[0]![1]).toEqual({
-        "event.name": "workhorse.worker.reporter_failed",
-        "workhorse.worker.id": workerId,
-        "workhorse.worker.reporter": "registration_error",
-        "error.type": "Error",
-      });
+      // shared reporter value, and the error type. The report never carries the error message.
+      expect(consoleError).not.toHaveBeenCalled();
       expect(telemetry.records).toEqual([
         {
           severity: "warn",
           eventName: "workhorse.worker.reporter_failed",
-          body: "Workhorse worker onRegistrationError reporter failed",
+          body: "Workhorse worker registration_error reporter failed",
           attributes: {
             "workhorse.worker.id": workerId,
             "workhorse.worker.reporter": "registration_error",
@@ -203,7 +195,7 @@ describe("worker reporter failures", () => {
         {
           severity: "warn",
           eventName: "workhorse.worker.reporter_failed",
-          body: "Workhorse worker onMaintenance reporter failed",
+          body: "Workhorse worker maintenance reporter failed",
           attributes: {
             "workhorse.worker.id": workerId,
             "workhorse.worker.reporter": "maintenance",
@@ -212,7 +204,6 @@ describe("worker reporter failures", () => {
         },
       ]);
       expect(JSON.stringify(telemetry.records)).not.toContain("alert client offline");
-      expect(JSON.stringify(consoleError.mock.calls)).not.toContain("alert client offline");
       // Let rejection tracking run before the check.
       await sleep(10);
       expect(unhandled).toEqual([]);
@@ -243,8 +234,9 @@ describe("worker reporter failures", () => {
     }
     await expect(run).resolves.toBeUndefined();
     await sleep(10);
-    expect(consoleError.mock.calls.map((call) => call[0])).toEqual([
-      "Workhorse worker onNotificationError reporter failed",
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(telemetry.records.map((record) => record.body)).toEqual([
+      "Workhorse worker notification_error reporter failed",
     ]);
     expect(telemetry.records.map((record) => record.attributes)).toEqual([
       {
@@ -257,10 +249,38 @@ describe("worker reporter failures", () => {
   });
 
   for (const [kind, reporter] of Object.entries(failures)) {
-    it(`does not let a console failure escape after ${kind} from a reporter`, async () => {
-      consoleError.mockImplementation(() => {
-        throw new Error("console inspection failed");
+    it(`does not let a provider failure escape after ${kind} from a reporter`, async () => {
+      telemetry.unregister();
+      let attempts = 0;
+      const unregister = registerTelemetryProvider({
+        emitLog(record) {
+          if (record.eventName === "workhorse.worker.reporter_failed") {
+            attempts += 1;
+            throw new Error("log exporter offline");
+          }
+        },
+        createCounter: () => ({ add() {} }),
+        createHistogram: () => ({ record() {} }),
+        createGauge: () => ({ record() {} }),
+        registerObservations: () => () => {},
+        activeContext: () => undefined,
+        injectTraceContext: () => null,
+        extractTraceContext: () => undefined,
+        withSpan: async (_name, _attributes, operation) =>
+          operation({
+            setAttribute() {
+              return this;
+            },
+            setAttributes() {
+              return this;
+            },
+            setStatus() {
+              return this;
+            },
+            recordException() {},
+          }),
       });
+      telemetry = { records: [], unregister };
       const fake = reporterQueue();
       const worker = new Worker(fake.queue, {
         ...options,
@@ -270,7 +290,7 @@ describe("worker reporter failures", () => {
       const run = worker.run();
       try {
         await vi.waitFor(() => {
-          expect(consoleError).toHaveBeenCalledTimes(2);
+          expect(attempts).toBe(2);
           expect(fake.counts.claims).toBeGreaterThan(2);
         });
       } finally {
@@ -278,59 +298,11 @@ describe("worker reporter failures", () => {
       }
       await expect(run).resolves.toBeUndefined();
       await sleep(10);
+      // The provider wins, so the lost record goes to no second destination.
+      expect(consoleError).not.toHaveBeenCalled();
       expect(unhandled).toEqual([]);
     });
   }
-
-  it("writes to the console when the telemetry provider throws", async () => {
-    telemetry.unregister();
-    const unregister = registerTelemetryProvider({
-      emitLog(record) {
-        if (record.eventName === "workhorse.worker.reporter_failed") {
-          throw new Error("log exporter offline");
-        }
-      },
-      createCounter: () => ({ add() {} }),
-      createHistogram: () => ({ record() {} }),
-      createGauge: () => ({ record() {} }),
-      registerObservations: () => () => {},
-      activeContext: () => undefined,
-      injectTraceContext: () => null,
-      extractTraceContext: () => undefined,
-      withSpan: async (_name, _attributes, operation) =>
-        operation({
-          setAttribute() {
-            return this;
-          },
-          setAttributes() {
-            return this;
-          },
-          setStatus() {
-            return this;
-          },
-          recordException() {},
-        }),
-    });
-    telemetry = { records: [], unregister };
-    const fake = reporterQueue();
-    const worker = new Worker(fake.queue, {
-      ...options,
-      onRegistrationError: failures["a synchronous throw"]!(),
-    });
-    const run = worker.run();
-    try {
-      await vi.waitFor(() => {
-        expect(consoleError).toHaveBeenCalledTimes(1);
-        expect(fake.counts.claims).toBeGreaterThan(2);
-      });
-    } finally {
-      worker.stop();
-    }
-    await expect(run).resolves.toBeUndefined();
-    expect(consoleError.mock.calls[0]![0]).toBe(
-      "Workhorse worker onRegistrationError reporter failed",
-    );
-  });
 
   it("keeps the last known pause after a registration failure and a reporter failure", async () => {
     const fake = reporterQueue({ registrations: [{ paused: true }] });
@@ -363,7 +335,7 @@ describe("worker reporter failures", () => {
     const run = worker.run();
     try {
       await vi.waitFor(() => expect(registrationReporter.mock.calls.length).toBeGreaterThan(2));
-      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(telemetry.records).toHaveLength(1);
       const before = registrationReporter.mock.calls.length;
       offsetMs = 61_000;
       await vi.waitFor(() =>
@@ -373,11 +345,10 @@ describe("worker reporter failures", () => {
       worker.stop();
     }
     await run;
-    expect(consoleError).toHaveBeenCalledTimes(2);
-    expect(consoleError.mock.calls[1]![0]).toMatch(
-      /^Workhorse worker onRegistrationError reporter failed after \d+ unreported failures$/,
-    );
+    expect(consoleError).not.toHaveBeenCalled();
     expect(telemetry.records).toHaveLength(2);
-    expect(telemetry.records[1]!.body).toBe(consoleError.mock.calls[1]![0]);
+    expect(telemetry.records[1]!.body).toMatch(
+      /^Workhorse worker registration_error reporter failed after \d+ unreported failures$/,
+    );
   });
 });

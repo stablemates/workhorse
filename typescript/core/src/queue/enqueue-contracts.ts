@@ -5,7 +5,13 @@ import {
   WorkhorseError,
   translatableErrorCode,
 } from "../errors.js";
-import { injectTraceContext, logDebug, telemetryMetrics, withSpan } from "../telemetry.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
+import {
+  injectTraceContext,
+  telemetryMetrics,
+  withSpan,
+  type WorkhorseLogEvent,
+} from "../telemetry.js";
 import type {
   ClaimedTask,
   Idempotency,
@@ -36,6 +42,7 @@ import { compileContractSchema, parseStoredContractSchema } from "../contract-sc
 import { QueueModule, type QueueModuleContext } from "./module-context.js";
 import {
   checkedCopy,
+  checkedTextOf,
   encodeJson,
   encodeStoredJson,
   parseContractJson,
@@ -604,7 +611,8 @@ export function encodeEnqueueRequests(
  * checks read only the value, so they run before any statement.
  */
 export function encodeResult(task: ClaimedTask, result: Json): EncodedJson {
-  const encoded = encodeJson(result, `Result of task type ${task.type}`);
+  // A frozen copy that the worker gave to a completion override has its checked text already.
+  const encoded = checkedTextOf(result) ?? encodeJson(result, `Result of task type ${task.type}`);
   assertStorableResult(task.type, encoded.text);
   return encoded;
 }
@@ -635,7 +643,7 @@ const EXPONENT_NUMBER = /\d[eE][+-]?\d/;
 // refusal would stop the worker rather than fail the attempt. The error carries no part of the
 // result, so the failure envelope that reports it stays storable.
 function assertStorableResult(taskType: string, serialized: string): string {
-  if (hasUnstorableEscape(serialized)) {
+  if (hasUnstorableEscape(serialized) || LONE_SURROGATE.test(serialized)) {
     throw new TypeError(
       `${taskType} result contains a NUL character or an unpaired surrogate, which PostgreSQL jsonb cannot store`,
     );
@@ -644,6 +652,10 @@ function assertStorableResult(taskType: string, serialized: string): string {
 }
 
 const UNSTORABLE_ESCAPE_START = /\\u(?:0000|[dD])/;
+
+// A literal surrogate outside a pair. JSON.stringify escapes a lone surrogate, but a
+// `JSON.rawJSON` string token can hold one literally, and the driver would send it as U+FFFD.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const JSON_ESCAPE = /\\(?:u([0-9a-fA-F]{4})|[^])/g;
 
 /**
@@ -1164,14 +1176,15 @@ export class EnqueueContractsModule extends QueueModule {
   /**
    * Serialize a batch of requests, submit it through `submit`, and map the rows. On a contract
    * mismatch, PostgreSQL enqueued nothing: the client reloads the named contracts and submits the
-   * batch one more time.
+   * batch one more time. With a worker log sink, the enqueue records go to that sink.
    */
   async submitEnqueueRequests(
     requests: readonly EncodedEnqueueRequest[],
     transaction: Queryable,
     submit: (serializedInput: string) => Promise<readonly EnqueueRow[]>,
+    sink?: WorkerLogSink,
   ): Promise<EnqueueResult[]> {
-    return this.enqueueManyWithResultsAttempt(requests, transaction, true, submit);
+    return this.enqueueManyWithResultsAttempt(requests, transaction, true, submit, sink);
   }
 
   private async serializeEnqueueRequests(
@@ -1271,6 +1284,7 @@ export class EnqueueContractsModule extends QueueModule {
     transaction: Queryable,
     refreshOnMismatch: boolean,
     submit: (serializedInput: string) => Promise<readonly EnqueueRow[]>,
+    sink: WorkerLogSink | undefined,
   ): Promise<EnqueueResult[]> {
     const requests = encoded.map(({ request }) => request);
     const queueNames = new Set(
@@ -1316,7 +1330,7 @@ export class EnqueueContractsModule extends QueueModule {
             if (!refreshOnMismatch) {
               throw new Error("Contract policy changed again while retrying enqueue");
             }
-            return this.enqueueManyWithResultsAttempt(encoded, transaction, false, submit);
+            return this.enqueueManyWithResultsAttempt(encoded, transaction, false, submit, sink);
           }
           const enqueueResults = result.rows.map((row): EnqueueResult => {
             if (row.task_id === null || row.outcome === "contract_mismatch") {
@@ -1343,7 +1357,7 @@ export class EnqueueContractsModule extends QueueModule {
             if (outcome === "contract_mismatch" || row.task_id === null) continue;
             const logDetailsByOutcome: Record<
               EnqueueOutcome,
-              readonly [Parameters<typeof logDebug>[0], string]
+              readonly [WorkhorseLogEvent, string]
             > = {
               accepted: ["workhorse.task.enqueued", "Task enqueued"],
               replayed: ["workhorse.task.enqueue_replayed", "Idempotent enqueue replayed"],
@@ -1355,7 +1369,7 @@ export class EnqueueContractsModule extends QueueModule {
               coalesced: ["workhorse.task.throttled", "Throttled enqueue coalesced"],
             };
             const [eventName, body] = logDetailsByOutcome[outcome];
-            logDebug(eventName, body, {
+            writeLog(sink, "debug", eventName, body, {
               "workhorse.task.id": row.task_id,
               "workhorse.task.type": request.type,
               "workhorse.queue.name": request.options?.queue ?? this.context.defaultQueue,

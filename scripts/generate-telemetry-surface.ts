@@ -15,7 +15,8 @@ const header = [
   "# governs this surface and ADR 0048 places it in the OpenTelemetry adapter: a removed or renamed",
   "# instrument, span, or attribute is breaking, as is a changed unit or kind, and an addition is",
   "# not. Log event names are not listed, because WorkhorseLogEvent is an exported union and",
-  "# api/typescript.txt already prints every member.",
+  "# api/typescript.txt already prints every member. The attributes also include the attribute",
+  "# constants of the JVM Names.java, because the JVM writes log events that only it has.",
   "",
 ].join("\n");
 

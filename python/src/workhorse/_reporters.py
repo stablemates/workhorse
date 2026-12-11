@@ -8,14 +8,13 @@ never calls the failed reporter again for its own failure.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from contextlib import suppress
 from threading import Lock
 from time import monotonic
 from typing import Final
 
-from ._telemetry import emit_log
+from ._stdout_log import WorkerLogSink
 
 # A reporter callback that always fails writes to the log at most once in this interval.
 REPORTER_FAILURE_REPORT_INTERVAL_SECONDS = 60.0
@@ -27,14 +26,13 @@ _REPORTER_VALUES = {
     "on_notification_error": "notification_error",
 }
 
-_LOGGER = logging.getLogger("workhorse.worker")
-
 
 class ReporterFailures:
     """When the worker last logged a failure of each reporter callback."""
 
-    def __init__(self, worker_id: str) -> None:
+    def __init__(self, worker_id: str, log_sink: WorkerLogSink) -> None:
         self._worker_id = worker_id
+        self._log_sink = log_sink
         self._lock = Lock()
         # For each callback: when the worker last logged a failure, and the failures since then
         # that it did not log.
@@ -61,19 +59,19 @@ class ReporterFailures:
             suppressed = 0 if state is None else state[1]
             self._state[name] = (now, 0)
         detail = f" after {suppressed} unreported failures" if suppressed > 0 else ""
-        body = f"Workhorse worker {name} reporter failed{detail}"
+        # The body names the callback with its shared value, as in each SDK (ADR 0131 section 6).
+        body = f"Workhorse worker {_REPORTER_VALUES[name]} reporter failed{detail}"
         # The report names the error type only. The error message can hold application data.
         attributes = {
             "workhorse.worker.id": self._worker_id,
             "workhorse.worker.reporter": _REPORTER_VALUES[name],
             "error.type": _error_type(failure),
         }
-        # Each path has its own guard, so a failure of one path does not stop the other. The
-        # diagnostic path must not become a second failure.
+        # The record goes to one destination: the application logger provider when one is set,
+        # else standard output (ADR 0131 section 3.3). The diagnostic path must not become a
+        # second failure.
         with suppress(Exception):
-            _LOGGER.error(body, extra={"event.name": REPORTER_FAILED_EVENT, **attributes})
-        with suppress(Exception):
-            emit_log("WARN", REPORTER_FAILED_EVENT, body, attributes)
+            self._log_sink.emit("WARN", REPORTER_FAILED_EVENT, body, attributes)
 
 
 def _error_type(failure: Exception) -> str:

@@ -4,8 +4,10 @@ import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.logs.LogRecordBuilder;
 import io.opentelemetry.api.logs.Logger;
 import io.opentelemetry.api.logs.LoggerBuilder;
+import io.opentelemetry.api.logs.LoggerProvider;
 import io.opentelemetry.api.metrics.DoubleCounter;
 import io.opentelemetry.api.metrics.DoubleHistogram;
 import io.opentelemetry.api.metrics.LongCounter;
@@ -228,26 +230,54 @@ public final class OpenTelemetryTelemetry implements Telemetry {
   @Override
   public void log(
       Severity severity,
-      String event,
+      @Nullable String event,
       String body,
       Map<String, ? extends @Nullable Object> attributes) {
-    if (!Names.LOG_EVENTS.contains(event)) {
+    if (event != null && !Names.LOG_EVENTS.contains(event)) {
       return;
     }
     try {
-      bound()
-          .logger
-          .logRecordBuilder()
-          .setContext(Context.current())
-          .setSeverity(severity(severity))
-          .setSeverityText(severity.name())
-          .setEventName(event)
-          .setBody(body)
-          .setAllAttributes(attributes(attributes))
-          .emit();
+      LogRecordBuilder record =
+          bound()
+              .logger
+              .logRecordBuilder()
+              .setContext(Context.current())
+              .setSeverity(severity(severity))
+              .setSeverityText(severity.name());
+      if (event != null) {
+        record.setEventName(event);
+      }
+      record.setBody(body).setAllAttributes(attributes(attributes)).emit();
     } catch (RuntimeException ignored) {
       // The logger failed, and the record is lost. The operation that it observes continues.
     }
+  }
+
+  /**
+   * Reads the instance for each call, so a {@code GlobalOpenTelemetry} that the application
+   * registers after it builds the worker counts at the next record. The OpenTelemetry API on the
+   * class path can be older or broken, so a {@link LinkageError} is a failed check too. The check
+   * compares identity: the no-op provider is one instance, and a provider of the application is
+   * another, also when its {@code equals} says otherwise.
+   */
+  @Override
+  @SuppressWarnings("ReferenceEquality")
+  public boolean logsConfigured() {
+    try {
+      return bound().openTelemetry.getLogsBridge() != NoopLogs.PROVIDER;
+    } catch (RuntimeException | LinkageError ignored) {
+      return false;
+    }
+  }
+
+  /**
+   * The no-op logger provider. {@code LoggerProvider.noop()} looks up the incubator API with
+   * reflection at each call, so the provider is read once.
+   */
+  private static final class NoopLogs {
+    static final LoggerProvider PROVIDER = LoggerProvider.noop();
+
+    private NoopLogs() {}
   }
 
   private static io.opentelemetry.api.logs.Severity severity(Severity severity) {

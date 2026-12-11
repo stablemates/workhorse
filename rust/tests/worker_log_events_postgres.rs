@@ -822,11 +822,13 @@ async fn a_handler_logs_its_durable_calls() {
         }
     }
 
+    // Each task record of the worker carries the queue of the task (ADR 0131 section 6, item 2).
     let task = |id: uuid::Uuid, task_type: &str| {
         vec![
             ("workhorse.task.id", text(id)),
             ("workhorse.task.type", text(task_type)),
             ("workhorse.task.attempt", text(1)),
+            ("workhorse.queue.name", text(queue_name)),
             ("workhorse.worker.id", text(queue_name)),
         ]
     };
@@ -854,6 +856,7 @@ async fn a_handler_logs_its_durable_calls() {
             ("workhorse.task.id", text(parent.task_id)),
             ("workhorse.child.name", text("kid")),
             ("workhorse.child.status", text("created")),
+            ("workhorse.queue.name", text(queue_name)),
             ("workhorse.worker.id", text(queue_name)),
         ],
     );
@@ -909,6 +912,7 @@ async fn a_settlement_logs_its_ownership_events() {
             ("workhorse.task.id", text(id)),
             ("workhorse.task.type", text(task_type)),
             ("workhorse.task.attempt", text(1)),
+            ("workhorse.queue.name", text(queue_name)),
             ("workhorse.worker.id", text(queue_name)),
             (key, text(value)),
         ]
@@ -1410,19 +1414,17 @@ async fn an_attempt_logs_its_execution_records_with_the_task_identity() {
         worked.unwrap().unwrap();
     }
 
+    // Each task record of the worker carries the queue of the task (ADR 0131 section 6, item 2).
     let task = |id: uuid::Uuid, task_type: &str| {
         vec![
             ("workhorse.task.id", text(id)),
             ("workhorse.task.type", text(task_type)),
             ("workhorse.task.attempt", text(1)),
+            ("workhorse.queue.name", text(queue_name)),
             ("workhorse.worker.id", text(queue_name)),
         ]
     };
-    let attempt = |id: uuid::Uuid, task_type: &str| {
-        let mut fields = task(id, task_type);
-        fields.push(("workhorse.queue.name", text(queue_name)));
-        fields
-    };
+    let attempt = task;
     let id = succeeds.task_id.to_string();
     let started = events.one_with("workhorse.handler.started", "workhorse.task.id", &id);
     started.expect(Level::DEBUG, &attempt(succeeds.task_id, "succeeds"));
@@ -1440,9 +1442,10 @@ async fn an_attempt_logs_its_execution_records_with_the_task_identity() {
     assert_eq!(execution.field("workhorse.handler.duration_ms"), "<missing>", "{execution:?}");
     let mut completed = task(succeeds.task_id, "succeeds");
     completed.push(("workhorse.complete.accepted", text(true)));
+    // A debug record, so a successful task gives one info record (ADR 0131 section 6, item 1).
     events
         .one_with("workhorse.task.completed", "workhorse.task.id", &id)
-        .expect(Level::INFO, &completed);
+        .expect(Level::DEBUG, &completed);
 
     let failure = events.one("workhorse.task.failure_processed");
     let mut failed = task(fails.task_id, "fails");

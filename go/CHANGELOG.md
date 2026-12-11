@@ -34,6 +34,39 @@ TypeScript host, and sends those doubles to SQL. A value past the double range, 
 about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
 to these two fields only. Other numbers in a request do not change.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without `WorkerOptions.Logger` wrote its log records to `slog.Default()`, as text
+on standard error. Now it writes each worker record to standard output, one JSON object on each
+line, in the format that each Workhorse SDK writes
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+To write no record, set `WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output
+and also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or give the worker a logger that writes
+to another place, such as standard error.
+
+- The worker no longer reads `slog.Default()`. An application that called `slog.SetDefault` and
+  gave no logger must now pass `slog.Default()` as `WorkerOptions.Logger`.
+- `WORKHORSE_LOG_LEVEL` sets the threshold: `debug`, `info`, `warn`, or `off`. The default is
+  `info`. `NewWorker` now returns the error `WORKHORSE_LOG_LEVEL must be debug, info, warn, or
+  off` for another value, also when `WorkerOptions.Logger` is set.
+- A worker with `WorkerOptions.Logger` writes each record to that logger only, as before.
+- On Unix, including AIX, the worker writes to a duplicate of descriptor 1. Thus a closed standard
+  output never stops the process with `SIGPIPE`. The worker stops writing records, reports this
+  once to standard error, and continues. On Windows, a broken or closed pipe gives the same result.
+- `golang.org/x/sys` is now a direct dependency, at the version that was already in `go.sum`.
+- `workhorse.task.completed` is now a debug record. A successful task gives one info record,
+  `workhorse.task.execution_finished`.
+- `workhorse.task.child_processed` now carries `workhorse.queue.name`.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed` with
+  `workhorse.worker.id`, `workhorse.heartbeat.failure_reason`, and `error.type`. Before, it wrote
+  the warning `heartbeat round failed; retrying` without an event name.
+- The warning for a failed maintenance phase has the fixed body `Maintenance phase failed; the next
+  tick retries it` and the SQLSTATE in `db.response.status_code`. Before, the body held the error
+  message of PostgreSQL, which can hold data of a row.
+- The body of `workhorse.worker.reporter_failed` names the reporter with its shared value, such as
+  `Workhorse worker registration_error reporter failed`. The logger of the application still gets
+  the record at `slog.LevelError`. Standard output gets it at `WARN`.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

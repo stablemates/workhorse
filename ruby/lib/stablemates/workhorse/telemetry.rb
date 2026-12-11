@@ -330,15 +330,22 @@ module Stablemates
         {"workhorse.task.id" => task.id, "workhorse.task.type" => task.type, "workhorse.task.attempt" => task.attempt}
       end
 
+      # The attributes of a task record of the worker. Each one carries the queue of the claimed task
+      # (ADR 0131 section 6).
+      def task_log_attributes(task) = task_span_attributes(task).merge("workhorse.queue.name" => task.queue)
+
       def task_metric_attributes(task)
         {"workhorse.queue.name" => task.queue, "workhorse.task.type" => task.type}
       end
 
       # Whether +logger+ writes a record of +severity+. A caller checks this before it builds the
       # attributes of a record, so a disabled logger costs no work. A logger without a level writes
-      # each record, and a logger whose level check raises writes none.
+      # each record, and a logger whose level check raises writes none. A LogRoute answers for its
+      # target, and the stdout sink checks the WORKHORSE_LOG_LEVEL threshold.
       def log?(logger, severity)
+        logger = logger.target if logger.is_a?(LogRoute)
         return false if logger.nil?
+        return logger.write?(severity) if logger.is_a?(StdoutLog::Sink)
         return true unless logger.respond_to?(:level)
 
         logger.level <= LEVELS.fetch(severity)
@@ -346,13 +353,17 @@ module Stablemates
         false
       end
 
-      # Logs one named event through the caller's Logger. +logger+ may be nil.
+      # Logs one named event through the caller's Logger. +logger+ may be nil, a Logger, or the
+      # LogRoute of a worker. A route gives the record to its target. The stdout sink of a worker
+      # gets the event, the severity, the body, and the attribute Hash as data, not as text.
       #
       # A logger that raises never reaches the caller, because lifecycle code such as lease renewal
       # and shutdown logs on its way. The first failure of each logger goes to standard error
       # instead, which never calls back into that logger.
       def log(logger, severity, event, body, attributes = nil)
+        logger = logger.target if logger.is_a?(LogRoute)
         return if logger.nil?
+        return logger.emit(severity, event, body, attributes) if logger.is_a?(StdoutLog::Sink)
 
         logger.add(LEVELS.fetch(severity), nil, INSTRUMENTATION_NAME) do
           (attributes.nil? || attributes.empty?) ? "#{event}: #{body}" : "#{event}: #{body} #{JSON.generate(attributes)}"

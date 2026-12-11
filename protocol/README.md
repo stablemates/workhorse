@@ -177,6 +177,16 @@ and structured database errors. A language runtime owns local validation, handle
 concurrency, heartbeats, polling or notifications, cancellation delivery, telemetry, and graceful
 shutdown.
 
+## Standard output log format
+
+`log-format/` holds the vectors of the standard output log format. Each of the seven SDKs writes
+its worker log records in this format
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+The vectors do not depend on the SQL protocol, so they are not in `v1/`.
+[`log-format/README.md`](log-format/README.md) states how the unit test of each SDK reads them.
+`pnpm test:log-format` runs one probe program for each SDK against PostgreSQL, and compares its
+lines with `log-format/gate-expected.json`.
+
 ## Schema plan and schema runner fixture
 
 The schema plan, `sql/schema-plan.json`, holds what a schema runner needs to install and migrate

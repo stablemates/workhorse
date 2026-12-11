@@ -186,6 +186,9 @@ Stablemates::Workhorse.run_worker_process(worker)
 `ActiveJob.handle` registers one handler for all default jobs. It also registers one handler for
 each typed job in `jobs:`. The same worker can run native handlers next to the Active Job jobs.
 
+If the worker has no `logger:`, `ActiveJob.handle` gives it `Rails.logger`. The worker then writes
+its log records to the Rails log and not to standard output. Call `handle` before the worker runs.
+
 `run_worker_process` handles the termination signals. When the worker stops, an Active Job
 continuation stops at a step boundary. [Worker processes](/docs/worker-processes) shows the shape of
 the process.
@@ -197,6 +200,10 @@ the process.
   and one handler for each typed class in `jobs`.
 - `handle` raises `ArgumentError` for a listed class without a task type. It also raises
   `ArgumentError` for two classes that declare the same task type.
+- `handle` gives `Rails.logger` to a worker without a `logger:`, when `Rails.logger` is not nil. A
+  record that the worker wrote before went to standard output. After the first run of the worker,
+  this change raises `ArgumentError`. `handle` reads `Rails.logger` only for a worker without a
+  `logger:`. If `Rails.logger` raises, the worker keeps standard output.
 - The default handler calls `ActiveJob::Base.execute` with `provider_job_id` set to the task ID.
 - The typed handler builds the job from the payload and sets `executions` to the attempt number
   minus 1. It calls `perform_now` inside the `execute` callbacks. Its `job_id` comes from the

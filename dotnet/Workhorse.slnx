@@ -14,6 +14,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/Workhorse.Tests/Workhorse.Tests.csproj" />
     <Project Path="tests/Workhorse.AspNetCore.Tests/Workhorse.AspNetCore.Tests.csproj" />
+    <Project Path="tests/Workhorse.LogProbe/Workhorse.LogProbe.csproj" />
   </Folder>
   <Folder Name="/examples/">
     <Project Path="examples/Workhorse.Examples/Workhorse.Examples.csproj" />

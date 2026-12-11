@@ -1782,12 +1782,12 @@ dispatch contract. Thus, a failure of a reporter never stops a TypeScript worker
 - The worker records its own result before it calls the reporter. `worker.maintenanceTelemetry()`
   and the maintenance metrics keep the phase row. A failed registration keeps the last known pause
   value.
-- The worker reports the failure as the `workhorse.worker.reporter_failed` log event at warn,
-  through the telemetry provider. It also writes `Workhorse worker <callback> reporter failed` with
-  `console.error`. The second argument holds the event attributes. The report carries
-  `workhorse.worker.reporter` and `error.type`, never the error message. It never calls the failed
-  reporter for its own failure. If one report path throws, the worker ignores that error and still
-  uses the other path.
+- The worker reports the failure as the `workhorse.worker.reporter_failed` log event at warn, to
+  one destination: the telemetry provider when one is registered, else standard output
+  ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md),
+  section 3.3). The report carries `workhorse.worker.reporter` and `error.type`, never the error
+  message. It never calls the failed reporter for its own failure. If the report throws, the worker
+  ignores that error.
 - For each callback, the worker writes the first failure and then at most one failure in each
   60,000 ms (`REPORTER_FAILURE_REPORT_INTERVAL_MS`). The next report after unreported failures
   adds `after <n> unreported failures`.

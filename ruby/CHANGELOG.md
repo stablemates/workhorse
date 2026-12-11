@@ -22,6 +22,42 @@ about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value.
 two fields from their JSON tokens, because the json gem reads `0e2147483648` as infinity, not as 0.
 This rule applies to these two fields only, and other numbers in a request do not change.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without a `logger:` wrote no log record, apart from two warnings on standard
+error. Now it writes each worker record to standard output, one JSON object on each line, in the
+format that each Workhorse SDK writes
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+To write no record, set `WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output
+and also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or give a `logger:`.
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold: `debug`, `info`, `warn`, or `off`. The default is
+  `info`. `Worker.new` now raises `ArgumentError` with the message `WORKHORSE_LOG_LEVEL must be
+  debug, info, warn, or off` for another value, also when you give a `logger:`.
+- A worker with a `logger:` that is not nil, also `false`, writes to that logger as before, and
+  writes nothing to standard output.
+- `ActiveJob.handle` now gives `Rails.logger` to a worker without a `logger:`, when `Rails.logger`
+  is not nil. After the first run of the worker, such a change raises `ArgumentError`. Call
+  `handle` before the run. `handle` reads `Rails.logger` only for a worker without a `logger:`. If
+  `Rails.logger` raises, the worker keeps standard output.
+- A failed reporter callback and an Active Record pool that is smaller than the concurrency no
+  longer write a warning to standard error. Each one writes its record,
+  `workhorse.worker.reporter_failed` or `workhorse.worker.active_record_pool_too_small`, to the
+  logger or to standard output. On standard output, `workhorse.worker.reporter_failed` is a `WARN`
+  record. A logger still gets it at error.
+- The body of `workhorse.worker.reporter_failed` names the reporter with its shared value, such as
+  `Workhorse worker registration_error reporter failed`.
+- `workhorse.task.completed` is now a debug record. A successful task gives one info record,
+  `workhorse.task.execution_finished`.
+- Each task record of a worker now carries `workhorse.queue.name`. This includes the heartbeat
+  records, the settlement records, and the records of the handler context.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed`, once
+  for each worker of the round.
+- A child of a fork of Ruby writes its own records: `Kernel#fork`, `Process.fork`,
+  `Process.daemon`, and each server or supervisor that forks through Ruby. Workhorse does not
+  support Ruby code in a child of a fork of the C library, for example through Fiddle or a native
+  extension. Such a child can wait for a write of its parent, or write no record.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

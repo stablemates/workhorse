@@ -27,6 +27,11 @@ import { repositoryRoot } from "./packages.js";
  * Log event names are not read here. `WorkhorseLogEvent` is an exported union, so `api/typescript.txt`
  * already prints every member and the compiler already refuses an unlisted one.
  *
+ * The JVM SDK writes log events that only it has, and their attributes reach OpenTelemetry too.
+ * Every attribute the JVM emits is a constant of `Names.java`, and the JVM telemetry surface test
+ * fails on a constant that is not in the snapshot. So the reader also takes each attribute
+ * constant of that file. A constant whose name starts with `SPAN_` is a span name and is skipped.
+ *
  * `scripts/generate-telemetry-surface.ts` writes the rendering to `api/telemetry.txt`.
  */
 
@@ -42,6 +47,24 @@ const observationType = "TelemetryObservationDefinition";
 
 /** The `typescript/` packages whose `src` emits telemetry. */
 const emittingPackages = ["core", "otel"] as const;
+
+/** The JVM file whose constants name every attribute that the JVM SDK emits. */
+const jvmNames = "jvm/workhorse/src/main/java/run/workhorse/internal/telemetry/Names.java";
+
+/** One `public static final String NAME = "workhorse.…";` declaration, over one or two lines. */
+const jvmConstant = /public static final String (\w+)\s*=\s*"(workhorse\.[^"]+)";/g;
+
+/** The attribute names that `Names.java` declares. */
+export function jvmAttributes(source: string): string[] {
+  const attributes: string[] = [];
+  for (const match of source.matchAll(jvmConstant)) {
+    const [, constant, name] = match;
+    if (constant !== undefined && name !== undefined && !constant.startsWith("SPAN_")) {
+      attributes.push(name);
+    }
+  }
+  return attributes;
+}
 
 export interface TelemetryInstrument {
   readonly name: string;
@@ -183,6 +206,11 @@ export async function telemetrySurface(): Promise<TelemetrySurface> {
       ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS),
     );
   }
+  const declared = jvmAttributes(await readFile(path.join(repositoryRoot, jvmNames), "utf8"));
+  if (declared.length === 0) {
+    throw new Error(`Read no attributes from ${jvmNames}; the reader no longer matches the source`);
+  }
+  for (const attribute of declared) collector.attributes.add(attribute);
   // A reader that stops matching the source would otherwise generate an empty snapshot, and an
   // empty snapshot passes every rename. Refuse to write one instead.
   if (collector.instruments.size === 0 || collector.spans.size === 0) {

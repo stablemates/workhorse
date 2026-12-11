@@ -16,7 +16,8 @@ module Stablemates
         # One running attempt. +renew+ takes the monotonic send time of an accepted round;
         # +settle+ takes a status other than +accepted+ and +busy+; +fail+ takes an error +settle+
         # raised. +lease_ends_at+ returns the monotonic end of the local lease window, or nil once
-        # the window is closed. A busy retry never runs past it.
+        # the window is closed. A busy retry never runs past it. +logger+ is the Telemetry::LogRoute
+        # of the worker, or a Logger.
         Member = Data.define(:worker_id, :task, :lease_ms, :interval, :renew, :settle, :fail, :logger,
           :lease_ends_at)
 
@@ -668,28 +669,29 @@ module Stablemates
         # (+RoundExpired+) renews nothing, and the caller keeps the connection. RoundTimeout and
         # PG::Error go to the caller, which discards the connection. Each round that gets no
         # statuses, also one with no time left after serialization, counts once in
-        # +workhorse.worker.heartbeat.round_failure+.
+        # +workhorse.worker.heartbeat.round_failure+, and writes one
+        # +workhorse.worker.heartbeat_round_failed+ record for each worker of the round
+        # (+round_failed+).
         def send_pooled(batches, deadline)
           sent_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           payload = batches.map { |worker_id, group| {"workerId" => worker_id, "leases" => leases(group)} }
           params = [JSON.generate(payload)]
           timeout = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
           unless timeout.positive?
-            Telemetry.record_heartbeat_round_failure(RoundExpired.new)
+            round_failed(batches, RoundExpired.new)
             return []
           end
 
           rows = begin
             yield SqlCatalogue::HEARTBEAT_POOL_V1, params, timeout
           rescue RoundExpired => e
-            Telemetry.record_heartbeat_round_failure(e)
+            round_failed(batches, e)
             return []
           rescue RoundTimeout, PG::Error => e
-            Telemetry.record_heartbeat_round_failure(e)
+            round_failed(batches, e)
             raise
           rescue => e
-            # A skipped round sends no log record: the lease watchdog handles rounds that keep failing.
-            Telemetry.record_heartbeat_round_failure(e)
+            round_failed(batches, e)
             return []
           end
           statuses = Array.new(batches.size) { {} }
@@ -701,6 +703,30 @@ module Stablemates
           busy = batches.each_with_index.flat_map { |(_worker_id, group), index| settle(group, statuses[index], sent_at) }
           report_late_renewals(late)
           busy
+        end
+
+        # Reports one failed round: one count in +workhorse.worker.heartbeat.round_failure+, and one
+        # warning for each distinct worker of +batches+, through the log route of that worker. The
+        # statement carries every batch, and it fails as one unit, so no lease of the round was
+        # renewed. A worker whose leases fill several batches gets one record. The record does not
+        # depend on the metric. A round that reached its deadline has no error of PostgreSQL, so its
+        # +error.type+ is +timeout+, the text of the failure reason (ADR 0131 section 6.1).
+        def round_failed(batches, error)
+          Telemetry.record_heartbeat_round_failure(error)
+          reason = Telemetry.heartbeat_round_failure_reason(error)
+          error_type = (error.is_a?(RoundTimeout) || error.is_a?(RoundExpired)) ? "timeout" : error.class.name
+          workers = {}
+          batches.each { |worker_id, group| workers[worker_id] ||= group.first }
+          workers.each do |worker_id, member|
+            Telemetry.log(member.logger, :warn, "workhorse.worker.heartbeat_round_failed",
+              "Heartbeat round failed; the worker retries",
+              "workhorse.worker.id" => worker_id, "workhorse.heartbeat.failure_reason" => reason,
+              "error.type" => error_type)
+          end
+          nil
+        rescue
+          # The record observes the failure. It must not replace the error of the round.
+          nil
         end
 
         # Collects the late renewals of one round, before +settle+ moves the lease windows. A
@@ -807,7 +833,7 @@ module Stablemates
         end
 
         def report(member, status)
-          attributes = Telemetry.task_span_attributes(member.task).merge("workhorse.worker.id" => member.worker_id)
+          attributes = Telemetry.task_log_attributes(member.task).merge("workhorse.worker.id" => member.worker_id)
           if status == "accepted"
             Telemetry.log(member.logger, :debug, "workhorse.task.heartbeat_accepted", "Task heartbeat accepted",
               attributes)

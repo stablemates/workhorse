@@ -31,6 +31,7 @@ pub mod schema;
 mod sql_catalogue_generated;
 #[cfg(feature = "sqlx")]
 mod sqlx_transport;
+mod stdout_log;
 mod task_groups;
 mod telemetry;
 mod types;

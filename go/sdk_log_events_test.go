@@ -406,21 +406,27 @@ func TestWorkerWritesItsTaskLogEvents(t *testing.T) {
 	})
 	waitForLogRecord(t, &logs, "workhorse.task.child_processed", map[string]any{
 		"level": "INFO", "msg": "Child task processed", "workhorse.task.id": durableID,
-		"workhorse.worker.id": workerID, "workhorse.child.name": "child", "workhorse.child.status": "created",
+		"workhorse.queue.name": queueName, "workhorse.worker.id": workerID, "workhorse.child.name": "child",
+		"workhorse.child.status": "created",
 	})
 	waitForLogRecord(t, &logs, "workhorse.task.child_processed", map[string]any{
-		"workhorse.task.id": durableID, "workhorse.child.name": "child", "workhorse.child.status": "completed",
-	})
-	waitForLogRecord(t, &logs, "workhorse.task.child_processed", map[string]any{
-		"level": "INFO", "msg": "Child set processed", "workhorse.task.id": parentSetID,
-		"workhorse.worker.id": workerID, "workhorse.child.count": 1, "workhorse.child.status": "created",
+		"workhorse.task.id": durableID, "workhorse.queue.name": queueName, "workhorse.child.name": "child",
+		"workhorse.child.status": "completed",
 	})
 	waitForLogRecord(t, &logs, "workhorse.task.child_processed", map[string]any{
 		"level": "INFO", "msg": "Child set processed", "workhorse.task.id": parentSetID,
-		"workhorse.worker.id": workerID, "workhorse.child.count": 1, "workhorse.child.status": "completed",
+		"workhorse.queue.name": queueName, "workhorse.worker.id": workerID, "workhorse.child.count": 1,
+		"workhorse.child.status": "created",
 	})
+	waitForLogRecord(t, &logs, "workhorse.task.child_processed", map[string]any{
+		"level": "INFO", "msg": "Child set processed", "workhorse.task.id": parentSetID,
+		"workhorse.queue.name": queueName, "workhorse.worker.id": workerID, "workhorse.child.count": 1,
+		"workhorse.child.status": "completed",
+	})
+	// A successful task gives one info record, so the completion record is debug (ADR 0131).
 	waitForLogRecord(t, &logs, "workhorse.task.completed", map[string]any{
-		"workhorse.task.id": durableID, "workhorse.complete.accepted": true,
+		"level": "DEBUG", "msg": "Task completed", "workhorse.task.id": durableID,
+		"workhorse.queue.name": queueName, "workhorse.complete.accepted": true,
 	})
 	waitForLogRecord(t, &logs, "workhorse.task.heartbeat_accepted", map[string]any{
 		"level": "DEBUG", "msg": "Task heartbeat accepted", "workhorse.task.id": slowID,

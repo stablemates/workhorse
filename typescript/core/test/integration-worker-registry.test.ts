@@ -429,16 +429,8 @@ describe("worker registry", () => {
       // SM-1655: a throwing onRegistrationError is a reporter failure, not a cleanup failure.
       await expect(running).rejects.toBe(closeFailure);
       await expect(registration()).resolves.toBeUndefined();
-      expect(consoleError).toHaveBeenCalledOnce();
-      expect(consoleError).toHaveBeenCalledWith(
-        "Workhorse worker onRegistrationError reporter failed",
-        {
-          "event.name": "workhorse.worker.reporter_failed",
-          "workhorse.worker.id": workerId,
-          "workhorse.worker.reporter": "registration_error",
-          "error.type": registrationFailure.name,
-        },
-      );
+      // ADR 0131: the reporter failure is one worker record, and never a console line.
+      expect(consoleError).not.toHaveBeenCalled();
     } finally {
       consoleError.mockRestore();
     }

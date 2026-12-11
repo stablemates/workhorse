@@ -44,6 +44,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
@@ -61,6 +62,7 @@ import run.workhorse.internal.Suspension;
 import run.workhorse.internal.Values;
 import run.workhorse.internal.telemetry.Names;
 import run.workhorse.internal.telemetry.Telemetry;
+import run.workhorse.internal.telemetry.WorkerLogSink;
 import run.workhorse.internal.telemetry.WorkerTelemetry;
 
 /**
@@ -182,7 +184,7 @@ public final class Worker implements AutoCloseable {
   private final @Nullable Consumer<Throwable> onNotificationError;
   // For each reporter callback, when the worker last logged a failure of it.
   final Map<String, ReporterFailures> reporterFailures = new ConcurrentHashMap<>();
-  private final System.Logger logger;
+  private final WorkerLogSink logSink;
   private final WorkerTelemetry telemetry;
   private final JsonCodec codec;
   private final Map<String, Registration> handlers;
@@ -395,6 +397,9 @@ public final class Worker implements AutoCloseable {
 
   private Worker(Builder builder) {
     PgjdbcVersion.require();
+    // An invalid WORKHORSE_LOG_LEVEL stops the constructor, also with a logger (ADR 0131, 2).
+    this.logSink =
+        WorkerLogSink.create(builder.logger, builder.telemetry.telemetry(), builder.environment);
     // A DataSource reports no pool size, so only a declared size can fail this check (ADR 0071,
     // rule 4). An unknown size leaves the check to the readiness check at startup.
     if (builder.poolMaxSize != null && builder.poolMaxSize < MIN_POOL_MAX_SIZE) {
@@ -450,10 +455,13 @@ public final class Worker implements AutoCloseable {
     this.retryDelay = builder.retryDelay;
     this.onRegistrationError = builder.onRegistrationError;
     this.onNotificationError = builder.onNotificationError;
-    this.logger = builder.logger;
     this.telemetry = new WorkerTelemetry(builder.telemetry.telemetry());
     this.codec = builder.codec;
-    this.handlers = Map.copyOf(builder.handlers);
+    // One ordered snapshot of the handlers. The registration records below run code of the
+    // application, such as a Builder.logger that registers another handler. That change must not
+    // reach this worker or stop the constructor.
+    Map<String, Registration> registered = new LinkedHashMap<>(builder.handlers);
+    this.handlers = Map.copyOf(registered);
     this.claimTaskTypes = new TreeMap<>(handlers).keySet().toArray(String[]::new);
     Map<String, BatchCoordinator> batches = new HashMap<>();
     for (Map.Entry<String, Registration> entry : handlers.entrySet()) {
@@ -469,9 +477,13 @@ public final class Worker implements AutoCloseable {
       }
     }
     this.coordinators = Map.copyOf(batches);
-    for (Map.Entry<String, Registration> entry : new TreeMap<>(handlers).entrySet()) {
+    // In the order of registration, as the TypeScript worker writes each record when the
+    // application registers the handler. The log format gate compares this order.
+    for (Map.Entry<String, Registration> entry : registered.entrySet()) {
       logRegistered(entry.getKey(), entry.getValue().batchOptions);
     }
+    // The internal queue writes its records, such as the enqueue records of a task group add of a
+    // handler context, to the log sink of this worker.
     this.queue =
         new Queue(
             connections,
@@ -479,7 +491,8 @@ public final class Worker implements AutoCloseable {
                 .defaultQueue(queueNames.get(0))
                 .codec(codec)
                 .telemetry(builder.telemetry)
-                .build());
+                .build(),
+            logSink);
     this.heartbeat = Heartbeat.dedicated(dataSource);
     this.sdkVersion = SdkVersion.current();
     this.hostname = localHostname();
@@ -588,8 +601,9 @@ public final class Worker implements AutoCloseable {
 
   /**
    * Runs {@link #run} on a worker-owned platform thread, and returns at once. If the run ends
-   * without a {@link #stop}, the worker logs the type of its error at {@code ERROR} at once, as the
-   * event {@code workhorse.worker.run_failed}, and {@link #close} throws the error.
+   * without a {@link #stop}, the worker writes the type of its error at once, as the event {@code
+   * workhorse.worker.run_failed}, and {@link #close} throws the error. A {@link Builder#logger}
+   * gets the record at {@code ERROR}, and OpenTelemetry and standard output get it at warn.
    *
    * @throws IllegalStateException if the worker already runs on its own thread
    */
@@ -1398,7 +1412,7 @@ public final class Worker implements AutoCloseable {
                 System.Logger.Level.WARNING,
                 "workhorse.worker.claims_abandoned",
                 "Claims still in flight at the shutdown deadline were abandoned",
-                Map.of("workhorse.worker.claims", inFlight));
+                Map.of(Names.WORKER_CLAIMS, inFlight));
             closeClaims(run);
             releaseLateClaims(run);
             break;
@@ -1444,7 +1458,7 @@ public final class Worker implements AutoCloseable {
         System.Logger.Level.WARNING,
         "workhorse.worker.stop_step_abandoned",
         "A stop step did not finish before the shutdown deadline",
-        Map.of("workhorse.worker.stop_step", name));
+        Map.of(Names.WORKER_STOP_STEP, name));
   }
 
   /**
@@ -1825,7 +1839,7 @@ public final class Worker implements AutoCloseable {
           System.Logger.Level.WARNING,
           "workhorse.worker.claim_isolation",
           "Claims need read committed isolation; configure the pool at read committed",
-          Map.of("workhorse.isolation_level", isolation.isolationLevel()));
+          Map.of(Names.ISOLATION_LEVEL, isolation.isolationLevel()));
       run.empty++;
       run.emptyWait = new EmptyWait(System.nanoTime() + dispatchWait(run), null);
       return;
@@ -2467,7 +2481,7 @@ public final class Worker implements AutoCloseable {
               System.Logger.Level.WARNING,
               "workhorse.worker.stop_step_abandoned",
               "A stop step did not finish before the shutdown deadline",
-              Map.of("workhorse.worker.stop_step", name));
+              Map.of(Names.WORKER_STOP_STEP, name));
           return false;
         }
         try {
@@ -2945,7 +2959,7 @@ public final class Worker implements AutoCloseable {
     /** Whether a fused completion handed this task's slot over. It changes under the state lock. */
     boolean handedOver;
 
-    final TaskCancellation cancellation = new TaskCancellation();
+    final TaskCancellation cancellation;
     private final AtomicReference<@Nullable Ownership> ownership = new AtomicReference<>();
 
     /** Set by the drain for an attempt that still runs at the end of the unwind window. */
@@ -2971,11 +2985,13 @@ public final class Worker implements AutoCloseable {
     private static final int STARTED = 1;
     private static final int ABANDONED = 2;
 
-    private Active(Claimed claimed, RunState run, int cohort, long order) {
+    private Active(
+        Claimed claimed, RunState run, int cohort, long order, Consumer<String> callbackFailed) {
       this.claimed = claimed;
       this.run = run;
       this.cohort = cohort;
       this.order = order;
+      this.cancellation = new TaskCancellation(callbackFailed);
     }
 
     /** The task this attempt runs. */
@@ -3157,7 +3173,13 @@ public final class Worker implements AutoCloseable {
     slots.busyTotal++;
     // Dispatch assigns the claim order here. A batch coordinator cannot read the arrival order off
     // its own lock, because handler threads reach that lock in scheduler order.
-    Active task = new Active(claimed, run, chosen, dispatchSequence++);
+    Active task =
+        new Active(
+            claimed,
+            run,
+            chosen,
+            dispatchSequence++,
+            errorType -> cancellationCallbackFailed(claimed.task, errorType));
     active.add(task);
     Runnable body = () -> runClaimedTask(task, run);
     try {
@@ -3408,7 +3430,7 @@ public final class Worker implements AutoCloseable {
     Map<String, @Nullable Object> attributes = taskAttributes(task);
     attributes.put("workhorse.complete.accepted", accepted);
     if (accepted) {
-      log(System.Logger.Level.INFO, "workhorse.task.completed", "Task completed", attributes);
+      log(System.Logger.Level.DEBUG, "workhorse.task.completed", "Task completed", attributes);
       arbiter.submit(Outcome.COMPLETED);
       return;
     }
@@ -3917,7 +3939,7 @@ public final class Worker implements AutoCloseable {
           System.Logger.Level.WARNING,
           "workhorse.worker.claims_abandoned",
           "Claims still in flight at the shutdown deadline were abandoned",
-          Map.of("workhorse.worker.claims", 1));
+          Map.of(Names.WORKER_CLAIMS, 1));
     }
     wake.signal();
   }
@@ -4446,6 +4468,15 @@ public final class Worker implements AutoCloseable {
           @Override
           public void lateRenewals(int count, long marginNanos) {
             reportLateRenewals(count, marginNanos);
+          }
+
+          @Override
+          public void roundFailed(String reason, String errorType) {
+            log(
+                System.Logger.Level.WARNING,
+                "workhorse.worker.heartbeat_round_failed",
+                "Heartbeat round failed; the worker retries",
+                Map.of(Names.HEARTBEAT_FAILURE_REASON, reason, "error.type", errorType));
           }
 
           @Override
@@ -5060,31 +5091,28 @@ public final class Worker implements AutoCloseable {
   }
 
   /**
-   * Writes one log event to {@code System.Logger} and, when its name is a TypeScript event name, to
-   * OpenTelemetry. Both carry {@code workhorse.worker.id}. A logger that throws never reaches the
-   * caller, because a log record must not change a claim, a settlement, or a handler run.
+   * Writes one worker record, with {@code workhorse.worker.id}, to the one destination that the log
+   * sink selects: {@link Builder#logger}, else OpenTelemetry, else standard output (ADR 0131). A
+   * destination that throws never reaches the caller, because a log record must not change a claim,
+   * a settlement, or a handler run. A record without an event name has a {@code null} {@code
+   * event}.
    */
-  void log(System.Logger.Level level, String event, String body, Map<String, ?> attributes) {
+  void log(
+      System.Logger.Level level, @Nullable String event, String body, Map<String, ?> attributes) {
     Map<String, @Nullable Object> fields = new LinkedHashMap<>();
     fields.put("workhorse.worker.id", workerId);
     fields.putAll(attributes);
-    // Each path has its own guard, so a failure of one path does not stop the other.
-    try {
-      telemetry.log(level, event, body, fields);
-    } catch (RuntimeException ignored) {
-      // OpenTelemetry failed.
-    }
-    try {
-      if (!logger.isLoggable(level)) {
-        return;
-      }
-      Map<String, @Nullable Object> logged = new LinkedHashMap<>();
-      logged.put("event.name", event);
-      logged.putAll(fields);
-      logger.log(level, body + " " + logged);
-    } catch (RuntimeException ignored) {
-      // The logger failed.
-    }
+    logSink.log(level, event, body, fields);
+  }
+
+  /**
+   * Writes the record of a cancellation callback of {@code task} that threw. The record has no
+   * event name, as before ADR 0131. It names the error type only.
+   */
+  private void cancellationCallbackFailed(ClaimedTask task, String errorType) {
+    Map<String, @Nullable Object> attributes = taskAttributes(task);
+    attributes.put("error.type", errorType);
+    log(System.Logger.Level.WARNING, null, "Cancellation callback failed", attributes);
   }
 
   /**
@@ -5117,29 +5145,17 @@ public final class Worker implements AutoCloseable {
       return;
     }
     String detail = suppressed > 0 ? " after " + suppressed + " unreported failures" : "";
-    String event = "workhorse.worker.reporter_failed";
-    String body = "Workhorse worker " + name + " reporter failed" + detail;
+    String reporter = reporterValue(name);
     Map<String, @Nullable Object> fields = new LinkedHashMap<>();
-    fields.put("workhorse.worker.id", workerId);
-    fields.put(Names.WORKER_REPORTER, reporterValue(name));
+    fields.put(Names.WORKER_REPORTER, reporter);
     fields.put("error.type", failure.getClass().getName());
-    // Each path has its own guard, so a failure of one path does not stop the other. The
-    // diagnostic path must not become a second failure.
-    try {
-      telemetry.log(System.Logger.Level.ERROR, event, body, fields);
-    } catch (RuntimeException ignored) {
-      // OpenTelemetry failed.
-    }
-    try {
-      if (logger.isLoggable(System.Logger.Level.ERROR)) {
-        Map<String, @Nullable Object> logged = new LinkedHashMap<>();
-        logged.put("event.name", event);
-        logged.putAll(fields);
-        logger.log(System.Logger.Level.ERROR, body + " " + logged);
-      }
-    } catch (RuntimeException ignored) {
-      // The logger failed.
-    }
+    // The body names the callback with its shared value (ADR 0131, 6). Standard output and
+    // OpenTelemetry get WARN, and a System.Logger keeps ERROR (ADR 0131, 4.3).
+    log(
+        System.Logger.Level.ERROR,
+        "workhorse.worker.reporter_failed",
+        "Workhorse worker " + reporter + " reporter failed" + detail,
+        fields);
   }
 
   /** The {@code workhorse.worker.reporter} value of a reporter callback, which every SDK shares. */
@@ -5176,22 +5192,17 @@ public final class Worker implements AutoCloseable {
   }
 
   /**
-   * Logs the type of the error that ended a run of {@link #start} without a stop. The record names
-   * the error type only, because the message and the stack trace can hold application data.
+   * Writes the type of the error that ended a run of {@link #start} without a stop, as {@code
+   * workhorse.worker.run_failed}, to the destination of each worker record. The record names the
+   * error type only, because the message and the stack trace can hold application data. The line is
+   * complete when the call returns, so the thread of {@link #start} ends after it.
    */
   private void logFailure(Throwable error) {
-    try {
-      if (!logger.isLoggable(System.Logger.Level.ERROR)) {
-        return;
-      }
-      Map<String, @Nullable Object> fields = new LinkedHashMap<>();
-      fields.put("event.name", "workhorse.worker.run_failed");
-      fields.put("workhorse.worker.id", workerId);
-      fields.put("error.type", error.getClass().getName());
-      logger.log(System.Logger.Level.ERROR, "Worker run ended without a stop " + fields);
-    } catch (RuntimeException ignored) {
-      // The logger failed.
-    }
+    log(
+        System.Logger.Level.ERROR,
+        "workhorse.worker.run_failed",
+        "Worker run ended without a stop",
+        Map.of("error.type", error.getClass().getName()));
   }
 
   private static RuntimeException unchecked(Throwable error) {
@@ -5214,7 +5225,7 @@ public final class Worker implements AutoCloseable {
               System.Logger.Level.WARNING,
               "workhorse.worker.stop_step_abandoned",
               "A stop step did not finish before the shutdown deadline",
-              Map.of("workhorse.worker.stop_step", step));
+              Map.of(Names.WORKER_STOP_STEP, step));
           return;
         }
         try {
@@ -5340,7 +5351,10 @@ public final class Worker implements AutoCloseable {
     private @Nullable RetryDelay retryDelay;
     private @Nullable Consumer<Throwable> onRegistrationError;
     private @Nullable Consumer<Throwable> onNotificationError;
-    private System.Logger logger = System.getLogger(Worker.class.getName());
+    private System.@Nullable Logger logger;
+    // The environment that the worker reads WORKHORSE_LOG_LEVEL and OTEL_SERVICE_NAME from. Tests
+    // give their own values, so they do not change the process environment.
+    private UnaryOperator<@Nullable String> environment = System::getenv;
     private JsonCodec codec = JsonCodec.standard();
     private WorkhorseTelemetry telemetry = WorkhorseTelemetry.global();
     private @Nullable Integer cohorts;
@@ -5521,9 +5535,29 @@ public final class Worker implements AutoCloseable {
       return this;
     }
 
-    /** The logger. The default is {@code System.getLogger("run.workhorse.Worker")}. */
+    /**
+     * The logger that gets each worker record, in place of OpenTelemetry and standard output.
+     * Without a logger, a record goes to OpenTelemetry when the worker telemetry has a logs bridge,
+     * else to standard output as one JSON line (ADR 0131). {@code WORKHORSE_LOG_LEVEL} sets the
+     * threshold of standard output only. To send the records to {@code java.util.logging} or SLF4J,
+     * give a logger from {@link System#getLogger}.
+     *
+     * <p>The worker calls {@link System.Logger#log(System.Logger.Level, java.util.ResourceBundle,
+     * String, Object...)} with no resource bundle. The text is the body and the attributes, for
+     * example {@code Worker paused locally {event.name=workhorse.worker.paused,
+     * workhorse.worker.id=w1}}. The one parameter is an unmodifiable {@code Map<String, Object>} of
+     * the same attributes, with {@code event.name} first. The worker adds no placeholder such as
+     * {@code {0}} to the text, so a logger that formats the text with its parameters writes it
+     * unchanged.
+     */
     public Builder logger(System.Logger logger) {
       this.logger = Objects.requireNonNull(logger, "logger");
+      return this;
+    }
+
+    /** The environment that {@link #build} reads, for tests. */
+    Builder environment(UnaryOperator<@Nullable String> environment) {
+      this.environment = Objects.requireNonNull(environment, "environment");
       return this;
     }
 
@@ -5608,7 +5642,9 @@ public final class Worker implements AutoCloseable {
     /**
      * Builds the worker.
      *
-     * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.12
+     * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.12,
+     *     or {@code WORKHORSE_LOG_LEVEL} is not {@code debug}, {@code info}, {@code warn}, or
+     *     {@code off}
      * @throws IllegalArgumentException if the heartbeat is not less than the lease, the cohorts
      *     exceed the concurrency, or a batch handler's maximum size exceeds the concurrency
      */

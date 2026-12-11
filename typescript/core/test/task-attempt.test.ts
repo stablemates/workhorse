@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeadlineExceededError, ExecutionTimeoutError } from "../src/errors.js";
 import { createHandlerContext } from "../src/handler-context.js";
 import type { ScheduleWaitResult } from "../src/queue/checkpoints-progress-waits.js";
+import { WorkerLogSink, stdoutLogResource } from "../src/stdout-log.js";
 import { TaskAttempt, type TaskAttemptServices } from "../src/task-attempt.js";
 import {
   registerTelemetryProvider,
@@ -42,6 +43,8 @@ function fakeServices() {
   const services: TaskAttemptServices = {
     workerId: "attempt-worker",
     leaseMs: 30_000,
+    // Off: these tests read the records of the registered test provider only.
+    logSink: new WorkerLogSink(null, stdoutLogResource("unknown_service:nodejs")),
     acknowledgeCancel: vi.fn<TaskAttemptServices["acknowledgeCancel"]>(async () => true),
     expireOwned: vi.fn<TaskAttemptServices["expireOwned"]>(async () => "deadline_exceeded"),
     addHeartbeatLease: (_task, status) => {

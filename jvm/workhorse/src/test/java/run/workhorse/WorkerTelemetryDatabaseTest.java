@@ -732,6 +732,50 @@ class WorkerTelemetryDatabaseTest {
   }
 
   /**
+   * [heartbeat round failed record] ADR 0131, 6.1: the failed round of SM-1704 writes one {@code
+   * workhorse.worker.heartbeat_round_failed} record at warn. The worker has no logs bridge and no
+   * meter, so the record does not depend on the metric, and it goes to standard output.
+   */
+  @Test
+  void writesTheFailedRoundRecordWithoutTheMetric() {
+    AtomicInteger rounds = new AtomicInteger();
+    DataSource failing = failFirstHeartbeat(dataSource, rounds);
+    UUID taskId = queue.enqueue("email.send", Map.of(), options()).taskId();
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker subject =
+          Worker.builder(failing)
+              .queues(queueName)
+              .pollingOnly(true)
+              .pollInterval(Duration.ofMillis(10))
+              .disableRegistry(true)
+              .telemetry(WorkhorseTelemetry.of(io.opentelemetry.api.OpenTelemetry.noop()))
+              .lease(Duration.ofSeconds(10))
+              .heartbeat(Duration.ofMillis(100))
+              .handle(
+                  "email.send",
+                  Object.class,
+                  (context, payload) -> {
+                    waitUntil(() -> renewed(taskId));
+                    return null;
+                  })
+              .build();
+      assertTrue(subject.runOnce());
+      List<String> failed =
+          stdout.events("workhorse.worker.heartbeat_round_failed").stream()
+              .filter(
+                  line -> line.contains("\"workhorse.heartbeat.failure_reason\":\"connection\""))
+              .toList();
+      assertEquals(1, failed.size(), String.valueOf(stdout.lines));
+      String line = failed.get(0);
+      assertTrue(line.contains("\"severityText\":\"WARN\",\"severityNumber\":13"), line);
+      assertTrue(line.contains("\"body\":\"Heartbeat round failed; the worker retries\""), line);
+      // The worker gives the round the error that its connection source wraps.
+      assertTrue(line.contains("\"error.type\":\"run.workhorse.DatabaseException\""), line);
+      assertTrue(line.contains("\"workhorse.worker.id\":\"" + subject.workerId() + "\""), line);
+    }
+  }
+
+  /**
    * SM-1704: the first heartbeat round fails before PostgreSQL returns its statuses. The worker
    * counts it once in {@code workhorse.worker.heartbeat.round_failure}, and not in {@code
    * workhorse.worker.heartbeat.failure}. The next round renews the lease, and the task completes.

@@ -2,9 +2,14 @@ import type { QueryResult, QueryResultRow } from "pg";
 import { describe, expect, it } from "vitest";
 import { createHandlerContext } from "../src/handler-context.js";
 import { Queue } from "../src/queue.js";
-import { TaskContractValidationError } from "../src/queue/enqueue-contracts.js";
+import { encodeResult, TaskContractValidationError } from "../src/queue/enqueue-contracts.js";
 import { SQL_STATEMENTS } from "../src/queue/sql-catalogue.generated.js";
-import { checkedCopy, encodeStoredJson } from "../src/queue/stored-json.js";
+import {
+  checkedCopy,
+  checkedTextOf,
+  copyOfEncoded,
+  encodeStoredJson,
+} from "../src/queue/stored-json.js";
 import type { TaskAttempt } from "../src/task-attempt.js";
 import type {
   ChildTaskOptions,
@@ -85,6 +90,24 @@ describe("values that Workhorse stores as JSON", () => {
     await expect(complete).rejects.toThrow(`Result of task type invoice.send must contain only`);
     await expect(complete).rejects.toThrow(detail);
     expect(statements).toEqual([]);
+  });
+
+  it("refuses a handler result with a literal lone surrogate in a raw string token", async () => {
+    const rawJson = Reflect.get(JSON, "rawJSON") as (text: string) => unknown;
+    // The driver would send the literal surrogate as U+FFFD, so jsonb would store other text.
+    for (const token of ['"\uD800"', '"x\uDC00"', '"\uD800\\uDC00"']) {
+      const { queue, statements } = recordingQueue();
+      await expect(
+        queue.complete(parent, "worker", { value: rawJson(token) } as never),
+      ).rejects.toThrow("invoice.send result contains a NUL character or an unpaired surrogate");
+      expect(statements).toEqual([]);
+    }
+    // A literal surrogate pair is one character, so the check passes and the write statement runs.
+    const { queue, statements } = recordingQueue();
+    await queue
+      .complete(parent, "worker", { value: rawJson('"\uD83D\uDE00"') } as never)
+      .catch(() => undefined);
+    expect(statements).toContain(SQL_STATEMENTS.complete_v1);
   });
 
   it("refuses an unstorable value in each enqueue of a batch before the write statement", async () => {
@@ -1059,6 +1082,86 @@ describe("checkedCopy", () => {
     expect(() => checkedCopy({ n: Number.NaN }, "Value")).toThrow(
       new TypeError("Value must contain only finite numbers, but $.n is NaN"),
     );
+  });
+});
+
+describe("copyOfEncoded", () => {
+  it("gives a new frozen copy for each call, with the checked text for a completion", () => {
+    const rawJson = Reflect.get(JSON, "rawJSON") as (text: string) => unknown;
+    const value = {
+      big: rawJson("12345678901234567890"),
+      negativeZero: rawJson("-0"),
+      escaped: rawJson('"\\u0061"'),
+      lone: rawJson('"\uD800"'),
+      list: [1, ["a"]],
+      ["__proto__"]: { kept: true },
+    };
+    const text = encodeStoredJson(value as never, "Value");
+    const first = copyOfEncoded({ text });
+    const second = copyOfEncoded({ text });
+    expect(first).not.toBe(second);
+    expect(encodeStoredJson(first, "Value")).toBe(text);
+    // Each copy is deeply frozen, and the encoder gets its checked text back.
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen((first as { list: unknown[] }).list)).toBe(true);
+    expect(Object.isFrozen((first as { list: unknown[][] }).list[1])).toBe(true);
+    expect(checkedTextOf(first)).toEqual({ text });
+    expect(checkedTextOf(second)).toEqual({ text });
+    expect(checkedTextOf({ ...(first as object) } as Json)).toBeUndefined();
+  });
+
+  it("copies deep text without a call stack overflow", () => {
+    // Deeper than any value that the recursive encoder accepts.
+    const depth = 100_000;
+    const objects = copyOfEncoded({ text: `${'{"a":'.repeat(depth)}1${"}".repeat(depth)}` });
+    const arrays = copyOfEncoded({ text: `${"[".repeat(depth)}"x"${"]".repeat(depth)}` });
+    let level = 0;
+    let cursor: unknown = objects;
+    while (typeof cursor === "object" && cursor !== null && "a" in cursor) {
+      cursor = (cursor as { a: unknown }).a;
+      level += 1;
+    }
+    expect([level, cursor]).toEqual([depth, 1]);
+    level = 0;
+    cursor = arrays;
+    while (Array.isArray(cursor)) {
+      cursor = cursor[0];
+      level += 1;
+    }
+    expect([level, cursor]).toEqual([depth, "x"]);
+  });
+
+  it("gives a completion the checked text of a deep copy without a second encoding", () => {
+    // Deeper than any value that the recursive encoder accepts, so only the reuse can pass.
+    const depth = 100_000;
+    const text = `${'{"a":'.repeat(depth)}1${"}".repeat(depth)}`;
+    const copy = copyOfEncoded({ text });
+    expect(encodeResult(parent, copy)).toEqual({ text });
+  });
+
+  it("gives the value of JSON.parse for text without raw tokens", () => {
+    const samples: Json[] = [
+      null,
+      true,
+      0,
+      -1.5e-7,
+      "",
+      'quote " and \\ and \n',
+      [],
+      {},
+      [1, [], {}, "x", [null, false]],
+      { a: { b: [1, 2, { c: "d" }] }, "": 0, "key with space": [] },
+    ];
+    for (const sample of samples) {
+      const text = encodeStoredJson(sample, "Value");
+      expect(copyOfEncoded({ text })).toEqual(JSON.parse(text));
+      expect(encodeStoredJson(copyOfEncoded({ text }), "Value")).toBe(text);
+    }
+    // Whitespace between tokens, as PostgreSQL jsonb text has.
+    expect(copyOfEncoded({ text: '{"a": [1, {"b": null}], "c": "d"}' })).toEqual({
+      a: [1, { b: null }],
+      c: "d",
+    });
   });
 });
 

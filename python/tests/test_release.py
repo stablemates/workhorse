@@ -100,6 +100,19 @@ def test_python_support_contract_matches_repository_declarations(database_url: s
     assert str(version_number[0] // 10_000) in postgres_majors
 
 
+def _application_lines(stdout: str) -> list[str]:
+    """The lines of standard output that are not worker records of format 1."""
+    lines: list[str] = []
+    for line in stdout.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        if not (isinstance(record, dict) and record.get("scope") == {"name": "workhorse"}):
+            lines.append(line)
+    return lines
+
+
 def test_built_distributions_run_the_documented_examples(
     database_url: str,
     tmp_path: Path,
@@ -138,7 +151,8 @@ def test_built_distributions_run_the_documented_examples(
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "Python lifecycle example completed"
+    # The worker of the example writes its records to standard output as JSON lines (ADR 0131).
+    assert _application_lines(result.stdout) == ["Python lifecycle example completed"]
 
     async_result = subprocess.run(
         [
@@ -154,7 +168,7 @@ def test_built_distributions_run_the_documented_examples(
         timeout=20,
     )
     assert async_result.returncode == 0, async_result.stderr
-    assert async_result.stdout.strip() == "Python async driver example completed"
+    assert _application_lines(async_result.stdout) == ["Python async driver example completed"]
 
     version = _repository_toml("python", "pyproject.toml")["project"]["version"]
     for distribution in ("wheel", "sdist"):
@@ -208,9 +222,9 @@ def test_built_distributions_run_the_documented_examples(
                 timeout=20,
             )
             assert worker_result.returncode == 0, worker_result.stderr
-            assert worker_result.stdout.strip() == (
+            assert _application_lines(worker_result.stdout) == [
                 f"Python {driver} async worker example completed"
-            )
+            ]
 
 
 # An older hatchling release that pyproject.toml still accepts. The test pins it so the

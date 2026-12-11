@@ -1,0 +1,653 @@
+{
+  "$comment": [
+    "The standard output log record vectors of ADR 0131. Each SDK unit test reads this file, builds each record with the internal record type of its writer, and compares the bytes that its encoder gives with expected.",
+    "record.timeUnixNano is the time of the record in nanoseconds since the Unix epoch, as decimal text. record.severity is debug, info, warn, or error. A record without eventName has no event name. A record has body, bodyHex, or bodyUtf16. bodyHex is the bytes of the body as lowercase hexadecimal. bodyUtf16 is the body as a list of UTF-16 code units, each an integer from 0 to 65535.",
+    "record.attributes is a list in the order that the SDK gives the attributes to the writer. type is string, int, double, bool, null, string[], int[], or bool[]. A list can hold null items. An int outside the range -(2^53 - 1) to 2^53 - 1 tests the rule that drops it.",
+    "resource is the resource that the writer resolved from the environment. environment.json holds the rules of the resolution.",
+    "expected is the complete line that the writer gives to standard output, with its line end.",
+    "A vector with utf16Only applies only to an SDK whose strings can hold a lone surrogate: TypeScript, Python, the JVM, and .NET. The other SDKs skip it. Its record has bodyUtf16 in place of body, so that the file holds no lone surrogate escape and each JSON parser can read it.",
+    "A vector with rawUtf8Only applies only to an SDK whose strings can hold bytes that are not valid UTF-8: Go and Ruby. The other SDKs skip it. Its record can have bodyHex in place of body, and an attribute can have keyHex in place of key: the bytes as lowercase hexadecimal.",
+    "The file escapes each character outside printable ASCII, so each code point is visible."
+  ],
+  "format": 1,
+  "vectors": [
+    {
+      "id": "info-task-execution-finished",
+      "description": "A plain INFO record of a task attempt. The writer sorts the attribute keys.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.execution_finished",
+        "body": "Task execution finished",
+        "attributes": [
+          {
+            "key": "workhorse.task.id",
+            "type": "string",
+            "value": "0193b3f2-7c1e-7d2a-9f00-5a1b2c3d4e5f"
+          },
+          {
+            "key": "workhorse.task.type",
+            "type": "string",
+            "value": "email.send"
+          },
+          {
+            "key": "workhorse.task.attempt",
+            "type": "int",
+            "value": 1
+          },
+          {
+            "key": "workhorse.queue.name",
+            "type": "string",
+            "value": "mail"
+          },
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          },
+          {
+            "key": "workhorse.handler.outcome",
+            "type": "string",
+            "value": "succeeded"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "billing-worker",
+        "telemetry.sdk.language": "nodejs"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.execution_finished\",\"body\":\"Task execution finished\",\"attributes\":{\"workhorse.handler.outcome\":\"succeeded\",\"workhorse.queue.name\":\"mail\",\"workhorse.task.attempt\":1,\"workhorse.task.id\":\"0193b3f2-7c1e-7d2a-9f00-5a1b2c3d4e5f\",\"workhorse.task.type\":\"email.send\",\"workhorse.worker.id\":\"worker-a\"},\"resource\":{\"service.name\":\"billing-worker\",\"telemetry.sdk.language\":\"nodejs\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "debug-task-completed",
+      "description": "A DEBUG record with a boolean attribute. The milliseconds are zero and stay in the text.",
+      "record": {
+        "timeUnixNano": "1796890530000000000",
+        "severity": "debug",
+        "eventName": "workhorse.task.completed",
+        "body": "Task completed",
+        "attributes": [
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          },
+          {
+            "key": "workhorse.complete.accepted",
+            "type": "bool",
+            "value": true
+          },
+          {
+            "key": "workhorse.task.attempt",
+            "type": "int",
+            "value": 2
+          },
+          {
+            "key": "workhorse.task.id",
+            "type": "string",
+            "value": "0193b3f2-7c1e-7d2a-9f00-5a1b2c3d4e5f"
+          },
+          {
+            "key": "workhorse.queue.name",
+            "type": "string",
+            "value": "mail"
+          },
+          {
+            "key": "workhorse.task.type",
+            "type": "string",
+            "value": "email.send"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:python",
+        "telemetry.sdk.language": "python"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.000Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.000Z\",\"severityText\":\"DEBUG\",\"severityNumber\":5,\"eventName\":\"workhorse.task.completed\",\"body\":\"Task completed\",\"attributes\":{\"workhorse.complete.accepted\":true,\"workhorse.queue.name\":\"mail\",\"workhorse.task.attempt\":2,\"workhorse.task.id\":\"0193b3f2-7c1e-7d2a-9f00-5a1b2c3d4e5f\",\"workhorse.task.type\":\"email.send\",\"workhorse.worker.id\":\"worker-a\"},\"resource\":{\"service.name\":\"unknown_service:python\",\"telemetry.sdk.language\":\"python\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "warn-error-type",
+      "description": "A WARN record with error.type. The value of error.type is the text that the SDK gives.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "warn",
+        "eventName": "workhorse.worker.expiration_request_failed",
+        "body": "Worker could not request the expiry of a task",
+        "attributes": [
+          {
+            "key": "error.type",
+            "type": "string",
+            "value": "github.com/jackc/pgx/v5/pgconn.ConnectError"
+          },
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          },
+          {
+            "key": "workhorse.queue.name",
+            "type": "string",
+            "value": "mail"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"WARN\",\"severityNumber\":13,\"eventName\":\"workhorse.worker.expiration_request_failed\",\"body\":\"Worker could not request the expiry of a task\",\"attributes\":{\"error.type\":\"github.com/jackc/pgx/v5/pgconn.ConnectError\",\"workhorse.queue.name\":\"mail\",\"workhorse.worker.id\":\"worker-a\"},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "error-severity",
+      "description": "The encoder maps the error severity to ERROR 17. The sink gives the encoder no record at the error severity (ADR 0131, section 4.3), so this vector checks the encoder only.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "error",
+        "eventName": "workhorse.worker.example_failed",
+        "body": "Example failure",
+        "attributes": []
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"ERROR\",\"severityNumber\":17,\"eventName\":\"workhorse.worker.example_failed\",\"body\":\"Example failure\",\"attributes\":{},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "list-attribute",
+      "description": "A list of strings, an empty list, a list of integers, and a list of booleans.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.worker.started",
+        "body": "Worker started",
+        "attributes": [
+          {
+            "key": "workhorse.worker.queues",
+            "type": "string[]",
+            "value": ["mail", "billing"]
+          },
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          },
+          {
+            "key": "workhorse.worker.concurrency",
+            "type": "int",
+            "value": 4
+          },
+          {
+            "key": "workhorse.example.empty",
+            "type": "string[]",
+            "value": []
+          },
+          {
+            "key": "workhorse.example.counts",
+            "type": "int[]",
+            "value": [0, -1, 9007199254740991]
+          },
+          {
+            "key": "workhorse.example.flags",
+            "type": "bool[]",
+            "value": [true, false]
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:rust",
+        "telemetry.sdk.language": "rust"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.worker.started\",\"body\":\"Worker started\",\"attributes\":{\"workhorse.example.counts\":[0,-1,9007199254740991],\"workhorse.example.empty\":[],\"workhorse.example.flags\":[true,false],\"workhorse.worker.concurrency\":4,\"workhorse.worker.id\":\"worker-a\",\"workhorse.worker.queues\":[\"mail\",\"billing\"]},\"resource\":{\"service.name\":\"unknown_service:rust\",\"telemetry.sdk.language\":\"rust\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "string-escaping",
+      "description": "Quote, backslash, slash, non-ASCII, an astral character, control characters, U+007F, and U+2028. The rule is the string rule of JSON.stringify.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "body": "He said \"hi\" \\ a/b caf\u00e9 \u65e5\u672c \ud83d\ude00\u0000\u0001\b\t\n\f\r\u001f\u007f\u2028",
+        "attributes": [
+          {
+            "key": "workhorse.task.type",
+            "type": "string",
+            "value": "line\nbreak\ttab\"q\""
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "caf\u00e9-worker",
+        "telemetry.sdk.language": "ruby"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"He said \\\"hi\\\" \\\\ a/b caf\u00e9 \u65e5\u672c \ud83d\ude00\\u0000\\u0001\\b\\t\\n\\f\\r\\u001f\u007f\u2028\",\"attributes\":{\"workhorse.task.type\":\"line\\nbreak\\ttab\\\"q\\\"\"},\"resource\":{\"service.name\":\"caf\u00e9-worker\",\"telemetry.sdk.language\":\"ruby\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "numbers",
+      "description": "Integers, and doubles that the writer truncates toward zero. Negative zero is 0. A double outside the safe integer range has no key.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "debug",
+        "eventName": "workhorse.handler.finished",
+        "body": "Task handler finished",
+        "attributes": [
+          {
+            "key": "workhorse.handler.duration_ms",
+            "type": "double",
+            "value": 12.9
+          },
+          {
+            "key": "workhorse.example.negative",
+            "type": "double",
+            "value": -3.7
+          },
+          {
+            "key": "workhorse.example.negative_zero",
+            "type": "double",
+            "value": -0.5
+          },
+          {
+            "key": "workhorse.example.whole",
+            "type": "double",
+            "value": 42
+          },
+          {
+            "key": "workhorse.example.too_large",
+            "type": "double",
+            "value": 1e21
+          },
+          {
+            "key": "workhorse.task.attempt",
+            "type": "int",
+            "value": 0
+          },
+          {
+            "key": "workhorse.example.min",
+            "type": "int",
+            "value": -9007199254740991
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:java",
+        "telemetry.sdk.language": "java"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"DEBUG\",\"severityNumber\":5,\"eventName\":\"workhorse.handler.finished\",\"body\":\"Task handler finished\",\"attributes\":{\"workhorse.example.min\":-9007199254740991,\"workhorse.example.negative\":-3,\"workhorse.example.negative_zero\":0,\"workhorse.example.whole\":42,\"workhorse.handler.duration_ms\":12,\"workhorse.task.attempt\":0},\"resource\":{\"service.name\":\"unknown_service:java\",\"telemetry.sdk.language\":\"java\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "boolean",
+      "description": "Booleans are true and false.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "debug",
+        "eventName": "workhorse.worker.registered",
+        "body": "Worker registration changed",
+        "attributes": [
+          {
+            "key": "workhorse.worker.paused",
+            "type": "bool",
+            "value": false
+          },
+          {
+            "key": "workhorse.worker.draining",
+            "type": "bool",
+            "value": true
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:dotnet",
+        "telemetry.sdk.language": "dotnet"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"DEBUG\",\"severityNumber\":5,\"eventName\":\"workhorse.worker.registered\",\"body\":\"Worker registration changed\",\"attributes\":{\"workhorse.worker.draining\":true,\"workhorse.worker.paused\":false},\"resource\":{\"service.name\":\"unknown_service:dotnet\",\"telemetry.sdk.language\":\"dotnet\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "no-event-name",
+      "description": "A record without an event name has no eventName key.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "warn",
+        "body": "Claims are still in flight at the end of the shutdown grace",
+        "attributes": [
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"WARN\",\"severityNumber\":13,\"body\":\"Claims are still in flight at the end of the shutdown grace\",\"attributes\":{\"workhorse.worker.id\":\"worker-a\"},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "no-attributes",
+      "description": "A record without attributes has an empty attributes object.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.worker.stopped",
+        "body": "Worker stopped",
+        "attributes": []
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.worker.stopped\",\"body\":\"Worker stopped\",\"attributes\":{},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "key-order",
+      "description": "Keys sort by code point, not by locale: '.' (U+002E) before 'B' (U+0042) before '_' (U+005F) before 'b' (U+0062).",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.worker.started",
+        "body": "Worker started",
+        "attributes": [
+          {
+            "key": "workhorse.a_b",
+            "type": "int",
+            "value": 3
+          },
+          {
+            "key": "workhorse.ab",
+            "type": "int",
+            "value": 4
+          },
+          {
+            "key": "workhorse.aB",
+            "type": "int",
+            "value": 2
+          },
+          {
+            "key": "workhorse.a.b",
+            "type": "int",
+            "value": 1
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.worker.started\",\"body\":\"Worker started\",\"attributes\":{\"workhorse.a.b\":1,\"workhorse.aB\":2,\"workhorse.a_b\":3,\"workhorse.ab\":4},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "duplicate-and-reserved-keys",
+      "description": "The last value of a repeated key wins. The writer drops event.name and a null value.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "body": "Task claimed",
+        "attributes": [
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "first"
+          },
+          {
+            "key": "event.name",
+            "type": "string",
+            "value": "workhorse.task.claimed"
+          },
+          {
+            "key": "workhorse.task.state",
+            "type": "null",
+            "value": null
+          },
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "second"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"Task claimed\",\"attributes\":{\"workhorse.worker.id\":\"second\"},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "lone-surrogate",
+      "description": "Only for an SDK whose strings are UTF-16 code units or code points: TypeScript, Python, the JVM, and .NET. A lone surrogate is written as a lowercase \\u escape. The body is in bodyUtf16, because a lone surrogate escape in the file stops the JSON parser of Rust and .NET.",
+      "utf16Only": true,
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "bodyUtf16": [97, 55296, 98, 57343, 99],
+        "attributes": []
+      },
+      "resource": {
+        "service.name": "unknown_service:nodejs",
+        "telemetry.sdk.language": "nodejs"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"a\\ud800b\\udfffc\",\"attributes\":{},\"resource\":{\"service.name\":\"unknown_service:nodejs\",\"telemetry.sdk.language\":\"nodejs\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "integer-out-of-range",
+      "description": "An integer outside -(2^53 - 1) to 2^53 - 1 has no key. The limits themselves stay.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.worker.started",
+        "body": "Worker started",
+        "attributes": [
+          {
+            "key": "workhorse.example.above",
+            "type": "int",
+            "value": 9007199254740992
+          },
+          {
+            "key": "workhorse.example.below",
+            "type": "int",
+            "value": -9007199254740992
+          },
+          {
+            "key": "workhorse.example.max",
+            "type": "int",
+            "value": 9007199254740991
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.worker.started\",\"body\":\"Worker started\",\"attributes\":{\"workhorse.example.max\":9007199254740991},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "invalid-list-item",
+      "description": "A list with one value that cannot be written has no key: a null item, or an integer out of range.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.worker.started",
+        "body": "Worker started",
+        "attributes": [
+          {
+            "key": "workhorse.example.null_item",
+            "type": "string[]",
+            "value": ["mail", null]
+          },
+          {
+            "key": "workhorse.example.large_item",
+            "type": "int[]",
+            "value": [1, 9007199254740992]
+          },
+          {
+            "key": "workhorse.example.flags",
+            "type": "bool[]",
+            "value": [false]
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.worker.started\",\"body\":\"Worker started\",\"attributes\":{\"workhorse.example.flags\":[false]},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "duplicate-last-invalid",
+      "description": "The last occurrence of a key decides. If its value cannot be written, the key is absent. An earlier valid value does not come back.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "body": "Task claimed",
+        "attributes": [
+          {
+            "key": "workhorse.example.text",
+            "type": "string",
+            "value": "kept-first"
+          },
+          {
+            "key": "workhorse.example.number",
+            "type": "int",
+            "value": 7
+          },
+          {
+            "key": "workhorse.example.list",
+            "type": "string[]",
+            "value": ["a"]
+          },
+          {
+            "key": "workhorse.example.text",
+            "type": "null",
+            "value": null
+          },
+          {
+            "key": "workhorse.example.number",
+            "type": "double",
+            "value": 1e21
+          },
+          {
+            "key": "workhorse.example.list",
+            "type": "string[]",
+            "value": ["b", null]
+          },
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"Task claimed\",\"attributes\":{\"workhorse.worker.id\":\"worker-a\"},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "line-and-paragraph-separators",
+      "description": "U+2028 and U+2029 are written as UTF-8 bytes, without an escape, in a body and in an attribute value.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "body": "a\u2028b\u2029c",
+        "attributes": [
+          {
+            "key": "workhorse.task.type",
+            "type": "string",
+            "value": "x\u2029y"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"a\u2028b\u2029c\",\"attributes\":{\"workhorse.task.type\":\"x\u2029y\"},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "non-ascii-key-order",
+      "description": "Keys sort by code point. U+FF61 comes before U+1F600. A sort by UTF-16 code unit puts U+1F600 first, which is wrong.",
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.worker.started",
+        "body": "Worker started",
+        "attributes": [
+          {
+            "key": "workhorse.example.\ud83d\ude00",
+            "type": "int",
+            "value": 3
+          },
+          {
+            "key": "workhorse.example.\uff61",
+            "type": "int",
+            "value": 2
+          },
+          {
+            "key": "workhorse.example.z",
+            "type": "int",
+            "value": 1
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.worker.started\",\"body\":\"Worker started\",\"attributes\":{\"workhorse.example.z\":1,\"workhorse.example.\uff61\":2,\"workhorse.example.\ud83d\ude00\":3},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "invalid-utf8",
+      "description": "Only for an SDK whose strings can hold bytes that are not valid UTF-8: Go and Ruby. bodyHex is the bytes of the body. Each maximal subpart of an ill-formed sequence becomes one U+FFFD.",
+      "rawUtf8Only": true,
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "bodyHex": "f09f9878e0802d802dc0af2deda0802df49080802de282",
+        "attributes": []
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"\ufffdx\ufffd\ufffd-\ufffd-\ufffd\ufffd-\ufffd\ufffd\ufffd-\ufffd\ufffd\ufffd\ufffd-\ufffd\",\"attributes\":{},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    },
+    {
+      "id": "invalid-utf8-key",
+      "description": "Only for Go and Ruby. keyHex is the bytes of a key. The writer replaces ill-formed UTF-8 in a key before it compares keys, so two keys that become the same text are one key, and the last value wins.",
+      "rawUtf8Only": true,
+      "record": {
+        "timeUnixNano": "1796890530123999999",
+        "severity": "info",
+        "eventName": "workhorse.task.claimed",
+        "body": "Task claimed",
+        "attributes": [
+          {
+            "keyHex": "776f726b686f7273652e6578616d706c652eff",
+            "type": "string",
+            "value": "first"
+          },
+          {
+            "key": "workhorse.worker.id",
+            "type": "string",
+            "value": "worker-a"
+          },
+          {
+            "keyHex": "776f726b686f7273652e6578616d706c652ec0",
+            "type": "string",
+            "value": "second"
+          }
+        ]
+      },
+      "resource": {
+        "service.name": "unknown_service:go",
+        "telemetry.sdk.language": "go"
+      },
+      "expected": "{\"timestamp\":\"2026-12-10T08:15:30.123Z\",\"observedTimestamp\":\"2026-12-10T08:15:30.123Z\",\"severityText\":\"INFO\",\"severityNumber\":9,\"eventName\":\"workhorse.task.claimed\",\"body\":\"Task claimed\",\"attributes\":{\"workhorse.example.\ufffd\":\"second\",\"workhorse.worker.id\":\"worker-a\"},\"resource\":{\"service.name\":\"unknown_service:go\",\"telemetry.sdk.language\":\"go\"},\"scope\":{\"name\":\"workhorse\"}}\n"
+    }
+  ]
+}

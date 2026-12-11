@@ -204,8 +204,9 @@ RSpec.describe "Active Job adapter against PostgreSQL" do
 
   def root = File.expand_path("../../..", __dir__)
 
+  # The peer prints its result on standard output, so its worker writes no record there (ADR 0131).
   def peer(*arguments)
-    output, error, status = Open3.capture3(File.join(root, "node_modules/.bin/tsx"),
+    output, error, status = Open3.capture3({"WORKHORSE_LOG_LEVEL" => "off"}, File.join(root, "node_modules/.bin/tsx"),
       File.join(root, "typescript/core/test/ruby-active-job-peer.ts"), *arguments, chdir: root)
     raise "the TypeScript peer failed: #{error}" unless status.success?
 
@@ -232,6 +233,90 @@ RSpec.describe "Active Job adapter against PostgreSQL" do
       .to eq(JSON.parse(JSON.generate(default.serialize.values_at("job_class", "job_id", "arguments"))))
     expect(task_row(typed.provider_job_id).values_at("task_type", "queue_name")).to eq([typed_type, @queue_name])
     expect(payload(typed.provider_job_id)).to eq({"n" => 1})
+  end
+
+  # SM-2105: ActiveJob.handle gives Rails.logger to a worker without a logger (ADR 0131 section 3.1).
+  describe "[rails logger]" do
+    let(:rails_text) { StringIO.new }
+
+    before do
+      rails_logger = Logger.new(rails_text)
+      stub_const("Rails", Module.new.tap { |rails| rails.define_singleton_method(:logger) { rails_logger } })
+    end
+
+    it "writes the records of a worker without a logger to Rails.logger and nothing to standard output" do
+      job = AjTypedJob.perform_later({"n" => 1})
+      capture_stdout_records do |output|
+        expect(worker.run_once).to be(true)
+
+        expect(output.writes).to eq([])
+      end
+      expect(state(job.provider_job_id)).to eq("succeeded")
+      expect(rails_text.string).to include("workhorse.handler.registered: Task handler registered")
+      expect(rails_text.string).to include("workhorse.task.execution_finished: Task execution finished")
+    end
+
+    it "keeps the logger of a worker that has one" do
+      own = StringIO.new
+      job = AjTypedJob.perform_later({"n" => 2})
+      capture_stdout_records do |output|
+        expect(worker(logger: Logger.new(own)).run_once).to be(true)
+
+        expect(output.writes).to eq([])
+      end
+      expect(state(job.provider_job_id)).to eq("succeeded")
+      expect(own.string).to include("workhorse.task.execution_finished")
+      expect(rails_text.string).to eq("")
+    end
+
+    it "keeps standard output when Rails.logger is nil" do
+      stub_const("Rails", Module.new.tap { |rails| rails.define_singleton_method(:logger) { nil } })
+      AjTypedJob.perform_later({"n" => 3})
+      capture_stdout_records do |output|
+        expect(worker.run_once).to be(true)
+
+        expect(output.events).to include("workhorse.task.execution_finished")
+      end
+    end
+
+    it "registers the handlers of a worker with a logger and does not read Rails.logger" do
+      read = 0
+      stub_const("Rails", Module.new.tap { |rails|
+        rails.define_singleton_method(:logger) { (read += 1) && raise("Rails.logger is not ready") }
+      })
+      own = StringIO.new
+      job = AjTypedJob.perform_later({"n" => 4})
+
+      expect(worker(logger: Logger.new(own)).run_once).to be(true)
+      expect(state(job.provider_job_id)).to eq("succeeded")
+      expect(read).to eq(0)
+      expect(own.string).to include("workhorse.task.execution_finished")
+    end
+
+    it "keeps standard output when Rails.logger raises for a worker without a logger" do
+      stub_const("Rails", Module.new.tap { |rails|
+        rails.define_singleton_method(:logger) { raise "Rails.logger is not ready" }
+      })
+      job = AjTypedJob.perform_later({"n" => 5})
+      capture_stdout_records do |output|
+        expect(worker.run_once).to be(true)
+
+        expect(output.events).to include("workhorse.handler.registered", "workhorse.task.execution_finished")
+      end
+      expect(state(job.provider_job_id)).to eq("succeeded")
+    end
+
+    it "refuses to change the logger after the first run" do
+      stub_const("Rails", Module.new.tap { |rails| rails.define_singleton_method(:logger) { nil } })
+      subject = W::Worker.new(@pool, queues: [@queue_name], polling_only: true, poll_interval: 0.01,
+        disable_registry: true)
+      subject.run_once
+      late = Logger.new(rails_text)
+      stub_const("Rails", Module.new.tap { |rails| rails.define_singleton_method(:logger) { late } })
+
+      expect { W::ActiveJob.handle(subject, jobs: [AjTypedJob]) }
+        .to raise_error(ArgumentError, "the logger of a worker can change only before its first run")
+    end
   end
 
   it "tags each task with its job class and job ID and applies workhorse_options" do

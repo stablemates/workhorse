@@ -4,6 +4,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
@@ -23,7 +24,12 @@ class QuickstartKotlinExamplesTest {
   fun theProgramRunsTheWelcomeTask() {
     IsolatedExampleDatabase.create("quickstart_kotlin_run").use { database ->
       val output = ExampleProgram.run("run.workhorse.examples.QuickstartKt", database.jdbcUrl())
-      assertEquals("SUCCEEDED {deliveredTo=ada@example.com}\n", output)
+      // The worker also writes its info records to standard output (ADR 0131).
+      assertTrue(output.contains("\"eventName\":\"workhorse.task.execution_finished\""), output)
+      assertEquals(
+        "SUCCEEDED {deliveredTo=ada@example.com}\n",
+        ExampleProgram.withoutWorkerRecords(output),
+      )
       val tasks = database.tasks("email.welcome", "to", "ada@example.com")
       assertEquals(1, tasks.size)
       val task = database.detail(tasks.single())

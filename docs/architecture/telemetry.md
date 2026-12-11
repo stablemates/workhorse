@@ -12,7 +12,8 @@ OpenTelemetry metrics, traces, logs, and baseline metrics.
 process-wide `WorkhorseTelemetryProvider`.
 
 - Its permanent no-op provider discards records until `registerTelemetryProvider(provider)`
-  installs one provider.
+  installs one provider. A worker record does not go to the no-op provider: the worker writes it to
+  standard output ([Standard output records](#standard-output-records)).
 - Registration rejects another active provider.
 - Registration returns an idempotent cleanup function that restores the no-op provider.
 - Every log, span, context, and synchronous metric operation reads the current provider.
@@ -152,8 +153,10 @@ is the unit that the heartbeat scheduler of the SDK sends:
   distinct `WorkhorseTelemetry` among the workers of the round.
 
 A scheduler sends at most one round at a time, so the count rate stays bounded by the heartbeat
-interval and the busy retries. The counter adds no log record. The Go and Rust workers keep their
-existing warning log record of a failed round.
+interval and the busy retries. The counter adds no log record. Each of the seven workers writes
+`workhorse.worker.heartbeat_round_failed` for a failed round, also when the counter is off. Only a
+worker with a lease that the failure left without an answer gets the record
+([`workhorse.worker.heartbeat_round_failed`](#warning-event-names) states the rule).
 
 Every SDK sets `workhorse.heartbeat.failure_reason` with the same rule. The rule reads the error and
 its chain of causes. The first row that matches gives the value:
@@ -648,6 +651,8 @@ The application installs global providers and a W3C `propagation.TraceContext`. 
 the API instruments are no-ops.
 
 The Go worker accepts an optional `*slog.Logger` as `WorkerOptions.Logger`. A nil logger selects
+standard output ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+The worker does not read `slog.Default()`. An application that wants its `slog` default passes
 `slog.Default()`. `Queue.WithLogger` and `Admin.WithLogger` give the queue and the operator client a
 `*slog.Logger`. Without one, the queue and the operator client write no record, as in the other
 SDKs. If the handler of a logger panics, the SDK drops that record, and the operation continues.
@@ -1018,16 +1023,19 @@ tick, so its `workhorse.recovery` child span also covers those routines.
 
 The TypeScript runtime submits vendor-neutral structured records to `WorkhorseTelemetryProvider`.
 The OpenTelemetry adapter emits them through `@opentelemetry/api-logs`. Each other SDK writes the
-same event names through the log channel of its language:
+same event names through the log channel of its language. If no logger of the application wins, a
+worker writes each worker record to standard output as one JSON line
+([Standard output records](#standard-output-records)):
 
-| SDK    | Channel                                  | Queue and `Admin` records                                                              |
-| ------ | ---------------------------------------- | -------------------------------------------------------------------------------------- |
-| Python | `opentelemetry._logs`                    | The same channel.                                                                      |
-| Go     | `log/slog`, `WorkerOptions.Logger`       | `Queue.WithLogger` and `Admin.WithLogger`. Without one, they write no record.          |
-| Rust   | `tracing`                                | The same channel.                                                                      |
-| Ruby   | The `logger:` of `Worker.new`            | The `logger:` of `Queue.new` and `Admin.new`. Without one, they write no record.       |
-| JVM    | OpenTelemetry and `System.Logger`        | OpenTelemetry only, as [JVM logs](#jvm-logs) states.                                   |
-| .NET   | `ILogger`, `WorkerOptions.LoggerFactory` | `QueueOptions.LoggerFactory` and `AdminOptions.LoggerFactory`. Without one, no record. |
+| SDK        | Worker records                                                                          | Queue and `Admin` records                                                              |
+| ---------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| TypeScript | The registered `WorkhorseTelemetryProvider`. Without one, JSON lines on standard output | The registered provider. Without one, no record.                                       |
+| Python     | The OpenTelemetry logger provider. Without one, JSON lines on standard output           | The application provider. Without one, no record.                                      |
+| Go         | `WorkerOptions.Logger`. Without one, JSON lines on standard output                      | `Queue.WithLogger` and `Admin.WithLogger`. Without one, they write no record.          |
+| Rust       | `tracing`. Without a subscriber, JSON lines on standard output                          | `tracing`. Without a subscriber, they write no record.                                 |
+| Ruby       | The `logger:` of `Worker.new`. Without one, JSON lines on standard output               | The `logger:` of `Queue.new` and `Admin.new`. Without one, they write no record.       |
+| JVM        | `Builder.logger`, else OpenTelemetry, else JSON lines on standard output                | OpenTelemetry only, as [JVM logs](#jvm-logs) states.                                   |
+| .NET       | `ILogger` of `WorkerOptions.LoggerFactory`. Without one, JSON lines on standard output  | `QueueOptions.LoggerFactory` and `AdminOptions.LoggerFactory`. Without one, no record. |
 
 [Worker log differences](../parity.md#worker-log-differences) lists the events that only the
 TypeScript SDK writes, and the details of the records that differ.
@@ -1083,15 +1091,165 @@ Go dashboard writes it to `slog.Default()`, as its host error records. The Ruby 
 record.
 
 A failing logger never changes the result of an operation. The Go SDK drops a record whose
-`slog.Handler` panics. The Rust SDK writes each record through one internal macro that stops a
-panic of the `tracing` subscriber.
+`slog.Handler` panics. The Rust SDK writes each record through one of two internal macros:
+`worker_log!` for a worker record and `log_event!` for each other record. Each macro stops a panic
+of the `tracing` subscriber, and `worker_log!` also stops a failure of the standard output writer.
+
+#### Standard output records
+
+A worker record is a record that a worker writes about its registration, its run, its claims, its
+heartbeats, its settlements, its maintenance, its schedule fires, and the durable calls of a
+handler context. A record of a `Queue`, `Admin`, or dashboard object that the application creates
+is not a worker record, also when a handler calls that object. Each of the seven SDKs writes a
+worker record to one destination: the logger of the application, or standard output. It never
+writes the record to both ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+
+**Format.** Each line is one JSON object and one `\n`, with no space, no byte order mark, and no
+`\r`. The keys come in this order: `timestamp`, `observedTimestamp`, `severityText`,
+`severityNumber`, `eventName`, `body`, `attributes`, `resource`, and `scope`. A record without an
+event name has no `eventName` key. The same input gives the same bytes in each SDK. Thus a log
+aggregator reads the lines of each SDK with one JSON parse rule, for example the Splunk source type
+`_json`, with `timestamp` as the time of the event.
+
+| Key                 | Value                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `timestamp`         | UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`, truncated to whole milliseconds.                                                   |
+| `observedTimestamp` | The same text as `timestamp`.                                                                                              |
+| `severityText`      | `DEBUG`, `INFO`, or `WARN`. A worker record at the error level of an SDK is `WARN` on standard output.                     |
+| `severityNumber`    | 5, 9, or 13.                                                                                                               |
+| `body`              | The fixed body of the TypeScript record.                                                                                   |
+| `attributes`        | The attributes, sorted by Unicode code point. A fraction becomes an integer by truncation, and a null value drops the key. |
+| `resource`          | `service.name`, from `OTEL_SERVICE_NAME` or else `unknown_service:<language>`, and `telemetry.sdk.language`.               |
+| `scope`             | `{"name":"workhorse"}`.                                                                                                    |
+
+`protocol/log-format/` holds the test vectors of the format and of the environment variables. Its
+[README](../../protocol/log-format/README.md) states how each SDK test reads them.
+`scripts/log-format-gate.ts` (`pnpm test:log-format`) runs one probe for each SDK against
+PostgreSQL and compares the lines with `protocol/log-format/gate-expected.json`.
+
+**Threshold.** `WORKHORSE_LOG_LEVEL` sets the threshold of standard output only. A logger of the
+application keeps its own level.
+
+| `WORKHORSE_LOG_LEVEL` | Standard output gets      |
+| --------------------- | ------------------------- |
+| Not set, or empty     | `INFO` and `WARN` records |
+| `debug`               | All records               |
+| `info`                | `INFO` and `WARN` records |
+| `warn`                | `WARN` records            |
+| `off`                 | No record                 |
+
+The comparison ignores the case of ASCII letters only. The worker constructor reads the variable,
+also when the application gives a logger. Another value stops the constructor with
+`WORKHORSE_LOG_LEVEL must be debug, info, warn, or off`. No API option overrides the variable. An
+application that wants control in code gives Workhorse a logger.
+
+**The logger of the application wins.** The table above names the logger option of each SDK. Only
+that option or a provider registration is a signal. No SDK reads the configuration of a logging
+library. TypeScript, Python, Rust, and the JVM decide for each record, so a provider that the
+application registers after it creates the worker gets the next record. Go, Ruby, and .NET decide
+in the worker constructor. Each SDK also has an opt-out in code, for example a Go logger with
+`slog.DiscardHandler` or the .NET `NullLoggerFactory.Instance` (ADR 0131, section 3.2).
+
+**Write path.** Each process has one writer, which all its workers share. Except in Node.js, the
+writer writes each line on the thread that writes the record, under one lock of the process, and
+waits for the write. It has no deadline, no queue, and no writer thread, as the console logger of
+each language. In each SDK other than TypeScript, the line is complete on standard output when the
+call that writes the record returns. The writer has no drain and no exit hook. A forced exit from
+another thread, such as `System.exit` or `os._exit`, can cut the last line.
+
+| SDK        | Write path                                                                   |
+| ---------- | ---------------------------------------------------------------------------- |
+| TypeScript | `process.stdout.write`, with the memory limit below                          |
+| Python     | `os.write` on descriptor 1, in a loop                                        |
+| Go         | `(*os.File).Write` on a duplicate of descriptor 1 with a number of 3 or more |
+| Rust       | `std::io::stdout().lock().write_all`                                         |
+| Ruby       | `STDOUT.flush`, then `STDOUT.syswrite` in a loop                             |
+| JVM        | One `FileOutputStream` of `FileDescriptor.out`                               |
+| .NET       | One `Stream` from `Console.OpenStandardOutput()`                             |
+
+**A stalled reader slows the worker.** If the reader of standard output stalls, each write waits,
+and each other thread that writes a record waits for the lock. A heartbeat can then be late, and a
+stop can take longer than the shutdown grace. This is an exception to rule 8 of
+[ADR 0071](../decisions/0071-give-every-worker-a-pool-and-a-dedicated-heartbeat-connection.md): a
+wait for a log write on the stop path has no deadline. Each host logger that the SDKs accept has
+the same exposure, and a container runtime or a log agent reads standard output continuously. At
+the default threshold, an accepted heartbeat writes no record. The mitigation is
+`WORKHORSE_LOG_LEVEL=off`, or a logger of the application with its own buffer.
+
+**Write errors and a closed output.** An error of the encoder or the writer never reaches worker
+code, a handler, or an application callback. If a write fails with `EPIPE`, `EBADF`, or a closed
+handle, the writer turns off the route for the life of the process. It reports
+`Workhorse stopped writing log records because standard output is closed` once to standard error,
+and the workers continue. After another error, such as `EIO`, the writer drops the rest of that line
+and reports the first such failure once. The .NET writer cannot detect a closed pipe, and the Rust
+writer cannot detect a closed descriptor 1, because the runtime hides the error. Then each later
+record costs one encode and one write. A non-blocking standard output is not supported: the Python,
+Rust, and JVM writers lose a line that gets `EAGAIN`. [Worker log
+differences](../parity.md#worker-log-differences) lists these differences, and the limits of a
+Python or Ruby worker in a forked child.
+
+**The Node.js limit.** The TypeScript writer calls `process.stdout.write`. The Node.js 24
+documentation ("A note on process I/O") gives the write mode of each output:
+
+| Output           | POSIX        | Windows      |
+| ---------------- | ------------ | ------------ |
+| A file           | Synchronous  | Synchronous  |
+| A terminal (TTY) | Synchronous  | Asynchronous |
+| A pipe or socket | Asynchronous | Synchronous  |
+
+A synchronous write blocks the event loop until the write completes. An asynchronous write keeps the
+bytes in the buffer of `process.stdout` while the reader does not keep up. Thus the writer has a
+drop threshold of 1,048,576 bytes (1 MiB). Before each line, it reads
+`process.stdout.writableLength`. If that value is above 1,048,576, the writer drops the line and
+counts it. Else it writes the line. Before the next line that it writes after a drop, it writes one
+`workhorse.log.records_dropped` record at `WARN` with the count in `workhorse.log.dropped_records`.
+
+The threshold is not a hard cap. A buffer of exactly 1,048,576 bytes accepts the next line, so the
+buffer can hold 1 MiB, one accepted line, and one drop record. Only the TypeScript standard output
+writer writes the drop record. It is not a member of `WorkhorseLogEvent`, and no provider gets it.
+Lines that are still in the buffer when the process calls `process.exit` are lost.
 
 #### JVM logs
 
-The Java worker and queue emit log records through `io.opentelemetry.api.logs` of the optional
-OpenTelemetry API. `Telemetry.log` sets the event name, the severity, the severity text, and the
-body, and keeps the current context. The worker also writes each record to `System.Logger`. The
-worker maps the `System.Logger` levels to severities in this way:
+The Java worker writes each worker record to one destination. It selects the destination for each
+record, in this order
+([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md), section
+3.1):
+
+1. If the application called `Worker.Builder.logger`, the record goes to that `System.Logger` only.
+2. Else, if the OpenTelemetry instance of the worker telemetry has a logs bridge other than
+   `LoggerProvider.noop()`, the record goes to OpenTelemetry only. The worker reads the instance
+   for each record, so a `GlobalOpenTelemetry` that the application registers after it builds the
+   worker gets the next record.
+3. Else the record goes to standard output as one JSON line, at or above the threshold of
+   `WORKHORSE_LOG_LEVEL`.
+
+A root handler of `java.util.logging` does not count as a logger. An application that wants its
+`java.util.logging` or SLF4J backend calls `Worker.Builder.logger`, for example with
+`System.getLogger("run.workhorse.Worker")`. `workhorse.worker.run_failed`, which the worker writes
+after a run of `start()` fails, and `workhorse.worker.reporter_failed` take the same route. The
+internal queue of a worker selects the route of each enqueue record when it writes that record, so
+the rows of one batch can take different routes.
+
+A `System.Logger` gets each record through `log(level, null, text, attributes)`. The text is the
+body and the attributes. The one parameter is an unmodifiable map of the attributes, with
+`event.name` first.
+
+The Spring Boot starter calls `Worker.Builder.logger` with an adapter on the SLF4J logger
+`run.workhorse.Worker` when the context has no `OpenTelemetry` bean and no `WorkhorseTelemetry`
+bean. The adapter gives SLF4J the body as the log text, and each attribute as a key-value pair of
+the fluent API of SLF4J 2. With one of these beans, the starter gives no logger. The worker uses the
+`WorkhorseTelemetry` bean if the context has one. Else, if the context has one `OpenTelemetry` bean
+that Spring can select (the only one, or the `@Primary` one), the starter makes the telemetry on
+that bean. Else the worker uses the default telemetry, which reads `GlobalOpenTelemetry`. If the
+OpenTelemetry instance of the selected telemetry has no logs bridge, the worker writes each record
+to standard output. A `WorkerCustomizer` bean that calls `builder.logger(...)` runs later, so its
+logger wins.
+
+On the OpenTelemetry route, `Telemetry.log` uses `io.opentelemetry.api.logs` of the optional
+OpenTelemetry API. It sets the event name, the severity, the severity text, and the body, and keeps
+the current context. The worker maps the `System.Logger` levels to severities in this way, on the
+OpenTelemetry route and on standard output:
 
 | `System.Logger` level | Severity |
 | --------------------- | -------- |
@@ -1099,24 +1257,44 @@ worker maps the `System.Logger` levels to severities in this way:
 | `INFO`                | Info     |
 | `WARNING`, `ERROR`    | Warning  |
 
-`Telemetry.log` emits a record only for an event name in `Names.LOG_EVENTS`, which holds the
-`WorkhorseLogEvent` union. An event that only the Java SDK has, such as
-`workhorse.worker.claims_abandoned`, goes only to `System.Logger`. No JVM worker, queue, or `Admin`
-record gives a throwable to `System.Logger`. A diagnostic record, such as
-`workhorse.worker.run_failed` or `workhorse.connection.release_failed`, writes `error.type` only,
-because the error text and the stack trace can hold application data.
+A `System.Logger` from `Worker.Builder.logger` keeps the level of the record, so it gets
+`workhorse.worker.run_failed` and `workhorse.worker.reporter_failed` at `ERROR`.
+
+`Telemetry.log` emits a record only for an event name in `Names.LOG_EVENTS`. That set holds the
+`WorkhorseLogEvent` union and the five worker events that only the JVM writes:
+`workhorse.task.release_failed`, `workhorse.worker.claim_isolation`,
+`workhorse.worker.claims_abandoned`, `workhorse.worker.run_failed`, and
+`workhorse.worker.stop_step_abandoned`. It also holds `workhorse.connection.release_failed`, which
+is a worker record when the internal queue of a worker writes it, for example in a task group add
+of a handler context. A queue or `Admin` object of the application writes that record to
+`System.Logger` only. Thus each worker record has an OpenTelemetry form. The attributes of these
+events are constants of `Names`, and `api/telemetry.txt` lists them: `workhorse.worker.claims`,
+`workhorse.worker.stop_step`, and `workhorse.isolation_level`. Only one worker record has no event
+name: the warning for a cancellation callback that throws. It goes to OpenTelemetry without an event
+name. No JVM worker, queue, or `Admin` record gives a throwable to
+`System.Logger`. A diagnostic record, such as `workhorse.worker.run_failed` or
+`workhorse.connection.release_failed`, writes `error.type` only, because the error text and the
+stack trace can hold application data.
 
 The queue and `Admin` emit their events only to OpenTelemetry. The queue emits the enqueue,
 debounce, and throttle events, `workhorse.task.cancellation_processed`,
 `workhorse.task.signal_processed`, `workhorse.task.human_wait_processed`, and
 `workhorse.schedules.synchronized`. `Admin` emits the queue administration and redrive events.
 `Admin(ConnectionSource, WorkhorseTelemetry)` selects the telemetry instance, and
-`Admin(ConnectionSource)` uses `WorkhorseTelemetry.global()`, as `QueueOptions` does.
+`Admin(ConnectionSource)` uses `WorkhorseTelemetry.global()`, as `QueueOptions` does. The worker
+has an internal queue for the task group add of a handler context. Each record of that queue, such
+as an enqueue record, is a worker record and goes to the destination of the worker.
 
 #### .NET logs
 
 The .NET worker logs through `ILogger` from `Microsoft.Extensions.Logging.Abstractions`. It gets its
-logger from `WorkerOptions.LoggerFactory`. Without a factory, it logs nothing. The internal types
+logger from `WorkerOptions.LoggerFactory`. Without a factory, it writes each worker record to
+standard output as one JSON line
+([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)). A
+factory always wins, also `NullLoggerFactory.Instance`, which is the opt-out in code.
+`WORKHORSE_LOG_LEVEL=off` is the opt-out in the environment. The .NET console stream hides
+`EPIPE`, so the worker cannot detect a closed standard output. It continues, and each later record
+costs one encode and one write that does nothing. The internal types
 `WorkerLog`, `DurableLog`, and `ClientLog` declare each record. The `EventId` name of a record is
 its Workhorse event name, such as `workhorse.task.heartbeat_rejected`. The `Workhorse.Hosting`
 package logs its own `workhorse.hosting.*` events with `LoggerMessage`.
@@ -1154,11 +1332,11 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 
 #### Severity coverage
 
-| Severity | Records cover                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                                                                                                                                                                                                                                                                        |
-| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, redrive, and maintenance that changes rows or returns an error.                                                                                                                                                                                                                                                                                                            |
-| Warning  | Handlers that catch a durable-wait suspension signal and then return or throw another error, a claimed task that has no handler, batch evidence that the worker cannot record, a worker that polls without a notification listener, a reporter callback that fails, a completion or a release after the shutdown abort that fails, a maintenance pass or a claim that waits longer than the stop budget, a heartbeat round that renews a lease with less than one heartbeat interval left, and a Django connection that does not close after a task. |
+| Severity | Records cover                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Debug    | Enqueue acceptance and replay, claims, accepted heartbeats, handler registration and execution boundaries, task completion, checkpoints, progress, schedule replay, and worker deregistration.                                                                                                                                                                                                                                                                                                                                                                                     |
+| Info     | Queue and worker lifecycle, final execution outcomes, rejected heartbeats, rejected completion and failure, cancellation, durable waits, promotion and recovery, schedule changes, redrive, and maintenance that changes rows or returns an error.                                                                                                                                                                                                                                                                                                                                 |
+| Warning  | Handlers that catch a durable-wait suspension signal and then return or throw another error, a claimed task that has no handler, batch evidence that the worker cannot record, a worker that polls without a notification listener, a reporter callback that fails, a completion or a release after the shutdown abort that fails, a maintenance pass or a claim that waits longer than the stop budget, a heartbeat round that renews a lease with less than one heartbeat interval left, a heartbeat round that fails, and a Django connection that does not close after a task. |
 
 #### Debug event names
 
@@ -1174,6 +1352,7 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 - `workhorse.handler.registered`
 - `workhorse.handler.started`
 - `workhorse.handler.finished`
+- `workhorse.task.completed`
 - `workhorse.schedule.fire_replayed`
 - `workhorse.worker.registered`
 - `workhorse.worker.deregistered`
@@ -1199,7 +1378,6 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 - `workhorse.task.child_processed`
 - `workhorse.task.release_processed`
 - `workhorse.handler.batch_dispatched`
-- `workhorse.task.completed`
 - `workhorse.task.completion_rejected`
 - `workhorse.task.failure_processed`
 - `workhorse.task.heartbeat_rejected`
@@ -1214,6 +1392,11 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 
 `workhorse.retention_policy.synchronized`, `workhorse.maintenance_policy.synchronized`, and
 `workhorse.cold_export_policy.synchronized` record successful configuration changes at info.
+
+`workhorse.task.completed` is a debug record in each channel. Thus a successful task gives one info
+record, `workhorse.task.execution_finished`
+([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md),
+section 6).
 
 #### Conditional events
 
@@ -1265,6 +1448,23 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
   body is "Worker renewed leases with less than one heartbeat interval left". [Late heartbeat
   renewals](#late-heartbeat-renewals) states the rule.
 
+- `workhorse.worker.heartbeat_round_failed` carries `workhorse.worker.id`,
+  `workhorse.heartbeat.failure_reason`, and `error.type`. A worker emits it once for a heartbeat
+  round that failed to renew at least one of its leases because of the failure: the lease was in the
+  statement that failed, or in a statement that the round did not send. An earlier statement of the
+  same round can renew other leases of that worker. A worker whose leases all got an answer before
+  the failure, renewed or refused (for example `busy` or `stale`), gets no record. A refused lease
+  has its own record. The body is "Heartbeat round failed; the worker retries". Each of the
+  seven workers emits it, also when the metric instrument is disabled. A round writes at most one
+  record for each worker
+  ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md),
+  section 6.1). [Failed heartbeat rounds](#failed-heartbeat-rounds) states the metric.
+
+  If the heartbeat's own round deadline ends the round, `error.type` is `timeout`. This rule
+  applies also when the statement went out before the deadline. A timeout error of the driver keeps
+  its own type, also when `workhorse.heartbeat.failure_reason` is `timeout`. Section 6.1 of ADR 0131
+  lists the deadline errors of each SDK.
+
 - `workhorse.worker.shutdown_settlement_failed` carries bounded task and worker identity and
   `error.type`. Each of the seven workers emits it when the completion or the release
   after the shutdown abort fails. The run then ends with that error, and lease recovery settles the
@@ -1309,26 +1509,27 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
   states the count of the failures that the worker did not emit.
   [Reporter callbacks](lifecycle.md#reporter-callbacks) states the isolation rule.
 
-  Go, Python, Ruby, Rust, the JVM, and .NET write the record to their logger at error. The
-  TypeScript worker writes it with `console.error`. The TypeScript, Python, and JVM OpenTelemetry
-  records use warn.
+  Each worker writes the record to one destination. A logger of the application in Go, Ruby, Rust,
+  the JVM, and .NET gets it at error. The TypeScript provider and the Python and JVM OpenTelemetry
+  records get it at warn. Standard output gets it at `WARN` in each SDK. No worker writes it a
+  second time, for example with `console.error` or the Python `logging` module.
 
 #### Log record attributes
 
 The internal `logDebug`, `logInfo`, and `logWarn` functions accept the closed `WorkhorseLogEvent`
 union. They set `eventName`, `severityNumber`, `severityText`, and a stable text body.
 
-| Record kind | Attributes                                                                                                                                                                           |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Task        | Can use `workhorse.task.id`, `workhorse.task.type`, `workhorse.task.attempt`, `workhorse.task.state`, and `workhorse.operation.status`. Owned transitions add `workhorse.worker.id`. |
-| Queue       | Use `workhorse.queue.name` and can add `workhorse.task.count`.                                                                                                                       |
-| Schedule    | Can use `workhorse.schedule.namespace`, `workhorse.schedule.name`, and `workhorse.schedule.count`.                                                                                   |
-| Recovery    | Use `workhorse.recovery.rows_affected`, `workhorse.recovery.expired_leases`, and `workhorse.recovery.retried`.                                                                       |
-| Redrive     | Can use `workhorse.redrive.target_task_id` and `workhorse.redrive.dry_run`.                                                                                                          |
-| Durable     | Use the bounded status plus `workhorse.checkpoint.name` or `workhorse.wait.name`. They never use the stored value.                                                                   |
-| Maintenance | Use `workhorse.maintenance.operation`, `workhorse.maintenance.phase`, `workhorse.maintenance.rows_affected`, and `workhorse.maintenance.skipped_lock`.                               |
-| Worker      | Life-cycle records use `workhorse.worker.queues` for the complete configured queue array. Registration records can also use concurrency, active slots, draining, and pause state.    |
-| Handler     | Completion adds `workhorse.handler.duration_ms`.                                                                                                                                     |
+| Record kind | Attributes                                                                                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task        | Can use `workhorse.task.id`, `workhorse.task.type`, `workhorse.task.attempt`, `workhorse.task.state`, and `workhorse.operation.status`. Owned transitions add `workhorse.worker.id`. A task record of a worker carries `workhorse.queue.name`. |
+| Queue       | Use `workhorse.queue.name` and can add `workhorse.task.count`.                                                                                                                                                                                 |
+| Schedule    | Can use `workhorse.schedule.namespace`, `workhorse.schedule.name`, and `workhorse.schedule.count`.                                                                                                                                             |
+| Recovery    | Use `workhorse.recovery.rows_affected`, `workhorse.recovery.expired_leases`, and `workhorse.recovery.retried`.                                                                                                                                 |
+| Redrive     | Can use `workhorse.redrive.target_task_id` and `workhorse.redrive.dry_run`.                                                                                                                                                                    |
+| Durable     | Use the bounded status plus `workhorse.checkpoint.name` or `workhorse.wait.name`. They never use the stored value.                                                                                                                             |
+| Maintenance | Use `workhorse.maintenance.operation`, `workhorse.maintenance.phase`, `workhorse.maintenance.rows_affected`, and `workhorse.maintenance.skipped_lock`. The Go warning for a failed phase adds `db.response.status_code`, the SQLSTATE.         |
+| Worker      | Life-cycle records use `workhorse.worker.queues` for the complete configured queue array. Registration records can also use concurrency, active slots, draining, and pause state.                                                              |
+| Handler     | Completion adds `workhorse.handler.duration_ms`.                                                                                                                                                                                               |
 
 #### Worker registration logs
 
@@ -1388,10 +1589,12 @@ Worker hosts and process helpers also keep error text:
 - The Ruby process helper and the forking supervisor write the text of the exception to standard
   error.
 
-One worker record also keeps the error text. If a phase of `tick_v1` returns an error, the Go worker
-writes the warning `maintenance phase <phase> failed: <error>` with the error that PostgreSQL
-returned. The record has no `event.name`. This difference changes:
-[SM-2115](https://linear.app/stablemates/issue/SM-2115) removes the error text from the Go warning.
+If a phase of `tick_v1` returns an error, the Go worker also writes a warning without an
+`event.name`. Its body is the fixed text `Maintenance phase failed; the next tick retries it`. It
+carries `workhorse.maintenance.phase`, `workhorse.worker.id`, and the SQLSTATE of the error in
+`db.response.status_code`, but not the error text
+([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md), section
+6.2).
 
 The Go and Rust workers also write the `workhorse.maintenance.completed` record for such a phase.
 That record has no error text and no error field. It shows that the phase changed rows or returned
@@ -1399,7 +1602,7 @@ an error. A record with zero rows shows a returned error. A failed maintenance s
 different: it returns no phase, so the worker writes no phase record for it.
 
 An exception can hold any text, also a value of a task. Thus an operator who exports these records,
-the Go maintenance warning, or the standard error of a worker process must treat them as sensitive.
+or the standard error of a worker process, must treat them as sensitive.
 
 The TypeScript dashboard host sends its record to the OpenTelemetry Logs API, so an installed Logs
 provider gets it. The other records go to the log channel of the host. An OpenTelemetry Logs

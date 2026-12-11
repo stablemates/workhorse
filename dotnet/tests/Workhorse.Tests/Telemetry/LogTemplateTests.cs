@@ -46,13 +46,6 @@ public sealed class LogTemplateTests
     private static Dictionary<string, object?> Values(params (string Key, object? Value)[] values) =>
         With(new Dictionary<string, object?>(StringComparer.Ordinal), values);
 
-    private static Dictionary<string, object?> Without(IReadOnlyDictionary<string, object?> values, string key)
-    {
-        var all = new Dictionary<string, object?>(values, StringComparer.Ordinal);
-        all.Remove(key);
-        return all;
-    }
-
     /// <summary>
     /// Asserts the one record of <paramref name="eventName"/> in <paramref name="log"/>: its level,
     /// its event ID, its keys and values, no exception, and a message that states each value.
@@ -107,6 +100,7 @@ public sealed class LogTemplateTests
         WorkerLog.Resumed(log, "worker-1", "remotely", Queues);
         WorkerLog.PollingOnly(log, "worker-1", Queues, "unknown");
         WorkerLog.StatementSlow(log, "worker-1", "claim", 1234L);
+        WorkerLog.HeartbeatRoundFailed(log, "worker-1", "connection", "System.IO.IOException");
         WorkerLog.HeartbeatLate(log, "worker-1", 2, 150L, 10_000L);
         WorkerLog.RegistrationFailed(log, "worker-1", Queues, "Npgsql.NpgsqlException");
         WorkerLog.ReporterFailed(log, "worker-1", "maintenance", "System.InvalidOperationException", 5L);
@@ -129,6 +123,8 @@ public sealed class LogTemplateTests
         AssertRecord(log, "workhorse.worker.heartbeat_late", LogLevel.Warning, Values(
             ("workhorse.worker.id", "worker-1"), ("workhorse.task.count", 2), ("workhorse.heartbeat.margin_ms", 150L),
             ("workhorse.heartbeat.interval_ms", 10_000L)));
+        AssertRecord(log, "workhorse.worker.heartbeat_round_failed", LogLevel.Warning, Values(
+            ("workhorse.worker.id", "worker-1"), ("workhorse.heartbeat.failure_reason", "connection"), ("error.type", "System.IO.IOException")));
         AssertRecord(log, "workhorse.worker.registration_failed", LogLevel.Information, With(worker, ("error.type", "Npgsql.NpgsqlException")));
         AssertRecord(log, "workhorse.worker.reporter_failed", LogLevel.Error, Values(
             ("workhorse.worker.id", "worker-1"), ("workhorse.worker.reporter", "maintenance"), ("error.type", "System.InvalidOperationException")));
@@ -161,9 +157,9 @@ public sealed class LogTemplateTests
         WorkerLog.CancellationAcknowledged(log, TaskId, "send-mail", 2, "mail", "worker-1", true);
         WorkerLog.ExpirationRequestFailed(log, TaskId, "send-mail", 2, "mail", "worker-1", "Workhorse.DatabaseException");
         WorkerLog.ShutdownSettlementFailed(log, TaskId, "send-mail", 2, "mail", "worker-1", "Workhorse.DatabaseException");
-        WorkerLog.HeartbeatAccepted(log, TaskId, "send-mail", 2, "worker-1");
-        WorkerLog.HeartbeatRejected(log, TaskId, "send-mail", 2, "worker-1", "stale");
-        WorkerLog.ReleaseFailed(log, TaskId, "Workhorse.DatabaseException");
+        WorkerLog.HeartbeatAccepted(log, TaskId, "send-mail", 2, "mail", "worker-1");
+        WorkerLog.HeartbeatRejected(log, TaskId, "send-mail", 2, "mail", "worker-1", "stale");
+        WorkerLog.ReleaseFailed(log, TaskId, "mail", "Workhorse.DatabaseException");
         DurableLog.SignalSwallowed(log, TaskId, "send-mail", 2, "mail", "worker-1", "suspended");
 
         AssertRecord(log, "workhorse.task.claimed", LogLevel.Debug, Task);
@@ -171,7 +167,8 @@ public sealed class LogTemplateTests
         AssertRecord(log, "workhorse.handler.finished", LogLevel.Debug, With(Task, ("workhorse.handler.duration_ms", 12.5)));
         AssertRecord(log, "workhorse.task.execution_finished", LogLevel.Information, With(Task, ("workhorse.handler.outcome", "succeeded")));
         AssertRecord(log, "workhorse.handler.missing", LogLevel.Warning, Task);
-        AssertRecord(log, "workhorse.task.completed", LogLevel.Information, With(Task, ("workhorse.complete.accepted", true)));
+        // ADR 0131 section 6, item 1: a successful task gives one info record, execution_finished.
+        AssertRecord(log, "workhorse.task.completed", LogLevel.Debug, With(Task, ("workhorse.complete.accepted", true)));
         AssertRecord(log, "workhorse.task.completion_rejected", LogLevel.Information, With(Task, ("workhorse.complete.accepted", false)));
         AssertRecord(log, "workhorse.task.release_processed", LogLevel.Information, With(Task, ("workhorse.release.status", "released")));
         AssertRecord(log, "workhorse.task.failure_processed", LogLevel.Information, With(Task, ("workhorse.attempt.outcome", "scheduled")));
@@ -179,10 +176,11 @@ public sealed class LogTemplateTests
         AssertRecord(log, "workhorse.task.cancellation_acknowledged", LogLevel.Information, With(Task, ("workhorse.cancel.accepted", true)));
         AssertRecord(log, "workhorse.worker.expiration_request_failed", LogLevel.Warning, With(Task, ("error.type", "Workhorse.DatabaseException")));
         AssertRecord(log, "workhorse.worker.shutdown_settlement_failed", LogLevel.Warning, With(Task, ("error.type", "Workhorse.DatabaseException")));
-        var heartbeat = Without(Task, "workhorse.queue.name");
-        AssertRecord(log, "workhorse.task.heartbeat_accepted", LogLevel.Debug, heartbeat);
-        AssertRecord(log, "workhorse.task.heartbeat_rejected", LogLevel.Information, With(heartbeat, ("workhorse.heartbeat.status", "stale")));
-        AssertRecord(log, "workhorse.task.release_failed", LogLevel.Warning, Values(("workhorse.task.id", TaskId), ("error.type", "Workhorse.DatabaseException")));
+        // ADR 0131 section 6, item 2: each task record of the worker carries the queue name.
+        AssertRecord(log, "workhorse.task.heartbeat_accepted", LogLevel.Debug, Task);
+        AssertRecord(log, "workhorse.task.heartbeat_rejected", LogLevel.Information, With(Task, ("workhorse.heartbeat.status", "stale")));
+        AssertRecord(log, "workhorse.task.release_failed", LogLevel.Warning, Values(
+            ("workhorse.task.id", TaskId), ("workhorse.queue.name", "mail"), ("error.type", "Workhorse.DatabaseException")));
         AssertRecord(log, "workhorse.handler.signal_swallowed", LogLevel.Warning, With(Task, ("workhorse.handler.outcome", "suspended")));
     }
 
@@ -226,13 +224,13 @@ public sealed class LogTemplateTests
     public void TheDurableRecordsCarryTheTypeScriptKeys()
     {
         using var log = new LogRecorder();
-        DurableLog.CheckpointSaved(log, TaskId, "send-mail", 2, "worker-1", "step", "saved");
-        DurableLog.ProgressUpdated(log, TaskId, "send-mail", 2, "worker-1", "updated");
-        DurableLog.WaitProcessed(log, TaskId, "send-mail", 2, "worker-1", "nap", "scheduled");
-        DurableLog.ChildProcessed(log, TaskId, "worker-1", "kid", "created");
-        DurableLog.ChildSetProcessed(log, TaskId, "worker-1", 3, "created");
+        DurableLog.CheckpointSaved(log, TaskId, "send-mail", 2, "mail", "worker-1", "step", "saved");
+        DurableLog.ProgressUpdated(log, TaskId, "send-mail", 2, "mail", "worker-1", "updated");
+        DurableLog.WaitProcessed(log, TaskId, "send-mail", 2, "mail", "worker-1", "nap", "scheduled");
+        DurableLog.ChildProcessed(log, TaskId, "mail", "worker-1", "kid", "created");
+        DurableLog.ChildSetProcessed(log, TaskId, "mail", "worker-1", 3, "created");
 
-        var identity = Without(Task, "workhorse.queue.name");
+        var identity = Task;
         AssertRecord(log, "workhorse.task.checkpoint_saved", LogLevel.Debug, With(identity,
             ("workhorse.checkpoint.name", "step"), ("workhorse.checkpoint.status", "saved")));
         AssertRecord(log, "workhorse.task.progress_updated", LogLevel.Debug, With(identity, ("workhorse.progress.status", "updated")));
@@ -240,7 +238,8 @@ public sealed class LogTemplateTests
             ("workhorse.wait.name", "nap"), ("workhorse.wait.status", "scheduled")));
         var children = log.Of("workhorse.task.child_processed");
         Assert.Equal(2, children.Count);
-        var parent = Values(("workhorse.task.id", TaskId), ("workhorse.worker.id", "worker-1"), ("workhorse.child.status", "created"));
+        var parent = Values(
+            ("workhorse.task.id", TaskId), ("workhorse.queue.name", "mail"), ("workhorse.worker.id", "worker-1"), ("workhorse.child.status", "created"));
         AssertRecord(children[0], "workhorse.task.child_processed", LogLevel.Information, With(parent, ("workhorse.child.name", "kid")));
         AssertRecord(children[1], "workhorse.task.child_processed", LogLevel.Information, With(parent, ("workhorse.child.count", 3)));
     }
@@ -302,7 +301,7 @@ public sealed class LogTemplateTests
         var logger = new DisabledLogger();
         WorkerLog.Completed(logger, TaskId, "send-mail", 2, "mail", "worker-1", true);
         ClientLog.Enqueued(logger, TaskId, "send-mail", "mail");
-        DurableLog.WaitProcessed(logger, TaskId, "send-mail", 2, "worker-1", "nap", "scheduled");
+        DurableLog.WaitProcessed(logger, TaskId, "send-mail", 2, "mail", "worker-1", "nap", "scheduled");
         Assert.Equal(0, logger.Records);
     }
 
