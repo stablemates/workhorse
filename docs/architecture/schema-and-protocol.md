@@ -2060,9 +2060,19 @@ that the stop does not cancel. The 250 millisecond unwind period bounds that con
   value before its cancellation, `execute` checks it first, and `failAfterShutdown` fails the
   attempt for a value that the task cannot store (ADR 0117).
 - A handler panic after that cancellation fails the attempt with `HandlerPanicError`. `failAfterShutdown`
-  writes it through `fail_v1` on a context that the same 250 millisecond unwind period bounds.
+  writes it through `fail_v2` on a context that the same 250 millisecond unwind period bounds.
 
-Both writes are fenced. If PostgreSQL rejects the completion, `reconcileRejectedSettlement`
+If shutdown interrupts `get_contract_definition_v1`, the Go worker checks the same result bytes
+again. The check and the settlement share one unwind deadline. If the query fails in that window,
+the worker logs `workhorse.worker.shutdown_settlement_failed` and returns the query error to the
+drain. It does not complete, release, or fail the task. Lease recovery settles it.
+
+If the query succeeds but returns no contract, the worker treats the result as a value the task
+cannot store. The same rule applies if the worker cannot decode the contract or compile its result
+schema. If the handler returned before cancellation, the worker fails the attempt through
+`fail_v2` with the original error. Otherwise, it releases the task through `release_owned_v1`.
+
+The writes are fenced. If PostgreSQL rejects the completion, `reconcileRejectedSettlement`
 acknowledges a cancellation request or settles an expiry within the same window. If a write or that
 reconciliation fails, the worker logs `workhorse.worker.shutdown_settlement_failed`, and lease
 recovery settles the task. `execute` returns that error, and `Run` returns it after the drain, as
@@ -2071,7 +2081,7 @@ completed or released in this way, its handler span has no error status. The spa
 the error status. `execute` reads the cancellation of the handler context when the handler
 returns, and a batch member records it when the batch handler returns. A handler that failed before
 the stop keeps its usual settlement. If `execute` reads that failure only after the deadline,
-`failAfterShutdown` writes it through `fail_v1` in the unwind period. If a handler was
+`failAfterShutdown` writes it through `fail_v2` in the unwind period. If a handler was
 cancelled for another cause, such as a cancellation request, it keeps the settlement of that cause.
 `RunOnce` treats the end of the context of its caller in the same way.
 
@@ -2264,9 +2274,9 @@ keeps its settlement. If that write panics
 again, the execution goroutine recovers the panic, and `Run` returns it as an execution error.
 
 The stop can cancel the execution context after the handler returns, while `RetryDelay` or the
-result check runs. `failAttempt` then sends `fail_v1` on the unwind window of `failAfterShutdown`,
-so the attempt record keeps the failure. The acknowledgement of a cancellation request that won
-the fence, and the reconciliation of a `stale` answer, use the same window.
+result check runs. If the handler failed or the worker refuses the result, `failAttempt` sends
+`fail_v2` in the unwind window. The acknowledgement of a cancellation request that won the fence
+and the reconciliation of a `stale` answer use the same window.
 
 A panic can come while the execution holds a resource of the dispatch loop. Each recovery path
 returns it:

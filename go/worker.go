@@ -3036,36 +3036,31 @@ func (worker *Worker) execute(
 	stoppedForShutdown := stopped &&
 		((handlerError == nil && cancelledAtReturn == nil) ||
 			(cancelledForShutdown && !panickedAfterShutdown))
-	// settleStopped returns the error of a settlement write that failed. A lost lease is not one:
-	// lease recovery already owns that task, as on the usual path.
+	var encodedResult []byte
+	var lookupErr error
+	var checked bool
 	settleStopped := func() error {
-		var checked []byte
-		if stoppedForShutdown && handlerError == nil && cancelledAtReturn == nil {
-			// A value that the handler returned before its cancellation keeps the usual result
-			// check: a value that the task cannot store fails the attempt (ADR 0117). The
-			// completion then writes the checked bytes, so the value is encoded only once.
-			checkContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerUnwindPeriod)
-			var refusal error
-			checked, refusal = worker.encodeResult(checkContext, executor, task, result)
-			cancel()
-			if refusal != nil {
-				handlerError = refusal
-				failAfterStop = true
-			}
+		window, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerUnwindPeriod)
+		defer cancel()
+		if handlerError == nil && encodedResult == nil {
+			encodedResult, handlerError = marshalResult(task.Type, result)
 		}
-		if failAfterStop {
-			recordSpanError(span, handlerSpanErrorType(handlerError, task.RedactErrorDetails))
-			// A written failure keeps the handler error as the only exception of the span.
-			var err error
-			outcome, err = worker.failAfterShutdown(ctx, executor, task, handlerError)
-			settledAfterShutdown = outcome != handlerOutcomeUnknown
-			return shutdownSettlementError(err)
+		interrupted := errors.Is(lookupErr, context.Canceled) || errors.Is(lookupErr, context.DeadlineExceeded)
+		if handlerError == nil && (!checked || interrupted) {
+			handlerError, lookupErr = worker.checkResult(window, executor, task, encodedResult)
 		}
-		// A write that settled the attempt gives it an outcome, also when a reconciliation settled a
-		// cancellation or an expiry, or found the lease lost. The attempt then has its execution
-		// record, as in TypeScript.
+		if lookupErr != nil {
+			outcome = handlerOutcomeUnknown
+			worker.logShutdownSettlementFailure(window, task, lookupErr)
+			return shutdownSettlementError(lookupErr)
+		}
 		var err error
-		outcome, err = worker.settleAfterShutdown(ctx, executor, task, result, checked, handlerError)
+		if failAfterStop || (handlerError != nil && cancelledAtReturn == nil) {
+			recordSpanError(span, handlerSpanErrorType(handlerError, task.RedactErrorDetails))
+			outcome, err = worker.failAfterShutdown(window, executor, task, handlerError)
+		} else {
+			outcome, err = worker.settleAfterShutdown(window, executor, task, encodedResult, handlerError)
+		}
 		settledAfterShutdown = outcome != handlerOutcomeUnknown
 		return shutdownSettlementError(err)
 	}
@@ -3146,9 +3141,21 @@ func (worker *Worker) execute(
 	}
 	// A result the task cannot store fails the attempt like a handler error, so it settles under the
 	// retry policy instead of reaching complete_v1, whose refusal would end Run.
-	var encodedResult []byte
 	if handlerError == nil {
-		encodedResult, handlerError = worker.encodeResult(ctx, executor, task, result)
+		encodedResult, handlerError = marshalResult(task.Type, result)
+		if handlerError == nil && ctx.Err() == nil {
+			handlerError, lookupErr = worker.checkResult(ctx, executor, task, encodedResult)
+			checked = true
+		}
+		if ctx.Err() != nil {
+			if err := settleStopped(); err != nil {
+				return err
+			}
+			return ctx.Err()
+		}
+		if lookupErr != nil {
+			handlerError = lookupErr
+		}
 	}
 	if handlerError != nil {
 		recordSpanError(span, handlerSpanErrorType(handlerError, task.RedactErrorDetails))
@@ -3195,7 +3202,9 @@ func (worker *Worker) failPanickedExecution(
 	}
 	if ctx.Err() != nil {
 		// A failed write of the panic after the stop is an error of the run, as in settleStopped.
-		failed, err := worker.failAfterShutdown(ctx, executor, task, panicked)
+		window, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerUnwindPeriod)
+		defer cancel()
+		failed, err := worker.failAfterShutdown(window, executor, task, panicked)
 		if err != nil {
 			if settlement := shutdownSettlementError(err); settlement != nil {
 				return handlerOutcomeUnknown, settlement
@@ -4206,28 +4215,24 @@ func (worker *Worker) cancellationAccepted(
 	return accepted, nil
 }
 
-// encodeResult serializes a handler result and checks it against what the task accepts: a value
-// jsonb can store, the result schema of its contract version, and its result_max_bytes. An error
-// here is a failure of the attempt, never of the worker.
-func (worker *Worker) encodeResult(ctx context.Context, executor Executor, task ClaimedTask, result any) ([]byte, error) {
-	encoded, err := marshalResult(task.Type, result)
-	if err != nil {
-		return nil, err
-	}
+func (worker *Worker) checkResult(
+	ctx context.Context,
+	executor Executor,
+	task ClaimedTask,
+	encoded []byte,
+) (refusal, lookupErr error) {
 	if err := checkStorable(task.Type, contractResultKind, encoded); err != nil {
-		return nil, err
+		return err, nil
 	}
 	var normalizedResult any
 	if err := decodeContractJSON(encoded, &normalizedResult); err != nil {
-		return nil, err
+		return err, nil
 	}
-	if err := worker.validateResultContract(ctx, executor, task, normalizedResult); err != nil {
-		return nil, err
+	refusal, lookupErr = worker.validateResultContract(ctx, executor, task, normalizedResult)
+	if refusal != nil || lookupErr != nil {
+		return refusal, lookupErr
 	}
-	if err := checkValueSize(task.Type, contractResultKind, encoded, normalizedResult, task.ResultMaxBytes); err != nil {
-		return nil, err
-	}
-	return encoded, nil
+	return checkValueSize(task.Type, contractResultKind, encoded, normalizedResult, task.ResultMaxBytes), nil
 }
 
 // marshalResult runs json.Marshal on a handler result. A MarshalJSON or MarshalText method of the
@@ -4270,9 +4275,9 @@ func (worker *Worker) validateResultContract(
 	executor Executor,
 	task ClaimedTask,
 	result any,
-) error {
+) (refusal, lookupErr error) {
 	if task.ContractVersion == nil {
-		return nil
+		return nil, nil
 	}
 	version := *task.ContractVersion
 	key := task.Type + contractCacheSeparator + version + contractCacheSeparator + contractResultKind
@@ -4287,24 +4292,24 @@ func (worker *Worker) validateResultContract(
 			version,
 		)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(rows) != 1 {
-			return &TaskContractUnavailableError{TaskType: task.Type, Version: version}
+			return &TaskContractUnavailableError{TaskType: task.Type, Version: version}, nil
 		}
 		document, err := contractDocument(rows[0][contractSchemaField])
 		if err != nil {
-			return err
+			return err, nil
 		}
 		validator, err = worker.contracts.validator(key, document[contractResultSchemaField])
 		if err != nil {
-			return err
+			return err, nil
 		}
 	}
 	if err := validator.Validate(result); err != nil {
-		return &TaskContractValidationError{TaskType: task.Type, Version: version, Kind: contractResultKind}
+		return &TaskContractValidationError{TaskType: task.Type, Version: version, Kind: contractResultKind}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // release gives back a claim whose task type this worker has no handler for.
@@ -4419,24 +4424,17 @@ func (worker *Worker) logHandlerFinished(
 // queue and charges no attempt. Both writes are fenced and share one unwind window: when the write
 // fails, the worker logs the failure and returns its error, and lease recovery settles the task. Run
 // then returns that error, as Ruby, Rust, the JVM, and .NET do (SM-2073). A rejected completion is
-// reconciled first, within the same window. If encoded holds the checked bytes of result, the
-// completion writes them and does not encode result again.
+// reconciled first, within the same window.
 func (worker *Worker) settleAfterShutdown(
-	ctx context.Context,
+	settleContext context.Context,
 	executor Executor,
 	task ClaimedTask,
-	result any,
 	encoded []byte,
 	handlerError error,
 ) (handlerOutcome, error) {
-	settleContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerUnwindPeriod)
-	defer cancel()
 	outcome := handlerOutcomeUnknown
 	var err error
-	if handlerError == nil && encoded == nil {
-		encoded, err = worker.encodeResult(settleContext, executor, task, result)
-	}
-	if handlerError == nil && err == nil {
+	if handlerError == nil {
 		// Without its slot, a fast-tier completion goes alone: a batch runs on its first entry's
 		// context, which the stop may already have cancelled, and the stopped loop claims nothing.
 		alone := task
@@ -4460,7 +4458,7 @@ func (worker *Worker) settleAfterShutdown(
 		// stale answer already showed a lost lease, which needs no write, so that outcome stays. A
 		// lost lease is not a failed write, so the worker does not log it (SM-2074).
 		if shutdownSettlementError(err) != nil {
-			worker.logShutdownSettlementFailure(ctx, task, err)
+			worker.logShutdownSettlementFailure(settleContext, task, err)
 			outcome = handlerOutcomeUnknown
 		} else {
 			outcome = handlerOutcomeLeaseLost
@@ -4533,11 +4531,7 @@ func (worker *Worker) failAfterShutdown(
 	task ClaimedTask,
 	handlerError error,
 ) (handlerOutcome, error) {
-	settleContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), handlerUnwindPeriod)
-	defer cancel()
-	// This function logs a failed write itself, so failAttempt does not log it again if a slow
-	// RetryDelay outlives this window and failAttempt opens a new one.
-	settleContext = context.WithValue(settleContext, shutdownSettlementLoggedKey{}, true)
+	settleContext := context.WithValue(ctx, shutdownSettlementLoggedKey{}, true)
 	outcome, err := worker.failAttempt(settleContext, executor, task, handlerError)
 	if err != nil {
 		// A write that failed settled nothing, so the attempt has no outcome, as in TypeScript. A
@@ -4738,8 +4732,7 @@ func (worker *Worker) failAttempt(
 	// does (ADR 0117). Thus the attempt record keeps the failure, a cancellation request that won
 	// the fence is acknowledged, and lease recovery does not charge the attempt later. A write that
 	// fails there is a settlement failure after the stop, so the drain keeps it (SM-2073).
-	if ctx.Err() != nil {
-		callerLogs := ctx.Value(shutdownSettlementLoggedKey{}) != nil
+	if ctx.Err() != nil && ctx.Value(shutdownSettlementLoggedKey{}) == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), handlerUnwindPeriod)
 		defer cancel()
@@ -4749,9 +4742,7 @@ func (worker *Worker) failAttempt(
 				errors.Is(resultError, errExpirationNotDue) {
 				return
 			}
-			if !callerLogs {
-				worker.logShutdownSettlementFailure(ctx, task, resultError)
-			}
+			worker.logShutdownSettlementFailure(ctx, task, resultError)
 			resultError = shutdownSettlementError(resultError)
 		}()
 	}
