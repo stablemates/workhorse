@@ -57,6 +57,23 @@ Workhorse supplies the data only. It does not analyze the data and does not appl
 - The `queues` table has the default retry policy of each queue (`defaultRetryPolicy`, its source,
   and the time of the latest change), so an AI can compare it with the retry policies on the tasks.
 
+### The dashboard host reads each request number as `JSON.parse` does
+
+The dashboard host reads each number of a request as `JSON.parse` reads it in the TypeScript host
+([ADR
+0132](docs/decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)).
+A token with a fraction or an exponent reads as the nearest double in each field. A declared
+integer field accepts an integral double, such as `2.0` or `1e0`, and the host sends it to SQL as an
+integer. A number past the double range is `BAD_REQUEST` in each field, also in a signal payload, a
+human decision, or a field that the procedure does not declare. The browser app cannot send such a
+number, so the dashboard does not change for it.
+
+- A number past the double range in a field that the procedure does not declare, or in a member of
+  the request envelope other than `json`, is now `BAD_REQUEST`. Before, the host ignored it.
+- A read-only host now refuses a mutation with 403 before it reads the body, as the other hosts
+  do. Before, a body that was not JSON got 400.
+- The `number-reading` scenario of the dashboard conformance fixtures pins the rule for each host.
+
 ### A worker writes its log records to standard output as JSON lines
 
 Before, a worker without a registered telemetry provider discarded its log records. Now it writes

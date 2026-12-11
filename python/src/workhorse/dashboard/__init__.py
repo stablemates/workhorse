@@ -220,7 +220,7 @@ def _json_type_matches(schema: dict[str, Any], root: dict[str, Any], value: obje
     if kind == "string":
         return isinstance(value, str)
     if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
+        return _is_integer(value)
     if kind == "number":
         return isinstance(value, int | float) and not isinstance(value, bool)
     if kind == "array":
@@ -230,11 +230,36 @@ def _json_type_matches(schema: dict[str, Any], root: dict[str, Any], value: obje
     return False
 
 
+def _is_integer(value: object) -> bool:
+    """Whether a JSON number is an integer by its value, as JSON Schema defines it."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+
+
+# The largest integer that every double up to it holds exactly.
+_MAX_SAFE_INTEGER = 2**53
+
+
+def _declared_number(value: object) -> object:
+    """A number of a declared field as the TypeScript host sends it to SQL.
+
+    The parse already read the number as the nearest double. ``JSON.stringify`` writes an integral
+    double such as 2.0 as ``2``, and a SQL function can read the field as an integer. So an
+    integral float up to 2^53 in magnitude becomes an ``int``. A negative zero becomes 0.
+    """
+    if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_SAFE_INTEGER:
+        return int(value)
+    return value
+
+
 def _declared(schema: dict[str, Any], root: dict[str, Any], value: object) -> object:
     resolved = _resolved(schema, root)
     if resolved is None or _free_json(resolved):
         return value
     schema = resolved
+    if schema.get("type") in ("integer", "number"):
+        return _declared_number(value)
     branches = schema.get("anyOf")
     if isinstance(branches, list):
         # The first branch whose JSON type matches owns the value. The validator already accepted
@@ -272,10 +297,47 @@ def _reject_constant(name: str) -> object:
     )
 
 
+# The message of the refusal of a number past the double range. Each dashboard host gives it.
+_NUMBER_PAST_DOUBLE_RANGE = "request body has a number past the double range"
+
+# An integer token of more digits is at least 10**309, past the largest double.
+_MAX_DOUBLE_DIGITS = 309
+
+
+def _read_integer(token: str) -> int:
+    """Read an integer token. A token past the double range does not become an ``int``.
+
+    ``int`` takes time that grows faster than the number of digits, and Python refuses a token of
+    more than 4,300 digits with ``ValueError``. Such a token is past the double range, so the parse
+    refuses it before the conversion.
+    """
+    if len(token) - token.startswith("-") > _MAX_DOUBLE_DIGITS:
+        raise DashboardInputValidationError(_NUMBER_PAST_DOUBLE_RANGE)
+    return int(token)
+
+
+def _past_double_range(value: object) -> bool:
+    """Whether a parsed number is past the double range, where ``JSON.parse`` gives infinity."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        try:
+            float(value)
+        except OverflowError:
+            return True
+    return False
+
+
 def _parse_body(body: bytes) -> object:
-    """Parse a request body as strict JSON, with a bounded depth and only finite numbers."""
+    """Parse a request body as strict JSON, with a bounded depth and only finite numbers.
+
+    ``json.loads`` reads a token with a fraction or an exponent as the nearest double, as
+    ``JSON.parse`` does. It keeps an integer token exactly, so a free JSON value keeps a large
+    integer. A number past the double range is an error in each field, also in free JSON and in a
+    field that the procedure does not declare (ADR 0132).
+    """
     try:
-        value = json.loads(body or b"{}", parse_constant=_reject_constant)
+        value = json.loads(body or b"{}", parse_constant=_reject_constant, parse_int=_read_integer)
     except RecursionError:
         raise DashboardInputValidationError(
             f"request body is nested deeper than {_MAX_JSON_DEPTH} levels"
@@ -283,9 +345,9 @@ def _parse_body(body: bytes) -> object:
     pending: list[tuple[object, int]] = [(value, 1)]
     while pending:
         item, depth = pending.pop()
-        if isinstance(item, float) and not math.isfinite(item):
-            # A number such as 1e999 parses to infinity, which JSON cannot hold.
-            raise DashboardInputValidationError("request body has a number that is not finite")
+        if _past_double_range(item):
+            # JSON.parse reads a number such as 1e999 as infinity, which JSON cannot hold.
+            raise DashboardInputValidationError(_NUMBER_PAST_DOUBLE_RANGE)
         if isinstance(item, dict | list):
             if depth > _MAX_JSON_DEPTH:
                 raise DashboardInputValidationError(
@@ -858,7 +920,7 @@ class DashboardHost:
             if (
                 procedure == "tasks"
                 and isinstance(input_value, dict)
-                and isinstance(input_value.get("page"), int)
+                and _is_integer(input_value.get("page"))
                 and input_value["page"] < 1
             ):
                 return self._rpc_error(

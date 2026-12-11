@@ -329,6 +329,12 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	envelope, err := decodeEnvelope(body)
+	if err == nil {
+		// The check covers each member of the envelope, as in the other hosts (ADR 0132).
+		if _, err = readNumbers(envelope.members); err == nil {
+			envelope.JSON = envelope.members["json"]
+		}
+	}
 	if err != nil {
 		writeRPCError(response, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
@@ -395,6 +401,8 @@ const maxRequestDepth = 256
 
 type rpcEnvelope struct {
 	JSON any `json:"json"`
+	// members holds each member of the envelope, so readNumbers can check a member other than json.
+	members map[string]any
 }
 
 // decodeEnvelope decodes one RPC request body. An empty body is the envelope {}. A body that nests
@@ -409,12 +417,13 @@ func decodeEnvelope(body []byte) (rpcEnvelope, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
-	if err := decoder.Decode(&envelope); err != nil {
+	if err := decoder.Decode(&envelope.members); err != nil {
 		return envelope, err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return envelope, errors.New("invalid character after top-level value")
 	}
+	envelope.JSON = envelope.members["json"]
 	return envelope, nil
 }
 

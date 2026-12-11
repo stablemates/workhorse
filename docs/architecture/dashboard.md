@@ -218,6 +218,66 @@ If `Authorize` throws in the .NET backend, the backend logs the exception and an
 from `authorize` goes to the web framework, and the host writes no answer for it. In Rust,
 `authorize` returns an `Authorization` and has no error.
 
+### Request numbers
+
+The browser app writes each request with `JSON.stringify`, and the TypeScript host reads it with
+`JSON.parse`. So a request number is an IEEE-754 double for the browser and for the reference host.
+Each of the seven hosts reads each number of a request body in the same way
+([ADR 0132](../decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)):
+
+1. A float token, a number token with a fraction or an exponent, reads as the nearest double, with
+   ties to even. This applies to each field of the input, also to free JSON such as a signal
+   payload. A value of at most half the smallest subnormal double, about `2.47e-324`, reads as 0.
+   PostgreSQL stores a negative zero as 0. Each host sends a double to SQL with its shortest
+   digits, as `JSON.stringify` writes it, so PostgreSQL stores the same decimal from each host. The
+   JVM host corrects `Double.toString`, which writes `4.9E-324` for `5e-324`. The Ruby host writes
+   each float with `Float#to_s`, because the json gem writes `9.999999999999999e+22` for `1e23`.
+2. A number past the double range is `BAD_REQUEST` in each field of the request body. This includes
+   free JSON, a field that the procedure does not declare, and a member of the envelope other than
+   `json`, such as `meta`. An integer reads as infinity when its magnitude is at
+   least 2^1024 - 2^970, the midpoint between the largest double and 2^1024.
+3. A number in a declared `integer` or `number` field reads as its double. The validator checks that
+   double, so `2.0` and `1e0` are integers. The host sends an integral double of at most 2^53 in
+   magnitude to SQL as an integer, so a SQL function can read the field as an integer. The
+   `statsExport` fields `windowDays` and `pairLimit` are the exception (see
+   [Statistics export](#statistics-export)).
+4. An integer token in free JSON keeps the value of the parser of the host (see
+   [Integer semantics](../parity.md#integer-semantics)).
+
+A host refuses such a number before it validates the input and before SQL runs. A read-only host
+refuses a mutation with 403 before it reads the numbers. The error message is
+`request body has a number past the double range`, except for a float token in the JVM host and
+each number token in the Rust host. There, the JSON parser refuses the token with its own error
+message. The JVM and .NET hosts
+also refuse a number token of more than 1,000 characters.
+
+The TypeScript host checks the parsed envelope in an oRPC interceptor, and the Go host decodes each
+member of the envelope. The other hosts check each number of the body when they parse it. For a key
+that occurs two times in one object, the TypeScript and Go hosts check only the last value, and the
+.NET host refuses the body. The other hosts can refuse a first value past the double range: the Ruby
+and Rust hosts for each token, the JVM host for a float token, and the Python host for an integer
+token of more than 309 digits.
+
+Each host has its own reader:
+
+| Host       | Reader                                                                                                                                               |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript | `JSON.parse`. A middleware before the input schema refuses an infinite number.                                                                       |
+| Python     | `json.loads`. `parse_int` refuses an integer token of more than 309 digits before `int` converts it.                                                 |
+| Go         | The decoder keeps the text. `readNumbers` reads a long float token exactly, because `strconv.ParseFloat` stops reading an exponent at 10,000.        |
+| Rust       | `serde_json` with `float_roundtrip`. It refuses a number past the double range.                                                                      |
+| Ruby       | The json gem gives each float token as text to `RequestNumbers`. A scan refuses an integer token of more than 309 digits before the json gem parses. |
+| JVM        | `Json.parse` with `Double.parseDouble`. A walk refuses a `BigInteger` past the double range.                                                         |
+| .NET       | `JsonNode.Parse` keeps the text. The host reads each float token with `double.Parse` and refuses an infinity.                                        |
+
+The json gem of Ruby reads a float token such as `0e2147483648` as infinity, and it rounds a long
+token to the wrong double. So the Ruby reader sends a token of at most 20 bytes to `Float` when its
+value is from 10^-323 to below 10^308, where `Float` is exact and writes no warning. Near the ends
+of that range, it compares the digits with the midpoints of the double range. It reads a longer
+token from its first 800 significant digits and rounds the exact value one time. Thus a body of
+2 MiB with long number tokens parses in less than 0.1 s. A body of about 300,000 short tokens such
+as `1e300` takes about 0.55 s, because the json gem calls the reader for each float token.
+
 ### Page cache rule
 
 The dashboard page holds `window.workhorseDashboard`. That runtime configuration names the operator
@@ -2331,39 +2391,19 @@ Request. Each field is optional.
 | `pairLimit`            | 50      | 1 to 200                                 |
 | `includeErrorMessages` | false   |                                          |
 
-The contract declares `windowDays` and `pairLimit` as JSON numbers, because the hosts do not agree
-on a JSON integer such as `200.0`. Each host reads these two fields as the nearest IEEE-754 double,
-as `JSON.parse` does in the TypeScript host. Then it sends each double to SQL as a JSON number.
-Without this step, the hosts send different numbers:
+The contract declares `windowDays` and `pairLimit` as JSON numbers without a range, because the
+hosts did not agree on a JSON integer such as `200.0`. Each host reads them as the nearest IEEE-754
+double, as each request number ([Request numbers](#request-numbers)). An integer token past 2^53
+also becomes its double. Each host writes the double with its own JSON writer, for example `2`,
+`2.0`, `1e+21` or `1.0E21`. Each text reads back as the same double, so the function gets the same
+number from each host.
 
-- The Go host keeps the decimal text of a request. So `1.9999999999999999` gives 1 day from Go and
-  2 days from TypeScript. `strconv.ParseFloat` also stops reading an exponent at 10,000, so the Go
-  host reads the two fields with its own exact reader. Also, PostgreSQL refuses a `jsonb` number such as `1e-20000` that
-  `JSON.parse` reads as 0.
-- The .NET host writes a number as an integer when its double is an integer of at most 2^53 in
-  magnitude. So `1e-20000` becomes `0` and `25.0000000000000001` becomes `25`. It keeps the decimal
-  text of another number, such as `2.5e-324`.
-- The Python, Ruby and JVM hosts keep a large integer exactly.
-- The json gem reads `0e2147483648` as infinity, and it does not round each long token correctly.
-  So the Ruby host reads the two fields from their JSON tokens and rounds each value one time.
-
-Each host writes the double with its own JSON writer, for example `2`, `2.0`, `1e+21` or `1.0E21`.
-Each text reads back as the same double, so the function gets the same number from each host. The
-function also reads each number as the nearest double, for a caller that sends any decimal. Then it
+The function also reads each number as the nearest double, for a caller that sends any decimal. Then it
 truncates the double toward zero and clamps it. It lists each changed field in
-`coverage.inputClamped` with the double as the requested value and the applied value.
-
-A value reads as 0 when it is closer to 0 than to the smallest subnormal double, about `4.9e-324`,
-or exactly halfway (ties to even). So `1e-20000` reads as 0, but `2.5e-324` reads as that subnormal
-double, in PostgreSQL and in JavaScript. A host writes a negative zero as 0, as `JSON.stringify` does.
-
-A value of another type is a validation error in each host. A `windowDays` or `pairLimit` past the
-double range is also `BAD_REQUEST`, for example `1e400` or an integer past the largest double.
-`JSON.parse` reads such a number as infinity, so every host refuses it before SQL runs. This rule
-applies to these two fields only. A large integer in another field, such as a signal payload, does
-not change (see [Integer semantics](../parity.md#integer-semantics)). If a number past the double
-range reaches the function, it raises SQLSTATE `22023`. The CLI refuses a value out of range with
-exit 64 before SQL runs.
+`coverage.inputClamped` with the double as the requested value and the applied value. A value of
+another type is a validation error in each host. If a number past the double range reaches the
+function, it raises SQLSTATE `22023`. The CLI refuses a value out of range with exit 64 before SQL
+runs.
 
 The contract of the HTTP answer is the decoded JSON value, not its bytes. A host can write one
 number in more than one way. For example, the `requested` value of `1e21` is `1e+21` from the

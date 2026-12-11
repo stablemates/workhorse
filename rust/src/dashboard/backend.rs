@@ -716,9 +716,9 @@ fn found(result: Result<Option<Value>, ProcedureError>, message: &str) -> Proced
 }
 
 /// The `statsExport` input with `windowDays` and `pairLimit` as the nearest doubles, as
-/// `JSON.parse` reads them in the TypeScript host. `serde_json` keeps a 64-bit integer exactly, and
-/// SQL must get the same number from each host. A number past the double range is `BAD_REQUEST`,
-/// because `JSON.parse` reads it as infinity. Only these two fields change.
+/// `JSON.parse` reads them in the TypeScript host. The host already read each request number as
+/// ADR 0132 states. These two fields have no range, so this step makes each one an explicit double.
+/// A number past the double range is `BAD_REQUEST`, because `JSON.parse` reads it as infinity.
 fn stats_export_query(mut query: Map<String, Value>) -> Result<Map<String, Value>, RpcError> {
     for field in ["windowDays", "pairLimit"] {
         let Some(Value::Number(number)) = query.get(field) else {

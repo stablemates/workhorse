@@ -229,18 +229,18 @@ func tagSlice(value any) []string {
 	return result
 }
 
-// The contract bounds the batch and supplies its default, so a decoded number only has to survive
-// the JSON round trip that made it a json.Number.
+// redriveLimit reads the batch size. The contract bounds the batch and supplies its default. A
+// limit such as 1e1 is a float64 after readNumbers, and an integer token stays a json.Number.
 func redriveLimit(value any) int {
-	number, ok := value.(json.Number)
-	if !ok {
-		return 100
+	switch number := value.(type) {
+	case float64:
+		return int(number)
+	case json.Number:
+		if limit, err := number.Int64(); err == nil {
+			return int(limit)
+		}
 	}
-	limit, err := number.Int64()
-	if err != nil {
-		return 100
-	}
-	return int(limit)
+	return 100
 }
 
 func redriveResult(result workhorse.RedriveResult) map[string]any {

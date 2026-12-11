@@ -44,7 +44,7 @@ end
 require_relative "dashboard/v1_generated"
 require_relative "dashboard/validator"
 require_relative "dashboard/backend"
-require_relative "dashboard/stats_export_numbers"
+require_relative "dashboard/request_numbers"
 
 module Stablemates
   module Workhorse
@@ -293,8 +293,8 @@ module Stablemates
         calling = false
         begin
           text = body.empty? ? "{}" : body
-          # statsExport reads its two numbers from their tokens, in the same one parse.
-          envelope = (procedure == "statsExport") ? StatsExportNumbers.parse(text) : JSON.parse(text)
+          # Each number reads as JSON.parse reads it in the TypeScript host (ADR 0132).
+          envelope = RequestNumbers.parse(text)
           raise InputValidationError, "request envelope must be an object" unless envelope.is_a?(Hash)
 
           input = envelope["json"]
@@ -306,7 +306,7 @@ module Stablemates
           calling = true
           result = on_connection { handler.call(input, actor) }
         rescue InputValidationError => e
-          if procedure == "tasks" && input.is_a?(Hash) && input["page"].is_a?(Integer) && input["page"] < 1
+          if procedure == "tasks" && input.is_a?(Hash) && Validator.integer?(input["page"]) && input["page"] < 1
             return rpc_error(400, "BAD_REQUEST", "Input validation failed", TOO_SMALL_PAGE)
           end
 

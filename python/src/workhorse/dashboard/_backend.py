@@ -732,9 +732,10 @@ class DashboardBackend:
 def _stats_export_query(input: object) -> dict[str, object]:
     """The statsExport input with windowDays and pairLimit as the nearest doubles.
 
-    JSON.parse in the TypeScript host reads each number as a double. Python keeps a JSON integer
-    exactly, so an integer past the double range must not reach SQL. It is BAD_REQUEST, because
-    JSON.parse reads it as infinity. Only these two fields change.
+    JSON.parse in the TypeScript host reads each number as a double. The host already read each
+    request number as ADR 0132 states. These two fields have no range, so this step makes each one
+    an explicit double. A number past the double range is BAD_REQUEST, because JSON.parse reads it
+    as infinity.
     """
     query = dict(input) if isinstance(input, dict) else {}
     for field in ("windowDays", "pairLimit"):

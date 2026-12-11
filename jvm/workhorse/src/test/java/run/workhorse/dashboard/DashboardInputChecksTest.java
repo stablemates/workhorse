@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -154,41 +155,84 @@ class DashboardInputChecksTest {
   }
 
   /**
-   * A signal payload and a human decision are free JSON, and PostgreSQL stores a large integer
-   * exactly. Only {@code statsExport} reads its two numbers as doubles, so the check keeps an
-   * integer past the double range in these requests.
+   * {@code JSON.parse} in the TypeScript host reads a number past the double range as infinity. So
+   * each host refuses it in each field, also in free JSON and in an undeclared field (ADR 0132).
+   * The integer {@code 2^1024 - 2^970} is the midpoint between the largest double and {@code
+   * 2^1024}, and it rounds to infinity.
    */
   @Test
-  void keepsAnIntegerPastTheDoubleRangeInFreeJson() throws Exception {
-    String large = "1" + "0".repeat(309);
+  void refusesANumberPastTheDoubleRangeInEachField() throws Exception {
+    BigInteger overflow = BigInteger.TWO.pow(1024).subtract(BigInteger.TWO.pow(970));
     String common =
         "\"id\":\"00000000-0000-0000-0000-000000000000\",\"name\":\"n\","
             + "\"idempotencyKey\":\"k\",\"audit\":{\"actor\":\"a\",\"reason\":\"r\","
             + "\"requestId\":\"q\"},";
-    Object signal =
-        Json.parse("{" + common + "\"payload\":{\"count\":[" + large + ",-" + large + "]}}");
-    Object decision = Json.parse("{" + common + "\"result\":" + large + "}");
-
-    Validator.validate("signalTask", signal);
-    Validator.validate("completeHumanWait", decision);
-    assertEquals(
-        "{\"count\":[" + large + ",-" + large + "]}",
-        Json.write(
-            Objects.requireNonNull(Json.object(Validator.declaredOnly("signalTask", signal)))
-                .get("payload")));
-    // Through the host, the requests pass the checks and reach the procedure, which finds no task.
     try (TestServer server = server()) {
       for (String request :
           List.of(
-              RPC + "signalTask {" + common + "\"payload\":{\"count\":" + large + "}}",
-              RPC + "completeHumanWait {" + common + "\"result\":-" + large + "}")) {
+              RPC + "signalTask {" + common + "\"payload\":{\"count\":" + overflow + "}}",
+              RPC
+                  + "signalTask {"
+                  + common
+                  + "\"payload\":{\"list\":[1,{\"n\":-"
+                  + overflow
+                  + "}]}}",
+              RPC + "completeHumanWait {" + common + "\"result\":" + overflow + "}",
+              RPC + "tasks {\"queue\":\"q\",\"undeclared\":" + overflow + "}")) {
         int split = request.indexOf(' ');
         TestServer.Response answer =
             server.post(
                 request.substring(0, split), "{\"json\":" + request.substring(split + 1) + "}");
-        assertEquals(404, answer.status(), answer.text());
+        assertEquals(400, answer.status(), answer.text());
+        assertTrue(
+            answer.text().contains("request body has a number past the double range"),
+            answer.text());
       }
+      // The largest integer below the midpoint reads as the largest double. The request passes the
+      // checks and reaches the procedure, which finds no task.
+      TestServer.Response kept =
+          server.post(
+              RPC + "signalTask",
+              "{\"json\":{"
+                  + common
+                  + "\"payload\":{\"count\":"
+                  + overflow.subtract(BigInteger.ONE)
+                  + "}}}");
+      assertEquals(404, kept.status(), kept.text());
     }
+  }
+
+  /**
+   * The host writes each double with the digits of {@code JSON.stringify}. {@code Double.toString}
+   * writes {@code 4.9E-324}, and PostgreSQL would store another decimal than the other hosts.
+   */
+  @Test
+  void writesEachDoubleWithTheDigitsOfJsonStringify() {
+    Object input =
+        Json.parse("{\"payload\":{\"m\":2.5e-324,\"n\":[1e-323,1.5e-323,0.1,1e23,-0.0,7]}}");
+
+    assertEquals(
+        "{\"payload\":{\"m\":5E-324,\"n\":[1E-323,1.5E-323,0.1,1.0E23,0.0,7]}}",
+        Json.write(Validator.withScriptDigits(input)));
+  }
+
+  /**
+   * A declared number reads as its double. {@code JSON.stringify} writes an integral double as an
+   * integer, and a SQL function can read the field as an integer, so the host sends a {@code Long}.
+   */
+  @Test
+  void sendsADeclaredIntegralNumberAsAnInteger() {
+    Object input = Json.parse("{\"page\":1.0,\"pageSize\":0.5e2,\"priority\":-0.0}");
+
+    Validator.validate("tasks", input);
+    Map<String, @Nullable Object> declared =
+        Objects.requireNonNull(Json.object(Validator.declaredOnly("tasks", input)));
+    assertEquals(1L, declared.get("page"));
+    assertEquals(50L, declared.get("pageSize"));
+    assertEquals(0L, declared.get("priority"));
+    assertThrows(
+        Validator.InputValidationException.class,
+        () -> Validator.validate("tasks", Json.parse("{\"page\":1.5}")));
   }
 
   /** statsExport reads windowDays and pairLimit as doubles, as JSON.parse does. */

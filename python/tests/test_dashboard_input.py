@@ -32,7 +32,11 @@ class _Connection:
 
 
 def _post(host: DashboardHost, procedure: str, input_value: object) -> tuple[int, Any]:
-    payload = json.dumps({"json": input_value}).encode()
+    return _post_text(host, procedure, json.dumps({"json": input_value}))
+
+
+def _post_text(host: DashboardHost, procedure: str, text: str) -> tuple[int, Any]:
+    payload = text.encode()
     environ: dict[str, object] = {
         "REQUEST_METHOD": "POST",
         "PATH_INFO": f"/workhorse/rpc/dashboard/{procedure}",
@@ -252,38 +256,85 @@ class _Rollback(Exception):
     """Leave a ``connection.transaction()`` block with a rollback."""
 
 
-def test_the_host_keeps_an_integer_past_the_double_range_in_free_json() -> None:
-    # A signal payload and a human decision are free JSON, and PostgreSQL stores a large integer
-    # exactly. Only statsExport reads its two numbers as doubles, so these requests do not change.
+# 2**1024 - 2**970 is the midpoint between the largest double and 2**1024. With ties to even it
+# rounds to 2**1024, so it is the smallest integer that JSON.parse reads as infinity.
+_OVERFLOW = 2**1024 - 2**970
+
+
+def test_the_host_refuses_a_number_past_the_double_range_in_each_field() -> None:
+    # JSON.parse in the TypeScript host reads such a number as infinity (ADR 0132). The refusal
+    # covers free JSON, such as a signal payload or a human decision, and an undeclared field.
     received: list[object] = []
 
     def record(input_value: object, _actor: str) -> object:
         received.append(input_value)
         return {}
 
-    host = _host(signalTask=record, completeHumanWait=record)
-    large = 10**309
-    signal = {
-        "id": TASK_ID,
-        "name": "approval",
-        "payload": {"count": large, "nested": [-large]},
-        "idempotencyKey": "key-1",
-        "audit": AUDIT,
-        "undeclared": large,
+    host = _host(signalTask=record, completeHumanWait=record, tasks=record)
+    refusal = {
+        "json": {
+            "defined": False,
+            "code": "BAD_REQUEST",
+            "status": 400,
+            "message": "request body has a number past the double range",
+        }
     }
+
+    def signal(payload: object) -> dict[str, object]:
+        return {
+            "id": TASK_ID,
+            "name": "approval",
+            "payload": payload,
+            "idempotencyKey": "key-1",
+            "audit": AUDIT,
+        }
+
+    assert _post(host, "signalTask", signal({"count": _OVERFLOW})) == (400, refusal)
+    assert _post(host, "signalTask", signal({"nested": [1, {"n": -_OVERFLOW}]})) == (400, refusal)
+    # Python does not convert an integer of more than 4,300 digits. The parse refuses it first.
+    long_signal = json.dumps(signal({"long": 0})).replace('"long": 0', '"long": ' + "9" * 5000)
+    assert _post_text(host, "signalTask", f'{{"json":{long_signal}}}') == (400, refusal)
     decision = {
         "id": TASK_ID,
         "name": "approval",
-        "result": large,
+        "result": _OVERFLOW,
         "idempotencyKey": "key-2",
         "audit": AUDIT,
     }
+    assert _post(host, "completeHumanWait", decision) == (400, refusal)
+    assert _post(host, "tasks", {"queue": "mail", "undeclared": _OVERFLOW}) == (400, refusal)
+    assert _post_text(host, "tasks", '{"json":{"queue":"mail","undeclared":[1e400]}}') == (
+        400,
+        refusal,
+    )
+    assert received == []
 
-    assert _post(host, "signalTask", signal)[0] == 200
-    assert _post(host, "completeHumanWait", decision)[0] == 200
-    first, second = cast(list[dict[str, object]], received)
-    assert first["payload"] == {"count": large, "nested": [-large]}
-    assert second["result"] == large
+    # The largest integer below the midpoint reads as the largest double. Free JSON keeps it.
+    assert _post(host, "signalTask", signal({"count": _OVERFLOW - 1}))[0] == 200
+    assert cast(dict[str, object], received[0])["payload"] == {"count": _OVERFLOW - 1}
+
+
+def test_the_host_sends_a_declared_integral_number_as_an_integer() -> None:
+    # JSON.stringify writes the double 2.0 as 2, and a SQL function can read the field as an
+    # integer. So a declared field sends an integral float as an int (ADR 0132).
+    received: list[dict[str, object]] = []
+
+    def record(input_value: object, _actor: str) -> object:
+        received.append(cast(dict[str, object], input_value))
+        return {}
+
+    host = _host(tasks=record)
+
+    status, _body = _post_text(
+        host,
+        "tasks",
+        '{"json":{"page":1.0000000000000001,"pageSize":0.5e2,"priority":-1e-20000}}',
+    )
+
+    assert status == 200
+    assert received == [{"page": 1, "pageSize": 50, "priority": 0}]
+    assert all(type(received[0][name]) is int for name in ("page", "pageSize", "priority"))
+    assert _post_text(host, "tasks", '{"json":{"page":1.5}}')[0] == 400
 
 
 def test_stats_export_reads_its_two_numbers_as_doubles() -> None:

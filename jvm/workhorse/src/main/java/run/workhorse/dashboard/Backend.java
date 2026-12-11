@@ -149,10 +149,10 @@ final class Backend {
 
   /**
    * The {@code statsExport} input with {@code windowDays} and {@code pairLimit} as the nearest
-   * doubles, as {@code JSON.parse} reads them in the TypeScript host. The parser keeps a long
-   * integer as a {@code BigInteger}, so an integer past the double range must not reach SQL. It is
-   * {@code BAD_REQUEST}, because {@code JSON.parse} reads it as infinity. Only these two fields
-   * change.
+   * doubles, as {@code JSON.parse} reads them in the TypeScript host. The host already read each
+   * request number as ADR 0132 states. These two fields have no range, so this step makes each one
+   * an explicit double. A number past the double range is {@code BAD_REQUEST}, because {@code
+   * JSON.parse} reads it as infinity.
    */
   static Map<String, @Nullable Object> statsExportQuery(
       Map<String, ? extends @Nullable Object> input) {

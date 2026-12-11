@@ -26,6 +26,13 @@ then roll out the new processes.
 
 The migration adds four functions and changes no stored rows.
 
+Each dashboard host now reads each request number as `JSON.parse` reads it
+([ADR 0132](decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)).
+A number past the double range, about 1.8e308, is `BAD_REQUEST` in each field of a dashboard RPC
+request body. This includes a signal payload and a human decision. Before, the Python, Ruby, JVM, and
+.NET hosts stored such an integer. The browser app cannot send such a number. If a script sends one
+to the dashboard RPC, send the value as a string.
+
 ## Upgrade from 1.2.x to 1.3.0
 
 1.3.0 lets a caller give a task group a name, and it adds a search to the task group list of the

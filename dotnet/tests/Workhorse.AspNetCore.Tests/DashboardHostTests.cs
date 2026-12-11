@@ -365,14 +365,19 @@ public sealed class DashboardHostTests(ScratchDatabase database) : IClassFixture
         Assert.Equal(400, (await server.PostAsync("/workhorse/rpc/dashboard/tasks", "{\"json\":{\"page\":1.5}}")).Status);
     }
 
+    // A float token reads as the nearest double, as JSON.parse reads it (ADR 0132). An integral double
+    // of at most 2^53 is an integer, and an integer token keeps its text.
     [Theory]
-    [InlineData("1e-29", "1e-29")]
+    [InlineData("1e-29", "1E-29")]
     [InlineData("0.5", "0.5")]
     [InlineData("-0.0", "0")]
     [InlineData("2E0", "2")]
-    [InlineData("1e300", "1e300")]
+    [InlineData("1e300", "1E+300")]
+    [InlineData("0.30000000000000000001", "0.3")]
+    [InlineData("2.5e-324", "5E-324")]
+    [InlineData("1e-20000", "0")]
     [InlineData("12345678901234567890", "12345678901234567890")]
-    public void KeepsEveryNumberThatIsNotASafeInteger(string number, string written) =>
+    public void WritesEachFloatTokenAsTheNearestDouble(string number, string written) =>
         Assert.Equal($"{{\"value\":{written}}}", DashboardHost.Parse(Encoding.UTF8.GetBytes($"{{\"value\":{number}}}"))!.ToJsonString());
 
     [Fact]

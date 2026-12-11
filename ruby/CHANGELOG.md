@@ -35,7 +35,33 @@ TypeScript host, and sends those doubles to SQL. A value past the double range, 
 `BAD_REQUEST`. A value reads as 0 when it is closer to 0 than to the smallest subnormal double,
 about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. The host reads the
 two fields from their JSON tokens, because the json gem reads `0e2147483648` as infinity, not as 0.
-This rule applies to these two fields only, and other numbers in a request do not change.
+The next section extends the rule to each number of a request.
+
+### The dashboard host reads each request number as `JSON.parse` does
+
+The dashboard host reads each number of a request as `JSON.parse` reads it in the TypeScript host
+([ADR
+0132](../docs/decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)).
+A token with a fraction or an exponent reads as the nearest double in each field. A declared
+integer field accepts an integral double, such as `2.0` or `1e0`, and the host sends it to SQL as an
+integer. A number past the double range is `BAD_REQUEST` in each field, also in a signal payload, a
+human decision, or a field that the procedure does not declare. The browser app cannot send such a
+number, so the dashboard does not change for it.
+
+- Before, the json gem read each float token. It read `0e2147483648` as infinity and gave
+  `BAD_REQUEST`, and it rounded a long token to the wrong double. Now the host gives each float
+  token to its own reader as text, and the reader rounds the exact value one time.
+- Before, the host refused an integral float, such as `1.0` or `1e0`, in an integer field such as
+  `page`. Now it accepts it and sends the `Integer` to SQL.
+- An integer past the double range in a signal payload or a human decision is now `BAD_REQUEST`.
+  Before, the host stored it. A smaller integer keeps its exact value.
+- The host refuses an integer token of more than 309 digits before the json gem converts it. A body
+  with an integer token of 2,000,000 digits took about 0.6 s to parse, and it now takes about
+  0.05 s. A float token `1.` with 1,999,999 zeros and `1` took about 90 s, and it now takes
+  about 0.03 s.
+- The host writes each float of a request to SQL with `Float#to_s`. The json gem wrote
+  `9.999999999999999e+22` for `1e23`, so PostgreSQL stored another decimal than the other hosts,
+  and a signal retry through another host got another fingerprint.
 
 ### A worker writes its log records to standard output as JSON lines
 

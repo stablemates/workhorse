@@ -38,8 +38,27 @@ because the host and every statement catalogue name `dashboard_stats_export_v1`.
 The host reads `windowDays` and `pairLimit` as the nearest doubles, as `JSON.parse` does in the
 TypeScript host, and sends those doubles to SQL. A value past the double range, such as `1e400`, is
 `BAD_REQUEST`. A value reads as 0 when it is closer to 0 than to the smallest subnormal double,
-about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
-to these two fields only. Other numbers in a request do not change.
+about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. The next section
+extends the rule to each number of a request.
+
+### The dashboard host reads each request number as `JSON.parse` does
+
+The dashboard host reads each number of a request as `JSON.parse` reads it in the TypeScript host
+([ADR
+0132](../docs/decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)).
+A token with a fraction or an exponent reads as the nearest double in each field. A declared
+integer field accepts an integral double, such as `2.0` or `1e0`, and the host sends it to SQL as an
+integer. A number past the double range is `BAD_REQUEST` in each field, also in a signal payload, a
+human decision, or a field that the procedure does not declare. The browser app cannot send such a
+number, so the dashboard does not change for it.
+
+- Before, the host sent the decimal text of a number to SQL. PostgreSQL refused a number such as
+  `1e-20000`, and SQL refused `7.0` in an integer field, so the host answered 500. Now SQL gets the
+  double, and the host answers as the TypeScript host does.
+- A float token in a signal payload or a human decision is now stored as its nearest double, for
+  example `0.30000000000000000001` as `0.3`. An integer token keeps its digits.
+- A number past the double range in a field that the procedure does not declare, or in a member of
+  the request envelope other than `json`, is now `BAD_REQUEST`. Before, the host dropped it.
 
 ### A worker writes its log records to standard output as JSON lines
 

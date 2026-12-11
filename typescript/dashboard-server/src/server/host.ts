@@ -20,7 +20,12 @@ import { dashboardAssetsDirectory } from "./assets.js";
 import { createSingleAdminAuthentication } from "./authentication.js";
 import { addInlineScriptNonce, renderDashboardHtml } from "./html.js";
 import { rejectCrossOriginMutation, rejectCrossOriginRead } from "./same-origin.js";
-import { dashboardRouter, isDashboardMutation } from "./router.js";
+import {
+  dashboardRouter,
+  isDashboardMutation,
+  isDashboardProcedure,
+  refuseNumbersPastDoubleRange,
+} from "./router.js";
 import { createDashboardQueueHealthReader, type DashboardQueueHealthReader } from "./read-model.js";
 import { boundedQueryable, DASHBOARD_STATEMENT_TIMEOUT_MS, dashboardDatabase } from "./sql.js";
 import { createStaticAssetCache, negotiateAssetEncoding } from "./static-assets.js";
@@ -346,6 +351,20 @@ function payloadTooLarge(): Response {
   );
 }
 
+function readOnlyMutation(): Response {
+  return Response.json(
+    {
+      json: {
+        defined: false,
+        code: "FORBIDDEN",
+        status: 403,
+        message: "This dashboard is read-only",
+      },
+    },
+    { status: 403 },
+  );
+}
+
 function rpcNotFound(): Response {
   return Response.json(
     {
@@ -403,6 +422,29 @@ function logRpcRequest(
       ...(workspace === null ? {} : { "workhorse.dashboard.workspace": workspace }),
     },
   });
+}
+
+/**
+ * Refuse a request body with a number past the double range in any member of the envelope, also
+ * outside `json`, as the Python, Ruby, JVM, .NET and Rust hosts do (ADR 0132). oRPC parses the
+ * body one time and keeps the result, so this check does not parse it again. A body that is not
+ * JSON keeps the answer of the codec, and an unknown procedure keeps its 404.
+ */
+async function refuseEnvelopeNumbersPastDoubleRange<Result>(options: {
+  request: { url: URL; body: () => Promise<unknown> };
+  prefix?: string;
+  next: () => Promise<Result>;
+}): Promise<Result> {
+  if (isDashboardProcedure(rpcProcedure(options.request.url.pathname, options.prefix ?? ""))) {
+    let envelope: unknown;
+    try {
+      envelope = await options.request.body();
+    } catch {
+      return options.next();
+    }
+    refuseNumbersPastDoubleRange(envelope);
+  }
+  return options.next();
 }
 
 function rpcProcedure(pathname: string, prefix: string): string {
@@ -471,6 +513,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
   // declared length itself before it dispatches.
   const rpc = new RPCHandler(dashboardRouter, {
     plugins: [new BodyLimitPlugin({ maxBodySize: MAX_RPC_BODY_BYTES })],
+    interceptors: [refuseEnvelopeNumbersPastDoubleRange],
   });
   const staticAssets = createStaticAssetCache(assets);
   // The packaged template never changes for the life of the process; the dev hook stays
@@ -721,10 +764,17 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
           ? rejectCrossOriginMutation(request)
           : rejectCrossOriginRead(request);
         if (rejection) return rejection;
+        const startedAt = performance.now();
+        // A read-only host refuses a mutation before it reads the body, as the other six hosts do.
+        // So a body that is not JSON, or that holds a number past the double range, gets 403 too.
+        if (isDashboardMutation(procedure) && workspace.operator.mode !== "writable") {
+          const forbidden = readOnlyMutation();
+          logRpcRequest(procedure, performance.now() - startedAt, forbidden.status, workspace.name);
+          return forbidden;
+        }
         if (Number(request.headers.get("content-length")) > MAX_RPC_BODY_BYTES) {
           return payloadTooLarge();
         }
-        const startedAt = performance.now();
         const { response } = await rpc.handle(request, {
           prefix: rpcPrefix as `/${string}`,
           context: {

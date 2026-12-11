@@ -15,7 +15,9 @@ module Stablemates
         FREE_JSON_REF = "#/$defs/__schema0"
         # ECMAScript WhiteSpace and LineTerminator characters, matching JavaScript String#trim.
         ECMA_BLANK = /\A[\t\n\v\f\r\uFEFF\u2028\u2029\p{Zs}]*\z/
-        private_constant :SCHEMAS, :PATTERNS, :LOCK, :FREE_JSON_REF, :ECMA_BLANK
+        # The largest integer that every double up to it holds exactly.
+        MAX_SAFE_INTEGER = 1 << 53
+        private_constant :SCHEMAS, :PATTERNS, :LOCK, :FREE_JSON_REF, :ECMA_BLANK, :MAX_SAFE_INTEGER
 
         module_function
 
@@ -59,6 +61,8 @@ module Stablemates
             return branch ? declared(branch, root, value) : value
           end
 
+          return declared_number(value) if %w[integer number].include?(schema["type"])
+
           case value
           when Hash
             additional = schema["additionalProperties"]
@@ -75,6 +79,23 @@ module Stablemates
           end
         end
 
+        # A number of a declared field as the TypeScript host sends it to SQL. JSON.stringify writes
+        # an integral double such as 2.0 as 2, and a SQL function can read the field as an integer.
+        # So an integral Float up to 2**53 in magnitude becomes an Integer. A larger Integer becomes
+        # its nearest double, as JSON.parse reads it.
+        def declared_number(value)
+          if value.is_a?(Float) && value.finite? && value == value.truncate && value.abs <= MAX_SAFE_INTEGER
+            value.to_i
+          elsif value.is_a?(Integer) && value.abs > MAX_SAFE_INTEGER
+            RequestNumbers.integer_double(value)
+          else
+            value
+          end
+        end
+
+        # Whether a JSON number is an integer by its value, as JSON Schema defines it.
+        def integer?(value) = value.is_a?(Integer) || (value.is_a?(Float) && value.finite? && value == value.truncate)
+
         def matches_branch?(schema, root, value)
           reference = schema["$ref"]
           return true if reference == FREE_JSON_REF
@@ -88,7 +109,7 @@ module Stablemates
           when "null" then value.nil?
           when "boolean" then value == true || value == false
           when "string" then value.is_a?(String)
-          when "integer" then value.is_a?(Integer)
+          when "integer" then integer?(value)
           when "number" then value.is_a?(Integer) || value.is_a?(Float)
           when "array" then value.is_a?(Array)
           when "object"
@@ -157,7 +178,7 @@ module Stablemates
         def number(schema, value, path)
           kind = schema["type"]
           fail!(path, "expected #{kind}") unless value.is_a?(Integer) || value.is_a?(Float)
-          fail!(path, "expected integer") if kind == "integer" && !value.is_a?(Integer)
+          fail!(path, "expected integer") if kind == "integer" && !integer?(value)
           fail!(path, "number is below minimum") if schema["minimum"].is_a?(Numeric) && value < schema["minimum"]
           fail!(path, "number is above maximum") if schema["maximum"].is_a?(Numeric) && value > schema["maximum"]
         end

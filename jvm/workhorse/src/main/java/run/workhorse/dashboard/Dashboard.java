@@ -345,6 +345,7 @@ public final class Dashboard implements Filter {
       if (envelope == null) {
         throw new Validator.InputValidationException("request envelope must be an object");
       }
+      Validator.requireDoubleRange(envelope);
       input = envelope.get("json");
       Validator.validate(procedure, input);
       input = Validator.declaredOnly(procedure, input);
@@ -358,6 +359,8 @@ public final class Dashboard implements Filter {
       }
       if (builtIn != null && object != null) {
         refine(procedure, object);
+        object = Json.object(Validator.withScriptDigits(object));
+        input = object;
       }
       if (MUTATIONS.contains(procedure) && oversizedRequestId(object)) {
         throw invalid(
@@ -385,6 +388,9 @@ public final class Dashboard implements Filter {
       if (procedure.equals("tasks")
           && object != null
           && ((object.get("page") instanceof Long page && page < 1)
+              || (object.get("page") instanceof Double fraction
+                  && Validator.isInteger(fraction)
+                  && fraction < 1)
               || (object.get("page") instanceof BigInteger large && large.signum() < 0))) {
         return rpcError(400, "BAD_REQUEST", "Input validation failed", tooSmallPage());
       }

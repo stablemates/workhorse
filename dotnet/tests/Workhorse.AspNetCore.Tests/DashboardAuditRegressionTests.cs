@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Npgsql;
@@ -84,21 +86,27 @@ public sealed class DashboardAuditRegressionTests(ScratchDatabase database) : IC
     }
 
     [Fact]
-    public void ValidatorKeepsAnIntegerPastTheDoubleRangeInFreeJson()
+    public void ParseRefusesANumberPastTheDoubleRangeInEachField()
     {
-        // A signal payload and a human decision are free JSON, and PostgreSQL stores a large
-        // integer exactly. Only statsExport reads its two numbers as doubles.
-        var large = "1" + new string('0', 309);
+        // JSON.parse in the TypeScript host reads such a number as infinity (ADR 0132). 2^1024 - 2^970
+        // is the midpoint between the largest double and 2^1024, and it rounds to infinity.
+        var overflow = (BigInteger.One << 1024) - (BigInteger.One << 970);
         var common = $"\"id\":\"{ValidUuid}\",\"name\":\"n\",\"idempotencyKey\":\"k\","
             + "\"audit\":{\"actor\":\"a\",\"reason\":\"r\",\"requestId\":\"q\"},";
-        var signal = JsonNode.Parse($"{{{common}\"payload\":{{\"count\":[{large},-{large}]}}}}");
-        var decision = JsonNode.Parse($"{{{common}\"result\":{large}}}");
+        foreach (var body in (string[])[
+            $"{{\"json\":{{{common}\"payload\":{{\"count\":[1,-{overflow}]}}}}}}",
+            $"{{\"json\":{{{common}\"result\":{overflow}}}}}",
+            $"{{\"json\":{{\"queue\":\"q\",\"undeclared\":{{\"deep\":[1e400]}}}}}}",
+        ])
+        {
+            var refused = Assert.Throws<InputValidationException>(() => DashboardHost.Parse(Encoding.UTF8.GetBytes(body)));
+            Assert.Equal("request body has a number past the double range", refused.Message);
+        }
 
-        Validator.Validate("signalTask", signal);
-        Validator.Validate("completeHumanWait", decision);
-        Assert.Equal(
-            $"{{\"count\":[{large},-{large}]}}",
-            Validator.DeclaredOnly("signalTask", signal)!["payload"]!.ToJsonString());
+        // Free JSON keeps an integer inside the double range exactly.
+        var kept = DashboardHost.Parse(Encoding.UTF8.GetBytes(
+            $"{{\"json\":{{{common}\"payload\":{{\"count\":{overflow - 1}}}}}}}"));
+        Assert.Equal($"{{\"count\":{overflow - 1}}}", kept!["json"]!["payload"]!.ToJsonString());
     }
 
     [Fact]
