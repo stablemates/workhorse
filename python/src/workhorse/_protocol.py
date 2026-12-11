@@ -14,7 +14,7 @@ from ._statements import (
     MINIMUM_SCHEMA_VERSION,
     PROTOCOL_VERSION,
 )
-from .errors import CompatibilityCode, ProtocolCompatibilityError
+from .errors import CompatibilityCode, NameSizeLimitError, ProtocolCompatibilityError
 from .types import (
     ClaimedTask,
     Debounce,
@@ -31,6 +31,29 @@ DEFAULT_MAX_ATTEMPTS = 25
 DEFAULT_IDEMPOTENCY_TTL_MS = 86_400_000
 # PostgreSQL's prerequisite fan-in limit for one task.
 MAX_TASK_DEPENDENCIES = 100
+# The UTF-8 size limit of a task type and of a queue name (ADR 0133).
+MAX_NAME_BYTES = 256
+
+
+def check_task_type(value: object) -> None:
+    """Refuse a task type of more than 256 UTF-8 bytes, before any statement (ADR 0133)."""
+    _check_name_size("task type", value)
+
+
+def check_queue_name(value: object) -> None:
+    """Refuse a queue name of more than 256 UTF-8 bytes, before any statement (ADR 0133)."""
+    _check_name_size("queue name", value)
+
+
+def _check_name_size(kind: str, value: object) -> None:
+    # A value that is not a str is left to the checks that read it as one.
+    if not isinstance(value, str):
+        return
+    # JSON carries a surrogate pair as one character, so the pair counts as its UTF-8 form.
+    joined = value.encode("utf-16", "surrogatepass").decode("utf-16", "surrogatepass")
+    size = len(joined.encode("utf-8", "surrogatepass"))
+    if size > MAX_NAME_BYTES:
+        raise NameSizeLimitError(kind, size, MAX_NAME_BYTES)
 
 
 def compatibility_refusal(
@@ -146,6 +169,8 @@ def serialize_schedules(
     values: list[dict[str, Json]] = []
     for definition in definitions:
         task = definition.task
+        check_task_type(task.type)
+        check_queue_name(task.queue or default_queue)
         _validate_priority(task.priority)
         values.append(
             {
@@ -179,6 +204,8 @@ def serialize_request(
     trace_context: Mapping[str, str] | None = None,
 ) -> dict[str, Json]:
     options = request.options
+    check_task_type(request.type)
+    check_queue_name(options.queue or default_queue)
     _validate_options(options)
     dependencies = _dependencies(options.dependencies)
     value: dict[str, Json] = {
@@ -222,6 +249,10 @@ def serialize_child_request(
     payload: Json,
     options: EnqueueOptions,
 ) -> dict[str, Json]:
+    # A child keeps the task type of its request without a check here: the replay of a parent that
+    # an earlier release started must get its stored child, and PostgreSQL refuses a new child with
+    # a longer type (ADR 0133).
+    check_queue_name(options.queue)
     _validate_options(options)
     if any((options.idempotency, options.debounce, options.throttle, options.dependencies)):
         raise TypeError("Child tasks cannot use coalescing or dependency enqueue options")

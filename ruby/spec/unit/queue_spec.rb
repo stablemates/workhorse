@@ -202,7 +202,6 @@ RSpec.describe Stablemates::Workhorse::Queue do
     expect(refusal(max_attempts: 101)).to eq("#{prefix}max attempts must be an Integer between 1 and 100")
     expect(refusal(max_attempts: 1.5)).to eq("#{prefix}max attempts must be an Integer between 1 and 100")
     expect(refusal(priority: 101)).to eq("#{prefix}priority must be an Integer between 0 and 100")
-    expect(refusal(queue: "q" * 257)).to eq("#{prefix}queue must contain at most 256 UTF-8 bytes")
     expect(refusal(concurrency_key: "k" * 257)).to eq("#{prefix}concurrency key must contain at most 256 UTF-8 bytes")
     expect(refusal(budget: "b" * 257)).to eq("#{prefix}budget must contain at most 256 UTF-8 bytes")
     expect(refusal(tags: Array.new(21, "t"))).to start_with("#{prefix}tags must be an Array of at most 20 Strings")

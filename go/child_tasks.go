@@ -683,8 +683,13 @@ func (handler *HandlerContext) serializeChildRequest(
 	return request, nil
 }
 
-// validateChildOptions checks the enqueue options a child request can use.
+// validateChildOptions checks the queue name and the enqueue options that a child request can use.
+// It does not check the task type: the replay of a parent that an earlier release started must get
+// its stored child, and PostgreSQL refuses a new child with a longer type (ADR 0133).
 func validateChildOptions(options EnqueueOptions) error {
+	if err := checkQueueName(options.Queue); err != nil {
+		return err
+	}
 	if err := validateEnqueueOptions(options); err != nil {
 		return err
 	}

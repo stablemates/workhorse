@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::context::{status, validate_name};
 use crate::contracts::{load_contract, load_contract_version, PayloadContract};
+use crate::names::check_queue_name;
 use crate::queue::Rows as _;
 use crate::queue::{non_empty, stamp_contract, task_input, timestamp, validate_options};
 use crate::sql_catalogue_generated as sql;
@@ -105,6 +106,10 @@ impl HandlerContext {
     ) -> Result<R, Error> {
         self.fast_tier_guard("child tasks")?;
         validate_name(name, "child")?;
+        // A child keeps its task type without a check here: the replay of a parent that an earlier
+        // release started must get its stored child, and PostgreSQL refuses a new child with a
+        // longer type (ADR 0133).
+        options.queue.as_deref().map_or(Ok(()), check_queue_name)?;
         validate_child_options(&options)?;
         let child = ChildTaskRequest {
             name: name.into(),
@@ -211,6 +216,7 @@ impl HandlerContext {
             if !names.insert(child.name.as_str()) {
                 return Err(Error::invalid("child names must be unique"));
             }
+            child.options.queue.as_deref().map_or(Ok(()), check_queue_name)?;
             validate_child_options(&child.options)?;
         }
         self.check(Operation::RunChildren)?;

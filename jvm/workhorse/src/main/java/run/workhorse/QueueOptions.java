@@ -13,11 +13,13 @@ public record QueueOptions(String defaultQueue, JsonCodec codec, WorkhorseTeleme
    * Checks the default queue.
    *
    * @throws IllegalArgumentException if the default queue is empty
+   * @throws NameSizeLimitException if the default queue has more than 256 UTF-8 bytes
    */
   public QueueOptions {
     if (defaultQueue.isEmpty()) {
       throw new IllegalArgumentException("default queue must be a non-empty String");
     }
+    NameSizeLimitException.checkQueueName(defaultQueue);
   }
 
   /** The options with every default. */

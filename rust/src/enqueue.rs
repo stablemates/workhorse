@@ -15,6 +15,7 @@ use crate::contracts::{
     compile_stored_member, serialize_contracts, ContractCache, PayloadContract, TaskTypeContracts,
     CONTRACT_DEFINITION_TEXT,
 };
+use crate::names::{check_enqueue_names, check_queue_name};
 use crate::queue::Rows as _;
 use crate::queue::{
     default_scope, non_empty, stamp_contract, task_input, timestamp, trace_context,
@@ -226,6 +227,19 @@ impl EnqueueClient {
     ) -> Result<Value, Error> {
         let now = Utc::now();
         let trace_context = trace_context();
+        for request in requests {
+            check_enqueue_names(
+                &request.task_type,
+                Some(
+                    request
+                        .options
+                        .queue
+                        .as_deref()
+                        .filter(|queue| !queue.is_empty())
+                        .unwrap_or(&self.default_queue),
+                ),
+            )?;
+        }
         let mut inputs = requests
             .iter()
             .enumerate()
@@ -251,6 +265,13 @@ impl EnqueueClient {
     ) -> Result<Value, Error> {
         let options = &request.options;
         validate_callback(request)?;
+        check_queue_name(
+            options
+                .queue
+                .as_deref()
+                .filter(|queue| !queue.is_empty())
+                .unwrap_or(&self.default_queue),
+        )?;
         let mut input = self
             .serialize_request(request, Utc::now(), trace_context().as_ref())
             .map_err(Error::invalid)?;
@@ -567,6 +588,7 @@ fn contract_mismatch(rows: &[EnqueueRow]) -> Result<Option<Vec<String>>, Error> 
 /// runs this before its first statement, so a later invalid request is refused before a read.
 pub(crate) fn validate_requests(requests: &[EnqueueRequest]) -> Result<(), Error> {
     for (index, request) in requests.iter().enumerate() {
+        check_enqueue_names(&request.task_type, request.options.queue.as_deref())?;
         validate_options(&request.options).map_err(|message| {
             Error::invalid(format!(
                 "enqueue request {}: invalid enqueue options: {message}",
@@ -585,6 +607,7 @@ pub(crate) fn validate_callback(request: &EnqueueRequest) -> Result<(), Error> {
             "task group callbacks cannot use enqueue idempotency, debounce, or throttle",
         ));
     }
+    check_enqueue_names(&request.task_type, options.queue.as_deref())?;
     validate_options(options)
         .map_err(|message| Error::invalid(format!("invalid enqueue options: {message}")))
 }

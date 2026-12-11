@@ -11,6 +11,7 @@ from typing import Any, cast
 from jsonschema import Draft202012Validator, ValidationError, validators
 from jsonschema.protocols import Validator
 
+from ._protocol import check_task_type
 from ._statements import STATEMENTS, DriverStatement
 from .errors import TaskContractValidationError
 from .types import Json, TaskTypeContracts
@@ -341,6 +342,7 @@ def validate_contract_value(
 def serialize_contracts(contracts: Mapping[str, TaskTypeContracts]) -> list[dict[str, Json]]:
     definitions: list[dict[str, Json]] = []
     for task_type, contract in contracts.items():
+        check_task_type(task_type)
         versions: dict[str, Json] = {}
         for version, document in contract.versions.items():
             payload_schema = document.payload_schema

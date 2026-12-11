@@ -20,11 +20,13 @@ import {
   MAX_IDEMPOTENCY_KEY_BYTES,
   MAX_IDEMPOTENCY_SCOPE_BYTES,
   MAX_IDEMPOTENCY_TTL_MS,
+  MAX_QUEUE_NAME_BYTES,
   MAX_TASK_CONTRACT_SENSITIVE_KEYS,
   MAX_TASK_PRIORITY,
   MAX_TASK_QUERY_PAGE_SIZE,
   MAX_TASK_QUERY_PAYLOAD_BYTES,
   MAX_TASK_QUERY_REDACT_KEYS,
+  MAX_TASK_TYPE_BYTES,
   MAX_TASK_VALUE_MAX_BYTES,
   MAX_PROGRESS_VALUE_BYTES,
   MAX_REDRIVE_BATCH_SIZE,
@@ -167,6 +169,28 @@ const rules: readonly LimitRule[] = [
     patterns: [
       new RegExp(
         String.raw`octet_length\(v_scope\) > (\d+)${gap}RAISE EXCEPTION 'idempotency scope must contain between 1 and (\d+) UTF-8 bytes'`,
+        "g",
+      ),
+    ],
+  },
+  {
+    constant: "MAX_TASK_TYPE_BYTES",
+    value: MAX_TASK_TYPE_BYTES,
+    bounds: "UTF-8 size of one task type at each write (ADR 0133)",
+    patterns: [
+      new RegExp(
+        String.raw`octet_length\((?:(?:input\.request|p_request|definition)->>'(?:type|taskType)'|v_task\.task_type)\) > (\d+)\s*\)?${gap}RAISE EXCEPTION '(?:schedule |contract )?task type must contain at most (\d+) UTF-8 bytes'`,
+        "g",
+      ),
+    ],
+  },
+  {
+    constant: "MAX_QUEUE_NAME_BYTES",
+    value: MAX_QUEUE_NAME_BYTES,
+    bounds: "UTF-8 size of one queue name, also each queue name of a worker (ADR 0133)",
+    patterns: [
+      new RegExp(
+        String.raw`octet_length\((?:input\.request->>'queue'|p_request->>'queue'|definition->>'queue'|queue_name)\) > (\d+)\s*\)?${gap}RAISE EXCEPTION '(?:schedule )?queue name must contain at most (\d+) UTF-8 bytes'`,
         "g",
       ),
     ],

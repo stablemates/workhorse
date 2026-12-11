@@ -123,7 +123,10 @@ public sealed partial class Queue
             throw new ArgumentException("Child tasks cannot use coalescing or dependency enqueue options");
         }
 
-        var input = TaskInput(taskType, payload, options.Queue, options.Priority ?? 0, options.ConcurrencyKey, options.MaxAttempts, options.RetryPolicy);
+        // A child keeps its task type without a size check here: the replay of a parent that an
+        // earlier release started must get its stored child, and PostgreSQL refuses a new child with
+        // a longer type (ADR 0133).
+        var input = TaskInput(taskType, payload, options.Queue, options.Priority ?? 0, options.ConcurrencyKey, options.MaxAttempts, options.RetryPolicy, checkTaskType: false);
         if (string.IsNullOrEmpty(options.Queue))
         {
             input["queue"] = stored?.Queue ?? parent.Queue;

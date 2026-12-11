@@ -384,6 +384,7 @@ module Stablemates
           unless task_type.is_a?(String) && type_contracts.is_a?(TaskTypeContracts)
             raise ArgumentError, "contracts must be a Hash of task type to TaskTypeContracts"
           end
+          NameSizeLimitError.check("task type", task_type)
 
           {
             "taskType" => task_type,

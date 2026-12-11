@@ -6508,6 +6508,14 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'each contract requires a taskType, currentVersion, and matching versions object';
   END IF;
+  -- An enqueue refuses a task type of more than 256 UTF-8 bytes (ADR 0133), so no task can use a
+  -- contract of a longer type.
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_definitions) definition
+     WHERE octet_length(definition->>'taskType') > 256
+  ) THEN
+    RAISE EXCEPTION 'contract task type must contain at most 256 UTF-8 bytes';
+  END IF;
   IF (
     SELECT count(*) FROM jsonb_array_elements(p_definitions)
   ) <> (
@@ -6661,6 +6669,13 @@ BEGIN
      WHERE octet_length(definition->>'queue') > 256
   ) THEN
     RAISE EXCEPTION 'schedule queue name must contain at most 256 UTF-8 bytes';
+  END IF;
+  -- Each fire also refuses a longer task type (ADR 0133), so the deployment refuses it here.
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_definitions) definition
+     WHERE octet_length(definition->>'type') > 256
+  ) THEN
+    RAISE EXCEPTION 'schedule task type must contain at most 256 UTF-8 bytes';
   END IF;
   -- Each fire enqueues on the current tier of the queue. A concurrency key is the only fast-tier
   -- feature that a definition can carry, so an enabled definition with a key on a fast-tier queue
@@ -8415,6 +8430,14 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'queue name must contain at most 256 UTF-8 bytes';
   END IF;
+  -- A task type has the same limit (ADR 0133), so a longer type never reaches a task row, a
+  -- statistics bucket, or a dashboard read.
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_requests) input(request)
+     WHERE octet_length(input.request->>'type') > 256
+  ) THEN
+    RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes';
+  END IF;
 
   -- Validate key identities before locking so malformed requests fail predictably, then acquire every
   -- batch key in one deterministic order. This prevents reverse-order overlapping batches from
@@ -9235,10 +9258,13 @@ DECLARE
   v_state text;
   v_sequence bigint;
 BEGIN
-  -- A request can return before its validation call to enqueue_batch_v1, so the queue name limit
-  -- of that function is also checked here, before any lock or write.
+  -- A request can return before its validation call to enqueue_batch_v1, so the queue name and
+  -- task type limits of that function are also checked here, before any lock or write.
   IF octet_length(p_request->>'queue') > 256 THEN
     RAISE EXCEPTION 'queue name must contain at most 256 UTF-8 bytes';
+  END IF;
+  IF octet_length(p_request->>'type') > 256 THEN
+    RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes';
   END IF;
   -- The tier read also gives the default retry policy of the queue (ADR 0130).
   SELECT bool_or(control.fast), (array_agg(control.default_retry_policy))[1]
@@ -9551,6 +9577,12 @@ DECLARE
   v_normalized jsonb;
   v_row record;
 BEGIN
+  -- A throttled request returns before its call to enqueue_batch_v1, so the task type limit of
+  -- that function is also checked here, before any lock (ADR 0133). The tier lock checks the queue
+  -- name limit.
+  IF octet_length(p_request->>'type') > 256 THEN
+    RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes';
+  END IF;
   -- Throttle works on both tiers. The tier lock comes before the key lock, as in every enqueue.
   PERFORM workhorse.lock_queue_tiers_v1(ARRAY[p_request->>'queue']);
   IF p_request IS NULL OR jsonb_typeof(p_request) <> 'object'
@@ -10140,6 +10172,12 @@ BEGIN
     RETURN;
   END IF;
 
+  -- A redrive writes a new task with the type of its source, so it refuses a type that an enqueue
+  -- refuses (ADR 0133). A source that an earlier release accepted can have a longer type.
+  IF octet_length(v_task.task_type) > 256 THEN
+    RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes';
+  END IF;
+
   -- The copy takes the queue's current tier, not the source's. A queue that moved to the fast tier
   -- cannot accept a copy that carries a full-tier feature.
   v_target_fast := cardinality(workhorse.lock_queue_tiers_v1(ARRAY[v_task.queue_name])) > 0;
@@ -10633,6 +10671,10 @@ BEGIN
      OR EXISTS (SELECT 1 FROM unnest(p_queue_names) queue_name WHERE queue_name IS NULL OR queue_name = '')
      OR cardinality(p_queue_names) <> (SELECT count(DISTINCT queue_name) FROM unnest(p_queue_names) queue_name) THEN
     RAISE EXCEPTION 'queue_names must contain distinct non-empty names';
+  END IF;
+  -- Each queue name of a worker, the first and the others, has the limit of an enqueue (ADR 0133).
+  IF EXISTS (SELECT 1 FROM unnest(p_queue_names) queue_name WHERE octet_length(queue_name) > 256) THEN
+    RAISE EXCEPTION 'queue name must contain at most 256 UTF-8 bytes';
   END IF;
   IF p_schedule_namespaces IS NULL
      OR EXISTS (
@@ -26053,9 +26095,10 @@ $$;
 -- ':', and the SHA-256 digest of the UTF-8 form of the full name in hexadecimal (sha256_hex_v1), at
 -- most 256 + 1 + 64 = 321 bytes. The export reads each queue
 -- name, task type, budget name, namespace, concurrency key and error name through this function
--- at its first read, so no jsonb value and no aggregate key holds a longer stored text. Enqueue
--- limits a queue name to 256 bytes, but worker registration keeps the secondary queue names at any
--- length, a task type has no limit, and a direct write can put a long name into any table.
+-- at its first read, so no jsonb value and no aggregate key holds a longer stored text. From schema
+-- version 114, each write refuses a task type and each queue name of a worker of more than 256
+-- bytes (ADR 0133). But a row of an earlier release can keep a longer name, and a direct write can
+-- put a long name into any table.
 --
 -- Two different names have two different keys. In a UTF8 database the key of a long name has more
 -- than 256 bytes, so it is never the key of a short name, and two long names with the same prefix
@@ -29351,10 +29394,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (110, 'add a default retry policy for each queue'),
   (111, 'validate the check of the default retry policy of each queue'),
   (112, 'give a task group an optional name and search the dashboard group list'),
-  (113, 'export the rolling statistics and the current settings as one document')
+  (113, 'export the rolling statistics and the current settings as one document'),
+  (114, 'limit a task type and each queue name of a worker to 256 UTF-8 bytes')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (113) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (114) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

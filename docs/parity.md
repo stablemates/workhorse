@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 113. It owns one question: which language can use which capability today. What each
+version 114. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -907,6 +907,42 @@ error, the stored payload would differ from the value of the caller.
 `typescript/core/test/stored-json-values.test.ts` and
 `python/tests/test_enqueue.py::test_refuses_a_payload_that_json_cannot_store_before_the_enqueue`
 hold TypeScript and Python to this rule.
+
+## Name size limits
+
+PostgreSQL refuses a task type and a queue name of more than 256 UTF-8 bytes at each write
+([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)). Each
+SDK refuses such a name first, before any statement, with one typed error: `NameSizeLimitError` in
+TypeScript, Python, and Ruby, `*NameSizeLimitError` in Go, `Error::NameSizeLimit` in Rust, and
+`NameSizeLimitException` in the JVM and .NET SDKs. The Python error is also a `ValueError`.
+
+No SDK checks the task type of a child task first, so the replay of a parent that started before
+the upgrade still gets its stored child. PostgreSQL refuses a new child with a longer task type.
+
+These differences remain:
+
+- The default queue of a client is the queue of a request that names no queue. TypeScript, Ruby,
+  the JVM, and .NET refuse a longer default queue when the application creates the client or its
+  options. Python, Go, and Rust refuse it at the first enqueue or schedule call that uses it,
+  because their client constructors return no error. Both points come before the first statement.
+- Go puts the position of the request before the error text, such as `enqueue request 2: ` or
+  `schedule definition 1: `. `errors.As` still finds `*NameSizeLimitError`. The other SDKs give the
+  error text alone.
+- If both the task type and the queue name of one request are too long, .NET and the single
+  `enqueue` of TypeScript report the queue name. The other SDKs, and `enqueueMany` of TypeScript,
+  report the task type.
+- The JVM and Rust check the names of a whole batch before its other checks. So for a batch with a
+  bad priority in request 1 and a long task type in request 2, the JVM and Rust report the name, and
+  the other SDKs report the priority.
+- A string that is not valid Unicode counts differently. Go counts each invalid byte as U+FFFD,
+  three bytes, as `encoding/json` sends it. TypeScript and Python count a lone surrogate as three
+  bytes, and the JVM counts it as one byte. .NET refuses a lone surrogate with `ArgumentException`
+  before it counts the bytes. PostgreSQL or the JSON encoder refuses or replaces
+  such a value, so no SDK sends a name that PostgreSQL then stores past the limit.
+
+The tests `name-size-limits` (TypeScript), `test_name_size_limits.py` (Python),
+`name_size_limits_internal_test.go` (Go), `name_size_limits.rs` (Rust), `name_size_limits_spec.rb`
+(Ruby), `NameSizeLimitTest` (JVM), and `NameSizeLimitTests` (.NET) hold each SDK to this rule.
 
 ## Product operator capability
 

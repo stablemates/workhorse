@@ -98,6 +98,14 @@ public sealed partial class Worker : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         _dataSource = DataSources.Require(dataSource, nameof(dataSource));
         _queues = UniqueNames(options.Queues, nameof(options.Queues), allowEmpty: false);
+
+        // Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the worker
+        // refuses it here, before it starts.
+        foreach (var queue in _queues)
+        {
+            NameSizeLimitException.CheckQueueName(queue);
+        }
+
         WorkerId = options.WorkerId ?? $"{Environment.MachineName}-{Environment.ProcessId}-{Convert.ToHexStringLower(Guid.NewGuid().ToByteArray()[..4])}";
         if (WorkerId.Length == 0)
         {

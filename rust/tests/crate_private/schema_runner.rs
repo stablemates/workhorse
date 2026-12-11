@@ -537,7 +537,7 @@ async fn a_cancelled_run_on_a_dedicated_connection_leaves_no_session() {
     // The step committed as a whole or not at all, so the next run finishes it.
     let report =
         migrate_url_with(database.url(), &plan, Some(0), &mut || {}).await.expect("the rerun");
-    assert_eq!(report.finished_version, 114);
+    assert_eq!(report.finished_version, 115);
     let probe = "SELECT count(*)::integer FROM pg_attribute WHERE attrelid = \
                  'workhorse.protocol_version'::regclass AND attname = 'schema_runner_probe'";
     assert_eq!(wait_until(&admin, probe, |_| true).await, 1);

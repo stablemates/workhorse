@@ -292,6 +292,7 @@ pub(crate) fn serialize_contracts(
 ) -> Result<Value, Error> {
     let mut definitions = Vec::with_capacity(contracts.len());
     for (task_type, type_contracts) in contracts {
+        crate::names::check_task_type(task_type)?;
         let mut versions = Map::new();
         for (version, contract) in &type_contracts.versions {
             compile_contract_schema(&contract.payload_schema)?;

@@ -305,6 +305,11 @@ fn validate(
     if options.queues.is_empty() {
         return invalid("worker queues must contain at least one non-empty queue name");
     }
+    // Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the worker
+    // refuses it here, before it starts.
+    for queue in &options.queues {
+        crate::names::check_queue_name(queue)?;
+    }
     if !(1..=MAX_CONCURRENCY).contains(&options.concurrency) {
         return invalid("worker concurrency must be between 1 and 100");
     }

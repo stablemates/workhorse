@@ -835,6 +835,10 @@ describe("schema installation", () => {
         version: 113,
         description: "export the rolling statistics and the current settings as one document",
       },
+      {
+        version: 114,
+        description: "limit a task type and each queue name of a worker to 256 UTF-8 bytes",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

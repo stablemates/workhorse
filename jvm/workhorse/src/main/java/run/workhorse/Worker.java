@@ -5370,6 +5370,11 @@ public final class Worker implements AutoCloseable {
       if (names.isEmpty()) {
         throw new IllegalArgumentException("queues must contain at least one non-empty queue name");
       }
+      // Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the worker
+      // refuses it here, before it starts.
+      for (String name : names) {
+        NameSizeLimitException.checkQueueName(name);
+      }
       this.queues = names;
       return this;
     }

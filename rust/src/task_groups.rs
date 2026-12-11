@@ -545,6 +545,17 @@ async fn create<E: Executor>(
         validate_callback(request)?;
     }
     validate_requests(requests)?;
+    // A request without a queue goes to the default queue. The first callback sends the
+    // compatibility query before a later request is prepared, so the default queue is checked
+    // here (ADR 0133).
+    let uses_default_queue = entries
+        .iter()
+        .filter_map(|(_, request)| request.as_ref())
+        .chain(requests)
+        .any(|request| request.options.queue.as_deref().is_none_or(str::is_empty));
+    if uses_default_queue {
+        crate::names::check_queue_name(client.default_queue())?;
+    }
     let mut known: Vec<&str> = requests.iter().map(|request| request.task_type.as_str()).collect();
     known.extend(
         entries

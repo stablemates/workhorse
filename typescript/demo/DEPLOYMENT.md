@@ -714,8 +714,8 @@ therefore makes this release one offline cutover. For this release only, deploy 
    applies 0025 and leaves the database at version 25. Without `--yes`, the command applies nothing
    and names any old worker that still heartbeated inside its lease.
 4. From the same image, run `workhorse schema migrate` again against each database. It applies the
-   additive steps after 0025 and leaves the database at version 113.
-5. Deploy the new release as usual. Its pre-deploy hook finds version 113, installs the demo's own
+   additive steps after 0025 and leaves the database at version 114.
+5. Deploy the new release as usual. Its pre-deploy hook finds version 114, installs the demo's own
    tables, and verifies both workspaces before any container starts.
 
 The CLI reads the database from `--database-url`, `WORKHORSE_DATABASE_URL`, or `DATABASE_URL`. Pass
@@ -813,13 +813,16 @@ stage, so a new commit invalidates none of the cached layers.
 
 ### Dashboard schema
 
-The current build ships Workhorse schema version 113; its packaged migrations carry a version 6
+The current build ships Workhorse schema version 114; its packaged migrations carry a version 6
 baseline forward to it. Version 25 is a contract step, which the
 [fast-tier cutover](#the-fast-tier-release-needs-one-offline-cutover) applies. Versions 26 through
-113 are additive, so the ordinary schema step applies them to a database at version 25. Every client in
-this build refuses mutations against a schema below 113, because every statement catalogue of this
-build names `dashboard_stats_export_v1`, which version 113 adds. Run `workhorse schema migrate`
-before any process from this build starts. Migration 0114 produces version 113. It adds
+114 are additive, so the ordinary schema step applies them to a database at version 25. Every client in
+this build refuses mutations against a schema below 114, because version 114 refuses a task type
+and each queue name of a worker of more than 256 UTF-8 bytes for every writer. Run `workhorse schema
+migrate` before any process from this build starts. Migration 0115 produces version 114. It adds
+the 256-byte check to seven existing functions, keeps each function name, changes no stored data, and
+raises the floor to 114. A process of an earlier build that writes a longer name then gets a plain
+database error. Migration 0114 produces version 113. It adds
 `dashboard_stats_export_v1`, the statistics export, and two internal functions. It changes
 no stored data and raises the floor to 113. Migration 0113 produces
 version 112. It adds the nullable column `task_group.name` with no default, the five `_v2` task

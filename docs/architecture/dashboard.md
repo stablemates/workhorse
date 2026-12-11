@@ -2528,9 +2528,12 @@ an export-local number of the full stored value, assigned before any cut. `budge
 `rateLimitNamespaceId` and `concurrencyNamespaceId`. Labels and error names are the stored values; the files that
 `serializeExport` writes apply the aliases.
 
-Label keys. Enqueue limits a queue name to 256 bytes, but worker registration keeps the secondary
-queue names at any length, a task type has no length limit, and a direct write can put a long name
-into the statistics buckets, the settings tables and the error envelopes. So the function reads
+Label keys. From schema version 114, each write refuses a task type and each queue name of a worker
+of more than 256 UTF-8 bytes
+([ADR 0133](../decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
+But a row that an earlier release wrote can keep a longer name until retention deletes it, and a
+direct write can put a long name into the statistics buckets, the settings tables and the error
+envelopes. So the function reads
 each queue name, task type, budget name, namespace, concurrency key and error name through
 `stats_export_label_key_internal_v1` at its first read. The key of a name of at most 256 bytes is
 the name. The key of a longer name is its longest prefix of at most 256 UTF-8 bytes, `:`, and the

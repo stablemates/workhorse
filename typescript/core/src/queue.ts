@@ -99,6 +99,7 @@ import {
   validateEnqueueOptions,
   validateQueueOptions,
   checkedOptions,
+  checkQueueName,
 } from "./queue/enqueue-contracts.js";
 import { copyOfEncoded, encodeStoredJson } from "./queue/stored-json.js";
 import type {
@@ -280,6 +281,7 @@ export class Queue {
     options: QueueOptions = {},
     moduleState: QueueModuleState = createQueueModuleState(),
   ) {
+    checkQueueName(defaultQueue);
     this.options = validateQueueOptions(options);
     this.moduleState = moduleState;
     this.modules = createQueueModules(
@@ -473,6 +475,11 @@ export class Queue {
    * process-scoped rather than a flag that outlives the process it was aimed at.
    */
   async registerWorker(registration: WorkerRegistration): Promise<{ paused: boolean }> {
+    // Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the call
+    // refuses it before the compatibility check.
+    for (const queueName of registration.queues ?? [registration.queue ?? this.defaultQueue]) {
+      checkQueueName(queueName);
+    }
     await this.checkSchema();
     return this.modules.workerRegistry.registerWorker(registration);
   }

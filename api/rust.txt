@@ -724,6 +724,10 @@ pub workhorse::Error::LeaseLost::task_id: uuid::Uuid
 pub workhorse::Error::LimitExceeded
 pub workhorse::Error::LimitExceeded::name: alloc::string::String
 pub workhorse::Error::LimitExceeded::operation: workhorse::Operation
+pub workhorse::Error::NameSizeLimit
+pub workhorse::Error::NameSizeLimit::actual_bytes: usize
+pub workhorse::Error::NameSizeLimit::kind: &'static str
+pub workhorse::Error::NameSizeLimit::max_bytes: usize
 pub workhorse::Error::Pool(deadpool_postgres::PoolError)
 pub workhorse::Error::Postgres(tokio_postgres::error::Error)
 pub workhorse::Error::ProgressRateLimited

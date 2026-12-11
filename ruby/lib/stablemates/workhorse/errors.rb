@@ -203,6 +203,43 @@ module Stablemates
       def member_of = details["memberOf"]
     end
 
+    # A task type or a queue name has more than 256 UTF-8 bytes (ADR 0133). Workhorse raises it
+    # before it sends a statement. +kind+ is "task type" or "queue name".
+    class NameSizeLimitError < Error
+      MAX_BYTES = 256
+
+      attr_reader :kind, :actual_bytes, :max_bytes
+
+      # Raises the error when +name+, a String, has more than MAX_BYTES bytes in its UTF-8 form, the
+      # form that the JSON of a statement carries. Returns +name+.
+      def self.check(kind, name) # :nodoc:
+        return name unless name.is_a?(String)
+
+        size = utf8_bytesize(name)
+        raise new(kind, size, MAX_BYTES) if size > MAX_BYTES
+
+        name
+      end
+
+      # The size of +name+ in UTF-8. A String that does not convert keeps its own byte size, and the
+      # JSON encoder refuses it later.
+      def self.utf8_bytesize(name) # :nodoc:
+        return name.bytesize if name.encoding == Encoding::UTF_8 || name.ascii_only?
+
+        name.encode(Encoding::UTF_8).bytesize
+      rescue EncodingError
+        name.bytesize
+      end
+      private_class_method :utf8_bytesize
+
+      def initialize(kind, actual_bytes, max_bytes)
+        @kind = kind
+        @actual_bytes = actual_bytes
+        @max_bytes = max_bytes
+        super("#{kind} must contain at most #{max_bytes} UTF-8 bytes, but it contains #{actual_bytes}")
+      end
+    end
+
     # SQLSTATE P1007: a request and a queue's tier disagree (ADR 0077). +ordinal+ is the 1-based
     # position of the rejected request in an enqueue batch, or nil.
     class FastTierUnsupportedError < Error

@@ -25,6 +25,7 @@ pub mod dashboard;
 mod enqueue;
 mod error;
 mod fenced_write;
+mod names;
 pub mod policies;
 mod queue;
 pub mod schema;

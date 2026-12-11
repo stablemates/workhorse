@@ -288,6 +288,10 @@ module Stablemates
         @queues = unique_names(queues, "queues")
         raise ArgumentError, "queues must contain at least one non-empty queue name" if @queues.empty?
 
+        # Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the worker
+        # refuses it here, before it starts.
+        @queues.each { |name| NameSizeLimitError.check("queue name", name) }
+
         raise ArgumentError, "concurrency must be an Integer between 1 and 100" unless
           concurrency.is_a?(Integer) && concurrency.between?(1, 100)
 
@@ -499,7 +503,8 @@ module Stablemates
         raise ArgumentError, "#{label} must be an Array of non-empty Strings" unless
           values.is_a?(Array) && values.all? { |value| value.is_a?(String) && !value.empty? }
 
-        values.uniq.freeze
+        # Frozen copies, so a later change to a String of the caller does not pass the name checks.
+        values.map { |value| value.dup.freeze }.uniq.freeze
       end
 
       def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)

@@ -2,6 +2,7 @@ import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import {
   databaseErrorDetails,
   fastTierRejection,
+  NameSizeLimitError,
   WorkhorseError,
   translatableErrorCode,
 } from "../errors.js";
@@ -33,9 +34,11 @@ import {
   DEFAULT_IDEMPOTENCY_TTL_MS,
   DEFAULT_TASK_VALUE_MAX_BYTES,
   MAX_ENQUEUE_BATCH_SIZE,
+  MAX_QUEUE_NAME_BYTES,
   MAX_TASK_CONTRACT_SENSITIVE_KEYS,
   MAX_TASK_DEPENDENCIES,
   MAX_TASK_PRIORITY,
+  MAX_TASK_TYPE_BYTES,
   MAX_TASK_VALUE_MAX_BYTES,
 } from "../types.js";
 import { compileContractSchema, parseStoredContractSchema } from "../contract-schema.js";
@@ -372,11 +375,29 @@ export function maxAttemptsValue(value: number | undefined): number {
   return value;
 }
 
+function checkNameSize(kind: NameSizeLimitError["kind"], name: unknown, maxBytes: number): void {
+  // A value that is not a string is left to the checks that read it as one.
+  if (typeof name !== "string") return;
+  const bytes = Buffer.byteLength(name, "utf8");
+  if (bytes > maxBytes) throw new NameSizeLimitError(kind, bytes, maxBytes);
+}
+
+/** Refuse a task type of more than 256 UTF-8 bytes (ADR 0133). The check sends no statement. */
+export function checkTaskType(type: unknown): void {
+  checkNameSize("task type", type, MAX_TASK_TYPE_BYTES);
+}
+
+/** Refuse a queue name of more than 256 UTF-8 bytes (ADR 0133). The check sends no statement. */
+export function checkQueueName(queue: unknown): void {
+  checkNameSize("queue name", queue, MAX_QUEUE_NAME_BYTES);
+}
+
 /**
  * Check every option of one enqueue request. The check sends no statement, so a queue can refuse an
  * invalid option before its schema compatibility check.
  */
 export function validateEnqueueOptions(options: EnqueueOptions): void {
+  checkQueueName(options.queue);
   const coalescingModes = [options.idempotency, options.debounce, options.throttle].filter(
     (mode) => mode !== undefined,
   );
@@ -460,7 +481,10 @@ export function validateTaskPriority(value: number | undefined): number {
  * an invalid option of a later request is refused before a contract read for an earlier request.
  */
 export function validateEnqueueRequests(requests: readonly EnqueueRequest[]): void {
-  for (const request of requests) validateEnqueueOptions(request.options ?? {});
+  for (const request of requests) {
+    checkTaskType(request.type);
+    validateEnqueueOptions(request.options ?? {});
+  }
 }
 
 /** Check the size of an `enqueueMany` batch, then the options of every request. */
@@ -483,6 +507,7 @@ export function validateCallbackRequest(request: EnqueueRequest): void {
       "task group callbacks cannot use enqueue idempotency, debounce, or throttle",
     );
   }
+  checkTaskType(request.type);
   validateEnqueueOptions(options);
 }
 
@@ -505,6 +530,7 @@ export function validateQueueOptions(options: QueueOptions): QueueOptions {
   validateValueLimit(options.defaultMaxResultBytes, "defaultMaxResultBytes");
   for (const [taskType, typeContracts] of Object.entries(options.contracts ?? {})) {
     if ([...taskType].length === 0) throw new TypeError("contract task types must be non-empty");
+    checkTaskType(taskType);
     if (
       [...typeContracts.currentVersion].length < 1 ||
       [...typeContracts.currentVersion].length > 100 ||
@@ -580,6 +606,7 @@ export interface EncodedEnqueueRequest {
  * would change throws.
  */
 export function encodeEnqueueRequest(request: EnqueueRequest): EncodedEnqueueRequest {
+  checkTaskType(request.type);
   const payload = encodePayload(request.type, request.payload);
   // The request is a copy, so a change that the caller makes to its request after this check does
   // not reach a statement.
@@ -915,29 +942,33 @@ export class EnqueueContractsModule extends QueueModule {
    */
   encodeContracts(): string {
     const definitions = Object.entries(this.context.options.contracts ?? {}).map(
-      ([taskType, contracts]) => ({
-        taskType,
-        currentVersion: contracts.currentVersion,
-        versions: Object.fromEntries(
-          Object.entries(contracts.versions).map(([version, contract]) => [
-            version,
-            {
-              payloadSchema: contract.payloadSchema,
-              resultSchema: contract.resultSchema,
-              maxPayloadBytes:
-                contract.maxPayloadBytes ??
-                this.context.options.defaultMaxPayloadBytes ??
-                DEFAULT_TASK_VALUE_MAX_BYTES,
-              maxResultBytes:
-                contract.maxResultBytes ??
-                this.context.options.defaultMaxResultBytes ??
-                DEFAULT_TASK_VALUE_MAX_BYTES,
-              sensitivePayloadKeys: contract.sensitivePayloadKeys,
-              sensitiveResultKeys: contract.sensitiveResultKeys,
-            },
-          ]),
-        ),
-      }),
+      ([taskType, contracts]) => {
+        // The contract map can change after the queue checked it, so each sync checks again.
+        checkTaskType(taskType);
+        return {
+          taskType,
+          currentVersion: contracts.currentVersion,
+          versions: Object.fromEntries(
+            Object.entries(contracts.versions).map(([version, contract]) => [
+              version,
+              {
+                payloadSchema: contract.payloadSchema,
+                resultSchema: contract.resultSchema,
+                maxPayloadBytes:
+                  contract.maxPayloadBytes ??
+                  this.context.options.defaultMaxPayloadBytes ??
+                  DEFAULT_TASK_VALUE_MAX_BYTES,
+                maxResultBytes:
+                  contract.maxResultBytes ??
+                  this.context.options.defaultMaxResultBytes ??
+                  DEFAULT_TASK_VALUE_MAX_BYTES,
+                sensitivePayloadKeys: contract.sensitivePayloadKeys,
+                sensitiveResultKeys: contract.sensitiveResultKeys,
+              },
+            ]),
+          ),
+        };
+      },
     );
     return encodeStoredJson(definitions, "Contract definitions");
   }
