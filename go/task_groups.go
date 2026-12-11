@@ -444,6 +444,15 @@ func (queue *Queue) createTaskGroup(
 	if err := validateTaskGroupCallbacks(callbacks); err != nil {
 		return TaskGroupBlockResult{}, err
 	}
+	// A callback without a queue goes to the default queue. Its serialization comes after the
+	// compatibility query, so the default queue is checked here (ADR 0133).
+	for _, request := range []*EnqueueRequest{callbacks.OnFinish, callbacks.OnSuccess, callbacks.OnFailure} {
+		if request != nil && request.Options.Queue == emptyString {
+			if err := checkQueueName(queue.defaultQueue); err != nil {
+				return TaskGroupBlockResult{}, err
+			}
+		}
+	}
 	var groupID string
 	// A contract mismatch of a member or a callback creates nothing, and the retry serializes the
 	// callbacks again under the contract versions that the mismatch refreshed.
@@ -499,6 +508,9 @@ func validateTaskGroupCallbacks(callbacks TaskGroupCallbacks) error {
 		// A callback is serialized after the member contracts are read, so its options are checked
 		// here, before the first statement.
 		if err := validateEnqueueOptions(options); err != nil {
+			return err
+		}
+		if err := checkEnqueueNames(request.Type, options.Queue); err != nil {
 			return err
 		}
 	}
@@ -848,6 +860,9 @@ func (handler *HandlerContext) AddToTaskGroup(requests []EnqueueRequest) ([]Enqu
 	// The options of every request are checked before the membership read.
 	for index, request := range requests {
 		if err := validateEnqueueOptions(request.Options); err != nil {
+			return nil, fmt.Errorf(enqueueRequestErrorFormat, index+1, err)
+		}
+		if err := checkEnqueueNames(request.Type, request.Options.Queue); err != nil {
 			return nil, fmt.Errorf(enqueueRequestErrorFormat, index+1, err)
 		}
 	}

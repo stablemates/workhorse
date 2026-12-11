@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::contracts::{load_contract, PayloadContract, TaskTypeContracts};
 use crate::enqueue::{EnqueueClient, TokioTransport};
 use crate::fenced_write::fenced_rows;
+use crate::names::check_enqueue_names;
 use crate::policies::{
     self, Budget, BudgetDefinition, ConcurrencyPolicy, ConcurrencyPolicyDefinition,
     RateLimitPolicy, RateLimitPolicyDefinition,
@@ -473,6 +474,15 @@ impl<E: Executor> Queue<E> {
                     )));
                 }
                 let task = &definition.task;
+                check_enqueue_names(
+                    &task.task_type,
+                    Some(
+                        task.queue
+                            .as_deref()
+                            .filter(|queue| !queue.is_empty())
+                            .unwrap_or(self.enqueue.default_queue()),
+                    ),
+                )?;
                 let mut input = task_input(
             self.enqueue.default_queue(),
                     &task.task_type,

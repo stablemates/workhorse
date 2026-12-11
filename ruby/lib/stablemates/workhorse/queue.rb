@@ -60,8 +60,11 @@ module Stablemates
         raise ArgumentError, "default queue must be a non-empty String" unless
           default_queue.is_a?(String) && !default_queue.empty?
 
+        NameSizeLimitError.check("queue name", default_queue)
+
         @executor = Executor.for(executor)
-        @default_queue = default_queue
+        # A frozen copy, so a later change to the String of the caller does not pass the check.
+        @default_queue = default_queue.dup.freeze
         @logger = logger
         @lock = Mutex.new
         @compatibility = nil
@@ -415,7 +418,10 @@ module Stablemates
         end
 
         Values.check_json(payload, "payload")
-        input = task_input(request)
+        # A child keeps its task type without a size check here: the replay of a parent that an
+        # earlier release started must get its stored child, and PostgreSQL refuses a new child with
+        # a longer type (ADR 0133).
+        input = task_input(request, check_type: false)
         input["queue"] = stored_queue || parent.queue if request.queue.nil? || request.queue.empty?
         input["deadline"] = request.deadline && Values.timestamp(request.deadline, "deadline")
         input["budget"] = optional_bytes(request.budget, MAX_NAME_BYTES, "budget")
@@ -585,11 +591,14 @@ module Stablemates
 
       # The fields an enqueued or scheduled task shares, from an EnqueueRequest or a ScheduledTask.
       # A nil or zero +max_attempts+ takes the default.
-      def task_input(task)
+      def task_input(task, check_type: true)
         max_attempts = task.max_attempts
+        task_type = required_string(task.task_type, "task type")
+        NameSizeLimitError.check("task type", task_type) if check_type
         {
-          "queue" => optional_bytes(task.queue, MAX_NAME_BYTES, "queue") || @default_queue,
-          "type" => required_string(task.task_type, "task type"),
+          "queue" => NameSizeLimitError.check("queue name", non_empty(optional_string(task.queue, "queue"))) ||
+            @default_queue,
+          "type" => task_type,
           "payload" => task.payload,
           "priority" => task.priority.nil? ? 0 : integer(task.priority, 0..100, "priority"),
           "concurrencyKey" => optional_bytes(task.concurrency_key, MAX_NAME_BYTES, "concurrency key"),

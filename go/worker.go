@@ -540,6 +540,11 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 		if queue == emptyString {
 			return nil, errors.New(workerQueuesMessage)
 		}
+		// Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the worker
+		// refuses it here, before it starts.
+		if err := checkQueueName(queue); err != nil {
+			return nil, err
+		}
 		if _, exists := seenQueues[queue]; exists {
 			continue
 		}

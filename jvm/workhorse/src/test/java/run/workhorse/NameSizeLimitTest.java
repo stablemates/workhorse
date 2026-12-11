@@ -1,0 +1,200 @@
+package run.workhorse;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+/**
+ * ADR 0133: a task type and a queue name have at most 256 UTF-8 bytes. PostgreSQL refuses a longer
+ * name, and the SDK refuses it first, with {@link NameSizeLimitException} and before any statement.
+ * The names are the edge cases of protocol/v1/scenarios.json (name-byte-limits). The connections of
+ * the data source refuse each statement and count it.
+ */
+class NameSizeLimitTest {
+  /** 256 bytes: 253 ASCII bytes and one three-byte character. */
+  private static final String AT_THE_LIMIT = "a".repeat(253) + "€";
+
+  /** 257 bytes in 255 characters, so a check that counts characters accepts it. */
+  private static final String PAST_THE_LIMIT = "a".repeat(254) + "€";
+
+  private final AtomicInteger statements = new AtomicInteger();
+  private final Worker worker = Worker.builder(refusingDataSource()).queues("default").build();
+  private final Queue queue = worker.queue();
+
+  private DataSource refusingDataSource() {
+    return (DataSource)
+        Proxy.newProxyInstance(
+            DataSource.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, arguments) ->
+                method.getName().equals("getConnection") ? refusingConnection() : null);
+  }
+
+  private Connection refusingConnection() {
+    return (Connection)
+        Proxy.newProxyInstance(
+            Connection.class.getClassLoader(),
+            new Class<?>[] {Connection.class},
+            (proxy, method, arguments) -> {
+              String name = method.getName();
+              if (name.startsWith("prepare") || name.equals("createStatement")) {
+                statements.incrementAndGet();
+                throw new SQLException("the case sent a statement");
+              }
+              Class<?> type = method.getReturnType();
+              return type == boolean.class ? name.equals("getAutoCommit") : null;
+            });
+  }
+
+  private void refused(String kind, Executable call) {
+    NameSizeLimitException error = assertThrows(NameSizeLimitException.class, call);
+    assertEquals(kind, error.kind());
+    assertEquals(257, error.actualBytes());
+    assertEquals(256, error.maxBytes());
+    assertEquals(
+        kind + " must contain at most 256 UTF-8 bytes, but it contains 257", error.getMessage());
+    assertEquals(0, statements.get());
+  }
+
+  @Test
+  void theEdgeNamesMeasure256And257Utf8Bytes() {
+    assertEquals(256, AT_THE_LIMIT.getBytes(StandardCharsets.UTF_8).length);
+    assertEquals(257, PAST_THE_LIMIT.getBytes(StandardCharsets.UTF_8).length);
+    assertEquals(255, PAST_THE_LIMIT.codePointCount(0, PAST_THE_LIMIT.length()));
+  }
+
+  @Test
+  void anEnqueueRefusesATaskTypeOrAQueueNameOf257Bytes() {
+    refused("task type", () -> queue.enqueue(PAST_THE_LIMIT, null));
+    refused(
+        "task type",
+        () ->
+            queue.enqueueMany(
+                List.of(EnqueueRequest.of("ok", null), EnqueueRequest.of(PAST_THE_LIMIT, null))));
+    refused(
+        "queue name",
+        () -> queue.enqueue("ok", null, EnqueueOptions.builder().queue(PAST_THE_LIMIT).build()));
+    refused("queue name", () -> QueueOptions.builder().defaultQueue(PAST_THE_LIMIT).build());
+  }
+
+  @Test
+  void anEnqueueSendsATaskTypeOf256Bytes() {
+    Exception error = assertThrows(Exception.class, () -> queue.enqueue(AT_THE_LIMIT, null));
+    assertFalse(error instanceof NameSizeLimitException, error.toString());
+    assertTrue(statements.get() > 0);
+  }
+
+  @Test
+  void aTaskGroupRefusesATaskTypeOf257Bytes() {
+    EnqueueRequest longRequest = EnqueueRequest.of(PAST_THE_LIMIT, null);
+    refused(
+        "task type", () -> queue.createTaskGroup(new TaskGroupCallbacks(longRequest, null, null)));
+    refused("task type", () -> queue.addToTaskGroup(UUID.randomUUID(), List.of(longRequest)));
+  }
+
+  @Test
+  void aScheduleRefusesATaskTypeOrAQueueNameOf257Bytes() {
+    refused(
+        "task type",
+        () ->
+            queue.syncSchedules(
+                "app",
+                List.of(
+                    new ScheduleDefinition(
+                        "nightly", "0 3 * * *", ScheduledTask.of(PAST_THE_LIMIT, null)))));
+    refused(
+        "queue name",
+        () ->
+            queue.syncSchedules(
+                "app",
+                List.of(
+                    new ScheduleDefinition(
+                        "nightly",
+                        "0 3 * * *",
+                        new ScheduledTask("report", null, PAST_THE_LIMIT, 0, null, null, null)))));
+  }
+
+  @Test
+  void aContractRefusesATaskTypeOf257Bytes() {
+    TaskTypeContracts contracts =
+        new TaskTypeContracts("v1", Map.of("v1", new TaskContractVersion(null, null)));
+    refused("task type", () -> queue.syncContracts(Map.of(PAST_THE_LIMIT, contracts)));
+  }
+
+  @Test
+  void aRefusedNameTakesNoConnection() {
+    // A source that cannot give a connection, as during an outage or a failed pool validation
+    // query. The name check comes first, so the caller gets the typed error.
+    ConnectionSource offline =
+        new ConnectionSource() {
+          @Override
+          public Connection acquire() throws SQLException {
+            statements.incrementAndGet();
+            throw new SQLException("offline");
+          }
+
+          @Override
+          public void release(Connection connection, boolean transactional) {}
+        };
+    Queue offlineQueue = new Queue(offline);
+    refused("task type", () -> offlineQueue.enqueue(PAST_THE_LIMIT, null));
+    refused(
+        "task type",
+        () ->
+            offlineQueue.createTaskGroup(
+                new TaskGroupCallbacks(EnqueueRequest.of(PAST_THE_LIMIT, null), null, null)));
+    ClaimedTask member =
+        new ClaimedTask(
+            UUID.fromString("00000000-0000-4000-8000-000000000001"),
+            "default",
+            "member",
+            0,
+            null,
+            null,
+            null,
+            false,
+            null,
+            1,
+            1,
+            null,
+            null,
+            null,
+            null,
+            1,
+            null);
+    refused(
+        "task type",
+        () ->
+            offlineQueue.addToTaskGroupAsMember(
+                member, "worker", List.of(EnqueueRequest.of(PAST_THE_LIMIT, null))));
+    refused(
+        "task type",
+        () ->
+            offlineQueue.syncSchedules(
+                "app",
+                List.of(
+                    new ScheduleDefinition(
+                        "nightly", "0 3 * * *", ScheduledTask.of(PAST_THE_LIMIT, null)))));
+  }
+
+  @Test
+  void aWorkerRefusesASecondaryQueueNameOf257Bytes() {
+    refused(
+        "queue name", () -> Worker.builder(refusingDataSource()).queues("mail", PAST_THE_LIMIT));
+    Worker accepted = Worker.builder(refusingDataSource()).queues("mail", AT_THE_LIMIT).build();
+    assertEquals(List.of("mail", AT_THE_LIMIT), accepted.queues());
+  }
+}

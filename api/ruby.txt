@@ -318,6 +318,14 @@ class Stablemates::Workhorse::LimitExceededError
   superclass Stablemates::Workhorse::NamedOperationError
   def initialize(operation, name)
 
+class Stablemates::Workhorse::NameSizeLimitError
+  superclass Stablemates::Workhorse::Error
+  MAX_BYTES = 256
+  def initialize(kind, actual_bytes, max_bytes)
+  def actual_bytes
+  def kind
+  def max_bytes
+
 class Stablemates::Workhorse::NamedOperationError
   superclass Stablemates::Workhorse::Error
   def initialize(operation, name, message)

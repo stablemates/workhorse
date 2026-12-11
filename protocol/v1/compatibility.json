@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 113,
+    "installedSchemaVersion": 114,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 114,
+    "installedSchemaVersion": 115,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,11 +16,21 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 113,
+    "installedSchemaVersion": 114,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
+  },
+  {
+    "id": "schema-before-the-name-limit",
+    "installedSchemaVersion": 113,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: schema 113 accepts a task type and a worker queue name of more than 256 UTF-8 bytes, which this release refuses.",
+    "note": "The served protocol matches, so only the schema floor refuses this client."
   },
   {
     "id": "schema-before-the-statistics-export",
@@ -201,7 +211,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 113,
+    "installedSchemaVersion": 114,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -220,7 +230,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 113,
+    "installedSchemaVersion": 114,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -229,7 +239,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 113,
+    "installedSchemaVersion": 114,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -239,7 +249,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 113,
+    "installedSchemaVersion": 114,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

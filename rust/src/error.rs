@@ -268,6 +268,10 @@ pub enum Error {
     TaskGroupLimitExceeded { details: Box<TaskGroupLimitDetails> },
     #[error("Enqueue idempotency returned task {}, which is not a member of task group {}", details.task_id, details.group_id)]
     TaskGroupMembershipConflict { details: Box<TaskGroupMembershipConflictDetails> },
+    /// A task type or a queue name has more than 256 UTF-8 bytes (ADR 0133). Workhorse returns
+    /// it before it sends a statement. `kind` is `"task type"` or `"queue name"`.
+    #[error("{kind} must contain at most {max_bytes} UTF-8 bytes, but it contains {actual_bytes}")]
+    NameSizeLimit { kind: &'static str, actual_bytes: usize, max_bytes: usize },
     #[error("{task_type} payload does not satisfy contract version {version}")]
     ContractValidation { task_type: String, version: String },
     #[error("{task_type} contract version {version} is unavailable")]

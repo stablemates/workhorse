@@ -11,6 +11,7 @@ import {
   WorkhorseError,
 } from "./errors.js";
 import { Queue } from "./queue.js";
+import { checkQueueName } from "./queue/enqueue-contracts.js";
 import {
   errorForTelemetry,
   inspectableThrownValue,
@@ -1207,6 +1208,9 @@ export class Worker {
     ) {
       throw new Error("queues must contain at least one non-empty queue name");
     }
+    // Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the worker
+    // refuses it here, before it starts.
+    for (const queueName of this.queueNames) checkQueueName(queueName);
     this.concurrency = options.concurrency ?? 1;
     this.supportsNotifications = this.queue.supportsTaskNotifications?.() ?? false;
     const poolCapacity = (queue as { [workerStatementPoolCapacity]?: () => number | undefined })[

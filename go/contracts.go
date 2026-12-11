@@ -210,6 +210,9 @@ func (cache *contractCache) validator(key string, schema any) (*jsonschema.Schem
 func (queue *Queue) SyncContracts(ctx context.Context, contracts map[string]TaskTypeContracts) error {
 	definitions := make([]map[string]any, 0, len(contracts))
 	for taskType, typeContracts := range contracts {
+		if err := checkTaskType(taskType); err != nil {
+			return err
+		}
 		versions := make(map[string]any, len(typeContracts.Versions))
 		for version, contract := range typeContracts.Versions {
 			payloadSchema := contract.PayloadSchema

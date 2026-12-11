@@ -78,7 +78,10 @@ from ._pool_hub import (
     pool_label as _pool_label,
     require_pool as _require_pool,
 )
-from ._protocol import serialize_child_request as _serialize_child_request
+from ._protocol import (
+    check_queue_name as _check_queue_name,
+    serialize_child_request as _serialize_child_request,
+)
 from ._reporters import ReporterFailures as _ReporterFailures
 from ._statement_watch import StatementWatch as _StatementWatch
 from ._statements import (
@@ -1668,6 +1671,10 @@ class Worker:
             not isinstance(name, str) or not name for name in unique_queues
         ):
             raise ValueError("queues must contain at least one non-empty queue name")
+        # Registration refuses a queue name of more than 256 UTF-8 bytes (ADR 0133), so the
+        # worker refuses it here, before it starts.
+        for name in unique_queues:
+            _check_queue_name(name)
         if (
             isinstance(concurrency, bool)
             or not isinstance(concurrency, int)

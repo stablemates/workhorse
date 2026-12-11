@@ -324,6 +324,23 @@ class PurgeIdempotencyConflictError(WorkhorseError):
         super().__init__("PostgreSQL rejected a materially different idempotent queue purge")
 
 
+class NameSizeLimitError(WorkhorseError, ValueError):
+    """A task type or a queue name has more than 256 UTF-8 bytes (ADR 0133).
+
+    Workhorse raises it before it sends a statement. ``kind`` is ``"task type"`` or
+    ``"queue name"``. ``actual_bytes`` is the UTF-8 size of the name, and ``max_bytes`` is the
+    limit. It is also a ``ValueError``, as the other checks of an enqueue option are.
+    """
+
+    def __init__(self, kind: str, actual_bytes: int, max_bytes: int) -> None:
+        self.kind = kind
+        self.actual_bytes = actual_bytes
+        self.max_bytes = max_bytes
+        super().__init__(
+            f"{kind} must contain at most {max_bytes} UTF-8 bytes, but it contains {actual_bytes}"
+        )
+
+
 class FastTierUnsupportedError(WorkhorseError):
     """A fast-tier queue refused a feature that only the full tier provides."""
 
@@ -476,6 +493,7 @@ __all__ = [
     "HumanWaitLeaseLostError",
     "HumanWaitLimitExceededError",
     "LifecycleError",
+    "NameSizeLimitError",
     "ProgressLeaseLostError",
     "ProgressRateLimitError",
     "ProtocolCompatibilityError",

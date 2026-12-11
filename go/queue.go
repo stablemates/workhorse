@@ -942,6 +942,9 @@ func scheduleInputs(definitions []ScheduleDefinition, defaultQueue string) ([]sc
 		if queueName == emptyString {
 			queueName = defaultQueue
 		}
+		if err := checkEnqueueNames(definition.Task.Type, queueName); err != nil {
+			return nil, fmt.Errorf(scheduleDefinitionErrorFormat, index+1, err)
+		}
 		maxAttempts := definition.Task.MaxAttempts
 		if maxAttempts == 0 {
 			maxAttempts = defaultMaxAttempts
@@ -1027,6 +1030,9 @@ func serializeEnqueueRequest(request EnqueueRequest, defaultQueue string, now ti
 	queueName := options.Queue
 	if queueName == emptyString {
 		queueName = defaultQueue
+	}
+	if err := checkEnqueueNames(request.Type, queueName); err != nil {
+		return enqueueInput{}, err
 	}
 	maxAttempts := options.MaxAttempts
 	if maxAttempts == 0 {

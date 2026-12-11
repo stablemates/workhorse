@@ -68,7 +68,12 @@ public sealed partial class Queue
         ArgumentNullException.ThrowIfNull(options);
         _dataSource = DataSources.Require(dataSource, nameof(dataSource));
         var defaultQueue = options.DefaultQueue ?? throw new ArgumentException("default queue must be a String", nameof(options));
-        RequiredBytes(Utf16.Require(defaultQueue, "default queue"), MaxNameBytes, "default queue");
+        if (Utf16.Require(defaultQueue, "default queue").Length == 0)
+        {
+            throw new ArgumentException("default queue must be a non-empty string", nameof(options));
+        }
+
+        NameSizeLimitException.CheckQueueName(defaultQueue);
         _shared = new Shared(defaultQueue, new JsonCodec(options.Json), ContainedLogger.Create<Queue>(options.LoggerFactory));
     }
 
@@ -1153,10 +1158,13 @@ public sealed partial class Queue
 
     /// <summary>The fields that an enqueued task and a scheduled task share.</summary>
     private JsonObject TaskInput(
-        string taskType, string payload, string? queue, int priority, string? concurrencyKey, int? maxAttempts, RetryPolicy? retryPolicy) => new()
+        string taskType, string payload, string? queue, int priority, string? concurrencyKey, int? maxAttempts, RetryPolicy? retryPolicy, bool checkTaskType = true) => new()
         {
-            ["queue"] = OptionalBytes(queue, MaxNameBytes, "queue") ?? _shared.DefaultQueue,
-            ["type"] = RequiredString(taskType, "task type"),
+            ["queue"] = NameSizeLimitException.CheckQueueName(
+                string.IsNullOrEmpty(queue) ? null : Utf16.Require(queue, "queue")) ?? _shared.DefaultQueue,
+            ["type"] = checkTaskType
+                ? NameSizeLimitException.CheckTaskType(RequiredString(taskType, "task type"))
+                : RequiredString(taskType, "task type"),
             ["payload"] = Values.Node(payload),
             ["priority"] = Range(priority, 0, 100, "priority"),
             ["concurrencyKey"] = OptionalBytes(concurrencyKey, MaxNameBytes, "concurrency key"),

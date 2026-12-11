@@ -430,10 +430,13 @@ final class TaskContext implements HandlerContext {
       EnqueueOptions options,
       Type resultType) {
     durableName(name, "child");
-    durable("child tasks");
     Objects.requireNonNull(taskType, "taskType");
     Objects.requireNonNull(options, "options");
     Objects.requireNonNull(resultType, "resultType");
+    // The tier read of durable can send a statement, so the options of the child, its queue name
+    // too, are checked first, as the child set does.
+    worker.queue().checkChildRequest(task, taskType, options);
+    durable("child tasks");
     Function<Map<String, Queue.ChildVersion>, String> build =
         versions ->
             sortedJson(

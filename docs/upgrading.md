@@ -9,22 +9,34 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.3.x to the next release
 
-The next release adds the statistics export. The upgrade is a rolling deployment: migrate first,
-then roll out the new processes.
+The next release adds the statistics export. It also refuses a task type and each queue name of a
+worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error. The
+upgrade is a rolling deployment: migrate first, then roll out the new processes.
 
-1. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migration 0114 and leaves the schema at version 113. The SDK
-   schema floor rises from 112 to 113. A process of the next release refuses every mutation on a
-   schema below version 113, because every dashboard host and the admin CLI call
-   `dashboard_stats_export_v1`, and every SDK catalogue names it.
-2. Roll out the new processes in any order. A 1.3.x process keeps working on schema 113, because a
-   migration inside a major line only adds.
+1. Before the upgrade, find each task type of more than 256 UTF-8 bytes in the application code,
+   also the task type of a schedule definition and of a contract, and make it shorter. Do the same
+   for each queue name of a worker. A schedule name does not have this limit. A name of at most 256
+   bytes does not change. A redrive of a failed task with a longer task type is also an error.
+2. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
+   release starts. The command applies migrations 0114 through 0115 and leaves the schema at
+   version 114. The SDK schema floor rises from 112 to 114. A process of the next release refuses every
+   mutation on a schema below version 114. Every dashboard host and the admin CLI call
+   `dashboard_stats_export_v1`, and version 114 makes the database refuse a longer name from every
+   writer.
+3. Roll out the new processes in any order. A 1.3.x process keeps working on schema 114 for each
+   name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
+   with SQLSTATE `P0001`. The process gets that plain database error, not the typed error of the
+   next release
+   ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 
-| Migration                                 | Schema version | Purpose                                                                                                                                                                                      |
-| ----------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0114-export-statistics-and-settings.sql` | 113            | Adds `dashboard_stats_export_v1`, the statistics export, and the internal `stats_export_text_internal_v1`, `stats_export_label_key_internal_v1` and `stats_export_worker_queues_internal_v1` |
+| Migration                                                       | Schema version | Purpose                                                                                                                                                                                      |
+| --------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0114-export-statistics-and-settings.sql`                       | 113            | Adds `dashboard_stats_export_v1`, the statistics export, and the internal `stats_export_text_internal_v1`, `stats_export_label_key_internal_v1` and `stats_export_worker_queues_internal_v1` |
+| `0115-limit-task-types-and-worker-queue-names-to-256-bytes.sql` | 114            | Refuses a task type and each queue name of a worker of more than 256 UTF-8 bytes in seven existing functions                                                                                 |
 
-The migration adds four functions and changes no stored rows.
+Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
+their names. Neither migration changes stored rows. A stored row that has a longer name stays, and
+the dashboard keeps reading it.
 
 Each dashboard host now reads each request number as `JSON.parse` reads it
 ([ADR 0132](decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)).

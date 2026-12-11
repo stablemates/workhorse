@@ -482,6 +482,12 @@ Workhorse.LeaseLostException: public string Operation { get; }
 public sealed class Workhorse.LimitExceededException : Workhorse.NamedOperationException
 Workhorse.LimitExceededException: public LimitExceededException(string operation, string name)
 
+public sealed class Workhorse.NameSizeLimitException : Workhorse.WorkhorseException
+Workhorse.NameSizeLimitException: public NameSizeLimitException(string kind, long actualBytes, long maxBytes)
+Workhorse.NameSizeLimitException: public long ActualBytes { get; }
+Workhorse.NameSizeLimitException: public long MaxBytes { get; }
+Workhorse.NameSizeLimitException: public string Kind { get; }
+
 public class Workhorse.NamedOperationException : Workhorse.WorkhorseException
 Workhorse.NamedOperationException: protected NamedOperationException(string operation, string name, string detail)
 Workhorse.NamedOperationException: public string Name { get; }

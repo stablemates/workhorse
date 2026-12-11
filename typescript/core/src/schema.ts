@@ -820,6 +820,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "export the rolling statistics and the current settings as one document",
     kind: "additive",
   },
+  {
+    fromVersion: 113,
+    toVersion: 114,
+    file: "0115-limit-task-types-and-worker-queue-names-to-256-bytes.sql",
+    description: "limit a task type and each queue name of a worker to 256 UTF-8 bytes",
+    kind: "additive",
+  },
 ];
 
 /**

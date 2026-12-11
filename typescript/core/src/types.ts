@@ -374,6 +374,10 @@ export const DEFAULT_IDEMPOTENCY_TTL_MS = 86_400_000;
 export const MAX_IDEMPOTENCY_KEY_BYTES = 512;
 /** Maximum UTF-8 size accepted for one enqueue idempotency scope. */
 export const MAX_IDEMPOTENCY_SCOPE_BYTES = 256;
+/** Maximum UTF-8 size accepted for one task type (ADR 0133). */
+export const MAX_TASK_TYPE_BYTES = 256;
+/** Maximum UTF-8 size accepted for one queue name, also each queue name of a worker (ADR 0133). */
+export const MAX_QUEUE_NAME_BYTES = 256;
 /** Maximum enqueue idempotency retention window (365 days). */
 export const MAX_IDEMPOTENCY_TTL_MS = 31_536_000_000;
 /** Maximum keyed debounce window (365 days). */

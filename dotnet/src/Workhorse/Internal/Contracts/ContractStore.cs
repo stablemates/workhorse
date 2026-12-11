@@ -58,6 +58,7 @@ internal static class ContractStore
         {
             ArgumentNullException.ThrowIfNull(definition, nameof(contracts));
             Identifier(taskType, "contract task type");
+            NameSizeLimitException.CheckTaskType(taskType);
             Identifier(definition.CurrentVersion, $"{taskType} current version");
             var versions = new JsonObject();
             foreach (var (version, contract) in definition.Versions ?? throw new ArgumentException($"{taskType} contract versions must be a dictionary"))

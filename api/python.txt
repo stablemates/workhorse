@@ -659,6 +659,12 @@ MAX_TASK_GROUP_PAGE_SIZE: int = 1000
 
 METRIC_ATTRIBUTE_CARDINALITY_LIMIT: int = 2000
 
+class NameSizeLimitError(WorkhorseError, ValueError)
+  def __init__(self, kind: str, actual_bytes: int, max_bytes: int) -> None
+  actual_bytes: int  # set by __init__
+  kind: str  # set by __init__
+  max_bytes: int  # set by __init__
+
 class ProgressLeaseLostError(LifecycleError)
   def __init__(self, task_id: str) -> None
   task_id: str  # set by __init__
@@ -6991,6 +6997,12 @@ class HumanWaitLimitExceededError(WorkhorseError)
 
 class LifecycleError(WorkhorseError)
   def __init__(self, *args, **kwargs)
+
+class NameSizeLimitError(WorkhorseError, ValueError)
+  def __init__(self, kind: str, actual_bytes: int, max_bytes: int) -> None
+  actual_bytes: int  # set by __init__
+  kind: str  # set by __init__
+  max_bytes: int  # set by __init__
 
 class ProgressLeaseLostError(LifecycleError)
   def __init__(self, task_id: str) -> None

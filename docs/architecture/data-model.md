@@ -1582,6 +1582,24 @@ of it fails in the enqueue. Before migration 0095 (SM-1927), that failure also f
 `fire_due_schedules_v2` for the other schedules. Before migration 0094, a name of 257 to 7,999 bytes was accepted, and a longer name failed
 in `pg_notify` with `payload string too long` (SM-1939).
 
+#### Task type
+
+Since migration 0115 (schema version 114), each write limits `task_type` to a UTF-8 string of 1
+through 256 bytes. An older row can have a longer type. Since that migration,
+`enqueue_batch_v1`, `enqueue_debounce_v1`, and `enqueue_throttle_v1` raise `task type must contain
+at most 256 UTF-8 bytes` before any lock or write.
+`sync_schedule_definitions_internal_v1` raises `schedule task type must contain at most 256 UTF-8
+bytes`, and `sync_contract_definitions_v1` raises `contract task type must contain at most 256
+UTF-8 bytes`. `redrive_v1` raises `task type must contain at most 256 UTF-8 bytes` for a source
+with a longer task type, before it writes the copy, and so does each task of `redrive_many_v1`.
+Each SDK refuses a longer task type or queue name first, before any statement, with its typed name
+size error. The task type of a child task is the exception: the SDK leaves it to PostgreSQL, so the
+replay of a parent that an earlier release started still gets its stored child
+([ADR 0133](../decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
+No table constraint holds the limit, so a row that an earlier release accepted with a longer task
+type stays. A stored schedule with a longer task type fails each fire, and a stored task group
+callback with one records a `callback_failed` event.
+
 #### Concurrency key
 
 `concurrency_key` is null or a UTF-8 string of 1 through 256 bytes. `task` retains the accepted
@@ -3823,7 +3841,10 @@ cost. Producers never register, so it is worker evidence and not a process inven
 
 #### Columns
 
-- `queue_names` stores the ordered, non-empty set of queues the worker claims.
+- `queue_names` stores the ordered, non-empty set of queues the worker claims. Since migration 0115
+  (schema version 114), `register_worker_v1` raises `queue name must contain at most 256 UTF-8
+  bytes` for each longer name, the first name or another one (ADR 0133). Each SDK worker refuses
+  such a name when the application creates the worker.
 - `queue_name` mirrors the first member for readers that show one queue.
 - `schedule_namespaces` stores the ordered set that the worker offers to `fire_due_schedules_v2`.
 

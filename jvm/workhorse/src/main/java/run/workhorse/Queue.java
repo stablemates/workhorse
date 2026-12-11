@@ -179,11 +179,13 @@ public final class Queue {
    * order.
    */
   public List<EnqueueResult> enqueueMany(List<EnqueueRequest> requests) {
+    checkNames(requests);
     return run(null, call -> enqueueMany(call, requests));
   }
 
   /** Submits one atomic batch inside the caller's transaction. */
   public List<EnqueueResult> enqueueMany(Connection connection, List<EnqueueRequest> requests) {
+    checkNames(requests);
     return run(connection, call -> enqueueMany(call, requests));
   }
 
@@ -327,6 +329,7 @@ public final class Queue {
    * @param name the name, or {@code null} for a group with no name
    */
   public TaskGroup createTaskGroup(TaskGroupCallbacks callbacks, @Nullable String name) {
+    checkNames(callbacks);
     return run(null, call -> createGroup(call, callbacks, name, List.of(), false).group());
   }
 
@@ -341,6 +344,7 @@ public final class Queue {
    */
   public TaskGroup createTaskGroup(
       Connection connection, TaskGroupCallbacks callbacks, @Nullable String name) {
+    checkNames(callbacks);
     return run(connection, call -> createGroup(call, callbacks, name, List.of(), false).group());
   }
 
@@ -363,6 +367,8 @@ public final class Queue {
   public TaskGroupBlockResult taskGroup(
       TaskGroupCallbacks callbacks, @Nullable String name, Consumer<TaskGroupBuilder> block) {
     List<EnqueueRequest> requests = collect(block);
+    checkNames(callbacks);
+    checkNames(requests);
     return run(null, call -> createGroup(call, callbacks, name, requests, true));
   }
 
@@ -379,7 +385,60 @@ public final class Queue {
       @Nullable String name,
       Consumer<TaskGroupBuilder> block) {
     List<EnqueueRequest> requests = collect(block);
+    checkNames(callbacks);
+    checkNames(requests);
     return run(connection, call -> createGroup(call, callbacks, name, requests, true));
+  }
+
+  // The name checks run before run(...), so a refused name takes no connection and sends no
+  // statement, also no validation query of a pool (ADR 0133). A null argument is left to the
+  // checks inside the call.
+
+  private static void checkNames(@Nullable List<EnqueueRequest> requests) {
+    if (requests == null) {
+      return;
+    }
+    for (EnqueueRequest request : requests) {
+      if (request != null) {
+        NameSizeLimitException.checkTaskType(request.taskType());
+        NameSizeLimitException.checkQueueName(request.options().queue());
+      }
+    }
+  }
+
+  private static void checkNames(@Nullable TaskGroupCallbacks callbacks) {
+    if (callbacks != null) {
+      List<EnqueueRequest> requests = new ArrayList<>();
+      for (EnqueueRequest request :
+          new EnqueueRequest[] {
+            callbacks.onFinish(), callbacks.onSuccess(), callbacks.onFailure()
+          }) {
+        if (request != null) {
+          requests.add(request);
+        }
+      }
+      checkNames(requests);
+    }
+  }
+
+  private static void checkScheduleNames(@Nullable List<ScheduleDefinition> schedules) {
+    if (schedules == null) {
+      return;
+    }
+    for (ScheduleDefinition schedule : schedules) {
+      if (schedule != null && schedule.task() != null) {
+        NameSizeLimitException.checkTaskType(schedule.task().taskType());
+        NameSizeLimitException.checkQueueName(schedule.task().queue());
+      }
+    }
+  }
+
+  private static void checkContractNames(@Nullable Map<String, TaskTypeContracts> contracts) {
+    if (contracts != null) {
+      for (String taskType : contracts.keySet()) {
+        NameSizeLimitException.checkTaskType(taskType);
+      }
+    }
   }
 
   private static List<EnqueueRequest> collect(Consumer<TaskGroupBuilder> block) {
@@ -393,12 +452,14 @@ public final class Queue {
    * request order. A request cannot use debounce or throttle.
    */
   public List<EnqueueResult> addToTaskGroup(UUID groupId, List<EnqueueRequest> requests) {
+    checkNames(requests);
     return run(null, call -> addTaskGroupMembers(call, groupId, requests, NO_MEMBER));
   }
 
   /** Adds member tasks inside the caller's transaction. */
   public List<EnqueueResult> addToTaskGroup(
       Connection connection, UUID groupId, List<EnqueueRequest> requests) {
+    checkNames(requests);
     return run(connection, call -> addTaskGroupMembers(call, groupId, requests, NO_MEMBER));
   }
 
@@ -663,6 +724,7 @@ public final class Queue {
    */
   List<EnqueueResult> addToTaskGroupAsMember(
       ClaimedTask task, String workerId, List<EnqueueRequest> requests) {
+    checkNames(requests);
     return run(
         null,
         call -> {
@@ -761,6 +823,9 @@ public final class Queue {
       throw new IllegalArgumentException(
           "Child tasks cannot use coalescing or dependency enqueue options");
     }
+    // A child keeps its task type without a size check here: the replay of a parent that an earlier
+    // release started must get its stored child, and PostgreSQL refuses a new child with a longer
+    // type (ADR 0133).
     Map<String, @Nullable Object> input =
         taskInput(
             taskType,
@@ -769,7 +834,8 @@ public final class Queue {
             options.priority() == null ? 0 : options.priority(),
             options.concurrencyKey(),
             options.maxAttempts(),
-            options.retryPolicy());
+            options.retryPolicy(),
+            false);
     if (options.queue() == null || options.queue().isEmpty()) {
       String storedQueue = stored == null ? null : stored.queue();
       input.put("queue", storedQueue == null ? parent.queue() : storedQueue);
@@ -1100,6 +1166,7 @@ public final class Queue {
    * @param prune whether to remove the namespace's other schedules
    */
   public void syncSchedules(String namespace, List<ScheduleDefinition> schedules, boolean prune) {
+    checkScheduleNames(schedules);
     run(null, call -> syncSchedules(call, namespace, schedules, prune));
   }
 
@@ -1112,6 +1179,7 @@ public final class Queue {
   /** Syncs schedules inside the caller's transaction. */
   public void syncSchedules(
       Connection connection, String namespace, List<ScheduleDefinition> schedules, boolean prune) {
+    checkScheduleNames(schedules);
     run(connection, call -> syncSchedules(call, namespace, schedules, prune));
   }
 
@@ -1199,11 +1267,13 @@ public final class Queue {
    * @throws IllegalArgumentException if a schema is outside the Workhorse contract profile
    */
   public void syncContracts(Map<String, TaskTypeContracts> contracts) {
+    checkContractNames(contracts);
     run(null, call -> syncContracts(call, contracts));
   }
 
   /** Syncs contract definitions inside the caller's transaction. */
   public void syncContracts(Connection connection, Map<String, TaskTypeContracts> contracts) {
+    checkContractNames(contracts);
     run(connection, call -> syncContracts(call, contracts));
   }
 
@@ -1759,10 +1829,25 @@ public final class Queue {
       @Nullable String concurrencyKey,
       @Nullable Integer maxAttempts,
       @Nullable Map<String, ?> retryPolicy) {
+    return taskInput(
+        taskType, payload, queue, priority, concurrencyKey, maxAttempts, retryPolicy, true);
+  }
+
+  /** {@link #taskInput}, with the size check of the task type only when {@code checkTaskType}. */
+  private Map<String, @Nullable Object> taskInput(
+      String taskType,
+      @Nullable Object payload,
+      @Nullable String queue,
+      int priority,
+      @Nullable String concurrencyKey,
+      @Nullable Integer maxAttempts,
+      @Nullable Map<String, ?> retryPolicy,
+      boolean checkTaskType) {
     Map<String, @Nullable Object> input = new LinkedHashMap<>();
-    String named = optionalBytes(queue, MAX_NAME_BYTES, "queue");
+    String named = NameSizeLimitException.checkQueueName(nonEmpty(queue));
     input.put("queue", named == null ? defaultQueue : named);
-    input.put("type", requiredString(taskType, "task type"));
+    String type = requiredString(taskType, "task type");
+    input.put("type", checkTaskType ? NameSizeLimitException.checkTaskType(type) : type);
     // An option check passes UNCHECKED_PAYLOAD, so it does not call the codec.
     input.put("payload", payload instanceof UncheckedPayload ? null : tree(payload, "payload"));
     input.put("priority", range(priority, 0, 100, "priority"));
@@ -2090,6 +2175,11 @@ public final class Queue {
       return null;
     }
     return Values.milliseconds(timeout, "execution timeout", 1, MAX_DURATION_MS);
+  }
+
+  /** The value, or null when it is null or empty. */
+  private static @Nullable String nonEmpty(@Nullable String value) {
+    return value == null || value.isEmpty() ? null : value;
   }
 
   /** The value, or null when it is null or empty. A longer value than the maximum throws. */

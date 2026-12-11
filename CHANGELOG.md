@@ -24,6 +24,34 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Breaking: a task type or a worker queue name of more than 256 bytes is an error
+
+A dashboard read had to handle a task type or a worker queue name of any length. Now each write
+refuses a name of more than 256 UTF-8 bytes. **This breaks a name that the earlier release
+accepted.** A task type of 257 bytes or more, and a worker queue name of 257 bytes or more, the
+first or another one, are now errors
+([ADR 0133](docs/decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)). A name of exactly 256 bytes still works. A non-ASCII character has more
+than one byte, so count bytes, not characters.
+
+- Migration 0115 moves the schema to version 114 and changes no stored row. `enqueue_batch_v1`,
+  `enqueue_debounce_v1`, `enqueue_throttle_v1`, `sync_schedule_definitions_internal_v1`,
+  `sync_contract_definitions_v1`, `register_worker_v1`, and `redrive_v1` refuse a longer name
+  with SQLSTATE `P0001`. The SDK schema floor rises to 114. Run `workhorse schema migrate` before
+  you roll out this release.
+- The TypeScript SDK throws `NameSizeLimitError` (a `WorkhorseError`, with `kind`, `actualBytes`,
+  and `maxBytes`) before any statement. `enqueue`, `enqueueMany`, task group callbacks and members,
+  the queue of a child task, `syncSchedules`, the `contracts` queue option, the default queue of `Queue`, and the
+  `queues` of `Worker` throw it. `MAX_TASK_TYPE_BYTES` and `MAX_QUEUE_NAME_BYTES` are 256.
+- The task type of a child task is the exception. The SDK does not check it first, so the replay
+  of a parent that started before the upgrade still gets its stored child. PostgreSQL refuses a new
+  child with a longer task type.
+- During the rolling deployment, a process of an earlier release that writes a longer name gets
+  the plain database error, not the typed error.
+- Before you upgrade, make each task type 256 bytes or shorter, also the task type of a schedule
+  definition and of a contract, and each queue name of a worker. A schedule name does not have this
+  limit. A stored row with a longer name stays, and the dashboard still reads it. A redrive of a
+  failed task with a longer task type is an error.
+
 ### A withdrawn claim and a full-tier completion leave their span unmarked
 
 If the heartbeat connection closes the claim gate after a worker claim took its connection, the

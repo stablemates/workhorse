@@ -141,9 +141,14 @@ describe("statistics export label key", () => {
 
 describe("statistics export long queue names", () => {
   it("bounds a 140,000-byte secondary queue name of a worker and finds its settings", async () => {
-    // Registration checks only the first queue name; enqueue limits a queue name to 256 bytes.
+    // Since schema version 114, registration refuses a queue name of more than 256 bytes (ADR 0133).
+    // A row that an earlier release wrote can still hold one, so the test writes it directly.
     const long = "x".repeat(LONG_BYTES);
-    await registerWorker("worker-long", ["a", long]);
+    await registerWorker("worker-long", ["a", "b"]);
+    await pool.query(
+      "UPDATE workhorse.worker_registry SET queue_names = ARRAY['a', $1] WHERE worker_id = 'worker-long'",
+      [long],
+    );
     const stored = await pool.query<{ bytes: number }>(
       "SELECT octet_length(queue_names[2]) AS bytes FROM workhorse.worker_registry",
     );

@@ -9,6 +9,8 @@ import {
   serializedRequest,
   validateTaskPriority,
   checkedOptions,
+  checkQueueName,
+  checkTaskType,
   type EnqueueContractsModule,
 } from "./enqueue-contracts.js";
 import { QueueModule, type QueueModuleContext } from "./module-context.js";
@@ -72,6 +74,8 @@ export class CronSchedulesModule extends QueueModule {
    */
   encodeSchedules(definitions: readonly ScheduleDefinition[]): EncodedSchedule[] {
     for (const definition of definitions) {
+      checkTaskType(definition.task.type);
+      checkQueueName(definition.task.queue);
       maxAttemptsValue(definition.task.maxAttempts);
       validateTaskPriority(definition.task.priority);
     }

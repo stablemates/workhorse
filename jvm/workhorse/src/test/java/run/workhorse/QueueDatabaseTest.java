@@ -508,14 +508,17 @@ class QueueDatabaseTest {
                         DependencyPolicy.RELEASE,
                         DependencyPolicy.CANCEL,
                         DependencyPolicy.FAIL))
-                .build(),
-            queueOptions("x".repeat(257)).build());
+                .build());
     for (EnqueueOptions options : invalid) {
       assertThrows(
           IllegalArgumentException.class,
           () -> queue.enqueue("t", null, options),
           options.toString());
     }
+    // A queue name of more than 256 UTF-8 bytes has its own typed error (ADR 0133).
+    assertThrows(
+        NameSizeLimitException.class,
+        () -> queue.enqueue("t", null, queueOptions("x".repeat(257)).build()));
     IllegalArgumentException error =
         assertThrows(
             IllegalArgumentException.class,

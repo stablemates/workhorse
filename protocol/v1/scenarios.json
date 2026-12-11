@@ -2795,7 +2795,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 113,
+                "schemaVersion": 114,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -5030,6 +5030,260 @@
               "value": null
             }
           ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "name-byte-limits",
+    "steps": [
+      {
+        "id": "enqueue-a-task-type-of-256-bytes",
+        "sql": "SELECT jsonb_build_object('outcome', outcome) AS value FROM workhorse.enqueue_many_v1(jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)))",
+        "parameters": [
+          {
+            "queue": "protocol-name-limits",
+            "payload": {}
+          },
+          256,
+          ""
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "outcome": "accepted"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "refuse-a-task-type-of-257-bytes",
+        "sql": "SELECT jsonb_build_object('outcome', outcome) AS value FROM workhorse.enqueue_many_v1(jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)))",
+        "parameters": [
+          {
+            "queue": "protocol-name-limits",
+            "payload": {}
+          },
+          257,
+          ""
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "task type must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "enqueue-a-three-byte-character-that-ends-at-256-bytes",
+        "sql": "SELECT jsonb_build_object('outcome', outcome) AS value FROM workhorse.enqueue_many_v1(jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)))",
+        "parameters": [
+          {
+            "queue": "protocol-name-limits",
+            "payload": {}
+          },
+          253,
+          "€"
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "outcome": "accepted"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "refuse-a-three-byte-character-that-ends-at-257-bytes",
+        "sql": "SELECT jsonb_build_object('outcome', outcome) AS value FROM workhorse.enqueue_many_v1(jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)))",
+        "parameters": [
+          {
+            "queue": "protocol-name-limits",
+            "payload": {}
+          },
+          254,
+          "€"
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "task type must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "refuse-a-debounced-task-type-of-257-bytes",
+        "sql": "SELECT jsonb_build_object('outcome', outcome) AS value FROM workhorse.enqueue_many_v1(jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)))",
+        "parameters": [
+          {
+            "queue": "protocol-name-limits",
+            "payload": {},
+            "debounce": {
+              "scope": "protocol",
+              "key": "name-limit",
+              "windowMs": 60000,
+              "schedule": "reset"
+            }
+          },
+          257,
+          ""
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "task type must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "refuse-a-throttled-task-type-of-257-bytes",
+        "sql": "SELECT jsonb_build_object('outcome', outcome) AS value FROM workhorse.enqueue_many_v1(jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)))",
+        "parameters": [
+          {
+            "queue": "protocol-name-limits",
+            "payload": {},
+            "throttle": {
+              "scope": "protocol",
+              "key": "name-limit",
+              "windowMs": 60000
+            }
+          },
+          257,
+          ""
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "task type must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "sync-a-schedule-task-type-of-256-bytes",
+        "sql": "SELECT count(*)::integer AS synced FROM (SELECT workhorse.sync_schedule_definitions_v2('protocol-name-limits', jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)), true)) sync",
+        "parameters": [
+          {
+            "name": "name-limit",
+            "schedule": "0 0 1 1 *",
+            "timezone": "UTC",
+            "enabled": false,
+            "catchupPolicy": "skip",
+            "queue": "protocol-name-limits",
+            "priority": 0,
+            "concurrencyKey": null,
+            "payload": null,
+            "maxAttempts": 1,
+            "retryPolicy": null,
+            "contractVersion": null,
+            "payloadMaxBytes": 1048576,
+            "resultMaxBytes": 1048576,
+            "sensitivePayloadKeys": [],
+            "sensitiveResultKeys": []
+          },
+          256,
+          ""
+        ],
+        "expect": {
+          "rows": [
+            {
+              "synced": 1
+            }
+          ]
+        }
+      },
+      {
+        "id": "refuse-a-schedule-task-type-of-257-bytes",
+        "sql": "SELECT count(*)::integer AS synced FROM (SELECT workhorse.sync_schedule_definitions_v2('protocol-name-limits', jsonb_build_array($1::jsonb || jsonb_build_object('type', repeat('a', $2::integer) || $3::text)), true)) sync",
+        "parameters": [
+          {
+            "name": "name-limit",
+            "schedule": "0 0 1 1 *",
+            "timezone": "UTC",
+            "enabled": false,
+            "catchupPolicy": "skip",
+            "queue": "protocol-name-limits",
+            "priority": 0,
+            "concurrencyKey": null,
+            "payload": null,
+            "maxAttempts": 1,
+            "retryPolicy": null,
+            "contractVersion": null,
+            "payloadMaxBytes": 1048576,
+            "resultMaxBytes": 1048576,
+            "sensitivePayloadKeys": [],
+            "sensitiveResultKeys": []
+          },
+          254,
+          "€"
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "schedule task type must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "sync-a-contract-task-type-of-256-bytes",
+        "sql": "SELECT workhorse.sync_contract_definitions_v1(jsonb_build_array($1::jsonb || jsonb_build_object('taskType', repeat('a', $2::integer) || $3::text))) AS synced",
+        "parameters": [
+          {
+            "currentVersion": "v1",
+            "versions": {
+              "v1": {}
+            }
+          },
+          256,
+          ""
+        ],
+        "expect": {
+          "rows": [
+            {
+              "synced": ""
+            }
+          ]
+        }
+      },
+      {
+        "id": "refuse-a-contract-task-type-of-257-bytes",
+        "sql": "SELECT workhorse.sync_contract_definitions_v1(jsonb_build_array($1::jsonb || jsonb_build_object('taskType', repeat('a', $2::integer) || $3::text))) AS synced",
+        "parameters": [
+          {
+            "currentVersion": "v1",
+            "versions": {
+              "v1": {}
+            }
+          },
+          254,
+          "€"
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "contract task type must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "register-a-secondary-queue-name-of-256-bytes",
+        "sql": "SELECT workhorse.register_worker_v1('protocol-name-limit-worker', '00000000-0000-4000-8000-0000000000d4'::uuid, 'protocol-host', 1, ARRAY(SELECT jsonb_array_elements_text($1::jsonb)) || (repeat('q', $2::integer) || $3::text), ARRAY[]::text[], 1, 30000, 10000, 250, 1000, 60000, 5000, 0, false, 5, 'protocol', '0.0.0') AS paused",
+        "parameters": [["protocol-name-limits"], 256, ""],
+        "expect": {
+          "rows": [
+            {
+              "paused": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "refuse-a-secondary-queue-name-of-257-bytes",
+        "sql": "SELECT workhorse.register_worker_v1('protocol-name-limit-worker', '00000000-0000-4000-8000-0000000000d4'::uuid, 'protocol-host', 1, ARRAY(SELECT jsonb_array_elements_text($1::jsonb)) || (repeat('q', $2::integer) || $3::text), ARRAY[]::text[], 1, 30000, 10000, 250, 1000, 60000, 5000, 0, false, 5, 'protocol', '0.0.0') AS paused",
+        "parameters": [["protocol-name-limits"], 254, "€"],
+        "error": {
+          "code": "P0001",
+          "message": "queue name must contain at most 256 UTF-8 bytes"
+        }
+      },
+      {
+        "id": "refuse-a-first-queue-name-of-257-bytes",
+        "sql": "SELECT workhorse.register_worker_v1('protocol-name-limit-worker', '00000000-0000-4000-8000-0000000000d4'::uuid, 'protocol-host', 1, ARRAY(SELECT jsonb_array_elements_text($1::jsonb)) || (repeat('q', $2::integer) || $3::text), ARRAY[]::text[], 1, 30000, 10000, 250, 1000, 60000, 5000, 0, false, 5, 'protocol', '0.0.0') AS paused",
+        "parameters": [[], 257, ""],
+        "error": {
+          "code": "P0001",
+          "message": "queue name must contain at most 256 UTF-8 bytes"
         }
       }
     ]
