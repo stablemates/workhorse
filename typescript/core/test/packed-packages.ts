@@ -84,6 +84,23 @@ const shared = {
   "@types/react-dom": await declaredRange("dashboard/app/package.json", "@types/react-dom"),
 };
 
+/**
+ * The output of an example without the worker log records. ADR 0131 makes each worker write its
+ * records to standard output as JSON lines, so the result that an example prints shares that stream.
+ */
+function exampleResult(output: string): unknown {
+  const kept = output.split("\n").filter((line) => {
+    if (!line.startsWith("{")) return true;
+    try {
+      const record = JSON.parse(line) as { scope?: { name?: unknown } };
+      return record.scope?.name !== "workhorse";
+    } catch {
+      return true;
+    }
+  });
+  return JSON.parse(kept.join("\n"));
+}
+
 async function run(
   command: string,
   args: string[],
@@ -907,13 +924,13 @@ try {
       DATABASE_URL: packedDatabaseUrl,
     });
     if (example.scenario === "slack-approvals") {
-      const approval = JSON.parse(output) as { result?: { decision?: string } };
+      const approval = exampleResult(output) as { result?: { decision?: string } };
       if (approval.result?.decision !== "approve") {
         throw new Error("The packed Slack recipe did not retain its verified approval");
       }
     }
     if (example.scenario === "agentic-flow") {
-      const agenticFlow = JSON.parse(output) as {
+      const agenticFlow = exampleResult(output) as {
         result?: { status?: string };
         progress?: { stage?: string };
       };
