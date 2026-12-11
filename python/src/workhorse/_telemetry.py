@@ -438,6 +438,18 @@ _schedule_lag = _histogram(
 _maintenance_duration = _histogram(
     "workhorse.maintenance.duration", "Workhorse maintenance phase duration", "ms"
 )
+# The drift histogram follows the cancellation counter: it is created on its first value, inside
+# the guard of record_maintenance_drift. A test can set _maintenance_drift to replace it.
+_maintenance_drift: _Histogram | None = None
+
+
+@cache
+def _maintenance_drift_histogram() -> _Histogram:
+    return _histogram(
+        "workhorse.maintenance.drift",
+        "Delay beyond a worker maintenance loop's configured cadence",
+        "ms",
+    )
 
 
 def task_span_attributes(task: TaskRecord) -> dict[str, AttributeValue]:
@@ -768,12 +780,31 @@ def record_batch(
     _handler_batch_linger.record(linger_ms, attributes)
 
 
+def _guarded_add(
+    counter: _Counter, amount: int | float, attributes: Attributes | None = None
+) -> None:
+    """Add one value of the maintenance loop. An error of the meter loses only this value, and the
+    loop and the other instruments continue, as in Ruby and the JVM."""
+    with suppress(Exception):
+        counter.add(amount, attributes)
+
+
+def _guarded_record(
+    histogram: _Histogram, amount: int | float, attributes: Attributes | None = None
+) -> None:
+    """Record one value of the maintenance loop, with the error rule of ``_guarded_add``."""
+    with suppress(Exception):
+        histogram.record(amount, attributes)
+
+
 def record_recovery(expired_leases: int, retried: int, retry_dimensions: object) -> None:
+    """Record the leases and retries of one recovery. Each instrument call is guarded."""
     if expired_leases > 0:
-        _expired_leases.add(expired_leases)
+        _guarded_add(_expired_leases, expired_leases)
     if not isinstance(retry_dimensions, Sequence) or isinstance(retry_dimensions, (str, bytes)):
         if retried > 0:
-            _retried.add(
+            _guarded_add(
+                _retried,
                 retried,
                 {"workhorse.queue.name": "unknown", "workhorse.task.type": "unknown"},
             )
@@ -790,12 +821,14 @@ def record_recovery(expired_leases: int, retried: int, retry_dimensions: object)
     attributed_retries = 0
     for (queue, task_type), count in retries_by_task.items():
         attributed_retries += count
-        _retried.add(
+        _guarded_add(
+            _retried,
             count,
             {"workhorse.queue.name": queue, "workhorse.task.type": task_type},
         )
     if attributed_retries < retried:
-        _retried.add(
+        _guarded_add(
+            _retried,
             retried - attributed_retries,
             {"workhorse.queue.name": "unknown", "workhorse.task.type": "unknown"},
         )
@@ -808,16 +841,37 @@ def record_maintenance(
     skipped_lock: bool,
     has_error: bool,
 ) -> None:
+    """Record one maintenance phase result.
+
+    Each instrument call is guarded, so an error of the meter loses only that value.
+    """
     attributes: dict[str, AttributeValue] = {
         "workhorse.maintenance.loop": "tick",
         "workhorse.maintenance.phase": phase,
         "workhorse.maintenance.skipped_lock": skipped_lock,
     }
-    _maintenance_runs.add(1, attributes)
-    _maintenance_rows.add(rows_affected, attributes)
-    _maintenance_duration.record(duration_ms, attributes)
+    _guarded_add(_maintenance_runs, 1, attributes)
+    _guarded_add(_maintenance_rows, rows_affected, attributes)
+    _guarded_record(_maintenance_duration, duration_ms, attributes)
     if has_error:
-        _maintenance_errors.add(1, attributes)
+        _guarded_add(_maintenance_errors, 1, attributes)
+
+
+def record_maintenance_drift(loop: str, elapsed_seconds: float, cadence_ms: int) -> None:
+    """Record how much later than its cadence a maintenance loop runs, as TypeScript does.
+
+    ``elapsed_seconds`` is the time since the last run of ``loop``, which is ``tick`` or
+    ``background_routines``. A run before its cadence records zero. The value observes the loop,
+    so an error of the meter stops here and the loop continues.
+    """
+    with suppress(Exception):
+        histogram = (
+            _maintenance_drift if _maintenance_drift is not None else _maintenance_drift_histogram()
+        )
+        histogram.record(
+            max(0.0, elapsed_seconds * 1000 - cadence_ms),
+            {"workhorse.maintenance.loop": loop},
+        )
 
 
 def record_schedule_fired(namespace: str, name: str, lag_seconds: float) -> None:
@@ -825,5 +879,7 @@ def record_schedule_fired(namespace: str, name: str, lag_seconds: float) -> None
         "workhorse.schedule.namespace": namespace,
         "workhorse.schedule.name": name,
     }
-    _schedules_fired.add(1, attributes)
-    _schedule_lag.record(max(0.0, lag_seconds), attributes)
+    # The values observe a firing that PostgreSQL already made durable. Each instrument call is
+    # guarded, so an error of the meter loses only that value.
+    _guarded_add(_schedules_fired, 1, attributes)
+    _guarded_record(_schedule_lag, max(0.0, lag_seconds), attributes)

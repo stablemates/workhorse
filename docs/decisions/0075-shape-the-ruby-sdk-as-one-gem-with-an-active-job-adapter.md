@@ -1076,3 +1076,6 @@ the maintenance metrics, and the error status of a failed retry write. SM-2117 a
 status on the claim, complete, recovery, and maintenance spans. [Span and instrument
 differences](../parity.md#span-and-instrument-differences) records each difference and its issue.
 [Telemetry](../architecture/telemetry.md) states the current spans and instruments.
+
+SM-2108 later made the Ruby worker record `workhorse.maintenance.drift`. Thus fact 4 now applies
+only to the enqueue instruments.

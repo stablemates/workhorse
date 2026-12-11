@@ -1804,6 +1804,293 @@ def test_the_background_routines_log_each_phase_that_changed_rows() -> None:
     assert "never-log-this" not in str(LOG_EXPORTER.get_finished_logs())
 
 
+class _RecordingHistogram:
+    """Keep each measurement as (amount, attributes)."""
+
+    def __init__(self) -> None:
+        self.records: list[tuple[float, dict[str, object]]] = []
+
+    def record(self, amount: float, attributes: Mapping[str, object] | None = None) -> None:
+        self.records.append((amount, dict(attributes or {})))
+
+
+class _FailingHistogram:
+    """An instrument whose every measurement raises, as a broken meter provider does."""
+
+    def add(self, amount: float, attributes: Mapping[str, object] | None = None) -> None:
+        raise RuntimeError("counter failed")
+
+    def record(self, amount: float, attributes: Mapping[str, object] | None = None) -> None:
+        raise RuntimeError("histogram failed")
+
+
+class _MaintenanceExecutor:
+    """Answer the statements of a maintenance pass, and fire the occurrences of `fire`."""
+
+    def __init__(self, fire: Any = None, tick: list[dict[str, object]] | None = None) -> None:
+        self.fire = fire
+        self.tick = tick or []
+        self.statements: list[Any] = []
+
+    def rows(self, statement: Any, _parameters: Any = ()) -> list[dict[str, object]]:
+        self.statements.append(statement)
+        if statement is workhorse.worker._STATEMENTS.fire_due_schedules:
+            return self.fire() if self.fire is not None else []
+        if statement is workhorse.worker._STATEMENTS.tick:
+            return self.tick
+        if statement is workhorse.worker._STATEMENTS.run_maintenance:
+            return []
+        raise AssertionError(f"unexpected statement {statement}")
+
+
+def _maintenance_worker(executor: _MaintenanceExecutor) -> Worker:
+    return Worker(
+        ScriptedPool(),  # type: ignore[arg-type]
+        queues=["mail"],
+        worker_id="python-maintenance-metrics",
+        registry_interval_ms=0,
+        schedule_namespaces=["reports"],
+        _executor=executor,  # type: ignore[arg-type]
+    )
+
+
+def _fired(occurrence: datetime) -> list[dict[str, object]]:
+    return [
+        {
+            "namespace": "reports",
+            "schedule_name": "daily",
+            "occurrence_at": occurrence,
+            "task_id": "0190a6f8-0000-7000-8000-000000000001",
+        }
+    ]
+
+
+def test_the_maintenance_loops_record_their_drift_with_the_loop_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drift = _RecordingHistogram()
+    monkeypatch.setattr(workhorse._telemetry, "_maintenance_drift", drift)
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    worker = _maintenance_worker(_MaintenanceExecutor())
+
+    # The first pass of a loop has no earlier run, so it records no drift.
+    assert worker._run_maintenance_if_due() is True
+    assert drift.records == []
+
+    worker._last_maintenance_at = 998.5
+    worker._last_routine_offer_at = 900.0
+    assert worker._run_maintenance_if_due() is True
+
+    assert drift.records == [
+        (500.0, {"workhorse.maintenance.loop": "tick"}),
+        (40_000.0, {"workhorse.maintenance.loop": "background_routines"}),
+    ]
+
+
+def test_a_loop_that_is_not_due_records_no_drift_and_an_on_time_loop_records_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drift = _RecordingHistogram()
+    monkeypatch.setattr(workhorse._telemetry, "_maintenance_drift", drift)
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    worker = _maintenance_worker(_MaintenanceExecutor())
+    worker._last_maintenance_at = 999.0
+    worker._last_routine_offer_at = 990.0
+
+    assert worker._run_maintenance_if_due() is True
+
+    assert drift.records == [(0.0, {"workhorse.maintenance.loop": "tick"})]
+
+
+def test_a_loop_that_runs_before_its_cadence_records_zero_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drift = _RecordingHistogram()
+    monkeypatch.setattr(workhorse._telemetry, "_maintenance_drift", drift)
+
+    workhorse._telemetry.record_maintenance_drift("tick", 0.5, 1_000)
+
+    assert drift.records == [(0.0, {"workhorse.maintenance.loop": "tick"})]
+
+
+def test_the_maintenance_drift_uses_the_typescript_unit_and_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    worker = _maintenance_worker(_MaintenanceExecutor())
+    worker._last_maintenance_at = 998.0
+    worker._last_routine_offer_at = 900.0
+
+    worker._run_maintenance_if_due()
+
+    metric = next(metric for metric in _metrics() if metric.name == "workhorse.maintenance.drift")
+    assert (metric.unit, metric.description) == _contract_instruments()[metric.name]
+    assert {"workhorse.maintenance.loop": "tick"} in _metric_attributes(metric)
+    assert {"workhorse.maintenance.loop": "background_routines"} in _metric_attributes(metric)
+
+
+def test_a_failing_meter_does_not_stop_the_maintenance_loops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "_maintenance_drift",
+        "_maintenance_runs",
+        "_maintenance_rows",
+        "_maintenance_duration",
+        "_maintenance_errors",
+        "_expired_leases",
+        "_retried",
+        "_schedules_fired",
+        "_schedule_lag",
+    ):
+        monkeypatch.setattr(workhorse._telemetry, name, _FailingHistogram())
+    monkeypatch.setattr(workhorse.worker, "monotonic", lambda: 1_000.0)
+    executor = _MaintenanceExecutor(
+        fire=lambda: _fired(datetime.now(UTC)),
+        tick=[
+            {
+                "phase": "recover",
+                "rows_affected": 1,
+                "duration_ms": 1,
+                "skipped_lock": False,
+                "error": None,
+                "expired_leases": 1,
+                "retried": 1,
+                "retry_dimensions": [{"queue": "mail", "type": "send"}],
+            }
+        ],
+    )
+    worker = _maintenance_worker(executor)
+    worker._last_maintenance_at = 998.5
+    worker._last_routine_offer_at = 900.0
+
+    assert worker._run_maintenance_if_due() is True
+
+    assert executor.statements == [
+        workhorse.worker._STATEMENTS.tick,
+        workhorse.worker._STATEMENTS.run_maintenance,
+        workhorse.worker._STATEMENTS.fire_due_schedules,
+    ]
+    assert worker._last_maintenance_at == 1_000.0
+
+
+def test_a_failing_instrument_loses_only_its_own_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ruby and the JVM guard each instrument call, so a healthy instrument still gets its value."""
+    duration = _RecordingHistogram()
+    lag = _RecordingHistogram()
+    retried: list[tuple[float, dict[str, object]]] = []
+
+    class _RecordingCounter:
+        def add(self, amount: float, attributes: Mapping[str, object] | None = None) -> None:
+            retried.append((amount, dict(attributes or {})))
+
+    for name in ("_maintenance_runs", "_expired_leases", "_schedules_fired"):
+        monkeypatch.setattr(workhorse._telemetry, name, _FailingHistogram())
+    monkeypatch.setattr(workhorse._telemetry, "_maintenance_duration", duration)
+    monkeypatch.setattr(workhorse._telemetry, "_retried", _RecordingCounter())
+    monkeypatch.setattr(workhorse._telemetry, "_schedule_lag", lag)
+
+    workhorse._telemetry.record_maintenance("recover", 1, 2.0, False, False)
+    workhorse._telemetry.record_recovery(1, 1, [{"queue": "mail", "type": "send"}])
+    workhorse._telemetry.record_schedule_fired("reports", "daily", 3.0)
+
+    assert [amount for amount, _ in duration.records] == [2.0]
+    assert retried == [(1, {"workhorse.queue.name": "mail", "workhorse.task.type": "send"})]
+    assert [amount for amount, _ in lag.records] == [3.0]
+
+
+def test_a_meter_that_rejects_the_drift_histogram_does_not_stop_the_import() -> None:
+    """A meter can refuse to create the drift histogram. The SDK creates it on its first value,
+    inside the guard, so the import of the SDK does not fail and the value is lost. A fresh
+    interpreter is necessary, because the import of this process already happened."""
+    script = textwrap.dedent(
+        """
+        from opentelemetry import metrics
+        from opentelemetry.sdk.metrics import MeterProvider
+
+        class RejectingProvider(MeterProvider):
+            def get_meter(self, *args, **kwargs):
+                meter = super().get_meter(*args, **kwargs)
+                create_histogram = meter.create_histogram
+
+                def rejecting(name, *histogram_args, **histogram_kwargs):
+                    if name == "workhorse.maintenance.drift":
+                        raise RuntimeError("create_histogram failed")
+                    return create_histogram(name, *histogram_args, **histogram_kwargs)
+
+                meter.create_histogram = rejecting
+                return meter
+
+        metrics.set_meter_provider(RejectingProvider())
+        import workhorse._telemetry as telemetry
+
+        telemetry.record_maintenance_drift("tick", 2.0, 1_000)
+        print("contained")
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "contained"
+
+
+_PLANNED_AT = datetime(2026, 12, 11, 9, 0, tzinfo=UTC)
+
+
+def _scripted_wall_clock(monkeypatch: pytest.MonkeyPatch, start: datetime) -> dict[str, datetime]:
+    """Make the worker read its host clock from the returned cell, so a test sets each reading."""
+    clock = {"now": start}
+
+    class _ScriptedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return clock["now"]
+
+    monkeypatch.setattr(workhorse.worker, "datetime", _ScriptedDatetime)
+    return clock
+
+
+def test_the_schedule_lag_reads_the_clock_after_fire_due_schedules_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lag = _RecordingHistogram()
+    monkeypatch.setattr(workhorse._telemetry, "_schedule_lag", lag)
+    # The clock reads the planned time before the statement and 5 s later after it.
+    clock = _scripted_wall_clock(monkeypatch, _PLANNED_AT)
+
+    def fire() -> list[dict[str, object]]:
+        clock["now"] = _PLANNED_AT + timedelta(seconds=5)
+        return _fired(_PLANNED_AT)
+
+    worker = _maintenance_worker(_MaintenanceExecutor(fire))
+    worker._run_due_maintenance(monotonic(), tick_due=True, routines_due=False)
+
+    assert len(lag.records) == 1
+    amount, attributes = lag.records[0]
+    assert amount == 5.0
+    assert attributes == {
+        "workhorse.schedule.namespace": "reports",
+        "workhorse.schedule.name": "daily",
+    }
+
+
+def test_an_occurrence_after_the_clock_reading_records_a_zero_schedule_lag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lag = _RecordingHistogram()
+    monkeypatch.setattr(workhorse._telemetry, "_schedule_lag", lag)
+    _scripted_wall_clock(monkeypatch, _PLANNED_AT)
+    executor = _MaintenanceExecutor(lambda: _fired(_PLANNED_AT + timedelta(seconds=1)))
+
+    _maintenance_worker(executor)._run_due_maintenance(
+        monotonic(), tick_due=True, routines_due=False
+    )
+
+    assert [amount for amount, _ in lag.records] == [0.0]
+
+
 def test_a_worker_logs_its_deregistration() -> None:
     executor = _RegistryExecutor()
     worker = _registry_worker(executor)

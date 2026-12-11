@@ -11,6 +11,26 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### The worker records the maintenance drift and reads the host clock after schedule firing
+
+The worker records the histogram `workhorse.maintenance.drift`, in milliseconds, with the attribute
+`workhorse.maintenance.loop`. When a pass starts, it records one value for each due loop: `tick` or
+`background_routines`. The value is the time since the cadence marker of the loop minus its
+cadence, and zero for an early run. The marker holds the start time of the pass that last offered
+the loop. The worker records no value until a loop has a marker, so the first pass of a loop
+records no value. The TypeScript, JVM, and .NET
+workers record the same histogram (SM-2108).
+
+If the meter fails, the worker discards that one value and the loop continues. Each instrument call
+of a maintenance pass now has its own guard, also for the phase, recovery, and schedule
+instruments. Thus a failed instrument does not stop the pass or the values of the other
+instruments, as in Ruby and the JVM.
+
+The worker now reads the host clock for `workhorse.schedule.lag` after `fire_due_schedules_v2`
+returns, not before it sends the statement, as in TypeScript, the JVM, and .NET. Thus if an
+occurrence was due before the statement, its lag includes the time of the statement. A value can be
+higher than before for the same firing (SM-2118).
+
 ### The dashboard host serves the statistics export
 
 The dashboard host serves the new read procedure `statsExport`. It passes the validated input to

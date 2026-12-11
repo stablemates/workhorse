@@ -908,6 +908,113 @@ RSpec.describe "The current OpenTelemetry providers" do
     expect(first.names).to eq(["workhorse.claim"])
     expect(second.names).to eq(["workhorse.claim"])
   end
+
+  # SM-2108 and SM-2118: the maintenance drift and the schedule lag, as TypeScript, the JVM, and
+  # .NET record them.
+  describe "of the maintenance loops and the schedule firing" do
+    pool_class = Class.new(FakeExecutor) do
+      def size = 3
+      def with(&) = FakeHeartbeatConnection.lend(&)
+    end
+
+    let(:provider) { recording_meter_provider.new }
+
+    before { OpenTelemetry.meter_provider = provider }
+    after { FakeHeartbeatConnection.close_all }
+
+    def worker(pool) = W::Worker.new(pool, queues: ["mail"], polling_only: true, disable_registry: true,
+      schedule_namespaces: ["reports"])
+
+    def named(name) = provider.measurements.select { |measurement| measurement.first == name }
+
+    def timestamp(time) = time.utc.strftime("%Y-%m-%d %H:%M:%S.%6N+00")
+
+    def fired(occurrence)
+      [{"namespace" => "reports", "schedule_name" => "daily", "occurrence_at" => timestamp(occurrence),
+        "task_id" => "0190a6f8-0000-7000-8000-000000000001"}]
+    end
+
+    it "records the drift of the tick and the background routines with the loop label" do
+      subject = worker(pool_class.new)
+      allow(subject).to receive(:monotonic).and_return(1_000.0)
+      subject.send(:run_maintenance_if_due)
+      expect(named("workhorse.maintenance.drift")).to eq([])
+
+      subject.instance_variable_get(:@last_maintenance_at).set(998.5)
+      subject.instance_variable_set(:@last_routine_at, 900.0)
+      subject.send(:run_maintenance_if_due)
+
+      expect(named("workhorse.maintenance.drift")).to eq([
+        ["workhorse.maintenance.drift", 500.0, {"workhorse.maintenance.loop" => "tick"}],
+        ["workhorse.maintenance.drift", 40_000.0, {"workhorse.maintenance.loop" => "background_routines"}]
+      ])
+    end
+
+    it "records no drift for a loop that is not due and zero for a loop that runs on time" do
+      subject = worker(pool_class.new)
+      allow(subject).to receive(:monotonic).and_return(1_000.0)
+      subject.instance_variable_get(:@last_maintenance_at).set(999.0)
+      subject.instance_variable_set(:@last_routine_at, 990.0)
+      subject.send(:run_maintenance_if_due)
+
+      expect(named("workhorse.maintenance.drift")).to eq([
+        ["workhorse.maintenance.drift", 0.0, {"workhorse.maintenance.loop" => "tick"}]
+      ])
+    end
+
+    it "records zero drift for a loop that runs before its cadence" do
+      worker(pool_class.new).send(:record_drift, "tick", 0.5, 1_000)
+
+      expect(named("workhorse.maintenance.drift")).to eq([
+        ["workhorse.maintenance.drift", 0.0, {"workhorse.maintenance.loop" => "tick"}]
+      ])
+    end
+
+    it "keeps both maintenance loops when the meter provider fails" do
+      failing = Class.new(OpenTelemetry::Metrics::MeterProvider) { def meter(*) = raise("meter failed") }
+      OpenTelemetry.meter_provider = failing.new
+      recover = {"phase" => "recover", "rows_affected" => "1", "duration_ms" => "1", "skipped_lock" => "f",
+                 "error" => nil, "expired_leases" => "1", "retried" => "0", "retry_dimensions" => "[]"}
+      pool = pool_class.new { |sql, _params| (sql == W::SqlCatalogue::TICK_V1) ? [recover] : [] }
+      subject = worker(pool)
+      allow(subject).to receive(:monotonic).and_return(1_000.0)
+      subject.instance_variable_get(:@last_maintenance_at).set(998.5)
+      subject.instance_variable_set(:@last_routine_at, 900.0)
+
+      expect(subject.send(:run_maintenance_if_due)).to be(true)
+      expect(pool.statements.map(&:first)).to include(W::SqlCatalogue::TICK_V1, W::SqlCatalogue::RUN_MAINTENANCE_V1)
+      expect(subject.instance_variable_get(:@last_maintenance_at).get).to eq(1_000.0)
+    end
+
+    it "reads the clock for the schedule lag after fire_due_schedules_v2 returns" do
+      planned = Time.utc(2026, 12, 11, 9)
+      # The clock reads the planned time before the statement and 5 s later after it.
+      allow(Time).to receive(:now).and_return(planned)
+      pool = pool_class.new do |sql, _params|
+        next [] unless sql == W::SqlCatalogue::FIRE_DUE_SCHEDULES_V2
+
+        allow(Time).to receive(:now).and_return(planned + 5)
+        fired(planned)
+      end
+      worker(pool).send(:fire_schedules)
+
+      lag = named("workhorse.schedule.lag")
+      expect(lag.size).to eq(1)
+      expect(lag.first[1]).to eq(5.0)
+      expect(lag.first[2]).to eq("workhorse.schedule.namespace" => "reports", "workhorse.schedule.name" => "daily")
+    end
+
+    it "records a zero schedule lag for an occurrence after the clock reading" do
+      planned = Time.utc(2026, 12, 11, 9)
+      allow(Time).to receive(:now).and_return(planned)
+      pool = pool_class.new do |sql, _params|
+        (sql == W::SqlCatalogue::FIRE_DUE_SCHEDULES_V2) ? fired(planned + 1) : []
+      end
+      worker(pool).send(:fire_schedules)
+
+      expect(named("workhorse.schedule.lag").map { |measurement| measurement[1] }).to eq([0.0])
+    end
+  end
 end
 
 # SM-2105: the stdout sink of a worker gets each record as data (ADR 0131).

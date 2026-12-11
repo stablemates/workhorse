@@ -101,6 +101,7 @@ from ._telemetry import (
     record_heartbeat_late_renewals as _record_heartbeat_late_renewals,
     record_heartbeat_round_failure as _record_heartbeat_round_failure,
     record_maintenance as _record_maintenance,
+    record_maintenance_drift as _record_maintenance_drift,
     record_recovery as _record_recovery,
     record_retry as _record_retry,
     record_schedule_fired as _record_schedule_fired,
@@ -3626,10 +3627,23 @@ class Worker:
     def _run_maintenance_if_due(self) -> bool:
         """Run the tick and the slow routines, each only when its own cadence is due."""
         now_monotonic = monotonic()
-        tick_due = now_monotonic - self._last_maintenance_at >= self.maintenance_interval_ms / 1000
+        last_tick_at = self._last_maintenance_at
+        last_routines_at = self._last_routine_offer_at
+        tick_due = now_monotonic - last_tick_at >= self.maintenance_interval_ms / 1000
         routines_due = self._due_for_maintenance_routines(now_monotonic)
         if not tick_due and not routines_due:
             return False
+        # The first pass of a loop has no earlier run, so it records no drift.
+        if tick_due and last_tick_at != float("-inf"):
+            _record_maintenance_drift(
+                "tick", now_monotonic - last_tick_at, self.maintenance_interval_ms
+            )
+        if routines_due and last_routines_at != float("-inf"):
+            _record_maintenance_drift(
+                "background_routines",
+                now_monotonic - last_routines_at,
+                self.maintenance_routine_poll_ms,
+            )
         with self._statement_watch.watch("maintenance"):
             self._run_due_maintenance(now_monotonic, tick_due, routines_due)
         return True
@@ -3729,7 +3743,6 @@ class Worker:
         self._last_maintenance_at = now_monotonic
         if not self.schedule_namespaces:
             return
-        now = datetime.now(UTC)
         fired_occurrences = self._executor.rows(
             _STATEMENTS.fire_due_schedules,
             (
@@ -3739,6 +3752,8 @@ class Worker:
                 self.maintenance_interval_ms,
             ),
         )
+        # The lag reads the host clock after the statement returns, as in TypeScript.
+        now = datetime.now(UTC)
         for fired in fired_occurrences:
             occurrence = cast(datetime, fired["occurrence_at"])
             task_id = fired["task_id"]
