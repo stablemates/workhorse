@@ -1106,6 +1106,60 @@ rows. It is a few hundred milliseconds at 200,000 ready rows.
 
 `dashboard_task_detail_v1` disables JIT for the same reason. It reads one task.
 
+### Planner statistics of an empty task table
+
+Each task insert runs foreign key checks on `workhorse.task`. For example, a trigger inserts the
+`task_query` row of each task, and that row references `task.id`. PostgreSQL checks the reference
+with `SELECT 1 FROM ONLY workhorse.task x WHERE id = $1 FOR KEY SHARE OF x`. The check runs once for
+each task row, inside the task insert statement. The plan of that check depends on the size of
+`task` that `pg_class` stores. One stored state makes the check slow (SM-2084):
+
+1. A routine or an operator deletes every row of `task`. The table keeps its pages.
+2. An `ANALYZE` runs before a `VACUUM` removes the empty pages. It stores `reltuples` 0 and
+   `relpages` above 0. `vacuumdb --analyze-only` does the same.
+3. A `VACUUM` that cannot truncate the table also stores that state. A lock conflict, an old
+   snapshot, or `vacuum_truncate` set to off stops the truncation.
+4. The planner multiplies the stored density of 0 rows for each page by the current pages. Thus it
+   estimates 0 rows for `task` at every size, until the next `ANALYZE` or `VACUUM`.
+
+With an estimate of 0 rows, `task_pkey` and `task_created_retention_idx (created_at, id)` have the
+same cost for the check. The planner examines the index with the newest OID first, and it keeps the
+first path of an exact tie. In an installation from the schema, the retention index is newer than
+`task_pkey`, so PostgreSQL 15 to 18 choose it. The column statistics of `created_at` give the
+retention index a higher cost, but only when `task` has enough pages. In tests, the retention index
+won on each version when `task` had no column statistics. With column statistics, it won after a
+`DELETE` of 10,000 tasks on PostgreSQL 15 to 17 and of 5,000 tasks on PostgreSQL 18.
+
+A check that uses the retention index reads all of that index, and the index also holds the rows of
+the current statement. A session keeps the plan of the check until the statistics of `task` change.
+Thus each insert reads more index pages than the one before it. The time of one statement grows
+with the square of its rows. Each next `enqueue_batch_v1` call of the session takes longer than the
+one before it. On PostgreSQL 18.7, after a `DELETE` of 20,000 tasks and an `ANALYZE`, one `INSERT`
+of 20,000 tasks took 11.7 s. On a table without that state, the same `INSERT` took 1.0 s.
+
+The state ends without action while autovacuum runs. The analyze threshold is
+`autovacuum_analyze_threshold` plus `autovacuum_analyze_scale_factor` times the stored rows. With
+the defaults, autovacuum analyzes `task` after more than 50 changed rows, at its next run. The new
+statistics make each session plan the check again, and it uses `task_pkey`. The rows of a
+transaction count toward the threshold only after it commits. Thus one statement keeps the slow
+plan until it ends.
+
+To prevent the state or to end it:
+
+1. After you delete every task, run `VACUUM (ANALYZE) workhorse.task`, not only `ANALYZE`.
+2. Make sure that `relpages` of `workhorse.task` is 0 after the `VACUUM`.
+3. If `relpages` is above 0, find what stops the truncation. Look for a session that holds a lock
+   on `task`, and for an old snapshot in `pg_stat_activity.backend_xmin`, `pg_prepared_xacts`, or
+   `pg_replication_slots.xmin`. Also look at the `vacuum_truncate` setting.
+4. When nothing stops the truncation, run the `VACUUM` again.
+5. If the state exists and the table holds rows again, run `ANALYZE workhorse.task`.
+6. Do not turn off autovacuum for `workhorse.task`.
+
+After the `VACUUM` truncates the table, `relpages` is 0. The planner then estimates the rows from
+the current pages and the column widths, and the check uses `task_pkey`.
+`typescript/core/test/integration-task-foreign-key-plan.test.ts` records the plan choice in each of
+these states.
+
 ### Task notifications
 
 `NOTIFY` is a wake hint. Polling stays the mechanism that gives correctness.
