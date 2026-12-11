@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -9,8 +10,11 @@ import {
   describeProblems,
   findProblems,
   findPublishedClosureProblems,
+  auditNpmDependencies,
   parseAcceptances,
+  readJudgedReport,
   requireReadableReport,
+  writeJudgedReport,
 } from "./audit-npm-dependencies.js";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -178,6 +182,65 @@ describe("an audit report that never reached the service", () => {
 // The packed-release gate reads the tree a user installs, and it used to run a bare `pnpm audit`
 // whose non-zero exit meant either "this release ships a severe advisory" or "npm never answered".
 // A maintainer has to act on those in opposite ways, so the two failures have to read differently.
+// A release job gives the tooling scan the report that `pnpm npm:vuln` judged (SM-2114).
+describe("the judged production report", () => {
+  it("gives the tooling scan the report that the gate judged", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "workhorse-judged-report-"));
+    try {
+      const file = path.join(directory, "npm-production-audit.json");
+      await writeJudgedReport(file, report);
+      expect(await readJudgedReport(file)).toEqual(report);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a missing file or a report that never reached the service", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "workhorse-judged-report-"));
+    try {
+      const missing = path.join(directory, "missing.json");
+      await expect(readJudgedReport(missing)).rejects.toThrow(missing);
+      const failed = path.join(directory, "failed.json");
+      await writeFile(failed, JSON.stringify({ error: { code: "ERR_SOCKET_TIMEOUT" } }));
+      await expect(readJudgedReport(failed)).rejects.toThrow(
+        "could not read the npm advisory service",
+      );
+      const truncated = path.join(directory, "truncated.json");
+      await writeFile(truncated, '{"advisories":');
+      await expect(readJudgedReport(truncated)).rejects.toThrow(truncated);
+      // `null` and a list flatten to zero findings, so they would read as a clean tree.
+      for (const advisories of ["null", "[]", '"none"']) {
+        const malformed = path.join(directory, "malformed.json");
+        await writeFile(malformed, `{"advisories":${advisories}}`);
+        await expect(readJudgedReport(malformed)).rejects.toThrow(
+          "could not read the npm advisory service",
+        );
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("pnpm npm:vuln --report-file", () => {
+  // The release job reads the file only after the gate passed, so a failed gate writes no file.
+  it("writes the report only when the gate passes", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "workhorse-judged-report-"));
+    try {
+      const file = path.join(directory, "npm-production-audit.json");
+      await expect(auditNpmDependencies(file, async () => report)).rejects.toThrow(
+        "Advisory 1139427 in nanoid is not accepted",
+      );
+      await expect(readFile(file, "utf8")).rejects.toThrow("ENOENT");
+      const clean = { advisories: {} } satisfies AuditReport;
+      await auditNpmDependencies(file, async () => clean);
+      expect(await readJudgedReport(file)).toEqual(clean);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the packed release gate", () => {
   const published = ["typescript__core", "typescript__dashboard"];
   // `pnpm audit` roots every path at `.` outside a workspace, which is what the consumer is.

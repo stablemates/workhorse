@@ -282,6 +282,31 @@ the npm and Python scans. This amendment replaces `pnpm tooling:vuln:npm` with
 `pnpm tooling:vuln --scan npm`. The release builds do not run `pnpm npm:vuln`, and SM-2114 records
 that gap.
 
+## Amendment: the release builds run pnpm npm:vuln again (2026-12-11)
+
+The npm scan of the tooling lane leaves each advisory of the production tree to `pnpm npm:vuln`.
+The release builds did not run `pnpm npm:vuln`. They used the result of the main CI run. The packed
+npm scan of the release refuses only a high or critical advisory. Thus a moderate advisory that the
+service published after the main CI run could pass a release, while `pnpm npm:vuln` refuses it.
+
+SM-2114 closes that gap in three parts:
+
+- The build jobs of `release.yml` and `release-python.yml` run `pnpm npm:vuln` before the tooling
+  scans, and before they build anything for publication.
+- In those jobs, `pnpm npm:vuln --report-file` writes the report that it judged, and the npm scan
+  reads that report with `--npm-production-report`. Thus the report that removes an advisory from
+  the tooling list is the report that the production list judged. One answer cannot let an
+  advisory pass both gates.
+- Without that option, as in CI and `pnpm check`, the npm scan asks the service for a second
+  production report. That report can have an advisory that `pnpm npm:vuln` did not see. Thus the
+  npm scan judges each finding of that report against `scripts/npm-advisory-acceptances.json`, with
+  the rules of `pnpm npm:vuln`. It calls no entry of that list stale, because the second report can
+  have fewer paths.
+
+The JVM scan has a similar rule with a different match. It classifies by advisory and module, from
+the caller report and the production list, and it judges the build findings of those pairs. The npm
+scan classifies by advisory, from the production report, and it judges the paths of that report.
+
 ## Consequences
 
 An operator who pins a version and stops upgrading receives no fixes, and the policy now says so in

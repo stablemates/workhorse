@@ -25,6 +25,13 @@ import {
 } from "./constants.js";
 import { sharedWorkerTask } from "./handlers.js";
 
+/** The version in the tag of the `golang` image of a Dockerfile stage, pinned by its digest. */
+function goImageTag(dockerfile: string, stage: string): string | undefined {
+  return new RegExp(`^FROM golang:(\\S+)-alpine@sha256:[0-9a-f]{64} AS ${stage}$`, "m").exec(
+    dockerfile,
+  )?.[1];
+}
+
 describe("multilanguage demo worker topology", () => {
   it("builds the Rust worker with the toolchain rust-toolchain.toml and mise.toml pin", async () => {
     const [dockerfile, rustToolchain, miseConfig] = await Promise.all([
@@ -40,6 +47,21 @@ describe("multilanguage demo worker topology", () => {
     expect(channel).toBeDefined();
     expect(miseConfig).toMatch(new RegExp(`^rust = "${channel}"$`, "m"));
     expect(imageTag).toBe(channel);
+  });
+
+  it("builds the Go binaries of both images with the toolchain mise.toml and go.mod pin", async () => {
+    const [dockerfile, siteDockerfile, miseConfig, goModule] = await Promise.all([
+      readFile(resolve("Dockerfile"), "utf8"),
+      readFile(resolve("Dockerfile.site"), "utf8"),
+      readFile(resolve("mise.toml"), "utf8"),
+      readFile(resolve("go/go.mod"), "utf8"),
+    ]);
+    const pin = /^go = "(\d+\.\d+\.\d+)"$/m.exec(miseConfig)?.[1];
+
+    expect(pin).toBeDefined();
+    expect(goModule).toMatch(new RegExp(`^toolchain go${pin}$`, "m"));
+    expect(goImageTag(dockerfile, "go-build")).toBe(pin);
+    expect(goImageTag(siteDockerfile, "go")).toBe(pin);
   });
 
   it("installs the Ruby worker's gems on the runtime stage's base and Ruby", async () => {
@@ -153,7 +175,7 @@ describe("multilanguage demo worker topology", () => {
       readFile(resolve("ruby/examples/demo_worker.rb"), "utf8"),
     ]);
 
-    expect(dockerfile).toContain("FROM golang:1.26.11-alpine@sha256:");
+    expect(dockerfile).toMatch(/^FROM golang:\S+-alpine@sha256:[0-9a-f]{64} AS go-build$/m);
     expect(dockerfile).toContain("cargo build --locked --release -p workhorse-demo-worker");
     expect(dockerfile).toMatch(
       /^FROM ghcr\.io\/astral-sh\/uv:\d+\.\d+\.\d+@sha256:[0-9a-f]{64} AS uv$/m,

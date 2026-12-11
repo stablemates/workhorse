@@ -22,7 +22,10 @@ import {
   collectFindings,
   describeProblems,
   findProblems,
+  acceptanceFileName as npmAcceptanceFileName,
+  parseAcceptances as parseNpmAcceptances,
   readAuditReport,
+  readJudgedReport,
 } from "./audit-npm-dependencies.js";
 import { releaseConsumers } from "./jvm-verification-metadata.js";
 
@@ -47,6 +50,13 @@ import { releaseConsumers } from "./jvm-verification-metadata.js";
  * belongs to that gate and its acceptance list. So a tooling acceptance can never let a production
  * finding pass: an entry naming an advisory that the production scan reports fails this lane
  * outright. The production gate still fails on that advisory until its own list answers it.
+ *
+ * A release job gives the npm scan the report that `pnpm npm:vuln` judged, with
+ * `--npm-production-report`. Thus the report that removes an advisory from the tooling list is the
+ * report that the production list judged, so one answer of the service cannot let an advisory pass
+ * both gates (SM-2114). Without the option, the npm scan asks the service again, and that report
+ * can have an advisory that `pnpm npm:vuln` did not see. Thus the npm scan also judges each finding
+ * of the production report that it uses against `scripts/npm-advisory-acceptances.json`.
  *
  * For the JVM scan, the production gate is `pnpm jvm:vuln`, which reads the runtime class paths that
  * a caller resolves. The JVM scan runs that same resolution only when it has a finding or an entry
@@ -292,13 +302,22 @@ function productionClaim(label: string, productionList: string): AuditProblem {
  * Judge the npm development tree.
  *
  * `all` is the report over the whole workspace and `production` the report the production gate
- * reads. An advisory present in `production` is left to that gate, whatever path it takes in `all`.
- * What remains is held to the production gate's own rules, under the tooling list.
+ * reads. An advisory present in `production` is left to the list of that gate,
+ * `productionAcceptances`, whatever path it takes in `all`. What remains is held to the production
+ * gate's own rules, under the tooling list.
+ *
+ * Without `--npm-production-report`, `production` comes from a second answer of the advisory
+ * service, not from the answer that `pnpm npm:vuln` judged. Thus this scan judges each finding of
+ * `production` against `productionAcceptances`, as `pnpm npm:vuln` does. It judges the production
+ * paths only, because `pnpm npm:vuln` does not read a development path. It calls no entry of that
+ * list stale, because the second answer can have fewer paths. `pnpm npm:vuln` does that, on its own
+ * report.
  */
 export function findNpmToolingProblems(
   all: readonly AdvisoryFinding[],
   production: readonly AdvisoryFinding[],
   acceptances: readonly Acceptance[],
+  productionAcceptances: readonly Acceptance[],
   today: string,
 ): readonly AuditProblem[] {
   const productionAdvisories = new Set(production.map((finding) => finding.advisory));
@@ -319,6 +338,18 @@ export function findNpmToolingProblems(
   const toolingFindings = all.filter((finding) => !productionAdvisories.has(finding.advisory));
   problems.push(
     ...findProblems(toolingFindings, toolingAcceptances, today, toolingAcceptanceFileName),
+  );
+  const answering = productionAcceptances.filter((entry) =>
+    productionAdvisories.has(entry.advisory),
+  );
+  problems.push(
+    ...findProblems(production, answering, today, npmAcceptanceFileName, false).map((problem) => ({
+      headline: problem.headline,
+      detail: [
+        ...problem.detail,
+        "The list of pnpm npm:vuln judges this advisory, because the production report has it.",
+      ],
+    })),
   );
   return problems;
 }
@@ -447,10 +478,15 @@ export function findJvmToolingProblems(
   return problems;
 }
 
-/** The six reports the lane compares, already flattened, and the list of `pnpm jvm:vuln`. */
+/**
+ * The six reports the lane compares, already flattened, and the lists of `pnpm npm:vuln` and
+ * `pnpm jvm:vuln`.
+ */
 export interface ToolingScan {
   readonly npmAll: readonly AdvisoryFinding[];
   readonly npmProduction: readonly AdvisoryFinding[];
+  /** The entries of `scripts/npm-advisory-acceptances.json`, which judge `npmProduction`. */
+  readonly npmProductionAcceptances: readonly Acceptance[];
   readonly pythonAll: readonly PythonFinding[];
   readonly pythonProduction: readonly PythonFinding[];
   readonly jvmAll: readonly JvmFinding[];
@@ -468,7 +504,13 @@ export function findToolingProblems(
   const malformed = findMalformedAcceptances(acceptances);
   if (malformed.length > 0) return malformed;
   return [
-    ...findNpmToolingProblems(scan.npmAll, scan.npmProduction, acceptances.npm, today),
+    ...findNpmToolingProblems(
+      scan.npmAll,
+      scan.npmProduction,
+      acceptances.npm,
+      scan.npmProductionAcceptances,
+      today,
+    ),
     ...findPythonToolingProblems(scan.pythonAll, scan.pythonProduction, acceptances.python, today),
     ...findJvmToolingProblems(
       scan.jvmAll,
@@ -671,6 +713,7 @@ export async function runToolingScans(
   const scan: { -readonly [K in keyof ToolingScan]: ToolingScan[K] } = {
     npmAll: [],
     npmProduction: [],
+    npmProductionAcceptances: [],
     pythonAll: [],
     pythonProduction: [],
     jvmAll: [],
@@ -717,14 +760,24 @@ export function judgeToolingScans(
   return messages.length > 0 ? messages.join("\n\n") : undefined;
 }
 
-function toolingScanners(directory: string, jvm: readonly JvmAcceptance[]): ToolingScanners {
+function toolingScanners(
+  directory: string,
+  jvm: readonly JvmAcceptance[],
+  npmProductionReport: string | undefined,
+): ToolingScanners {
   return {
     npm: async () => ({
+      // A list that `pnpm npm:vuln` cannot judge stops the scan, so no advisory is left out.
+      npmProductionAcceptances: parseNpmAcceptances(
+        await readFile(path.join(repositoryRoot, npmAcceptanceFileName), "utf8"),
+      ),
       npmAll: collectFindings(
         await readAuditReport(repositoryRoot, "all", toolingAcceptanceFileName),
       ),
       npmProduction: collectFindings(
-        await readAuditReport(repositoryRoot, "prod", toolingAcceptanceFileName),
+        npmProductionReport === undefined
+          ? await readAuditReport(repositoryRoot, "prod", toolingAcceptanceFileName)
+          : await readJudgedReport(npmProductionReport),
       ),
     }),
     // The build backend runs in an isolated environment, so it may pin a distribution the
@@ -761,7 +814,11 @@ function toolingScanners(directory: string, jvm: readonly JvmAcceptance[]): Tool
 
 export async function auditToolingDependencies(
   selected: ReadonlySet<ToolingScanName>,
+  npmProductionReport?: string,
 ): Promise<void> {
+  if (npmProductionReport !== undefined && !selected.has("npm")) {
+    throw new Error("--npm-production-report needs the npm scan");
+  }
   const acceptances = await readToolingAcceptances();
   // A scan that does not run judges no entry, so its entries cannot read as stale.
   const judged: ToolingAcceptances = {
@@ -775,7 +832,10 @@ export async function auditToolingDependencies(
   const directory = await mkdtemp(path.join(tmpdir(), "workhorse-tooling-audit-"));
   let run: ToolingScanRun;
   try {
-    run = await runToolingScans(selected, toolingScanners(directory, judged.jvm));
+    run = await runToolingScans(
+      selected,
+      toolingScanners(directory, judged.jvm, npmProductionReport),
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -791,8 +851,14 @@ export async function auditToolingDependencies(
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   try {
-    const { values } = parseArgs({ options: { scan: { type: "string", multiple: true } } });
-    await auditToolingDependencies(selectedScans(values.scan));
+    const { values } = parseArgs({
+      options: {
+        scan: { type: "string", multiple: true },
+        // The report that `pnpm npm:vuln --report-file` wrote in the same job.
+        "npm-production-report": { type: "string" },
+      },
+    });
+    await auditToolingDependencies(selectedScans(values.scan), values["npm-production-report"]);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

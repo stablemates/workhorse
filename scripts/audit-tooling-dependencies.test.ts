@@ -10,7 +10,12 @@ import {
   findAdvisories,
   findProblems as findJvmProblems,
 } from "./audit-jvm-dependencies.js";
-import { type Acceptance, type AuditReport, collectFindings } from "./audit-npm-dependencies.js";
+import {
+  type Acceptance,
+  type AuditReport,
+  acceptanceFileName as npmAcceptanceFileName,
+  collectFindings,
+} from "./audit-npm-dependencies.js";
 import {
   type MetadataFile,
   type PipAuditReport,
@@ -85,6 +90,13 @@ const productionAcceptance: Acceptance = {
   reviewBy: "2026-12-31",
 };
 
+// The entry of `scripts/npm-advisory-acceptances.json` that answers the production finding above.
+const productionListAcceptance: Acceptance = {
+  ...productionAcceptance,
+  reason:
+    "The protocol parser never reads a message from a source that the application does not trust.",
+};
+
 const pythonTooling: PipAuditReport = {
   dependencies: [
     { name: "hatchling", version: "1.27.0", vulns: [] },
@@ -124,6 +136,7 @@ function scan(overrides: Partial<ToolingScan> = {}): ToolingScan {
   return {
     npmAll: [],
     npmProduction: [],
+    npmProductionAcceptances: [],
     pythonAll: [],
     pythonProduction: [],
     jvmAll: [],
@@ -150,15 +163,90 @@ describe("the npm scan of the tooling lane", () => {
     expect(headlines({ npm: [devAcceptance], python: [], jvm: [] }, input)).toEqual([]);
   });
 
-  it("leaves an advisory the production gate reports to that gate", () => {
+  it("leaves an advisory the production gate reports to the list of that gate", () => {
     const production = collectFindings(productionReport);
-    const input = scan({ npmAll: production, npmProduction: production });
+    const input = scan({
+      npmAll: production,
+      npmProduction: production,
+      npmProductionAcceptances: [productionListAcceptance],
+    });
     expect(headlines(empty, input)).toEqual([]);
+  });
+
+  // SM-2114: `pnpm npm:vuln` and this scan each ask the advisory service. If an advisory is
+  // published after `pnpm npm:vuln` passed, only the production report of this scan has it. That
+  // report must not move the advisory out of every gate.
+  it("fails on a production advisory that the list of pnpm npm:vuln does not accept", () => {
+    const production = collectFindings(productionReport);
+    const problems = findToolingProblems(
+      scan({ npmAll: production, npmProduction: production }),
+      empty,
+      today,
+    );
+    expect(problems.map((problem) => problem.headline)).toEqual([
+      `Advisory 1200002 in pg-protocol is not accepted in ${npmAcceptanceFileName}`,
+    ]);
+    expect(problems[0]?.detail).toContain(
+      "The list of pnpm npm:vuln judges this advisory, because the production report has it.",
+    );
+  });
+
+  it("judges the production paths of a production advisory, not its development paths", () => {
+    const production = collectFindings(productionReport);
+    const developmentPath = {
+      ...production[0]!,
+      dependencyPath: ".>vite>pg-protocol",
+      workspacePackage: ".",
+    };
+    const input = scan({
+      npmAll: [...production, developmentPath],
+      npmProduction: production,
+      npmProductionAcceptances: [productionListAcceptance],
+    });
+    expect(headlines(empty, input)).toEqual([]);
+  });
+
+  it("fails on an overdue entry of the production list, and leaves its other entries to that gate", () => {
+    const production = collectFindings(productionReport);
+    const overdue = { ...productionListAcceptance, reviewBy: "2026-09-01" };
+    expect(
+      headlines(
+        empty,
+        scan({
+          npmAll: production,
+          npmProduction: production,
+          npmProductionAcceptances: [overdue],
+        }),
+      ),
+    ).toEqual(["Acceptance of advisory 1200002 was due for review on 2026-09-01"]);
+    // An entry that answers no finding of this report is stale only for `pnpm npm:vuln`.
+    expect(headlines(empty, scan({ npmProductionAcceptances: [overdue] }))).toEqual([]);
+  });
+
+  // `pnpm npm:vuln` saw the advisory in `typescript__core` and in `site`, and accepted both. The
+  // second answer has only `typescript__core`. The entry for `site` is not stale for this scan.
+  it("does not call an entry of the production list stale when its own report has fewer paths", () => {
+    const production = collectFindings(productionReport);
+    const site: Acceptance = { ...productionListAcceptance, workspacePackages: ["site"] };
+    const input = scan({
+      npmAll: production,
+      npmProduction: production,
+      npmProductionAcceptances: [productionListAcceptance, site],
+    });
+    expect(headlines(empty, input)).toEqual([]);
+    // A production path that no entry names still fails.
+    expect(headlines(empty, { ...input, npmProductionAcceptances: [site] })).toEqual([
+      `Advisory 1200002 now reaches typescript__core, which ${npmAcceptanceFileName} does not accept`,
+    ]);
   });
 
   it("refuses a tooling acceptance that names a production advisory", () => {
     const production = collectFindings(productionReport);
-    const input = scan({ npmAll: production, npmProduction: production });
+    const input = scan({
+      npmAll: production,
+      npmProduction: production,
+      npmProductionAcceptances: [productionListAcceptance],
+    });
     expect(headlines({ npm: [productionAcceptance], python: [], jvm: [] }, input)).toEqual([
       `${toolingAcceptanceFileName} accepts npm advisory 1200002, which the production gate reports`,
     ]);
