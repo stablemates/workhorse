@@ -107,15 +107,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --silent exec tsx scripts/check-main-ci-plan.ts "$GITHUB_REPOSITORY" "$GITHUB_SHA"
-      # The main CI run can be older than an advisory, so this job runs the JVM production gate
-      # again before it builds the JVM artifacts for publication.
+      # The main CI run can be older than an advisory, so this job runs the npm and JVM production
+      # gates again before it builds anything for publication. The packed npm scan of
+      # `npm:release-check` refuses only a high or critical advisory, so it does not replace
+      # `npm:vuln` (SM-2114). The npm scan of the tooling lane reads the report that `npm:vuln`
+      # judged, so one answer of the advisory service decides both gates.
+      - run: pnpm npm:vuln --report-file "$RUNNER_TEMP/npm-production-audit.json"
       - run: pnpm jvm:vuln
       # The npm tooling and the Gradle plugins that build these artifacts run beside the publishing
       # credentials, and the Gradle build signs the JVM artifacts. So their advisories are judged
       # before anything is built for publication. One run of the script reports a failure of each
       # scan. This job installs no Python toolchain; `release-python.yml` and main CI run the
       # Python scan.
-      - run: pnpm tooling:vuln --scan npm --scan jvm
+      - run: pnpm tooling:vuln --scan npm --scan jvm --npm-production-report "$RUNNER_TEMP/npm-production-audit.json"
       - run: pnpm npm:release-check
       # Under CI the Rust database tests refuse to skip, and they read only `DATABASE_URL_TEST`.
       # Scoping it to this step leaves the npm check on the database it has always used.

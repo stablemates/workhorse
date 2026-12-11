@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { publishedPackages } from "./packages.js";
 
 /**
@@ -183,7 +184,11 @@ export function requireReadableReport(
   command = "pnpm audit --prod --json",
   acceptanceList = acceptanceFileName,
 ): AuditReport {
-  if (!report.error && report.advisories !== undefined) return report;
+  const advisories: unknown = report.advisories;
+  // `null` or a list would flatten to zero findings, so only an object is a tree.
+  const isTree =
+    typeof advisories === "object" && advisories !== null && !Array.isArray(advisories);
+  if (!report.error && isTree) return report;
   const reason =
     report.error?.message || diagnostics.trim() || "the report carried no advisories and no error";
   const code = report.error?.code;
@@ -302,6 +307,9 @@ export function findProblems(
   acceptances: readonly Acceptance[],
   today: string,
   fileName: string = acceptanceFileName,
+  // The tooling lane judges the production list on a second report, which can have fewer paths
+  // than the report of `pnpm npm:vuln`. Only `pnpm npm:vuln` calls an entry stale.
+  checkUnmatched = true,
 ): readonly AuditProblem[] {
   validateAcceptances(acceptances, fileName);
   const problems: AuditProblem[] = [];
@@ -337,7 +345,7 @@ export function findProblems(
       });
       continue;
     }
-    if (!matched.has(acceptance)) {
+    if (checkUnmatched && !matched.has(acceptance)) {
       problems.push({
         headline: `Acceptance of advisory ${String(acceptance.advisory)} matches nothing pnpm audit reports`,
         detail: [
@@ -368,12 +376,46 @@ export function describeProblems(
   return `${heading}\n\n${lines.join("\n")}`;
 }
 
-export async function auditNpmDependencies(): Promise<void> {
-  const findings = collectFindings(await readAuditReport());
+/**
+ * Write the report that `pnpm npm:vuln` judges, so that a later step judges the same report.
+ *
+ * A release job runs `pnpm npm:vuln --report-file <file>`, then gives that file to the npm scan of
+ * `pnpm tooling:vuln`. Thus the report that removes an advisory from the tooling list is the report
+ * that the production list judged (SM-2114).
+ */
+export async function writeJudgedReport(file: string, report: AuditReport): Promise<void> {
+  await writeFile(file, `${JSON.stringify(report)}\n`, "utf8");
+}
+
+/** Read a report that {@link writeJudgedReport} wrote, or refuse it. */
+export async function readJudgedReport(file: string): Promise<AuditReport> {
+  let parsed: AuditReport;
+  try {
+    parsed = JSON.parse(await readFile(file, "utf8")) as AuditReport;
+  } catch (error) {
+    throw new Error(
+      `${file} does not hold the report of pnpm npm:vuln: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  return requireReadableReport(parsed, "", `the report in ${file}`);
+}
+
+/**
+ * Judge the production tree. With `reportFile`, write the judged report there, only when the gate
+ * passes, so that no later step reads the report of a failed gate.
+ */
+export async function auditNpmDependencies(
+  reportFile?: string,
+  readReport: () => Promise<AuditReport> = () => readAuditReport(),
+): Promise<void> {
+  const report = await readReport();
+  const findings = collectFindings(report);
   const acceptances = await readAcceptances();
   const today = new Date().toISOString().slice(0, 10);
   const problems = findProblems(findings, acceptances, today);
   if (problems.length === 0) {
+    if (reportFile !== undefined) await writeJudgedReport(reportFile, report);
     const accepted = findings.length;
     process.stdout.write(
       accepted === 0
@@ -460,7 +502,8 @@ export async function auditPackedTree(directory: string): Promise<void> {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   try {
-    await auditNpmDependencies();
+    const { values } = parseArgs({ options: { "report-file": { type: "string" } } });
+    await auditNpmDependencies(values["report-file"]);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

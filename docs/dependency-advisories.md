@@ -15,7 +15,8 @@ covers npm, `pnpm python:vuln` covers PyPI, `pnpm go:vuln` covers the Go module,
 covers the three JVM artifacts, and `pnpm dotnet:vuln` covers the four .NET packages. `pnpm check`
 runs all seven, and so does the `static` task in
 `.github/workflows/ci.yml`. The release workflow runs `pnpm ruby:vuln` again inside
-`pnpm ruby:release-check`.
+`pnpm ruby:release-check`. The build jobs of both release workflows also run `pnpm npm:vuln` again,
+as the paragraphs about `pnpm tooling:vuln` below tell.
 
 `pnpm npm:vuln` runs `pnpm audit --prod` and fails on every advisory it reports, whatever the
 severity. Severity describes the advisory rather than this repository's exposure to it, so a
@@ -133,9 +134,24 @@ workflow runs its selected scans in one step, and a finding of one scan does not
 the npm and Python scans only, because the JVM scan needs Gradle and Java.
 
 Each release build runs the scans for the tooling that it runs, before anything is built for
-publication. The build job of `release.yml` runs `pnpm jvm:vuln`, then the npm and JVM scans. The
-build job of `release-python.yml` runs the npm and Python scans. Neither release build runs
-`pnpm npm:vuln`. SM-2114 records that gap.
+publication. The advisory service can publish an advisory after the main CI run. Thus the release
+builds run these steps in this order:
+
+1. The build job of `release.yml` runs `pnpm npm:vuln` and `pnpm jvm:vuln`. Then it runs the npm
+   and JVM scans. Then it runs the release checks.
+2. The build job of `release-python.yml` runs `pnpm npm:vuln`. Then it runs the npm and Python
+   scans. Then it runs `pnpm python:release-check`, which runs `pnpm python:vuln`.
+
+A step that fails stops the job, so the job builds nothing for publication. The packed scan of
+`pnpm npm:release-check` refuses only a high or critical advisory. Thus it does not replace
+`pnpm npm:vuln`, which refuses a moderate advisory that its list does not accept (SM-2114).
+
+In each release build, `pnpm npm:vuln --report-file <file>` writes the report that it judged, only
+when it passes. The npm scan reads that file with `--npm-production-report <file>`, and it does not
+ask the service for a second production report. Thus the report that removes an advisory from the
+tooling list is the report that the production list judged. One answer of the service cannot let an
+advisory pass both gates. The npm scan refuses a missing file, a file that is not JSON, and a report
+that did not reach the service or has no advisory object.
 
 `scripts/audit-tooling-dependencies.ts` leaves each advisory that the production scan reports to the
 production gate and its acceptance list. The JVM scan uses a different rule, which the JVM paragraphs
@@ -155,6 +171,16 @@ run whose report lists no dependencies, and names no acceptance entry as stale. 
 report in which pip-audit skipped a dependency. A skipped dependency has no advisories, and would
 otherwise read as clean. The development export and the build backend are separate environments.
 Thus each gets its own pip-audit run, and they may pin different versions.
+
+Without `--npm-production-report`, the npm scan asks the advisory service for a second production
+report. CI and `pnpm check` use this form. The second report can differ from the report that
+`pnpm npm:vuln` judged. Thus the npm scan also judges each finding of the production report that it
+uses against `scripts/npm-advisory-acceptances.json`, with the rules of `pnpm npm:vuln`. It judges
+only the production paths of that report, because `pnpm npm:vuln` does not read a development path.
+If the service publishes an advisory after `pnpm npm:vuln` passed, the npm scan fails until the
+production list accepts the advisory or a fix removes it. The npm scan does not check the
+production list for stale entries, because a second report can have fewer paths. `pnpm npm:vuln`
+does that, on its own report.
 
 For the JVM scan, the production scan is `pnpm jvm:vuln`, and the production list is
 `scripts/jvm-advisory-acceptances.json`. The JVM scan judges each finding by its advisory and module.

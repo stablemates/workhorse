@@ -1199,6 +1199,50 @@ describe("continuous integration", () => {
     }
   });
 
+  // The main CI run can be older than an advisory. A moderate npm advisory published after that run
+  // passes the packed scan, which refuses only high and critical advisories. Thus each release build
+  // runs `npm:vuln` again before its tooling scans, and before it builds anything for publication
+  // (SM-2114).
+  it.each([
+    [
+      ".github/workflows/release.yml",
+      [
+        "tsx scripts/check-main-ci-plan.ts",
+        "pnpm npm:vuln",
+        "pnpm jvm:vuln",
+        "pnpm tooling:vuln --scan npm --scan jvm --npm-production-report",
+        "pnpm npm:release-check",
+      ],
+    ],
+    [
+      ".github/workflows/release-python.yml",
+      [
+        "tsx scripts/check-main-ci-plan.ts",
+        "pnpm npm:vuln",
+        "pnpm tooling:vuln --scan npm --scan python --npm-production-report",
+        "pnpm python:release-check",
+      ],
+    ],
+  ])("runs a new npm:vuln gate in the build job of %s", async (file, order) => {
+    const workflow = await read(file);
+    const build = /\n  build:\n[\s\S]*?(?=\n\n  \S)/.exec(workflow)?.[0] ?? "";
+    const runs = [...build.matchAll(/^\s+(?:- )?run: (.+)$/gm)].map((match) => match[1]!);
+    const steps = order.map((command) => runs.findIndex((run) => run.includes(command)));
+
+    expect(steps).not.toContain(-1);
+    expect(steps).toEqual(steps.toSorted((left, right) => left - right));
+    // The tooling scan reads the report that `npm:vuln` judged, from the same file.
+    const report = '"$RUNNER_TEMP/npm-production-audit.json"';
+    expect(runs.filter((run) => run.includes("pnpm npm:vuln"))).toEqual([
+      `pnpm npm:vuln --report-file ${report}`,
+    ]);
+    const tooling = runs.filter((run) => run.includes("pnpm tooling:vuln"));
+    expect(tooling).toHaveLength(1);
+    expect(tooling[0]?.endsWith(` --npm-production-report ${report}`)).toBe(true);
+    // No other job of the workflow runs the gate. The build job runs it once.
+    expect(workflow.match(/pnpm npm:vuln/g)).toHaveLength(1);
+  });
+
   it("publishes exact npm tarballs through a focused gate with provenance", async () => {
     const workflow = await read(".github/workflows/release.yml");
     const releaseCheck = await read("scripts/check-npm-release.ts");
@@ -1219,7 +1263,8 @@ describe("continuous integration", () => {
     // advisories are judged before the release check builds anything. Without a Python toolchain
     // here, this job runs the npm and JVM scans; release-python.yml and main CI run Python. One
     // step runs both scans, so a finding of the npm scan does not stop the JVM scan.
-    const toolingStep = "- run: pnpm tooling:vuln --scan npm --scan jvm\n";
+    const toolingStep =
+      '- run: pnpm tooling:vuln --scan npm --scan jvm --npm-production-report "$RUNNER_TEMP/npm-production-audit.json"\n';
     expect(workflow).toContain(toolingStep);
     expect(workflow.match(/run: pnpm tooling:vuln/g)).toHaveLength(1);
     expect(workflow.indexOf(toolingStep)).toBeLessThan(workflow.indexOf("pnpm npm:release-check"));
@@ -1679,7 +1724,8 @@ describe("continuous integration", () => {
     expect(pythonRelease).not.toContain("actions/setup-go");
     // The PyPI build runs no Gradle, so it runs the npm and Python scans of the tooling lane, in one
     // step. Thus a finding of the npm scan does not stop the Python scan.
-    const pythonTooling = "- run: pnpm tooling:vuln --scan npm --scan python\n";
+    const pythonTooling =
+      '- run: pnpm tooling:vuln --scan npm --scan python --npm-production-report "$RUNNER_TEMP/npm-production-audit.json"\n';
     expect(pythonRelease).toContain(pythonTooling);
     expect(pythonRelease.match(/run: pnpm tooling:vuln/g)).toHaveLength(1);
     expect(pythonRelease.indexOf(pythonTooling)).toBeLessThan(

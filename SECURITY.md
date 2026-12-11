@@ -62,7 +62,9 @@ so an advisory in the .NET graph fails the build until it is fixed. `pnpm toolin
 development tree, the Python development and build tooling, and the libraries of the JVM Gradle
 build in a separate lane. That lane runs in
 CI and again before each release is built for publication, and its acceptances cannot answer an
-advisory in a published tree.
+advisory in a published tree. An advisory can be published after the main CI run, so each release
+build runs `pnpm npm:vuln` again before that lane. The npm scan of that lane then reads the report
+that `pnpm npm:vuln` judged.
 [`docs/dependency-advisories.md`](docs/dependency-advisories.md) states that policy.
 
 The JVM build checks each artifact that it downloads, because the release stage signs the JVM
