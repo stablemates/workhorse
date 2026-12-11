@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -73,6 +74,13 @@ func TestGoWorkerMetricsMatchTypeScriptInstrumentCatalog(t *testing.T) {
 	metrics := make(map[string]metricdata.Metrics)
 	for _, scope := range collected.ScopeMetrics {
 		for _, instrument := range scope.Metrics {
+			// The catalog holds the instruments of a handler activation. The maintenance pass, the
+			// schedule firing, and the enqueue of the queue record the others (SM-2107, SM-2106).
+			if strings.HasPrefix(instrument.Name, "workhorse.maintenance.") ||
+				strings.HasPrefix(instrument.Name, "workhorse.schedule.") ||
+				strings.HasPrefix(instrument.Name, "workhorse.tasks.enqueue") {
+				continue
+			}
 			metrics[instrument.Name] = instrument
 		}
 	}

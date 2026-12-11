@@ -42,6 +42,10 @@ pub(crate) enum Counter {
     HeartbeatFailures,
     HeartbeatRoundFailures,
     HeartbeatLateRenewals,
+    MaintenanceRuns,
+    MaintenanceRows,
+    MaintenanceErrors,
+    SchedulesFired,
     /// A millisecond counter, so it is the one fractional counter.
     HandlerRuntime,
 }
@@ -51,6 +55,10 @@ pub(crate) enum Histogram {
     ClaimDuration,
     HandlerDuration,
     BatchLinger,
+    MaintenanceDuration,
+    MaintenanceDrift,
+    /// A value in seconds, as in TypeScript.
+    ScheduleLag,
     /// A task count, so it is the one integer histogram.
     BatchSize,
 }
@@ -223,6 +231,61 @@ pub(crate) fn record_redrive(status: &str, count: u64) {
     }
 }
 
+/// Counts the results of one enqueue batch, as TypeScript and the JVM do: each result in
+/// `workhorse.tasks.enqueue.outcomes`, by queue and outcome, and each accepted result in
+/// `workhorse.tasks.enqueued`, by queue and task type. Each item is the queue, the task type, and
+/// the outcome of one request.
+///
+/// A queue has no build step that each caller passes after it registers a meter provider, so this
+/// reads the global meter provider once for each batch, as `record_cancellation` does. If the
+/// provider panics, the values are lost and the enqueue result does not change. Each value has its
+/// own guard, so a panic loses only that value.
+#[cfg_attr(not(feature = "opentelemetry"), allow(unused_variables))]
+pub(crate) fn record_enqueue<'a>(results: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) {
+    #[cfg(feature = "opentelemetry")]
+    {
+        use opentelemetry::KeyValue;
+        let mut instruments = None;
+        contain(|| {
+            let meter = opentelemetry::global::meter("workhorse");
+            let outcomes = meter
+                .u64_counter("workhorse.tasks.enqueue.outcomes")
+                .with_description("Enqueue requests by PostgreSQL acceptance outcome")
+                .with_unit("{request}")
+                .build();
+            let enqueued = meter
+                .u64_counter("workhorse.tasks.enqueued")
+                .with_description("Tasks accepted for durable execution")
+                .with_unit("{task}")
+                .build();
+            instruments = Some((outcomes, enqueued));
+        });
+        let Some((outcomes, enqueued)) = instruments else { return };
+        for (queue, task_type, outcome) in results {
+            contain(|| {
+                outcomes.add(
+                    1,
+                    &[
+                        KeyValue::new("workhorse.queue.name", queue.to_owned()),
+                        KeyValue::new("workhorse.enqueue.outcome", outcome.to_owned()),
+                    ],
+                );
+            });
+            if outcome == "accepted" {
+                contain(|| {
+                    enqueued.add(
+                        1,
+                        &[
+                            KeyValue::new("workhorse.queue.name", queue.to_owned()),
+                            KeyValue::new("workhorse.task.type", task_type.to_owned()),
+                        ],
+                    );
+                });
+            }
+        }
+    }
+}
+
 /// The `workhorse.handler` consumer span, parented on the task's stored W3C trace context.
 ///
 /// The worker records `workhorse.handler.outcome` when the attempt settles (SM-2109).
@@ -292,8 +355,8 @@ mod otel {
             let counter = |name: &'static str, description: &'static str, unit: &'static str| {
                 meter.u64_counter(name).with_description(description).with_unit(unit).build()
             };
-            let histogram = |name: &'static str, description: &'static str| {
-                meter.f64_histogram(name).with_description(description).with_unit("ms").build()
+            let histogram = |name: &'static str, description: &'static str, unit: &'static str| {
+                meter.f64_histogram(name).with_description(description).with_unit(unit).build()
             };
             Self {
                 counters: vec![
@@ -342,6 +405,26 @@ mod otel {
                         "Accepted lease renewals that found less than one heartbeat interval left",
                         "{renewal}",
                     ),
+                    counter(
+                        "workhorse.maintenance.runs",
+                        "Workhorse maintenance phase executions",
+                        "{run}",
+                    ),
+                    counter(
+                        "workhorse.maintenance.rows",
+                        "Rows affected by Workhorse maintenance phases",
+                        "{row}",
+                    ),
+                    counter(
+                        "workhorse.maintenance.errors",
+                        "Workhorse maintenance phase failures",
+                        "{error}",
+                    ),
+                    counter(
+                        "workhorse.schedule.fired",
+                        "Recurring schedule occurrences durably fired",
+                        "{occurrence}",
+                    ),
                 ],
                 runtime: meter
                     .f64_counter("workhorse.handler.runtime")
@@ -349,11 +432,31 @@ mod otel {
                     .with_unit("ms")
                     .build(),
                 histograms: vec![
-                    histogram("workhorse.claim.duration", "PostgreSQL claim operation latency"),
-                    histogram("workhorse.handler.duration", "Handler execution latency"),
+                    histogram(
+                        "workhorse.claim.duration",
+                        "PostgreSQL claim operation latency",
+                        "ms",
+                    ),
+                    histogram("workhorse.handler.duration", "Handler execution latency", "ms"),
                     histogram(
                         "workhorse.handler.batch.linger",
                         "Time from the first batch member arriving until dispatch",
+                        "ms",
+                    ),
+                    histogram(
+                        "workhorse.maintenance.duration",
+                        "Workhorse maintenance phase duration",
+                        "ms",
+                    ),
+                    histogram(
+                        "workhorse.maintenance.drift",
+                        "Delay beyond a worker maintenance loop's configured cadence",
+                        "ms",
+                    ),
+                    histogram(
+                        "workhorse.schedule.lag",
+                        "Delay between a scheduled occurrence and its durable firing",
+                        "s",
                     ),
                 ],
                 batch_size: meter

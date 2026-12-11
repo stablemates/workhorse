@@ -410,6 +410,26 @@ def _redrive_counter() -> _Counter:
     )
 
 
+# The enqueue counters follow the cancellation counter: each is created on its first count, inside
+# the guard of record_enqueue. A test can set _enqueue_outcomes or _enqueued to replace them.
+_enqueue_outcomes: _Counter | None = None
+_enqueued: _Counter | None = None
+
+
+@cache
+def _enqueue_outcome_counter() -> _Counter:
+    return _counter(
+        "workhorse.tasks.enqueue.outcomes",
+        "Enqueue requests by PostgreSQL acceptance outcome",
+        "{request}",
+    )
+
+
+@cache
+def _enqueued_counter() -> _Counter:
+    return _counter("workhorse.tasks.enqueued", "Tasks accepted for durable execution", "{task}")
+
+
 _schedules_fired = _counter(
     "workhorse.schedule.fired", "Recurring schedule occurrences durably fired", "{occurrence}"
 )
@@ -657,6 +677,26 @@ def record_cancellation(status: str) -> None:
     with suppress(Exception):
         counter = _cancellations if _cancellations is not None else _cancellation_counter()
         counter.add(1, {"workhorse.cancellation.status": status})
+
+
+def record_enqueue(queue: str, task_type: str, outcome: str) -> None:
+    """Count one ``enqueue_many_v1`` result, as TypeScript and the JVM do.
+
+    ``workhorse.tasks.enqueue.outcomes`` counts each result by queue and outcome.
+    ``workhorse.tasks.enqueued`` counts an accepted result by queue and task type. An outer caller
+    transaction can still roll back. If the meter raises, the enqueue result must not change, so
+    the failure stops here and that value is lost. Each counter has its own guard.
+    """
+    with suppress(Exception):
+        outcomes = (
+            _enqueue_outcomes if _enqueue_outcomes is not None else _enqueue_outcome_counter()
+        )
+        outcomes.add(1, {"workhorse.queue.name": queue, "workhorse.enqueue.outcome": outcome})
+    if outcome != "accepted":
+        return
+    with suppress(Exception):
+        enqueued = _enqueued if _enqueued is not None else _enqueued_counter()
+        enqueued.add(1, {"workhorse.queue.name": queue, "workhorse.task.type": task_type})
 
 
 def record_redrive(status: str, count: int = 1) -> None:

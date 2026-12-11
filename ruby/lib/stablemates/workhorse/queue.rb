@@ -718,8 +718,9 @@ module Stablemates
         task_types
       end
 
-      # The EnqueueResult of each request, in request order. After every row is valid, it writes
-      # the debug event of each outcome in row order, as the TypeScript queue does.
+      # The EnqueueResult of each request, in request order. After every row is valid, it counts
+      # each outcome in the enqueue counters and writes its debug event, in row order, as the
+      # TypeScript queue does.
       def enqueue_results(rows, requests)
         count = requests.length
         raise invalid_result unless rows.length == count
@@ -732,6 +733,9 @@ module Stablemates
           results[index] = enqueue_result(row)
           index
         end
+        indexes.each do |index|
+          Telemetry.record_enqueue(request_queue(requests[index]), requests[index].task_type, results[index].outcome)
+        end
         indexes.each { |index| log_enqueue(requests[index], results[index]) } if Telemetry.log?(@logger, :debug)
         results
       end
@@ -740,9 +744,11 @@ module Stablemates
         event, body = OUTCOME_EVENTS.fetch(result.outcome.to_s)
         log(:debug, event, body) do
           {"workhorse.task.id" => result.task_id, "workhorse.task.type" => request.task_type,
-           "workhorse.queue.name" => (request.queue.nil? || request.queue == "") ? @default_queue : request.queue}
+           "workhorse.queue.name" => request_queue(request)}
         end
       end
+
+      def request_queue(request) = (request.queue.nil? || request.queue == "") ? @default_queue : request.queue
 
       # Logs one event. The block gives the attributes, and it runs only when the logger writes the
       # record, so a disabled logger costs no work.

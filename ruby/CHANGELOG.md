@@ -34,6 +34,14 @@ than one byte, so count bytes, not characters.
   limit. A stored row with a longer name stays, and the dashboard still reads it. A redrive of a
   failed task with a longer task type is an error.
 
+### The queue records the enqueue counters
+
+The queue now records `workhorse.tasks.enqueue.outcomes`, by queue and outcome, and
+`workhorse.tasks.enqueued`, by queue and task type, as TypeScript and the JVM do (SM-2106). Each
+enqueue counts, also the members of a task group. The outcomes are `accepted`, `replayed`,
+`replaced`, `non_replaceable`, and `coalesced`. The counters record also when the logger level is
+above debug. If the meter raises, that value is lost, and the enqueue keeps its result.
+
 ### The worker spans mark an error, and the routine metrics get their own loop label
 
 A trace query on the error status now finds each failed statement in a worker span. If an error

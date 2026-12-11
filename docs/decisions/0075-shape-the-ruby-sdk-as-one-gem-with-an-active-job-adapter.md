@@ -1078,8 +1078,8 @@ spans and instruments.
 
 Later changes closed these Ruby differences:
 
-- SM-2108 made the Ruby worker record `workhorse.maintenance.drift`. Thus fact 4 now applies only
-  to the enqueue instruments.
+- SM-2108 made the Ruby worker record `workhorse.maintenance.drift`, and SM-2106 made the Ruby
+  queue record the enqueue counters. Thus fact 4 no longer applies.
 - SM-2112 gave the maintenance metrics of the background routines the labels
   `background_routines` and `statistics_rollup`.
 - SM-2113 and SM-2117 set the error status on a failed retry write. They also set it on the

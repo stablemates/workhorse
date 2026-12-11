@@ -124,6 +124,62 @@ RSpec.describe "The workhorse.tasks.cancellation counter" do
   end
 end
 
+# SM-2106: TypeScript and the JVM count each enqueue_many_v1 result in
+# workhorse.tasks.enqueue.outcomes, by queue and outcome, and each accepted request in
+# workhorse.tasks.enqueued, by queue and task type.
+RSpec.describe "The enqueue counters" do
+  task = "0190a6f8-0000-7000-8000-000000000001"
+
+  let(:counts) { [] }
+
+  before do
+    allow(W::Telemetry).to receive(:add).and_call_original
+    %w[workhorse.tasks.enqueue.outcomes workhorse.tasks.enqueued].each do |name|
+      allow(W::Telemetry).to receive(:add).with(name, any_args) do |_, amount, attributes|
+        counts << [name, amount, attributes]
+      end
+    end
+  end
+
+  it "counts each outcome by queue, and each accepted request by queue and task type" do
+    outcomes = %w[accepted replayed replaced non_replaceable coalesced accepted]
+    rows = outcomes.each_with_index.map do |outcome, index|
+      {"ordinal" => (index + 1).to_s, "task_id" => task, "outcome" => outcome,
+       "reason" => (outcome == "non_replaceable") ? "not_pending" : nil}
+    end
+    requests = outcomes.each_index.map do |index|
+      W::EnqueueRequest.new(task_type: "send-#{index}", payload: {}, queue: index.zero? ? "" : "billing")
+    end
+    # The level of the logger does not change the counts.
+    logger = RecordingLogger.new.tap { |recording| recording.level = Logger::WARN }
+    W::Queue.new(FakeExecutor.new { rows }, default_queue: "mail", logger: logger).enqueue_many(requests)
+
+    expect(counts).to eq([
+      ["workhorse.tasks.enqueue.outcomes", 1, {"workhorse.queue.name" => "mail", "workhorse.enqueue.outcome" => "accepted"}],
+      ["workhorse.tasks.enqueued", 1, {"workhorse.queue.name" => "mail", "workhorse.task.type" => "send-0"}],
+      *%w[replayed replaced non_replaceable coalesced accepted].map { |outcome|
+        ["workhorse.tasks.enqueue.outcomes", 1, {"workhorse.queue.name" => "billing", "workhorse.enqueue.outcome" => outcome}]
+      },
+      ["workhorse.tasks.enqueued", 1, {"workhorse.queue.name" => "billing", "workhorse.task.type" => "send-5"}]
+    ])
+  end
+
+  it "counts nothing for a batch that PostgreSQL rejects as invalid" do
+    queue = W::Queue.new(FakeExecutor.new { [{"ordinal" => "1", "task_id" => task, "outcome" => "levitated", "reason" => nil}] })
+
+    expect { queue.enqueue("send", {}) }.to raise_error(W::UnexpectedStatusError)
+    expect(counts).to eq([])
+  end
+
+  it "keeps the enqueue result when the meter fails" do
+    allow(W::Telemetry).to receive(:add).with("workhorse.tasks.enqueue.outcomes", any_args).and_raise("meter failed")
+    allow(W::Telemetry).to receive(:add).with("workhorse.tasks.enqueued", any_args).and_raise("meter failed")
+    queue = W::Queue.new(FakeExecutor.new { [{"ordinal" => "1", "task_id" => task, "outcome" => "accepted", "reason" => nil}] })
+
+    expect(queue.enqueue("send", {}).outcome).to eq(:accepted)
+  end
+end
+
 # TypeScript counts each redrive_v1 result of Admin.redrive and each redrive_many_v1 row of
 # Admin.redriveMany in workhorse.tasks.redrive, and its dashboard calls the admin. The Ruby
 # dashboard calls its admin too, so it counts the same result.

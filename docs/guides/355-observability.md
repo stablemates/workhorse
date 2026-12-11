@@ -28,19 +28,20 @@ schedule firing and routines. Before registration, TypeScript core records nothi
 
 The Python worker records the metrics of the worker: claims, settlements, handler outcomes and
 durations, batch delivery, rejected heartbeats, and failed heartbeat rounds. It also records lease
-recovery, schedule firing, and routines. It does not record enqueue metrics.
+recovery, schedule firing, and routines.
 
-The queue of each SDK counts each cancellation request by its result. A dashboard that cancels a
+The queue of each SDK counts each enqueue request by its outcome, and each task that it accepted. It
+also counts each cancellation request by its result. A dashboard that cancels a
 task counts it too. The admin of each SDK counts each redrive result, also each result of a bulk
 redrive and of a dry run. A dashboard redrive counts once.
 
 The Go worker records the metrics of the worker through the OpenTelemetry Go API. Claims,
 settlements, handler outcomes and durations, batch delivery, rejected heartbeats, failed heartbeat
-rounds, and lease recovery use the same instrument names, units, and attributes as the JavaScript
-worker.
+rounds, lease recovery, schedule firing, and routines use the same instrument names, units, and
+attributes as the JavaScript worker.
 
 The Rust worker records the metrics of the worker when its `opentelemetry` feature is on. It records
-the same worker metrics as the Go worker. It records no metrics for schedule firing or routines.
+the same worker metrics as the Go worker.
 
 The Ruby worker records the same metrics as the Python worker. The JVM worker also records the same
 metrics as the Python worker. The JVM worker is the Java worker, which the Kotlin module and the
@@ -56,7 +57,7 @@ use traces.
 
 | Instrument                                                     | TypeScript | Python | Go  | Rust | Ruby | JVM | .NET |
 | -------------------------------------------------------------- | ---------- | ------ | --- | ---- | ---- | --- | ---- |
-| `workhorse.tasks.enqueued`, `workhorse.tasks.enqueue.outcomes` | Yes        | No     | No  | No   | No   | Yes | No   |
+| `workhorse.tasks.enqueued`, `workhorse.tasks.enqueue.outcomes` | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
 | `workhorse.tasks.claimed`, `.completed`, `.failed`, `.retried` | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
 | `workhorse.tasks.cancellation`                                 | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
 | `workhorse.tasks.redrive`                                      | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
@@ -66,9 +67,9 @@ use traces.
 | `workhorse.worker.heartbeat.round_failure`                     | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
 | `workhorse.worker.heartbeat.late_renewal`                      | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
 | `workhorse.leases.expired`                                     | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
-| `workhorse.schedule.fired`, `workhorse.schedule.lag`           | Yes        | Yes    | No  | No   | Yes  | Yes | Yes  |
-| `workhorse.maintenance.runs`, `.rows`, `.duration`, `.errors`  | Yes        | Yes    | No  | No   | Yes  | Yes | Yes  |
-| `workhorse.maintenance.drift`                                  | Yes        | Yes    | No  | No   | Yes  | Yes | Yes  |
+| `workhorse.schedule.fired`, `workhorse.schedule.lag`           | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
+| `workhorse.maintenance.runs`, `.rows`, `.duration`, `.errors`  | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
+| `workhorse.maintenance.drift`                                  | Yes        | Yes    | Yes | Yes  | Yes  | Yes | Yes  |
 
 The five handler instruments are `workhorse.handler.executions`, `workhorse.handler.duration`,
 `workhorse.handler.runtime`, `workhorse.handler.batch.size`, and `workhorse.handler.batch.linger`.

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -93,6 +94,14 @@ type workerMetrics struct {
 	heartbeatRoundFailures otelmetric.Int64Counter
 	// heartbeatLateRenewals counts the accepted renewals that found less than one interval left.
 	heartbeatLateRenewals otelmetric.Int64Counter
+	// The maintenance and schedule instruments of TypeScript (SM-2107).
+	maintenanceRuns     otelmetric.Int64Counter
+	maintenanceRows     otelmetric.Int64Counter
+	maintenanceDuration otelmetric.Float64Histogram
+	maintenanceErrors   otelmetric.Int64Counter
+	maintenanceDrift    otelmetric.Float64Histogram
+	schedulesFired      otelmetric.Int64Counter
+	scheduleLag         otelmetric.Float64Histogram
 }
 
 const maxTraceContextBytes = 1_024
@@ -241,6 +250,62 @@ func bindWorkerMetrics() (*workerMetrics, error) {
 	if err != nil {
 		return nil, err
 	}
+	maintenanceRuns, err := meter.Int64Counter(
+		maintenanceRunsInstrument,
+		otelmetric.WithDescription(maintenanceRunsDescription),
+		otelmetric.WithUnit(telemetryRunUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	maintenanceRows, err := meter.Int64Counter(
+		maintenanceRowsInstrument,
+		otelmetric.WithDescription(maintenanceRowsDescription),
+		otelmetric.WithUnit(telemetryRowUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	maintenanceDuration, err := meter.Float64Histogram(
+		maintenanceDurationInstrument,
+		otelmetric.WithDescription(maintenanceDurationDescription),
+		otelmetric.WithUnit(telemetryMillisecondsUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	maintenanceErrors, err := meter.Int64Counter(
+		maintenanceErrorsInstrument,
+		otelmetric.WithDescription(maintenanceErrorsDescription),
+		otelmetric.WithUnit(telemetryErrorUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	maintenanceDrift, err := meter.Float64Histogram(
+		maintenanceDriftInstrument,
+		otelmetric.WithDescription(maintenanceDriftDescription),
+		otelmetric.WithUnit(telemetryMillisecondsUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	schedulesFired, err := meter.Int64Counter(
+		schedulesFiredInstrument,
+		otelmetric.WithDescription(schedulesFiredDescription),
+		otelmetric.WithUnit(telemetryOccurrenceUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
+	scheduleLag, err := meter.Float64Histogram(
+		scheduleLagInstrument,
+		otelmetric.WithDescription(scheduleLagDescription),
+		otelmetric.WithUnit(telemetrySecondsUnit),
+	)
+	if err != nil {
+		return nil, err
+	}
 	return &workerMetrics{
 		enabled: true, claimed: recoveringInt64Counter{claimed}, completed: recoveringInt64Counter{completed},
 		failed: recoveringInt64Counter{failed}, retried: recoveringInt64Counter{retried},
@@ -251,7 +316,79 @@ func bindWorkerMetrics() (*workerMetrics, error) {
 		batchLinger: recoveringFloat64Histogram{batchLinger}, heartbeatFailures: recoveringInt64Counter{heartbeatFailures},
 		heartbeatRoundFailures: recoveringInt64Counter{heartbeatRoundFailures},
 		heartbeatLateRenewals:  recoveringInt64Counter{heartbeatLateRenewals},
+		maintenanceRuns:        recoveringInt64Counter{maintenanceRuns},
+		maintenanceRows:        recoveringInt64Counter{maintenanceRows},
+		maintenanceDuration:    recoveringFloat64Histogram{maintenanceDuration},
+		maintenanceErrors:      recoveringInt64Counter{maintenanceErrors},
+		maintenanceDrift:       recoveringFloat64Histogram{maintenanceDrift},
+		schedulesFired:         recoveringInt64Counter{schedulesFired},
+		scheduleLag:            recoveringFloat64Histogram{scheduleLag},
 	}, nil
+}
+
+// maintenanceLoop is the workhorse.maintenance.loop of a phase. A tick phase has the loop tick. A
+// routine phase has background_routines, or statistics_rollup for a stat_ phase, as
+// recordMaintenance in typescript/core/src/worker.ts labels it.
+func maintenanceLoop(operation, phase string) string {
+	if operation == maintenanceTickOperation {
+		return maintenanceTickOperation
+	}
+	if strings.HasPrefix(phase, maintenanceStatisticsPrefix) {
+		return maintenanceStatisticsLoop
+	}
+	return maintenanceRoutinesOperation
+}
+
+// recordMaintenance records one phase result of tick_v1 or run_maintenance_v1: one run, its rows,
+// its SQL-reported duration, and one error if the phase returned one. Each instrument has its own
+// guard, so a meter that panics loses only that value.
+func (metrics *workerMetrics) recordMaintenance(ctx context.Context, operation, phase string, skipped bool, row Row) {
+	if !metrics.enabled {
+		return
+	}
+	rowsAffected, _ := integer(row[rowRowsAffectedField])
+	durationMS, _ := integer(row[rowDurationMSField])
+	attributes := otelmetric.WithAttributes(
+		attribute.String(maintenanceLoopAttribute, maintenanceLoop(operation, phase)),
+		attribute.String(maintenancePhaseAttribute, phase),
+		attribute.Bool(maintenanceSkippedLockAttr, skipped),
+	)
+	metrics.maintenanceRuns.Add(ctx, 1, attributes)
+	metrics.maintenanceRows.Add(ctx, int64(rowsAffected), attributes)
+	metrics.maintenanceDuration.Record(ctx, float64(durationMS), attributes)
+	if row[rowErrorField] != nil {
+		metrics.maintenanceErrors.Add(ctx, 1, attributes)
+	}
+}
+
+// recordMaintenanceDrift records the delay of loop beyond its cadence: the time since the start of
+// the last pass of the loop, minus the cadence. A loop without an earlier pass (last is 0) records
+// nothing. The worker runs the tick on each pass, also on each RunOnce call. The other SDKs run a
+// loop only when it is due, so a pass before the cadence records nothing here either.
+func (metrics *workerMetrics) recordMaintenanceDrift(ctx context.Context, loop string, now, last, cadence time.Duration) {
+	if !metrics.enabled || last == 0 || now-last < cadence {
+		return
+	}
+	drift := now - last - cadence
+	metrics.maintenanceDrift.Record(
+		ctx,
+		float64(drift)/float64(time.Millisecond),
+		otelmetric.WithAttributes(attribute.String(maintenanceLoopAttribute, loop)),
+	)
+}
+
+// recordScheduleFired counts one occurrence that fired with a new task ID, and records its lag: the
+// time from the planned occurrence to now, never below zero.
+func (metrics *workerMetrics) recordScheduleFired(ctx context.Context, namespace, name string, occurrence, now time.Time) {
+	if !metrics.enabled {
+		return
+	}
+	attributes := otelmetric.WithAttributes(
+		attribute.String(scheduleNamespaceAttribute, namespace),
+		attribute.String(scheduleNameAttribute, name),
+	)
+	metrics.schedulesFired.Add(ctx, 1, attributes)
+	metrics.scheduleLag.Record(ctx, max(0, now.Sub(occurrence)).Seconds(), attributes)
 }
 
 // The meter and tracer providers belong to the caller. The worker records metrics and spans on its

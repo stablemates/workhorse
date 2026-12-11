@@ -1319,8 +1319,9 @@ public sealed partial class Queue
     }
 
     /// <summary>
-    /// The results of <paramref name="rows"/> in request order. Each result writes the log record of
-    /// its outcome, with the type and the queue of its request.
+    /// The results of <paramref name="rows"/> in request order. Each result counts in the enqueue
+    /// counters and writes the log record of its outcome, with the type and the queue of its
+    /// request.
     /// </summary>
     private List<EnqueueResult> EnqueueResults(IReadOnlyList<Row> rows, IReadOnlyList<Pending> requests)
     {
@@ -1354,6 +1355,11 @@ public sealed partial class Queue
             results[index] = new EnqueueResult { TaskId = row.RequiredUuid("task_id"), Outcome = outcome, Reason = because };
         }
 
+        for (var index = 0; index < count; index++)
+        {
+            QueueTelemetry.Enqueue(RequestQueue(requests[index]), requests[index].TaskType, results[index]!.Outcome);
+        }
+
         var logger = _shared.Logger;
         if (logger.IsEnabled(LogLevel.Debug))
         {
@@ -1361,12 +1367,16 @@ public sealed partial class Queue
             {
                 var result = results[index]!;
                 var request = requests[index];
-                LogEnqueue(logger, result.Outcome, result.TaskId, request.TaskType, request.Options.Queue ?? _shared.DefaultQueue);
+                LogEnqueue(logger, result.Outcome, result.TaskId, request.TaskType, RequestQueue(request));
             }
         }
 
         return [.. results.Select(result => result!)];
     }
+
+    /// <summary>The queue of <paramref name="request"/>. An empty name goes to the default queue, as <see cref="TaskInput"/> sends it.</summary>
+    private string RequestQueue(Pending request) =>
+        string.IsNullOrEmpty(request.Options.Queue) ? _shared.DefaultQueue : request.Options.Queue;
 
     private static void LogEnqueue(ILogger logger, EnqueueOutcome outcome, Guid taskId, string taskType, string queue)
     {

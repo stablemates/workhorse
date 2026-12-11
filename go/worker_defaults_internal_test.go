@@ -131,10 +131,11 @@ func TestWorkerOffersMaintenanceRoutinesOnTheirOwnCadence(t *testing.T) {
 	// The tick runs every second to bound dispatch latency. ADR 0011 puts the slow routines on a
 	// minute, because PostgreSQL owns the global due decision.
 	worker := newDefaultWorker(t, WorkerOptions{})
-	if !worker.dueForMaintenanceRoutines() {
+	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); !due {
 		t.Fatal("the first pass offers the routines")
 	}
-	if worker.dueForMaintenanceRoutines() {
+	worker.lastRoutineOffer.Store(int64(worker.routineClock()))
+	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); due {
 		t.Fatal("a pass inside the routine interval offers nothing")
 	}
 }
@@ -145,19 +146,21 @@ func TestWorkerMeasuresTheRoutineCadenceOnTheMonotonicClock(t *testing.T) {
 	worker := newDefaultWorker(t, WorkerOptions{})
 	elapsed := time.Hour
 	worker.routineClock = func() time.Duration { return elapsed }
-	if !worker.dueForMaintenanceRoutines() {
+	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); !due {
 		t.Fatal("the first pass offers the routines")
 	}
+	// A pass stores its reading after its routine statement succeeds.
+	worker.lastRoutineOffer.Store(int64(worker.routineClock()))
 	elapsed += 59 * time.Second
-	if worker.dueForMaintenanceRoutines() {
+	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); due {
 		t.Fatal("a pass 59 seconds later offers nothing")
 	}
 	elapsed += time.Second
-	if !worker.dueForMaintenanceRoutines() {
+	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); !due {
 		t.Fatal("a pass one routine interval later offers the routines again")
 	}
-	if worker.lastRoutineOffer.Load() != int64(elapsed) {
-		t.Fatalf("last offer: got %d, want the routineClock reading %d", worker.lastRoutineOffer.Load(), int64(elapsed))
+	if _, last := worker.dueForMaintenanceRoutines(worker.routineClock()); last != time.Hour {
+		t.Fatalf("last offer: got %d, want the routineClock reading %d", last, time.Hour)
 	}
 }
 

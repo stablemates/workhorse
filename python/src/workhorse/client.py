@@ -65,6 +65,7 @@ from ._telemetry import (
     inject_trace_context as _inject_trace_context,
     log_enabled as _log_enabled,
     record_cancellation as _record_cancellation,
+    record_enqueue as _record_enqueue,
 )
 from .errors import (
     HumanWaitIdempotencyConflictError,
@@ -239,6 +240,9 @@ class Queue:
                 _raise_translated(error)
             stale_types = _contract_mismatch(rows)
             if stale_types is None:
+                # Check every result first, as TypeScript does, so a batch whose answer is invalid
+                # writes no record and counts nothing.
+                _results([row for row in rows if row.get("ordinal") is not None])
                 _log_enqueue_outcomes(rows, requests, self.default_queue, log_sink)
                 return rows
             for task_type in stale_types:
@@ -672,6 +676,9 @@ class AsyncQueue:
                 _raise_translated(error)
             stale_types = _contract_mismatch(rows)
             if stale_types is None:
+                # Check every result first, as TypeScript does, so a batch whose answer is invalid
+                # writes no record and counts nothing.
+                _results([row for row in rows if row.get("ordinal") is not None])
                 _log_enqueue_outcomes(rows, requests, self.default_queue)
                 return rows
             for task_type in stale_types:
@@ -1108,24 +1115,30 @@ def _log_enqueue_outcomes(
     default_queue: str,
     log_sink: _WorkerLogSink | None = None,
 ) -> None:
-    """Write one debug record for each enqueue request that PostgreSQL answered.
+    """Count each enqueue request that PostgreSQL answered, and write one debug record for it.
 
-    A row without an ordinal is a task group callback, so it writes no record. With ``log_sink``,
-    each record is a worker record and goes to that sink. Else it goes to ``emit_log``.
+    The enqueue counters count each answer, as in TypeScript (SM-2106). A row without an ordinal
+    is a task group callback, so it counts nothing and writes no record. With ``log_sink``, each
+    record is a worker record and goes to that sink. Else it goes to ``emit_log``.
     """
     emit = _emit_log if log_sink is None else log_sink.emit
-    if log_sink is None and not _log_enabled("DEBUG"):
-        return
+    logs = log_sink is not None or _log_enabled("DEBUG")
     for row in rows:
         ordinal = row.get("ordinal")
         task_id = row.get("task_id")
-        log = _ENQUEUE_LOGS.get(cast(str, row.get("outcome")))
+        outcome = cast(str, row.get("outcome"))
+        log = _ENQUEUE_LOGS.get(outcome)
         if ordinal is None or task_id is None or log is None:
             continue
         index = int(cast(int, ordinal)) - 1
         if not 0 <= index < len(requests):
             continue
         request = requests[index]
+        # An empty queue name goes to the default queue, as the serialized request does.
+        queue = request.options.queue or default_queue
+        _record_enqueue(queue, request.type, outcome)
+        if not logs:
+            continue
         emit(
             "DEBUG",
             log[0],
@@ -1133,9 +1146,7 @@ def _log_enqueue_outcomes(
             {
                 "workhorse.task.id": str(task_id),
                 "workhorse.task.type": request.type,
-                "workhorse.queue.name": (
-                    default_queue if request.options.queue is None else request.options.queue
-                ),
+                "workhorse.queue.name": queue,
             },
         )
 

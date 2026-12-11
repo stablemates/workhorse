@@ -48,8 +48,8 @@ Queue and worker operations emit these synchronous instruments:
 
 | Instrument                                 | Kind and unit           | Recording point and attributes                                                                                                                                                                                                                                            |
 | ------------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workhorse.tasks.enqueued`                 | counter, `{task}`       | One accepted `enqueue_batch_v1` member, grouped by `workhorse.queue.name` and `workhorse.task.type`. An outer caller transaction can still roll back after this statement returns.                                                                                        |
-| `workhorse.tasks.enqueue.outcomes`         | counter, `{request}`    | Every `enqueue_many_v1` result, grouped by `workhorse.queue.name` and bounded `workhorse.enqueue.outcome`. Outcomes are `accepted`, `replayed`, `replaced`, `non_replaceable`, and `coalesced`. An outer caller transaction can still roll back.                          |
+| `workhorse.tasks.enqueued`                 | counter, `{task}`       | One accepted `enqueue_batch_v1` member, grouped by `workhorse.queue.name` and `workhorse.task.type`. An outer caller transaction can still roll back after this statement returns. Every SDK records it.                                                                  |
+| `workhorse.tasks.enqueue.outcomes`         | counter, `{request}`    | Every `enqueue_many_v1` result, grouped by `workhorse.queue.name` and bounded `workhorse.enqueue.outcome`. Outcomes are `accepted`, `replayed`, `replaced`, `non_replaceable`, and `coalesced`. An outer caller transaction can still roll back. Every SDK records it.    |
 | `workhorse.tasks.claimed`                  | counter, `{task}`       | One successfully claimed task, by queue and task type. Empty claim polls emit nothing.                                                                                                                                                                                    |
 | `workhorse.tasks.completed`                | counter, `{task}`       | One accepted `complete_v1`, by queue and task type. A rejected stale completion emits nothing.                                                                                                                                                                            |
 | `workhorse.tasks.failed`                   | counter, `{task}`       | One `fail_v1` result, by queue, task type, and `workhorse.attempt.outcome`.                                                                                                                                                                                               |
@@ -74,7 +74,7 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.maintenance.errors`             | counter, `{error}`      | Maintenance results whose `error` is non-null, with the same attributes.                                                                                                                                                                                                  |
 | `workhorse.maintenance.drift`              | histogram, `ms`         | Delay beyond a worker maintenance loop's configured cadence, by loop ([Maintenance drift observations](#maintenance-drift-observations)).                                                                                                                                 |
 
-The TypeScript, Python, Ruby, JVM, and .NET workers give `workhorse.maintenance.runs`, `.rows`,
+Each of the seven workers gives `workhorse.maintenance.runs`, `.rows`,
 `.duration`, and `.errors` the same `workhorse.maintenance.loop` label:
 
 - `tick` for a phase that `tick_v1` returns.
@@ -85,8 +85,7 @@ The TypeScript, Python, Ruby, JVM, and .NET workers give `workhorse.maintenance.
 The `workhorse.maintenance.phase` label names the phase. Before
 [SM-2112](https://linear.app/stablemates/issue/SM-2112), the Python, Ruby, JVM, and .NET workers
 labeled each phase `tick`, also a phase of the background routines. The Go and Rust workers record
-no maintenance metrics, as [Span and instrument
-differences](../parity.md#span-and-instrument-differences) states.
+the maintenance metrics since [SM-2107](https://linear.app/stablemates/issue/SM-2107).
 
 #### Recovery counter zero values
 
@@ -127,28 +126,27 @@ differences](../parity.md#span-and-instrument-differences) records why these uni
 #### Schedule lag observations
 
 `workhorse.schedule.lag` is the time from the planned occurrence to a reading of the host clock.
-The SDKs that record it read the clock after the statement returns:
+Each SDK reads the clock after the statement returns:
 
-- The TypeScript, Python, Ruby, JVM, and .NET workers read the clock after `fire_due_schedules_v2`
-  returns. Thus if an occurrence was due before the statement, its lag includes the time of the
+- Each of the seven workers reads the clock after `fire_due_schedules_v2` returns. Thus if an
+  occurrence was due before the statement, its lag includes the time of the statement.
+- Each worker records zero for an occurrence after that reading. No worker records a negative lag.
+- The Python, Go, Rust, Ruby, and .NET workers read the clock one time for all the rows of the
   statement.
-- These workers record zero for an occurrence after that reading. They never record a negative lag.
-- The Python, Ruby, and .NET workers read the clock one time for all the rows of the statement.
 - The TypeScript and JVM workers read the clock again for each lag value. Thus in these two SDKs,
   the work on earlier rows can increase a lag value.
 - The TypeScript `Queue.fireSchedule` call also records `workhorse.schedule.fired` and
   `workhorse.schedule.lag`, with a clock reading after the statement returns.
 
-The Go and Rust workers record no schedule metrics. [Span and instrument
-differences](../parity.md#span-and-instrument-differences) names the issue that closes this
-difference.
+The Go and Rust workers record the schedule metrics since
+[SM-2107](https://linear.app/stablemates/issue/SM-2107).
 
 #### Maintenance drift observations
 
 `workhorse.maintenance.drift` shows when a worker cannot keep the cadence of a maintenance loop. A
 worker has two loops. The `tick` loop runs at the maintenance interval, and the
-`background_routines` loop runs at the routine poll interval. The TypeScript, Python, Ruby, JVM, and
-.NET workers record the histogram in the same way:
+`background_routines` loop runs at the routine poll interval. Each of the seven workers records the
+histogram in the same way:
 
 - The worker reads the monotonic clock one time when a maintenance pass starts. It uses this reading
   for each loop of the pass.
@@ -166,19 +164,26 @@ The SDKs record the value at different points of the pass:
 
 - The Python, Ruby, JVM, and .NET workers record the value of each due loop before the first
   statement of the pass.
-- The TypeScript worker records the `tick` value before the tick statement. It records the
-  `background_routines` value after the tick and the schedule firing, before the routine statement.
+- The TypeScript, Go, and Rust workers record the `tick` value before the tick statement. They
+  record the `background_routines` value after the tick and the schedule firing, before the routine
+  statement.
 
 The SDKs also check the two loops at different points:
 
 - The TypeScript and Python workers check each loop on its own. A pass can run only the
   `background_routines` loop.
-- The Ruby, JVM, and .NET workers check the `background_routines` loop only in a pass of the `tick`
-  loop. Thus a due routine run waits for the next tick pass, and its drift includes that wait.
+- The Go, Rust, Ruby, JVM, and .NET workers check the `background_routines` loop only in a pass of
+  the `tick` loop. Thus a due routine run waits for the next tick pass, and its drift includes that
+  wait. In Go and Rust, each pass runs the tick statement, also each `RunOnce` or `run_once`
+  call. A pass that comes before the tick cadence records no tick drift, so the histogram counts
+  only due passes, as in the other SDKs. The next drift value starts from that pass.
 
 The SDKs store the cadence markers at different points of the pass:
 
-- The TypeScript worker stores the marker of each loop after the statement of that loop succeeds.
+- The TypeScript, Go, and Rust workers store the marker of each loop after the statement of that
+  loop succeeds. Thus after a failed routine statement, the next pass offers the routines again.
+  This applies to the next `RunOnce` or `run_once` call in Go and Rust, because a failed statement
+  ends a `Run` or `run` call.
 - The Python worker stores the `background_routines` marker when the pass starts, before the tick
   statement. Thus if the tick statement fails, the marker moves, but the routine statement does not
   run.
@@ -189,12 +194,8 @@ The SDKs store the cadence markers at different points of the pass:
 
 Thus after a failed statement, the next drift value of a loop can differ between these SDKs.
 
-If the meter fails at a drift, phase, recovery, or schedule value, each of the five workers
+If the meter fails at a drift, phase, recovery, or schedule value, each of the seven workers
 discards that value, and the pass continues ([Metric failures](#metric-failures)).
-
-The Go and Rust workers record no drift. [Span and instrument
-differences](../parity.md#span-and-instrument-differences) names the issue that closes this
-difference.
 
 #### Failed heartbeat rounds
 
@@ -332,18 +333,18 @@ SM-2111):
   PostgreSQL returned. A failed heartbeat round keeps its own error in its record, and the next
   round runs. A maintenance pass continues with its next statement.
 
-This applies to each queue and worker instrument of the table, and to the drift of the five SDKs
-that record it. Each SDK applies the rule in one place:
+This applies to each queue and worker instrument of the table, also to the drift and the enqueue
+counters. Each SDK applies the rule in one place:
 
-| SDK        | Guard                                                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------ |
-| TypeScript | `lazyCounter` and `lazyHistogram` in `typescript/core/src/telemetry.ts`                                            |
-| Go         | The recovering instrument types in `go/telemetry.go`, `cancellationmetric`, and `redrivemetric`                    |
-| Python     | `_guarded_add` and `_guarded_record` in `_telemetry.py`, and the lazy cancellation and redrive counters            |
-| Rust       | `Metrics::add` and `Metrics::record` in `rust/src/telemetry.rs`, `record_cancellation`, `record_redrive`           |
-| Ruby       | `Telemetry.add` and `Telemetry.record`                                                                             |
-| JVM        | The default and explicit telemetry, which discard a `RuntimeException` ([JVM worker metrics](#jvm-worker-metrics)) |
-| .NET       | `WorkerTelemetry.Measure`, `QueueTelemetry.Cancellation`, and `AdminTelemetry.Redrive`                             |
+| SDK        | Guard                                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| TypeScript | `lazyCounter` and `lazyHistogram` in `typescript/core/src/telemetry.ts`                                                        |
+| Go         | The recovering instrument types in `go/telemetry.go`, `cancellationmetric`, `redrivemetric`, and `enqueuemetric`               |
+| Python     | `_guarded_add` and `_guarded_record` in `_telemetry.py`, and the lazy cancellation, redrive, and enqueue counters              |
+| Rust       | `Metrics::add` and `Metrics::record` in `rust/src/telemetry.rs`, `record_cancellation`, `record_redrive`, and `record_enqueue` |
+| Ruby       | `Telemetry.add` and `Telemetry.record`                                                                                         |
+| JVM        | The default and explicit telemetry, which discard a `RuntimeException` ([JVM worker metrics](#jvm-worker-metrics))             |
+| .NET       | `WorkerTelemetry.Measure`, `QueueTelemetry.Cancellation`, `QueueTelemetry.Enqueue`, and `AdminTelemetry.Redrive`               |
 
 The guard applies to a value. The SDKs make their instruments at different times, so a meter that
 fails when it makes an instrument has different results:
@@ -353,10 +354,12 @@ fails when it makes an instrument has different results:
 - The Go worker makes its instruments when it is built. If the meter provider panics then, the
   worker records no metric, and the worker is still built ([Go worker metrics](#go-worker-metrics)).
 - The Python SDK makes most worker instruments when `workhorse` is imported. If a meter provider
-  that raises at that time is already set, the import fails. The cancellation, redrive, and drift
-  instruments are made on their first value, inside the guard.
+  that raises at that time is already set, the import fails. The cancellation, redrive, enqueue,
+  and drift instruments are made on their first value, inside the guard.
 - The Rust worker makes its instruments in `Worker::new`. If the meter provider panics then, the
   panic reaches the caller of `Worker::new`.
+- The Go and Rust queues and admins make the cancellation, redrive, and enqueue counters on each
+  call or batch, inside the guard. The value is lost, and the next call tries again.
 - A .NET listener can throw when the meter publishes an instrument. [.NET worker
   metrics](#net-worker-metrics) describes that case.
 
@@ -379,6 +382,11 @@ The Go worker emits these instruments from the table:
 - all five `workhorse.handler.*` instruments
 - `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
   `workhorse.worker.heartbeat.late_renewal`
+- `workhorse.schedule.fired` and `workhorse.schedule.lag`
+- `workhorse.maintenance.runs`, `workhorse.maintenance.rows`, `workhorse.maintenance.duration`, and
+  `workhorse.maintenance.errors`
+- `workhorse.maintenance.drift`, with the `tick` loop and the `background_routines` loop
+  ([Maintenance drift observations](#maintenance-drift-observations))
 
 The worker binds these instruments to the global meter provider when it is built. If the process
 registered no meter provider, the worker builds no instrument and records no metric. If the meter
@@ -404,9 +412,16 @@ check finds no provider. A worker that was built before the cleanup keeps its in
 `Admin.Redrive` and `Admin.RedriveMany` record `workhorse.tasks.redrive` in the same way, through
 `go/internal/redrivemetric`. The dashboard calls the admin, so a dashboard redrive counts once.
 
-It uses the same units and attribute keys as the TypeScript runtime. The Go worker does not record
-`workhorse.schedule.*` or `workhorse.maintenance.*`, and the Go queue records no enqueue
-instruments.
+Each enqueue path of the queue records `workhorse.tasks.enqueue.outcomes` and
+`workhorse.tasks.enqueued` through `go/internal/enqueuemetric`: `Queue.Enqueue`,
+`Queue.EnqueueMany`, their `WithResult` forms, and the task group methods that enqueue members. The
+package reads the global meter provider once for each batch, with the check of
+`go/internal/cancellationmetric`.
+
+It uses the same units and attribute keys as the TypeScript runtime. A phase of the maintenance
+metrics carries the loop `tick`, `background_routines`, or `statistics_rollup`, as in TypeScript.
+`workhorse.maintenance.duration` is the `duration_ms` that the phase reports. A failed maintenance
+statement stops the run, so the worker records no later value of that pass.
 
 Recovery adds one to `workhorse.tasks.retried` for each entry in the `retry_dimensions` of its
 result. An entry without a queue or a task type uses `unknown` for that attribute. If the `retried`
@@ -417,7 +432,7 @@ attributes.
 
 The Rust worker records metrics only when the crate's `opentelemetry` feature is on.
 `rust/src/telemetry.rs` binds the instruments to the global meter provider when the worker is
-built. The Rust worker emits these 14 instruments from the table:
+built. The Rust worker emits these 21 instruments from the table:
 
 - `workhorse.tasks.claimed`, `workhorse.tasks.completed`, `workhorse.tasks.failed`, and
   `workhorse.tasks.retried`
@@ -426,16 +441,25 @@ built. The Rust worker emits these 14 instruments from the table:
 - all five `workhorse.handler.*` instruments
 - `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
   `workhorse.worker.heartbeat.late_renewal`
+- `workhorse.schedule.fired` and `workhorse.schedule.lag`
+- `workhorse.maintenance.runs`, `workhorse.maintenance.rows`, `workhorse.maintenance.duration`, and
+  `workhorse.maintenance.errors`
+- `workhorse.maintenance.drift`, with the `tick` loop and the `background_routines` loop
+  ([Maintenance drift observations](#maintenance-drift-observations))
 
 `Queue::cancel` and the dashboard backend also record `workhorse.tasks.cancellation`.
 `record_cancellation` in `rust/src/telemetry.rs` reads the global meter provider on each record,
 because a queue has no build step that each caller passes after it registers a provider.
 `Admin::redrive` and `Admin::redrive_many` record `workhorse.tasks.redrive` through
 `record_redrive`, which reads the global meter provider in the same way. The dashboard calls the
-admin.
+admin. Each enqueue path of the queue, also a task group method that enqueues members, records
+`workhorse.tasks.enqueue.outcomes` and `workhorse.tasks.enqueued` through `record_enqueue`. It reads
+the global meter provider once for each batch.
 
-It uses the same units, descriptions, and attribute keys as the TypeScript runtime. The Rust worker
-does not record `workhorse.schedule.*`, `workhorse.maintenance.*`, or enqueue instruments.
+It uses the same units, descriptions, and attribute keys as the TypeScript runtime. A phase of the
+maintenance metrics carries the loop `tick`, `background_routines`, or `statistics_rollup`, as in
+TypeScript. A failed maintenance statement stops the run, so the worker records no later value of
+that pass.
 
 Recovery adds one to `workhorse.tasks.retried` for each entry in the `retry_dimensions` of its
 result. An entry without a queue or a task type uses `unknown` for that attribute. If the `retried`
@@ -445,7 +469,7 @@ count of the result is larger than the number of entries, recovery adds the diff
 ### Ruby worker metrics
 
 The Ruby worker records metrics only when the application loads `opentelemetry-metrics-api` and a
-global meter provider exists. `Stablemates::Workhorse::Telemetry` declares these 23 instruments:
+global meter provider exists. `Stablemates::Workhorse::Telemetry` declares these 25 instruments:
 
 - `workhorse.tasks.claimed`, `workhorse.tasks.completed`, `workhorse.tasks.failed`, and
   `workhorse.tasks.retried`
@@ -460,12 +484,13 @@ global meter provider exists. `Stablemates::Workhorse::Telemetry` declares these
 - `workhorse.maintenance.drift`
 - `workhorse.tasks.cancellation`, which `Queue#cancel` and the dashboard backend record
 - `workhorse.tasks.redrive`, which `Admin#redrive` and `Admin#redrive_many` record
+- `workhorse.tasks.enqueue.outcomes` and `workhorse.tasks.enqueued`, which each enqueue path of the
+  queue records, also a task group method that enqueues members
 
 It uses the same units, descriptions, and attribute keys as the Python worker. Recovery uses
 `unknown` for the queue and the task type of a retry that its result does not attribute. The worker
 records `workhorse.maintenance.drift` with the `tick` loop and the `background_routines` loop
-([Maintenance drift observations](#maintenance-drift-observations)). The Ruby queue does not record
-enqueue instruments.
+([Maintenance drift observations](#maintenance-drift-observations)).
 
 Each measurement reads the current global meter provider, as TypeScript reads its provider at each
 use. `Telemetry` keeps the instruments of one provider: the provider of the last measurement. The
@@ -518,8 +543,7 @@ the queue stores none. Thus a telemetry failure never changes the result of a qu
 worker operation. The telemetry does not catch an `Error`, because an `Error` can be a failure of
 the JVM. An error of the operation itself reaches the caller.
 
-The Java SDK emits the 23 instruments of the Ruby SDK, `workhorse.tasks.enqueue.outcomes`, and
-`workhorse.tasks.enqueued`. The `Instrument` enum declares
+The Java SDK emits the 25 instruments of the Ruby SDK. The `Instrument` enum declares
 them with the same units and descriptions, and `WorkerTelemetry` and `Queue` record the same
 attribute keys. `Queue.enqueue`, `Queue.enqueueMany`, and task group member enqueues record
 `workhorse.tasks.enqueue.outcomes` and `workhorse.tasks.enqueued`. `Queue.cancel` and the dashboard
@@ -536,9 +560,9 @@ runtime supplies that type, so the core has no OpenTelemetry package dependency.
 an instrument records nothing. An application that uses OpenTelemetry adds the meter with
 `AddMeter("workhorse")`.
 
-The .NET SDK emits the 23 instruments of the Ruby SDK.
-`Workhorse.Internal.Telemetry.Instrumentation` declares 19 of them, and `AdminTelemetry` declares
-the redrive counter. `WorkerTelemetry` declares the three heartbeat counters:
+The .NET SDK emits the 25 instruments of the Ruby SDK.
+`Workhorse.Internal.Telemetry.Instrumentation` declares 19 of them, `AdminTelemetry` declares the
+redrive counter, and `QueueTelemetry` declares the two enqueue counters. `WorkerTelemetry` declares the three heartbeat counters:
 `workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
 `workhorse.worker.heartbeat.late_renewal`. All of them use the `workhorse` meter of
 `Instrumentation`. They have the same units and descriptions, and `WorkerTelemetry` records the
@@ -547,11 +571,14 @@ same attribute keys.
 `Queue.CancelAsync` records `workhorse.tasks.cancellation` through
 `QueueTelemetry.Cancellation`. The dashboard calls the queue, so a dashboard cancel counts once.
 `Admin.RedriveAsync` and `Admin.RedriveManyAsync` record `workhorse.tasks.redrive` through
-`AdminTelemetry.Redrive`. The dashboard calls the admin, so a dashboard redrive counts once.
+`AdminTelemetry.Redrive`. The dashboard calls the admin, so a dashboard redrive counts once. Each
+enqueue path of the queue, also a task group method that enqueues members, records
+`workhorse.tasks.enqueue.outcomes` and `workhorse.tasks.enqueued` through `QueueTelemetry.Enqueue`.
 
-`AdminTelemetry` declares the redrive counter apart from `Instrumentation`. If a listener throws
-when the meter publishes that counter, the redrive count is lost, and the spans and the other
-instruments stay usable. `WorkerTelemetry` declares each heartbeat counter apart from
+`AdminTelemetry` declares the redrive counter apart from `Instrumentation`. `QueueTelemetry`
+declares the enqueue counters apart from it for the same reason. If a listener throws
+when the meter publishes one of these counters, the redrive or enqueue counts are lost, and the
+spans and the other instruments stay usable. `WorkerTelemetry` declares each heartbeat counter apart from
 `Instrumentation` for the same reason. The meter publishes a heartbeat counter when the worker
 first records on it. If a listener throws at that publication, the counts of that counter are lost
 for the life of the process. The other 19 instruments and the `ActivitySource` stay in
@@ -566,8 +593,7 @@ miss that measurement.
 
 Recovery uses `unknown` for the queue and the task type of a retry that its result does not
 attribute. The worker records `workhorse.maintenance.drift` with the `tick` loop and the
-`background_routines` loop. The first pass of a loop records no drift. The .NET worker does not
-record enqueue instruments.
+`background_routines` loop. The first pass of a loop records no drift.
 
 ### Metrics observer
 
@@ -2200,15 +2226,13 @@ Maintenance and schedule firing also record these instruments:
   ([Maintenance drift observations](#maintenance-drift-observations))
 
 `Queue.cancel`, `AsyncQueue.cancel`, and the dashboard backend record
-`workhorse.tasks.cancellation`. `Admin.redrive`, `Admin.redrive_many`, and their `AsyncAdmin`
+`workhorse.tasks.cancellation`. Each enqueue path of `Queue` and `AsyncQueue`, also a task group
+method that enqueues members, records `workhorse.tasks.enqueue.outcomes` and
+`workhorse.tasks.enqueued`. `Admin.redrive`, `Admin.redrive_many`, and their `AsyncAdmin`
 methods record `workhorse.tasks.redrive`. The dashboard calls the admin.
 
 Their attributes follow the same restrictions and bounded outcome vocabularies as the TypeScript
 instruments.
-
-The Python queues do not record the enqueue instruments `workhorse.tasks.enqueued` and
-`workhorse.tasks.enqueue.outcomes`. [Span and instrument
-differences](../parity.md#span-and-instrument-differences) names the issue that closes this gap.
 
 ### Cardinality
 
