@@ -73,9 +73,8 @@ function isExampleFile(language: string, relativePath: string): boolean {
     );
   }
   // The scenario programs are the Java and Kotlin sources of the jvm/examples/programs project,
-  // apart from its package-info.java, the Programs.java helper that every program shares, the
-  // DemoLogFile.java log writer of the demo worker program, and LogProbeProgram.java, the probe of
-  // the log format gate (ADR 0131). The other files in jvm/examples hold
+  // apart from its package-info.java, the Programs.java helper that every program shares, and
+  // LogProbeProgram.java, the probe of the log format gate (ADR 0131). The other files in jvm/examples hold
   // the regions that the documentation embeds, as docs.rs and docs.rb do, or the tests that run
   // them. None of those is a scenario the other languages mirror.
   if (language === "jvm") {
@@ -84,7 +83,6 @@ function isExampleFile(language: string, relativePath: string): boolean {
       (name.endsWith(".java") || name.endsWith(".kt")) &&
       name !== "package-info.java" &&
       name !== "Programs.java" &&
-      name !== "DemoLogFile.java" &&
       name !== "LogProbeProgram.java"
     );
   }

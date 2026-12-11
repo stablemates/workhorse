@@ -1,6 +1,6 @@
 # ADR 0131: Write worker log records to standard output as JSON lines
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-10
 - **Issue:** [SM-2105](https://linear.app/stablemates/issue/SM-2105)
 - **Amends:** [ADR 0071](0071-give-every-worker-a-pool-and-a-dedicated-heartbeat-connection.md)
@@ -13,7 +13,6 @@
 - **Related:** [ADR 0054](0054-define-what-1-0-0-promises.md),
   [ADR 0083](0083-run-each-language-suite-once-per-change.md),
   [ADR 0125](0125-exit-with-code-0-when-every-handler-stops-at-the-shutdown-abort.md)
-- **Implementation plan:** [SM-2105 implementation plan](sm-2105-implementation-plan.md)
 
 ## Context
 
@@ -33,7 +32,7 @@ logs") states. Without configuration, the result is different in each SDK:
 
 Thus an operator who starts a worker sees nothing in four SDKs and text in two other formats in the
 other three. The demo hides this, because each demo worker installs a converter that writes one
-shared NDJSON format to a file ("Demo log files").
+shared NDJSON format to a file.
 
 The records also differ in content. `docs/parity.md` ("Worker log differences") lists these
 differences: `workhorse.queue.name` is missing from some task records, the Rust value of
@@ -161,7 +160,7 @@ container definition often sets a variable to an empty text.
   the `Worker` constructor reads it for both.
 - An invalid value stops the constructor. The message is
   `WORKHORSE_LOG_LEVEL must be debug, info, warn, or off` in each SDK. The error type is the type
-  that the SDK uses for an invalid argument or state, as the implementation plan lists.
+  that the SDK uses for an invalid argument or state.
 - The constructor checks the value also when the application gives a logger. A mistake in the
   value must never be silent.
 - The variable controls only the standard output writer. A logger of the application keeps its
@@ -421,8 +420,7 @@ Each line is one JSON object. Its keys come in this order:
 | `resource`          | An object with `service.name` and `telemetry.sdk.language`.                      |
 | `scope`             | The object `{"name":"workhorse"}`.                                               |
 
-The demo `.ndjson` record has the same keys in the same order. The demo record can also have
-`traceId`, `spanId`, and `traceFlags`. The standard output record has no trace keys in format 1.
+The standard output record has no trace keys, such as `traceId`, in format 1.
 Each record has every key apart from `eventName`.
 
 #### 4.2 Time
@@ -981,8 +979,7 @@ The TypeScript, Go, Rust, JVM, and .NET SDKs do not support a worker in a child 
 2. Each task record of a worker carries `workhorse.queue.name`. A task record is a worker record
    that carries `workhorse.task.id` of a claimed task. `workhorse.schedule.fired` carries the ID of
    a new task that is not claimed, so it is not a task record. Only the JVM already does this. The
-   implementation plan lists each site in the other six SDKs, from a search that reads each full
-   log call.
+   other six SDKs add the key at each such site.
 3. The Rust standard output record writes `workhorse.worker.queues` as a list of strings. The
    stdout route gives the typed attributes of the record to the encoder directly (3.1), so the
    list needs no conversion. `tracing` 0.1 records only primitive values, so the `tracing` record
@@ -1114,35 +1111,50 @@ body of the call site, not one body for each event:
 `Worker resumed` in `queue/worker-registry.ts`. That call is an operator call of a `Queue`, not a
 worker record.
 
-### 7. The demo during the change
+### 7. The demo uses the standard output writer
 
-A separate issue removes the six demo converters and changes the launchers of the demo. SM-2105
-changes one line in the demo: `scripts/dev.ts` sets `WORKHORSE_LOG_LEVEL=debug` for each worker.
+SM-2105 kept the six demo converters, so each demo worker gave the SDK its own logger, and the
+standard output writer wrote nothing in the demo. [SM-2126](https://linear.app/stablemates/issue/SM-2126)
+removed the converters, the Node file log exporter, and the demo `.ndjson` files. No reader used
+those files. Now each demo worker gives the SDK no logger, so the SDK writes each worker record to
+standard output:
 
-Until that issue, each demo worker gives the SDK its own logger, so the logger of the application
-wins (section 3). The standard output writer then writes nothing, and no record goes to two files:
+| Demo worker | How it gives the SDK no logger                                                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript  | `typescript/demo/telemetry-register.mjs` calls `registerOpenTelemetry` only when `WORKHORSE_DEMO_TELEMETRY = "true"`                      |
+| Python      | `python/examples/demo_worker.py` configures `logging` only and calls no `set_logger_provider`                                             |
+| Go          | `go/examples/demo-worker/main.go` gives a nil `WorkerOptions.Logger`                                                                      |
+| Rust        | `rust/demo-worker/src/main.rs` installs no `tracing` subscriber, and prints its own lines with `println!`                                 |
+| Ruby        | `ruby/examples/demo_worker.rb` gives `Worker.new` no `logger:`                                                                            |
+| JVM         | `DemoWorkerProgram` calls no `Worker.Builder.logger` and gives no telemetry. Its class path has no OpenTelemetry API                      |
+| .NET        | `DemoWorkerProgram.BuildHost` sets `WorkerOptions.LoggerFactory` to null with `PostConfigure`, after `AddWorkhorse` sets the host factory |
 
-| Demo worker | Its logger                                                                         | Change in SM-2105                     |
-| ----------- | ---------------------------------------------------------------------------------- | ------------------------------------- |
-| TypeScript  | `registerOpenTelemetry` in `typescript/demo/telemetry-register.mjs`                | None                                  |
-| Python      | `set_logger_provider(DemoLoggerProvider(…))` in `python/examples/demo_worker.py`   | None                                  |
-| Go          | `WorkerOptions.Logger` in `go/examples/demo-worker/main.go`                        | None                                  |
-| Rust        | A global `tracing_subscriber::registry()…init()` in `rust/demo-worker/src/main.rs` | None                                  |
-| Ruby        | `logger: DemoLogger.new(…)` in `ruby/examples/demo_worker.rb`                      | None                                  |
-| JVM         | A root `java.util.logging` handler, which no longer counts (section 3.1)           | Give the file bridge as the telemetry |
-| .NET        | The container `ILoggerFactory` through `AddWorkhorseWorker`                        | None                                  |
+The TypeScript demo keeps its export to SigNoz. When `WORKHORSE_DEMO_TELEMETRY = "true"`, the Node
+processes register the Workhorse provider, as before. The provider then wins (section 3), so the
+TypeScript workers send each worker record to SigNoz with its trace context, and write no record to
+standard output. The demo cannot send one record to both destinations, and SigNoz is the purpose of
+that mode. Without telemetry, which is the default and the mode of the demo image, the Node
+processes register no provider, and the TypeScript workers write to standard output.
 
-The JVM demo worker has an OpenTelemetry logs bridge that writes the demo log file. With a log
-file, it gets that bridge as its telemetry and calls no `Worker.Builder.logger`. Thus the bridge is
-the one destination of each worker record (section 3.1), and nothing goes to standard output. The
-file gets each record with its attributes as data and at each level, debug included. Text through
-`java.util.logging` would lose both: the attributes are only in the text, and the default level of
-`java.util.logging` drops debug records. Without a log file, the demo worker calls
-`.logger(System.getLogger("run.workhorse.Worker"))`, so it writes no line to standard output.
+The .NET change is in the demo only. `AddWorkhorse` gives the worker the logger factory of the
+container when the options name none. The demo adds a `PostConfigure` step after that step, so the
+worker gets a null factory. The host keeps its console logger for its other records. No SDK option
+changes.
 
-While each demo worker has a logger or a logs bridge, `WORKHORSE_LOG_LEVEL=debug` has no effect on
-the output. The worker still checks the value. The follow-up issue uses it when it removes the
-converters.
+Each launcher sets `OTEL_SERVICE_NAME` of each process to its service name, so each record names
+its process. `scripts/dev.ts` sets `WORKHORSE_LOG_LEVEL=debug` for each demo worker if the variable
+is not set or is empty (section 2). A level that the developer sets wins. `scripts/dev.ts` also keeps
+the `<service>.console.log` file of each process.
+
+Both launchers, `scripts/dev.ts` and `container-entrypoint.mjs`, write a whole line that is a worker
+record without the short name of the process. A launcher accepts a line as a worker record when the
+line has the shape of section 4.1: one JSON object with a string `timestamp`, a `severityText` of
+`DEBUG`, `INFO`, `WARN`, or `ERROR`, a string `eventName` or `body`, a string `service.name` in
+`resource`, and the scope `workhorse`. This is a shape check, not a full check of the format. A part
+of a longer line keeps the short name, also when the part looks like a record. Both launchers keep a
+line that starts as a worker record whole up to 1,048,576 UTF-16 code units. Thus each worker record
+in `docker logs` and on the `pnpm dev` console is one JSON object on its own line. The demo image has no writable log
+directory.
 
 ### 8. One cross-SDK test is the gate
 
@@ -1197,8 +1209,9 @@ These rules make the gate strict:
 The always-run `demo` CI lane runs the gate, because only that lane has PostgreSQL and the
 toolchains of the demo workers. The lane does not install the pinned Rust toolchain today, so the
 change that adds the Rust probe adds it. The step sets `DATABASE_URL_TEST` and runs
-`pnpm db:reset:test` first, because the lane sets only the URL of the development database. The
-implementation plan states the scenario, the comparison, and the CI steps.
+`pnpm db:reset:test` first, because the lane sets only the URL of the development database.
+`scripts/log-format-gate.ts` holds the comparison, the probe of each SDK holds the scenario, and
+`.github/workflows/ci.yml` holds the CI steps.
 
 ### 9. Compatibility decisions under ADR 0054
 
@@ -1347,7 +1360,4 @@ union exhaustively. The changelog of the release names the new member.
 
 ## Follow-ups
 
-- Remove the six demo converters, and let the demo launchers write the `.ndjson` files from standard
-  output. Rewrite the console handling of `scripts/dev.ts` and
-  `typescript/demo/container-entrypoint.mjs`.
 - Add trace keys to a later format, if operators ask for them.

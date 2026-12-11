@@ -39,14 +39,14 @@ Its `.NET` column describes the `Workhorse` package. Every `Workhorse.Hosting`,
 `Workhorse.EntityFrameworkCore`, and `Workhorse.AspNetCore` caller uses that package. Its client,
 `Admin` client, dashboard backend, worker runtime, durable handler context, fast task tier, batch
 delivery, and telemetry are tested today. Every .NET cell of the capability tables below is
-Supported. Two known differences do not change a cell:
+Supported. The public demo container starts the .NET demo worker of
+[SM-1630](https://linear.app/stablemates/issue/SM-1630) with the other six demo workers
+([SM-1680](https://linear.app/stablemates/issue/SM-1680)).
 
-- The public demo runs no .NET worker. [SM-1630](https://linear.app/stablemates/issue/SM-1630) adds
-  a .NET demo worker program that only tests run. The maintainer decides in
-  [SM-1680](https://linear.app/stablemates/issue/SM-1680) whether the public demo runs it.
-- CI tests `Workhorse.EntityFrameworkCore` on EF Core 10 only. EF Core 11 waits for its Npgsql
-  provider ([SM-1678](https://linear.app/stablemates/issue/SM-1678)). The "Transactional enqueue in a
-  caller-owned tx" cell describes the `Workhorse` package, so EF Core 10 does not limit it.
+One known difference does not change a cell. CI tests `Workhorse.EntityFrameworkCore` on EF Core 10
+only. EF Core 11 waits for its Npgsql provider
+([SM-1678](https://linear.app/stablemates/issue/SM-1678)). The "Transactional enqueue in a
+caller-owned tx" cell describes the `Workhorse` package, so EF Core 10 does not limit it.
 
 ## Client (enqueue side)
 

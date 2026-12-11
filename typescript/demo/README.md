@@ -46,24 +46,36 @@ The demo needs these prerequisites:
 
 No PostgreSQL extensions are required; recurring work runs through the workers themselves.
 
-Every demo process writes structured logs to `logs/<environment>/<service>.ndjson`, such as
-`logs/development/workhorse-demo-server.ndjson` and
-`logs/development/workhorse-demo-worker-python.ndjson`. All processes use one record format, so
-this command shows the records of all languages in time order:
+Each demo worker gives Workhorse no logger, so it writes each worker record to standard output as
+one JSON line. The record format is the same in all languages, and the `resource` of each record
+names its process.
+If you set `OTEL_PYTHON_LOGGER_PROVIDER` for a development Python worker, that provider can get its
+worker records, and standard output then gets none (ADR 0131, section 3). This occurs only if the
+OpenTelemetry API is installed and the provider loads. If the provider fails to load, the worker
+records go to standard output.
+
+The console writes each worker record unchanged, as the worker writes it in production. It puts the
+short name of the process in front of each other line, such as `go | ...`. To read the records
+more easily, pipe the console through `jq -R 'fromjson? // .'`, or set `WORKHORSE_LOG_LEVEL=info`
+for fewer records. The launcher also keeps the console output of each process in
+`logs/<environment>/<service>.console.log`, with a timestamp and the stream name in front of each
+line. The file holds compiler output and crashes too. `WORKHORSE_DEMO_ENV` supplies the dashboard
+and telemetry label and the `<environment>` directory. It defaults to `development`. Each file
+rotates at 10 MiB and keeps five archives. This command shows the worker records of all languages
+in time order:
 
 ```bash
-cat logs/development/*.ndjson | jq -sc 'sort_by(.timestamp)[] | {timestamp, service: .resource["service.name"], severityText, eventName, body}'
+cut -d' ' -f3- logs/development/*.console.log | jq -cnR '[inputs | fromjson? | objects | select(.scope.name? == "workhorse")] | sort_by(.timestamp)[] | {timestamp, service: .resource["service.name"], severityText, eventName, body}'
 ```
 
-`WORKHORSE_DEMO_ENV` supplies the dashboard and telemetry label and the `<environment>` directory;
-it defaults to `development`. Each file rotates at 10 MiB and retains five archives. Set
-`WORKHORSE_DEMO_LOG_MAX_BYTES`, `WORKHORSE_DEMO_LOG_ARCHIVES`, or `WORKHORSE_DEMO_LOG_DIRECTORY` to
-override those defaults.
+In the demo container, a worker record goes to the container log without the name of the process,
+so `docker logs` gives one JSON object on each such line:
 
-The console puts the short name of the process in front of each line, such as `go | ...`. The
-launcher also keeps the console output of each process in `logs/<environment>/<service>.console.log`,
-which holds compiler output and crashes too. [Demo log
-files](../../docs/architecture/telemetry.md#demo-log-files) gives the record format.
+```bash
+docker logs <container> | jq -cR 'fromjson? | objects | select(.scope.name? == "workhorse") | {timestamp, service: .resource["service.name"], severityText, eventName, body}'
+```
+
+[Demo log output](../../docs/architecture/telemetry.md#demo-log-output) describes both launchers.
 
 The observability demo additionally exports logs, traces, and metrics to a local SigNoz collector. Install the
 supported SigNoz Foundry CLI, then start SigNoz and the instrumented demo from the repository root:
@@ -80,8 +92,9 @@ handler activity with its trace. The server owns the database-wide metric observ
 gauges are not duplicated by the worker process. `signoz:up` also reconciles the version-controlled
 **Workhorse Operations**, **Workhorse Reliability**, and **Workhorse tasks** dashboards. Run
 `pnpm signoz:dashboards` to apply dashboard changes without restarting SigNoz. Run
-`pnpm signoz:down` to stop the containers without deleting their volumes. Plain `pnpm demo` installs only
-the local log pipeline and does not require SigNoz. The loopback-only local stack uses SigNoz impersonation
+`pnpm signoz:down` to stop the containers without deleting their volumes. In this mode, the TypeScript
+workers send their worker records to SigNoz and not to standard output. Plain `pnpm demo` exports nothing
+and does not require SigNoz. The loopback-only local stack uses SigNoz impersonation
 mode, so any process on this machine has administrator access to it.
 
 From the repository root, run the complete demo with one command:

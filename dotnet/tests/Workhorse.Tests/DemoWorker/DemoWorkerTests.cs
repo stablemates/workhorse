@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Npgsql;
 using Workhorse.Tests.Testing;
 using static Workhorse.DemoWorker.DemoWorkerProgram;
@@ -41,15 +42,28 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
         start.Environment["DATABASE_URL_PRIMARY"] = url;
         start.Environment["WORKHORSE_DEMO_MODE"] = "development";
         start.Environment["WORKHORSE_WORKER_POLL_MS"] = "50";
+        start.Environment["WORKHORSE_LOG_LEVEL"] = "info";
+        start.Environment["OTEL_SERVICE_NAME"] = "workhorse-demo-worker-dotnet";
+        // Both streams in arrival order, for a failure report, and standard output alone, for the
+        // record check. A record on standard error must not pass that check.
         var output = new StringBuilder();
+        var standardOutput = new StringBuilder();
         using var program = new Process { StartInfo = start };
-        program.OutputDataReceived += (_, line) => { lock (output) { output.AppendLine(line.Data); } };
+        program.OutputDataReceived += (_, line) =>
+        {
+            lock (output)
+            {
+                output.AppendLine(line.Data);
+                standardOutput.AppendLine(line.Data);
+            }
+        };
         program.ErrorDataReceived += (_, line) => { lock (output) { output.AppendLine(line.Data); } };
         var clock = Stopwatch.StartNew();
         Assert.True(program.Start());
         program.BeginOutputReadLine();
         program.BeginErrorReadLine();
         string Describe() { lock (output) { return output.ToString(); } }
+        string StandardOutput() { lock (output) { return standardOutput.ToString(); } }
         async Task<string> ReportAsync(string failure)
         {
             var elapsed = clock.Elapsed;
@@ -141,6 +155,25 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
             }
 
             Assert.Equal(0, await RegisteredAsync(program.Id));
+
+            // The worker has no logger factory, so each worker record is one JSON line on standard
+            // output (ADR 0131), and the console logger of the host does not write it.
+            var records = StandardOutput()
+                .Split('\n')
+                .Where(line => line.StartsWith('{'))
+                .Select(line => JsonDocument.Parse(line).RootElement)
+                .ToList();
+            var events = records.Select(record => record.GetProperty("eventName").GetString()).ToList();
+            Assert.Contains("workhorse.worker.started", events);
+            Assert.Contains("workhorse.worker.stopped", events);
+            Assert.All(records, record =>
+            {
+                Assert.Equal("workhorse", record.GetProperty("scope").GetProperty("name").GetString());
+                Assert.Equal(
+                    "workhorse-demo-worker-dotnet",
+                    record.GetProperty("resource").GetProperty("service.name").GetString());
+            });
+            Assert.DoesNotContain("Workhorse.Worker[", Describe(), StringComparison.Ordinal);
         }
         finally
         {

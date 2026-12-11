@@ -34,13 +34,11 @@ dependencies {
   implementation(project(":workhorse-kotlin"))
   implementation(libs.pgjdbc)
   // The demo worker's connection pool (SM-1832). HikariCP is the pool of the core's pool tests and
-  // the Spring Boot default. slf4j-jdk14 writes the HikariCP log where the SDK's System.Logger
-  // writes, so a pool warning reaches the demo log.
+  // the Spring Boot default. slf4j-jdk14 writes the HikariCP log to java.util.logging, so a pool
+  // warning reaches the console of the demo worker.
   implementation(libs.hikaricp)
   implementation(libs.slf4j.api)
   runtimeOnly(libs.slf4j.jdk14)
-  // The demo worker gives the SDK an OpenTelemetry logs bridge that writes the demo log file.
-  implementation(libs.opentelemetry.api)
 
   testImplementation(coreTests)
   testImplementation(exampleTests)

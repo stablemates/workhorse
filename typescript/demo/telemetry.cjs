@@ -5,7 +5,6 @@
 const { OTLPLogExporter } = require("@opentelemetry/exporter-logs-otlp-http");
 const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 const { NodeSDK, resources } = require("@opentelemetry/sdk-node");
-const { RotatingFileLogExporter, demoLogFile } = require("./file-log-exporter.cjs");
 
 const telemetryEnabled = process.env.WORKHORSE_DEMO_TELEMETRY === "true";
 const serviceName = process.env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo";
@@ -21,15 +20,12 @@ process.env.OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE ??= "delta";
 process.env.OTEL_NODE_RESOURCE_DETECTORS ??= "env,host,os,process,serviceinstance";
 process.env.OTEL_RESOURCE_ATTRIBUTES ??= `deployment.environment.name=${environment},deployment.environment=${environment}`;
 
-const logFile = demoLogFile(serviceName, environment, ".ndjson");
-const logRecordProcessors = [
-  new BatchLogRecordProcessor({
-    exporter: new RotatingFileLogExporter(logFile),
-  }),
-];
-if (telemetryEnabled) {
-  logRecordProcessors.push(new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }));
-}
+// Log records go to SigNoz only when telemetry is on. Without telemetry, `telemetry-register.mjs`
+// registers no Workhorse provider, so the worker writes its records to standard output as JSON
+// lines (ADR 0131). The demo's own records then go only to the console.
+const logRecordProcessors = telemetryEnabled
+  ? [new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() })]
+  : [];
 
 // The auto-instrumentations package loads every instrumentation it bundles, about a quarter of a
 // second of CPU per process, and each of the demo's Node processes pays it at startup (SM-859).

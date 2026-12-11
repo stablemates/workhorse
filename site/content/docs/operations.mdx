@@ -483,6 +483,10 @@ bounded buffer, drops the lines above it, and later writes one `workhorse.log.re
 record with the count. On Linux and macOS, a write of the TypeScript worker to a file or a
 terminal waits.
 
+A container platform keeps the lines that it collects. Workhorse rotates no file. The default log
+driver of Docker, `json-file`, does not rotate its files by default. Thus set the `max-size` and
+`max-file` options of that driver, or use another log driver.
+
 #### Use your own logger instead
 
 If you give Workhorse a logger, or register a telemetry provider, the worker writes each record
@@ -736,33 +740,53 @@ More detail: [Telemetry: RPC logs](https://github.com/stablemates/workhorse/blob
 
 </details>
 
-#### Read the demo log files
+#### Read the demo logs
 
-The demo writes the same structured records to local files. The demo server and the demo worker
-each write to a separate file. The files rotate when they get large.
+The demo writes the same standard output records as a production worker. Each demo worker gives
+Workhorse no logger, so it writes each record to standard output as one JSON line. The demo writes
+no log file for these records. The development launcher keeps a console file for each process.
 
 **Example.** A developer runs the demo in plain mode. A demo worker fails a task.
 
-1. The worker writes its failure record to its own local log file.
-2. The developer reads the record in the file. The demo exports nothing.
+1. The worker writes its failure record as one JSON line on standard output.
+2. The development launcher shows the line unchanged, without the name of the worker in front. The
+   `resource` of the record names the worker. The launcher also keeps the line in the console file
+   of that worker.
 3. The developer starts the demo again in telemetry mode.
-4. The same records now also go to the OTLP backend, in the same format.
+4. The TypeScript workers now send their records to the OTLP backend, and not to standard output.
 
-Plain mode keeps the local files and does not export traces or metrics. Telemetry mode adds OTLP
-export to the same pipeline. Thus, a local record and its copy in the backend have the same format.
+Plain mode exports nothing. Telemetry mode registers a telemetry provider in the Node processes of
+the demo. A TypeScript worker then writes each record to that provider only, because a record has
+one destination. The other demo workers keep standard output. One exception does not depend on the
+mode: if `OTEL_PYTHON_LOGGER_PROVIDER` names a provider for a development Python worker, the
+OpenTelemetry API is installed, and the provider loads, that provider gets the records of the
+Python worker. Standard output then gets none.
+
+Both launchers write a worker record unchanged. Thus each such line of the `pnpm dev` console and of
+`docker logs` is one JSON object.
 
 <details>
-<summary>Reference: demo log files</summary>
+<summary>Reference: demo logs</summary>
 
-- Path: `logs/<environment>/<service>.ndjson` under the repository root.
-- `WORKHORSE_DEMO_ENV` sets `<environment>`. The default is `development`.
-- A file rotates before it would pass 10,485,760 bytes. The demo keeps five numbered archives.
-- `WORKHORSE_DEMO_LOG_DIRECTORY`, `WORKHORSE_DEMO_LOG_MAX_BYTES`, and `WORKHORSE_DEMO_LOG_ARCHIVES`
-  override the root, the byte limit, and the archive count.
+- Each launcher sets `OTEL_SERVICE_NAME` of each process to its service name, such as
+  `workhorse-demo-worker-go`.
+- `scripts/dev.ts` sets `WORKHORSE_LOG_LEVEL=debug` for each demo worker if the variable is not set
+  or is empty. A level that the developer sets wins, such as `WORKHORSE_LOG_LEVEL=info pnpm demo`.
+- Console file: `logs/<environment>/<service>.console.log` under the repository root.
+  `WORKHORSE_DEMO_ENV` sets `<environment>`. The default is `development`.
+- A console file rotates before it would pass 10,485,760 bytes. The demo keeps five numbered
+  archives. The demo image writes no console file.
+- Both launchers write a whole line that is a worker record without the name of the process. The
+  launchers check only the shape: one JSON object with a string `timestamp`, a `severityText` of
+  `DEBUG`, `INFO`, `WARN`, or `ERROR`, a string `eventName` or `body`, a string
+  `resource["service.name"]`, and the scope `workhorse`.
+- A part of a longer line keeps the name of the process, also when the part looks like a record.
+- Both launchers keep a worker record on one line up to 1,048,576 UTF-16 code units. They split
+  another line after 65,536 UTF-16 code units.
 - `WORKHORSE_DEMO_TELEMETRY = "true"` adds one OTLP log processor plus trace and metric
-  instrumentation.
+  instrumentation, and registers the Workhorse OpenTelemetry provider.
 
-More detail: [Telemetry: Demo log files](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#demo-log-files).
+More detail: [Telemetry: Demo log output](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#demo-log-output).
 
 </details>
 

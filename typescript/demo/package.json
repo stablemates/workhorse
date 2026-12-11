@@ -8,7 +8,6 @@
     "container-entrypoint.mjs",
     "telemetry.cjs",
     "telemetry-register.mjs",
-    "file-log-exporter.cjs",
     "console-lines.cjs"
   ],
   "type": "module",
@@ -26,7 +25,6 @@
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "0.223.0",
     "@opentelemetry/auto-instrumentations-node": "^0.81.2",
-    "@opentelemetry/core": "2.12.1",
     "@opentelemetry/exporter-logs-otlp-http": "0.223.2",
     "@opentelemetry/sdk-logs": "0.223.2",
     "@opentelemetry/sdk-node": "0.223.2",

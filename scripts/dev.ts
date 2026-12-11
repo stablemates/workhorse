@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { resolve as resolvePath } from "node:path";
 import type { Readable } from "node:stream";
-import { readLines } from "../typescript/demo/console-lines.cjs";
-import { RotatingFile, demoLogFile } from "../typescript/demo/file-log-exporter.cjs";
+import { isWorkerRecord, readLines } from "../typescript/demo/console-lines.cjs";
+import { type RotatingFile, consoleLogFile } from "./console-log-file.js";
 
 const usesProcessGroups = process.platform !== "win32";
 const forceKillAfterMs = 5_000;
@@ -14,10 +14,8 @@ const publicPort = Number(process.env.PORT ?? 3000);
 const dashboardDevPort = Number(process.env.WORKHORSE_DASHBOARD_DEV_PORT ?? 4173);
 const mode = process.env.WORKHORSE_DEMO_MODE ?? "development";
 const logEnvironment = process.env.WORKHORSE_DEMO_ENV ?? "development";
-// Every demo worker writes `<directory>/<environment>/<service>.ndjson`. The Node processes default
-// to the repository's `logs/` directory; the other workers write a file only when this is set.
-// The value is absolute, because the commands start in different directories, such as `go -C go`.
-const logDirectory = resolvePath(process.env.WORKHORSE_DEMO_LOG_DIRECTORY ?? "logs");
+// The console file of each process goes to `logs/<environment>/<service>.console.log`.
+const logDirectory = resolvePath("logs");
 const serverScript = mode === "production" ? "start" : "dev:server";
 const typescriptWorkerScript = mode === "production" ? "start:worker" : "dev:worker";
 // `workhorse-source` rather than the conventional `development`: bundlers apply `development`
@@ -209,12 +207,12 @@ function withApplicationName(url: string, name: string) {
 }
 
 for (const { env } of commands) {
-  env.WORKHORSE_DEMO_LOG_DIRECTORY = logDirectory;
   const name = env.WORKHORSE_DEMO_SERVICE_NAME;
-  // Each demo worker gets every record, the debug records too. While a demo worker gives the SDK
-  // its own logger, that logger wins and the level changes no output. The worker still checks the
-  // value (ADR 0131 section 7).
-  if (name?.startsWith("workhorse-demo-worker-") === true) env.WORKHORSE_LOG_LEVEL = "debug";
+  // Each demo worker writes its records to standard output as JSON lines, the debug records too
+  // (ADR 0131), unless `WORKHORSE_LOG_LEVEL` names another level. The service name of a record
+  // comes from `OTEL_SERVICE_NAME`.
+  if (name) env.OTEL_SERVICE_NAME = name;
+  if (name?.startsWith("workhorse-demo-worker-") === true) env.WORKHORSE_LOG_LEVEL ||= "debug";
   for (const variable of ["DATABASE_URL_PRIMARY", "DATABASE_URL_SECONDARY"]) {
     const url = env[variable];
     if (url && name) env[variable] = withApplicationName(url, name);
@@ -244,8 +242,8 @@ for (const output of [process.stdout, process.stderr]) {
 
 /**
  * Prints each line of one child stream with the child's name in front, and appends it to the
- * child's `<service>.console.log` with a timestamp. The file keeps what the structured log does not
- * hold, such as compiler output and a crash.
+ * child's `<service>.console.log` with a timestamp. A whole line that is a worker record has no name
+ * in front. The file keeps each line, such as a worker record, compiler output, or a crash.
  */
 function forward(
   stream: Readable | null,
@@ -259,7 +257,7 @@ function forward(
   const prefix = name.padEnd(labelWidth);
   const tag = colored ? `\u001b[${color}m${prefix}\u001b[0m | ` : `${prefix} | `;
   let batch: string[] = [];
-  readLines(stream, output, (line) => {
+  readLines(stream, output, (line, whole) => {
     if (batch.length === 0) {
       setImmediate(() => {
         const lines = batch;
@@ -271,19 +269,22 @@ function forward(
     }
     batch.push(`${new Date().toISOString()} ${source} ${line}\n`);
     // A full console stops the process, so it waits as it did when it wrote to the console itself.
-    return brokenOutputs.has(output) || output.write(`${tag}${line}\n`);
+    // A worker record goes to the console as the worker wrote it, as in production (ADR 0131). Its
+    // resource names the worker, so it needs no name in front. A part of a longer line keeps the
+    // name, also when the part looks like a record.
+    return (
+      brokenOutputs.has(output) ||
+      output.write(whole && isWorkerRecord(line) ? `${line}\n` : `${tag}${line}\n`)
+    );
   });
 }
 
 for (const [index, { command, arguments: arguments_, env }] of commands.entries()) {
   const name = label(env);
-  const file = new RotatingFile(
-    demoLogFile(
-      env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-dashboard",
-      logEnvironment,
-      ".console.log",
-      env,
-    ),
+  const file = consoleLogFile(
+    logDirectory,
+    logEnvironment,
+    env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-dashboard",
   );
   consoleFiles.push(file);
   const child = spawn(command, arguments_, {

@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require "connection_pool"
+require "json"
+require "open3"
+require "rbconfig"
 require_relative "../../examples/demo_worker"
 
 # The Ruby worker the demo runs beside its TypeScript, Python, Go, and Rust workers.
@@ -50,6 +53,43 @@ RSpec.describe "Ruby demo worker" do
       .to eq({"source" => "schedule", "runtime" => "ruby", "attempt" => 3})
     expect { demo.shared_task({"source" => 123}, context_for(1)) }
       .to raise_error(ArgumentError, /requires a source/)
+  end
+
+  # The demo gives the worker no logger, so each worker record goes to standard output as one JSON
+  # line (ADR 0131). A child process keeps the records out of the output of the spec run.
+  it "writes its worker records to standard output as JSON lines" do
+    script = <<~RUBY
+      require "connection_pool"
+      require #{File.expand_path("../../examples/demo_worker", __dir__).inspect}
+      pool = ConnectionPool.new(size: WorkhorseDemoWorker::WORKER_CONCURRENCY + 4) { raise "no connection" }
+      WorkhorseDemoWorker.build_worker(pool, poll_interval: 1).pause
+    RUBY
+    environment = {"WORKHORSE_LOG_LEVEL" => "debug", "OTEL_SERVICE_NAME" => "workhorse-demo-worker-ruby"}
+    output, status = capture_with_deadline(environment, RbConfig.ruby, "-I", File.expand_path("../../lib", __dir__), "-e", script)
+    expect(status).to be_success
+    records = output.lines.select { |line| line.start_with?("{") }.map { |line| JSON.parse(line) }
+    events = records.map { |record| record["eventName"] }
+    expect(events.count("workhorse.handler.registered")).to eq(2)
+    expect(events).to include("workhorse.worker.paused")
+    records.each do |record|
+      expect(record["scope"]).to eq("name" => "workhorse")
+      expect(record["resource"]["service.name"]).to eq("workhorse-demo-worker-ruby")
+    end
+  end
+
+  # Runs the command, and kills it after 60 s, so a writer that waits forever fails the example and
+  # does not hold the suite until the CI job times out.
+  def capture_with_deadline(environment, *command)
+    Open3.popen2(environment, *command) do |stdin, stdout, wait|
+      stdin.close
+      reader = Thread.new { stdout.read }
+      unless wait.join(60)
+        Process.kill("KILL", wait.pid)
+        wait.join
+        raise "#{command.first} did not exit within 60 s"
+      end
+      [reader.value, wait.value]
+    end
   end
 
   it "names each worker after its runtime and keeps the name process-unique" do

@@ -163,3 +163,88 @@ fn only_the_development_demo_waits_for_the_schema() {
     assert!(!waits_for_schema(None).unwrap());
     assert!(waits_for_schema(Some("staging")).is_err());
 }
+
+/// The demo installs no `tracing` subscriber, so the worker writes each record to standard output
+/// as one JSON line (ADR 0131). The test runs the demo binary, because a subscriber is process state.
+#[tokio::test]
+async fn the_rust_demo_worker_writes_its_records_to_standard_output() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let Some(database) = scratch_database("rust_demo_worker_stdout").await else { return };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_workhorse-rust-demo-worker"))
+        .env("DATABASE_URL_PRIMARY", database.url())
+        .env("WORKHORSE_DEMO_MODE", "production")
+        .env("WORKHORSE_LOG_LEVEL", "debug")
+        .env("OTEL_SERVICE_NAME", "workhorse-demo-worker-rust")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let pid = child.id().to_string();
+    let reader = std::thread::spawn(move || {
+        let mut records = Vec::new();
+        for line in BufReader::new(stdout).lines() {
+            let line = line.unwrap();
+            if !line.starts_with('{') {
+                continue;
+            }
+            let record: Value = serde_json::from_str(&line).unwrap();
+            let started = record["eventName"] == "workhorse.worker.started";
+            records.push(record);
+            if started {
+                Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+            }
+        }
+        records
+    });
+    // If the worker writes no `workhorse.worker.started`, nothing sends SIGTERM. The wait then kills
+    // the worker, so its standard output closes and the reader thread ends.
+    let status = wait_or_kill(&mut child, Duration::from_secs(60)).await;
+    let records = reader.join().unwrap();
+    let status = status.unwrap_or_else(|| panic!("the demo worker did not stop: {records:?}"));
+    assert!(status.success(), "{status}");
+    let events: Vec<&str> =
+        records.iter().filter_map(|record| record["eventName"].as_str()).collect();
+    assert_eq!(events.iter().filter(|event| **event == "workhorse.handler.registered").count(), 2);
+    assert!(events.contains(&"workhorse.worker.started"), "{events:?}");
+    for record in &records {
+        assert_eq!(record["scope"], json!({"name": "workhorse"}));
+        assert_eq!(record["resource"]["service.name"], "workhorse-demo-worker-rust");
+    }
+}
+
+/// Waits for `child` for at most `limit`. If it still runs then, kills it, waits for it, and returns
+/// `None`. Thus a test does not wait for a process that never stops.
+async fn wait_or_kill(
+    child: &mut std::process::Child,
+    limit: Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn wait_or_kill_kills_and_reaps_a_process_that_does_not_stop() {
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("sleep").arg("60").stdout(Stdio::piped()).spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || std::io::read_to_string(stdout).unwrap());
+    let started = std::time::Instant::now();
+    assert!(wait_or_kill(&mut child, Duration::from_millis(200)).await.is_none());
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(child.try_wait().unwrap().is_some(), "the process was not reaped");
+    assert_eq!(reader.join().unwrap(), "");
+}

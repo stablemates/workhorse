@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { readLines } from "../console-lines.cjs";
+import { MAX_LINE_LENGTH, isWorkerRecord, readLines } from "../console-lines.cjs";
 
 function nextTurn() {
   return new Promise((resolve) => {
@@ -68,15 +68,11 @@ async function launchPlan(
     },
     console: { log() {}, error() {} },
     // The console files of `scripts/dev.ts`: no file opens.
-    RotatingFile: class {
-      append() {
-        return Promise.resolve();
-      }
-      flush() {
-        return Promise.resolve();
-      }
-    },
-    demoLogFile: () => ({}),
+    consoleLogFile: () => ({
+      append: () => Promise.resolve(),
+      flush: () => Promise.resolve(),
+    }),
+    isWorkerRecord,
     readLines,
     resolvePath: (...segments: string[]) => {
       const joined = segments.join("/");
@@ -204,6 +200,18 @@ describe.each(["scripts/dev.ts", "typescript/demo/container-entrypoint.mjs"])("%
     expect(output.listenerCount("drain")).toBe(1);
   });
 
+  // Each SDK names the service of a worker record from `OTEL_SERVICE_NAME` (ADR 0131).
+  it("names the service of each process in OTEL_SERVICE_NAME", async () => {
+    const { launches } = await launchPlan(path, "postgres://secondary/staging", {
+      environment: { OTEL_SERVICE_NAME: "ambient" },
+    });
+    for (const { env } of launches) {
+      expect(env.OTEL_SERVICE_NAME).toBe(
+        env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-server",
+      );
+    }
+  });
+
   it("writes each line with the short name of its process in front", async () => {
     const written: string[] = [];
     const { streams } = await launchPlan(path, "postgres://secondary/staging", {
@@ -216,7 +224,79 @@ describe.each(["scripts/dev.ts", "typescript/demo/container-entrypoint.mjs"])("%
     // The widest name, `typescript`, sets the width of the name column.
     expect(written).toEqual(["python     | Worker started\n", "typescript | Task completed\n"]);
   });
+
+  // `docker logs` and the `pnpm dev` console then give one JSON object on each line of a worker
+  // record, as a worker writes it in production (ADR 0131).
+  it("writes a worker record without the short name of its process", async () => {
+    const written: string[] = [];
+    const { streams } = await launchPlan(path, "postgres://secondary/staging", {
+      stdout: { on() {}, write: (text) => (written.push(text), true) },
+    });
+    const record = workerRecord("Worker started");
+    const go = streams.get("workhorse-demo-worker-go")!.stdout;
+    go.write(`${record}\n`);
+    go.write('{"time":"2026-12-11T10:00:00Z","level":"INFO","msg":"Waiting"}\n');
+    go.write("{not json\n");
+    go.write('{"scope":{"name":"another"}}\n');
+    go.write('{"scope":{"name":"workhorse"}}\n');
+    await nextTurn();
+    expect(written).toEqual([
+      `${record}\n`,
+      'go         | {"time":"2026-12-11T10:00:00Z","level":"INFO","msg":"Waiting"}\n',
+      "go         | {not json\n",
+      'go         | {"scope":{"name":"another"}}\n',
+      'go         | {"scope":{"name":"workhorse"}}\n',
+    ]);
+  });
+
+  // A JSON log reader loses a record that comes in two labeled parts.
+  it("writes a worker record longer than the line limit as one line", async () => {
+    const written: string[] = [];
+    const { streams } = await launchPlan(path, "postgres://secondary/staging", {
+      stdout: { on() {}, write: (text) => (written.push(text), true) },
+    });
+    const record = workerRecord("x".repeat(MAX_LINE_LENGTH + 10));
+    expect(record.length).toBeGreaterThan(MAX_LINE_LENGTH);
+    const go = streams.get("workhorse-demo-worker-go")!.stdout;
+    go.write(`${record.slice(0, 1000)}`);
+    go.write(`${record.slice(1000)}\n`);
+    await nextTurn();
+    expect(written).toEqual([`${record}\n`]);
+  });
+
+  // `readLines` cuts a long ordinary line into parts. A part can be a valid record, but it is not
+  // a line that the worker wrote, so it keeps the short name of its process.
+  it("writes a part of a longer line with the short name, also when it looks like a record", async () => {
+    const written: string[] = [];
+    const { streams } = await launchPlan(path, "postgres://secondary/staging", {
+      stdout: { on() {}, write: (text) => (written.push(text), true) },
+    });
+    const record = workerRecord("Worker started");
+    streams
+      .get("workhorse-demo-worker-go")!
+      .stdout.write(`${"x".repeat(MAX_LINE_LENGTH)}${record}\n`);
+    await nextTurn();
+    expect(written).toEqual([
+      `go         | ${"x".repeat(MAX_LINE_LENGTH)}\n`,
+      `go         | ${record}\n`,
+    ]);
+  });
 });
+
+/** A worker record of the Go demo worker, as the SDK standard output writer gives it (ADR 0131). */
+function workerRecord(body: string): string {
+  return JSON.stringify({
+    timestamp: "2026-12-11T10:00:00.000Z",
+    observedTimestamp: "2026-12-11T10:00:00.000Z",
+    severityText: "INFO",
+    severityNumber: 9,
+    eventName: "workhorse.worker.started",
+    body,
+    attributes: {},
+    resource: { "service.name": "workhorse-demo-worker-go", "telemetry.sdk.language": "go" },
+    scope: { name: "workhorse" },
+  });
+}
 
 /** The service name of each process a launcher starts, in start order. */
 async function serviceNames(path: string) {
@@ -224,21 +304,36 @@ async function serviceNames(path: string) {
   return launches.map(({ env }) => env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-server");
 }
 
-describe("scripts/dev.ts log directory", () => {
-  it("names the repository log directory for every process", async () => {
+describe("scripts/dev.ts worker records", () => {
+  it("gives each demo worker the debug level", async () => {
     const { launches } = await launchPlan("scripts/dev.ts");
-    expect(launches.map(({ env }) => env.WORKHORSE_DEMO_LOG_DIRECTORY)).toEqual(
-      launches.map(() => "/repository/logs"),
-    );
+    for (const { env } of launches) {
+      const worker = env.WORKHORSE_DEMO_SERVICE_NAME?.startsWith("workhorse-demo-worker-") === true;
+      expect(env.WORKHORSE_LOG_LEVEL).toBe(worker ? "debug" : undefined);
+    }
   });
 
-  it("gives every process one absolute directory for a relative override", async () => {
+  it("keeps a WORKHORSE_LOG_LEVEL that the developer sets", async () => {
     const { launches } = await launchPlan("scripts/dev.ts", undefined, {
-      environment: { WORKHORSE_DEMO_LOG_DIRECTORY: "review-logs" },
+      environment: { WORKHORSE_LOG_LEVEL: "info" },
     });
-    expect(new Set(launches.map(({ env }) => env.WORKHORSE_DEMO_LOG_DIRECTORY))).toEqual(
-      new Set(["/repository/review-logs"]),
+    const workers = launches.filter(({ env }) =>
+      env.WORKHORSE_DEMO_SERVICE_NAME?.startsWith("workhorse-demo-worker-"),
     );
+    expect(workers.length).toBeGreaterThan(0);
+    for (const { env } of workers) expect(env.WORKHORSE_LOG_LEVEL).toBe("info");
+  });
+
+  // An empty value is the same as no value (ADR 0131, section 2).
+  it("gives each demo worker the debug level when WORKHORSE_LOG_LEVEL is empty", async () => {
+    const { launches } = await launchPlan("scripts/dev.ts", undefined, {
+      environment: { WORKHORSE_LOG_LEVEL: "" },
+    });
+    const workers = launches.filter(({ env }) =>
+      env.WORKHORSE_DEMO_SERVICE_NAME?.startsWith("workhorse-demo-worker-"),
+    );
+    expect(workers.length).toBeGreaterThan(0);
+    for (const { env } of workers) expect(env.WORKHORSE_LOG_LEVEL).toBe("debug");
   });
 });
 
