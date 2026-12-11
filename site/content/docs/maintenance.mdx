@@ -506,6 +506,41 @@ More detail: [Data model: Attribution and identity deletion](https://github.com/
 
 </details>
 
+### Run VACUUM after the task table empties
+
+PostgreSQL stores the size of each table when it analyzes the table. If cleanup deletes every task
+and an `ANALYZE` runs next, PostgreSQL records a `task` table with pages but no rows. A large enqueue is
+then slow until PostgreSQL analyzes the table again.
+
+**Example.** In a staging database, cleanup deletes the last finished tasks.
+
+1. Before autovacuum removes the empty pages, an operator runs `ANALYZE` on the database.
+2. A deployment enqueues many `invoice.send` tasks on the `emails` queue, in large calls.
+3. Each insert reads more of an index than the insert before it. Each call takes longer than the
+   call before it.
+4. After the first calls commit, autovacuum analyzes the table again, and the calls become fast.
+
+After you delete every task, run `VACUUM (ANALYZE)` on the `task` table, not only `ANALYZE`. The
+`VACUUM` removes the empty pages, so PostgreSQL estimates the rows from the current size of the
+table. Keep autovacuum on for the `task` table, because it ends this state without action.
+
+<details>
+<summary>Reference: planner statistics of an empty task table</summary>
+
+- The slow state is `reltuples` 0 and `relpages` above 0 for `workhorse.task`. An `ANALYZE` after a
+  `DELETE` of every row stores it. A `VACUUM` that cannot truncate the table also stores it. A lock
+  conflict, an old snapshot, or `vacuum_truncate` set to off stops the truncation.
+- In that state, the foreign key check of each task insert can use `task_created_retention_idx`, not
+  `task_pkey`. Each check then reads all of that index.
+- By default, autovacuum analyzes the table again after more than 50 changed rows. The new
+  statistics end the state.
+- `VACUUM (ANALYZE) workhorse.task` truncates the empty pages and stores `relpages` 0. Then the check
+  uses `task_pkey`.
+
+More detail: [Operations: Planner statistics of an empty task table](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#planner-statistics-of-an-empty-task-table).
+
+</details>
+
 ## Set when the routines run
 
 The database stores one maintenance schedule for the full fleet. It holds an IANA time zone and a
