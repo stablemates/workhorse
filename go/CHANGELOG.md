@@ -11,6 +11,15 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Schedule catch-up and the dashboard activity chart
+
+- Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects
+  the greatest due instant, even if its wall-clock time comes earlier.
+- Migration 0117 moves the schema to version 116. During a retry or a durable wait, the dashboard
+  activity chart now uses the same worker as the task list.
+
+The minimum schema version for the SDK remains 114.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write

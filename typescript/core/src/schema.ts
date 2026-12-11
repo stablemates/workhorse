@@ -827,6 +827,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "limit a task type and each queue name of a worker to 256 UTF-8 bytes",
     kind: "additive",
   },
+  {
+    fromVersion: 114,
+    toVersion: 115,
+    file: "0116-return-the-greatest-instant-as-the-latest-occurrence.sql",
+    description: "return the greatest instant as the latest occurrence of a schedule",
+    kind: "additive",
+  },
+  {
+    fromVersion: 115,
+    toVersion: 116,
+    file: "0117-use-the-task-list-worker-in-dashboard-activity.sql",
+    description: "use the task list worker in the dashboard activity chart",
+    kind: "additive",
+  },
 ];
 
 /**

@@ -1048,8 +1048,19 @@ the full task table.
 2. It selects tasks whose runtime or outcome changed inside the window.
 3. It applies `filter`, `groupBy`, `tags`, `queue`, and `worker`.
 
-It probes `dashboard_attempt_history_v1` for the latest worker only when worker grouping or
-filtering requires that value. It returns the complete version 1 activity JSON document.
+For a worker filter or worker groups, the chart uses the same worker as the task lists:
+
+1. Use the current worker from the runtime row.
+2. If there is no current worker, use the worker of the durable wait that matches the task ID and `wait_name`.
+3. Otherwise, use the worker of the highest attempt number in `dashboard_attempt_history_v1` for the task.
+4. If none of these rows gives a worker, the chart uses `unassigned`.
+
+For a live task, the chart checks the previous attempt. For a terminal task, it checks the
+final attempt. If that row is missing, the chart checks for the newest earlier attempt on the
+same task. Without a worker filter or worker groups, the chart skips both the durable wait and
+attempt lookups.
+
+The function returns the complete version 1 activity JSON document.
 `dashboard_iso_v1` renders the UTC bucket timestamps. The wire validator limits each string filter
 to 200 characters before the backend calls the function.
 

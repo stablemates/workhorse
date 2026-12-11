@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 114,
+    "installedVersion": 116,
     "minimumVersion": 114,
-    "maximumVersion": 114,
+    "maximumVersion": 116,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {

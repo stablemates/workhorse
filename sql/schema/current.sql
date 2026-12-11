@@ -6224,6 +6224,9 @@ DECLARE
   v_hour_second integer;
   v_minute_second integer;
   v_day_second integer;
+  v_latest timestamptz;
+  v_latest_wall timestamp;
+  v_latest_day_lower numeric;
   v_candidates timestamptz[] := '{}';
   v_candidate_count integer := 0;
   v_normalized_count integer := 0;
@@ -6369,9 +6372,19 @@ BEGIN
   END IF;
 
   IF p_last_occurrence_at IS NULL THEN
+    -- Walk back in wall-clock order from the upper bound. A gap resolves a wall-clock time with
+    -- the offset before the gap, so a wall-clock time in a gap can get a later instant than a later
+    -- wall-clock time. Thus the first match is not always the greatest instant. After a match, the
+    -- walk continues down to the lower bound that the forward walk uses for a position at that
+    -- match. Each wall-clock time below that bound resolves at or before the match, or after now.
+    -- Each later match raises the bound. For an offset that does not change near the match, the
+    -- bound is the wall-clock time of the match, so the walk stops after the match.
     v_start_date := v_horizon_date;
+    <<latest>>
     FOR v_day_offset IN 0..(v_end_date - v_start_date) LOOP
       v_date := v_end_date - v_day_offset;
+      EXIT latest WHEN v_latest_wall IS NOT NULL
+        AND v_date::timestamp + interval '86399 seconds' < v_latest_wall;
       IF NOT extract(month FROM v_date)::integer = ANY(v_months) THEN CONTINUE; END IF;
       v_day_of_month := extract(day FROM v_date)::integer;
       v_day_of_week := extract(dow FROM v_date)::integer;
@@ -6393,32 +6406,55 @@ BEGIN
         WHEN v_dow_wildcard THEN v_dom_match ELSE v_dom_match OR v_dow_match END;
       IF NOT v_day_match THEN CONTINUE; END IF;
       v_day_upper := COALESCE(extract(epoch FROM v_upper_wall - v_date::timestamp), 86400);
+      v_latest_day_lower := extract(epoch FROM v_latest_wall - v_date::timestamp);
       FOR v_hour_index IN REVERSE array_upper(v_hours, 1)..array_lower(v_hours, 1) LOOP
         v_hour := v_hours[v_hour_index];
         v_hour_second := v_hour * 3600;
         CONTINUE WHEN v_hour_second > v_day_upper;
+        EXIT latest WHEN v_hour_second + 3599 < v_latest_day_lower;
         FOR v_minute_index IN REVERSE array_upper(v_minutes, 1)..array_lower(v_minutes, 1) LOOP
           v_minute := v_minutes[v_minute_index];
           v_minute_second := v_hour_second + v_minute * 60;
           CONTINUE WHEN v_minute_second > v_day_upper;
+          EXIT latest WHEN v_minute_second + 59 < v_latest_day_lower;
           FOR v_second_index IN REVERSE array_upper(v_seconds, 1)..array_lower(v_seconds, 1) LOOP
             v_second := v_seconds[v_second_index];
             v_day_second := v_minute_second + v_second;
             CONTINUE WHEN v_day_second > v_day_upper;
+            EXIT latest WHEN v_day_second < v_latest_day_lower;
             v_wall := v_date + make_interval(secs => v_day_second);
             v_occurrence := workhorse.resolve_cron_wall_clock_v1(v_wall, p_timezone);
             v_resolved_count := v_resolved_count + 1;
-            IF v_occurrence <= v_now_second THEN
-              RAISE DEBUG 'cron_occurrences_v1 resolved % wall-clock times', v_resolved_count;
-              occurrence_at := v_occurrence;
-              RETURN NEXT;
-              RETURN;
+            IF v_occurrence <= v_now_second
+               AND (v_latest IS NULL OR v_occurrence > v_latest) THEN
+              v_latest := v_occurrence;
+              -- The same probes as the lower bound of the forward walk, for a position at the
+              -- match.
+              SELECT (v_latest AT TIME ZONE 'UTC') + min(
+                       (probe.instant AT TIME ZONE p_timezone) - (probe.instant AT TIME ZONE 'UTC')
+                     )
+                INTO v_latest_wall
+                FROM generate_series(-32, 32, 8) probe_hours
+                CROSS JOIN LATERAL (
+                  SELECT v_latest + LEAST(
+                           make_interval(hours => probe_hours),
+                           v_now_second - v_latest
+                         ) AS instant
+                ) probe;
+              v_latest_day_lower := extract(epoch FROM v_latest_wall - v_date::timestamp);
+              EXIT latest WHEN v_day_second < v_latest_day_lower;
             END IF;
           END LOOP;
         END LOOP;
       END LOOP;
     END LOOP;
-    RAISE EXCEPTION 'cron occurrence search exceeded the 128-year horizon';
+    IF v_latest IS NULL THEN
+      RAISE EXCEPTION 'cron occurrence search exceeded the 128-year horizon';
+    END IF;
+    RAISE DEBUG 'cron_occurrences_v1 resolved % wall-clock times', v_resolved_count;
+    occurrence_at := v_latest;
+    RETURN NEXT;
+    RETURN;
   END IF;
 
   v_start_date := GREATEST((p_last_occurrence_at AT TIME ZONE p_timezone)::date, v_horizon_date);
@@ -24353,6 +24389,29 @@ AS $$
       FROM workhorse.dashboard_attempt_history_v1 history
       CROSS JOIN windowed
      WHERE windowed.group_by = 'worker' OR windowed.worker_filter IS NOT NULL
+  ), worker_candidates AS NOT MATERIALIZED (
+    SELECT filtered_tasks.*,
+           CASE WHEN filtered_tasks.state IN ('succeeded', 'failed', 'canceled')
+                THEN filtered_tasks.attempt ELSE filtered_tasks.attempt - 1 END AS last_attempt
+      FROM filtered_tasks CROSS JOIN windowed
+     WHERE windowed.group_by = 'worker' OR windowed.worker_filter IS NOT NULL
+  ), worker_tasks AS NOT MATERIALIZED (
+    SELECT candidate.updated_at, candidate.queue_name, candidate.task_type, candidate.state,
+           COALESCE(candidate.worker_id,
+             CASE WHEN candidate.wait_name IS NOT NULL THEN (
+               SELECT wait.worker_id FROM workhorse.dashboard_task_wait_v1 wait
+                WHERE wait.task_id = candidate.task_id AND wait.wait_name = candidate.wait_name
+             ) END,
+             attempt_workers.worker_id,
+             CASE WHEN candidate.last_attempt > 1 THEN (
+               SELECT older.worker_id
+                 FROM workhorse.dashboard_attempt_history_v1 older
+                WHERE older.task_id = candidate.task_id AND older.attempt < candidate.last_attempt
+                ORDER BY older.attempt DESC LIMIT 1
+             ) END, 'unassigned') AS worker_id
+      FROM worker_candidates candidate
+      LEFT JOIN attempt_workers ON attempt_workers.task_id = candidate.task_id
+                               AND attempt_workers.attempt = candidate.last_attempt
   ), grouped_activity AS (
     SELECT date_bin(make_interval(secs => windowed.bucket_seconds), filtered_tasks.updated_at,
                     timestamp '2000-01-01' AT TIME ZONE 'UTC') AS bucket_start,
@@ -24366,24 +24425,17 @@ AS $$
      WHERE windowed.group_by <> 'worker' AND windowed.worker_filter IS NULL
      GROUP BY 1, 2
     UNION ALL
-    SELECT date_bin(make_interval(secs => windowed.bucket_seconds), filtered_tasks.updated_at,
+    SELECT date_bin(make_interval(secs => windowed.bucket_seconds), worker_tasks.updated_at,
                     timestamp '2000-01-01' AT TIME ZONE 'UTC') AS bucket_start,
            CASE windowed.group_by
-             WHEN 'queue' THEN filtered_tasks.queue_name
-             WHEN 'task' THEN filtered_tasks.task_type
-             WHEN 'status' THEN filtered_tasks.state
-             WHEN 'worker' THEN COALESCE(filtered_tasks.worker_id,
-                                         attempt_workers.worker_id, 'unassigned')
+             WHEN 'queue' THEN worker_tasks.queue_name
+             WHEN 'task' THEN worker_tasks.task_type
+             WHEN 'status' THEN worker_tasks.state
+             WHEN 'worker' THEN worker_tasks.worker_id
            END AS group_key,
            count(*)::integer AS count
-      FROM filtered_tasks
-      CROSS JOIN windowed
-      LEFT JOIN attempt_workers ON attempt_workers.task_id = filtered_tasks.task_id
-                               AND attempt_workers.attempt = filtered_tasks.attempt
-     WHERE (windowed.group_by = 'worker' OR windowed.worker_filter IS NOT NULL)
-       AND (windowed.worker_filter IS NULL
-            OR COALESCE(filtered_tasks.worker_id, attempt_workers.worker_id, 'unassigned')
-               = windowed.worker_filter)
+      FROM worker_tasks CROSS JOIN windowed
+     WHERE windowed.worker_filter IS NULL OR worker_tasks.worker_id = windowed.worker_filter
      GROUP BY 1, 2
   ), buckets AS (
     SELECT generate_series(
@@ -29395,10 +29447,12 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (111, 'validate the check of the default retry policy of each queue'),
   (112, 'give a task group an optional name and search the dashboard group list'),
   (113, 'export the rolling statistics and the current settings as one document'),
-  (114, 'limit a task type and each queue name of a worker to 256 UTF-8 bytes')
+  (114, 'limit a task type and each queue name of a worker to 256 UTF-8 bytes'),
+  (115, 'return the greatest instant as the latest occurrence of a schedule'),
+  (116, 'use the task list worker in the dashboard activity chart')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (114) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (116) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

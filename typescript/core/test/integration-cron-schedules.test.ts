@@ -162,6 +162,15 @@ describe("cron schedules", () => {
         occurrences: 1,
         resolved: 1,
       });
+      // A latest lookup far from a transition stops at its first match.
+      await expect(
+        evaluate(null, "2026-07-01T12:00:00.500Z", 1, "Australia/Lord_Howe"),
+      ).resolves.toEqual({ occurrences: 1, resolved: 1 });
+      // Near the half-hour gap, a latest lookup also resolves the 1,800 wall-clock seconds below its
+      // first match that the offset change can move after it.
+      await expect(
+        evaluate(null, "2026-10-03T15:45:00.500Z", 1, "Australia/Lord_Howe"),
+      ).resolves.toEqual({ occurrences: 1, resolved: 1801 });
       // The window crosses the spring gap, so it also resolves the 3,600 seconds of the skipped
       // hour. They normalize into the hour after the gap.
       await expect(
@@ -175,6 +184,123 @@ describe("cron schedules", () => {
       await client.query("RESET client_min_messages");
       client.release();
     }
+  });
+
+  it("returns the greatest instant as the latest occurrence across each transition", async () => {
+    // Each case lists the wall-clock times of a day that its expression matches on every day. The
+    // oracle resolves each of these times on the days near `now` and keeps the greatest instant at
+    // or before `now`. A gap resolves a wall-clock time with the offset before the gap, so a time in
+    // the gap can get a later instant than a time after the gap.
+    const cases = [
+      {
+        timezone: "Australia/Lord_Howe",
+        expression: "0 0,20,40 2 * * *",
+        times: ["02:00", "02:20", "02:40"],
+        from: "2026-10-03T12:00:00Z",
+        to: "2026-10-03T20:00:00Z",
+      },
+      {
+        timezone: "Australia/Lord_Howe",
+        expression: "0 */10 1-2 * * *",
+        times: ["01", "02"].flatMap((hour) =>
+          ["00", "10", "20", "30", "40", "50"].map((minute) => `${hour}:${minute}`),
+        ),
+        from: "2027-04-03T12:00:00Z",
+        to: "2027-04-03T18:00:00Z",
+      },
+      {
+        timezone: "America/New_York",
+        expression: "0 */15 1-3 * * *",
+        times: ["01", "02", "03"].flatMap((hour) =>
+          ["00", "15", "30", "45"].map((minute) => `${hour}:${minute}`),
+        ),
+        from: "2026-03-08T04:00:00Z",
+        to: "2026-03-08T10:00:00Z",
+      },
+      {
+        timezone: "Antarctica/Troll",
+        expression: "0 */20 0-4 * * *",
+        times: ["00", "01", "02", "03", "04"].flatMap((hour) =>
+          ["00", "20", "40"].map((minute) => `${hour}:${minute}`),
+        ),
+        from: "2026-03-28T22:00:00Z",
+        to: "2026-03-29T06:00:00Z",
+      },
+      {
+        // Samoa skipped 2011-12-30. Each wall-clock time of that day falls in a 24-hour gap.
+        timezone: "Pacific/Apia",
+        expression: "0 0 */6 * * *",
+        times: ["00:00", "06:00", "12:00", "18:00"],
+        from: "2011-12-30T06:00:00Z",
+        to: "2011-12-31T18:00:00Z",
+      },
+      {
+        timezone: "Europe/London",
+        expression: "0 */20 0-3 * * *",
+        times: ["00", "01", "02", "03"].flatMap((hour) =>
+          ["00", "20", "40"].map((minute) => `${hour}:${minute}`),
+        ),
+        from: "2026-10-24T22:00:00Z",
+        to: "2026-10-25T05:00:00Z",
+      },
+    ];
+    let inversions = 0;
+    for (const testCase of cases) {
+      const result = await pool.query<{
+        now: Date;
+        actual: Date | null;
+        expected: Date | null;
+        first_in_wall_order: Date | null;
+      }>(
+        `WITH resolved AS (
+           SELECT day + time_of_day::interval AS wall,
+                  workhorse.resolve_cron_wall_clock_v1(day + time_of_day::interval, $2::text)
+                    AS instant
+             FROM generate_series(
+                    (($4::timestamptz AT TIME ZONE $2::text)::date - 4)::timestamp,
+                    (($5::timestamptz AT TIME ZONE $2::text)::date + 2)::timestamp,
+                    interval '1 day'
+                  ) day,
+                  unnest($3::text[]) time_of_day
+         )
+         SELECT evaluation.now,
+                (SELECT latest.occurrence_at
+                   FROM workhorse.cron_occurrences_v1($1::text, NULL, evaluation.now, 1, $2::text)
+                        latest) AS actual,
+                (SELECT max(resolved.instant)
+                   FROM resolved
+                  WHERE resolved.instant <= date_trunc('second', evaluation.now)) AS expected,
+                (SELECT resolved.instant
+                   FROM resolved
+                  WHERE resolved.instant <= date_trunc('second', evaluation.now)
+                  ORDER BY resolved.wall DESC
+                  LIMIT 1) AS first_in_wall_order
+           FROM generate_series(
+                  $4::timestamptz, $5::timestamptz, interval '7 minutes 13 seconds'
+                ) evaluation(now)
+          ORDER BY evaluation.now`,
+        [testCase.expression, testCase.timezone, testCase.times, testCase.from, testCase.to],
+      );
+      expect(result.rows.length).toBeGreaterThan(40);
+      const rows = result.rows.map((row) => ({
+        timezone: testCase.timezone,
+        now: row.now.toISOString(),
+        latest: row.actual?.toISOString() ?? null,
+      }));
+      expect(rows).toEqual(
+        result.rows.map((row) => ({
+          timezone: testCase.timezone,
+          now: row.now.toISOString(),
+          latest: row.expected?.toISOString() ?? null,
+        })),
+      );
+      inversions += result.rows.filter(
+        (row) => row.first_in_wall_order?.getTime() !== row.expected?.getTime(),
+      ).length;
+    }
+    // Some cases have a later instant at an earlier wall-clock time, so the first match in
+    // wall-clock order is not the latest occurrence.
+    expect(inversions).toBeGreaterThan(0);
   });
 
   it("returns no occurrence for a position at the end of the timestamp range", async () => {
@@ -600,6 +726,53 @@ describe("cron schedules", () => {
       { schedule_name: "latest", count: 2 },
       { schedule_name: "skip", count: 2 },
     ]);
+  });
+
+  it("fires the latest occurrence of each pass across a half-hour gap", async () => {
+    // On 2026-10-04 in Australia/Lord_Howe, the local time goes from 02:00 to 02:30 at 15:30Z.
+    // 02:00 and 02:20 fall in the gap and resolve to 15:30Z and 15:50Z. 02:40 resolves to 15:40Z.
+    await queue.syncSchedules("latest-gap", [
+      {
+        name: "latest",
+        schedule: "0 0,20,40 2 * * *",
+        timezone: "Australia/Lord_Howe",
+        catchupPolicy: "latest",
+        task: { type: "cron-latest-gap", payload: null },
+      },
+    ]);
+    await pool.query(
+      `UPDATE workhorse.schedule_definition
+          SET last_evaluated_at = '2026-10-03T14:00:00Z'
+        WHERE namespace = 'latest-gap'`,
+    );
+    const occurrences = async (): Promise<string[]> =>
+      (
+        await pool.query<{ occurrence_at: Date }>(
+          `SELECT occurrence_at
+             FROM workhorse.schedule_occurrence
+            WHERE namespace = 'latest-gap'
+            ORDER BY occurrence_at`,
+        )
+      ).rows.map((row) => row.occurrence_at.toISOString());
+
+    await queue.fireDueSchedules(["latest-gap"], new Date("2026-10-03T15:45:00Z"), 10, 1_000);
+    expect(await occurrences()).toEqual(["2026-10-03T15:40:00.000Z"]);
+
+    // 15:50Z is after the position of the first pass, so the second pass fires it.
+    await queue.fireDueSchedules(["latest-gap"], new Date("2026-10-03T17:00:00Z"), 10, 1_000);
+    expect(await occurrences()).toEqual(["2026-10-03T15:40:00.000Z", "2026-10-03T15:50:00.000Z"]);
+
+    // A later pass finds no occurrence after the position.
+    await queue.fireDueSchedules(["latest-gap"], new Date("2026-10-03T18:00:00Z"), 10, 1_000);
+    expect(await occurrences()).toHaveLength(2);
+    expect(
+      (
+        await pool.query<{ last_evaluated_at: Date }>(
+          `SELECT last_evaluated_at FROM workhorse.schedule_definition
+            WHERE namespace = 'latest-gap'`,
+        )
+      ).rows[0]!.last_evaluated_at.toISOString(),
+    ).toBe("2026-10-03T18:00:00.000Z");
   });
 
   it("fires every skip occurrence when a slow maintenance phase delays the next pass", async () => {
