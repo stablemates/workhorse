@@ -69,6 +69,13 @@ PostgreSQL so retention waits for it. It is off by default and is not a routine:
 the exporter.
 _Avoid_: Archive, backup, offload, tiering
 
+**Statistics export**:
+A read-only document that holds the rolling statistics of one database, the current settings
+of its queues, and the source of each setting, for analysis outside Workhorse. Workhorse never
+applies a change from it.
+_Avoid_: stats dump, metrics export, report. Do not confuse it with a **cold export**, which
+moves raw history to an export store.
+
 **Export store**:
 The storage an operator owns, such as an object store, that holds the files cold export writes for
 each finished day. PostgreSQL records which days it holds, and Workhorse does not read from it.

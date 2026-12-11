@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it } from "vitest";
+import type { DashboardClient } from "@stablemates/workhorse-dashboard-server";
 import type { DashboardSettingsPage } from "@stablemates/workhorse-dashboard-server/wire";
 
 const storage = new Map<string, string>();
@@ -113,6 +114,50 @@ const data: DashboardSettingsPage = {
 };
 
 describe("settings page", () => {
+  it("shows the Statistics export section only when the client has statsExport", async () => {
+    const { SettingsPage } = await import("./dashboard.js");
+    const { RefreshBlockerProvider } = await import("./refresh-blockers.js");
+    const { statsExportHandler } = await import("./pages/settings/stats-export-handler.js");
+    // A client of a release before the statistics export has no statsExport. The type accepts
+    // it, so an existing host adapter still compiles.
+    const withoutExport: Pick<DashboardClient, "statsExport"> = {};
+    const calls: unknown[] = [];
+    const withExport: Pick<DashboardClient, "statsExport"> = {
+      statsExport: (async (request: unknown) => {
+        calls.push(request);
+        return {};
+      }) as unknown as NonNullable<DashboardClient["statsExport"]>,
+    };
+    const render = (client: Pick<DashboardClient, "statsExport">) =>
+      renderToStaticMarkup(
+        createElement(
+          RefreshBlockerProvider,
+          null,
+          createElement(
+            MantineProvider,
+            null,
+            createElement(SettingsPage, {
+              data,
+              saving: false,
+              onSaveMaintenance: async () => undefined,
+              onRevertMaintenance: async () => undefined,
+              onExportStats: statsExportHandler(client),
+            }),
+          ),
+        ),
+      );
+    expect(statsExportHandler(withoutExport)).toBeUndefined();
+    expect(render(withoutExport)).not.toContain("Statistics export");
+    expect(render(withExport)).toContain("Statistics export");
+    expect(render(withExport)).toContain("Export statistics");
+    await statsExportHandler(withExport)!({
+      windowDays: 7,
+      grain: "hour",
+      includeErrorMessages: false,
+    });
+    expect(calls).toEqual([{ windowDays: 7, grain: "hour", includeErrorMessages: false }]);
+  });
+
   it("separates browser preferences from read-only Workhorse policy", async () => {
     const { SettingsPage } = await import("./dashboard.js");
     const { RefreshBlockerProvider } = await import("./refresh-blockers.js");

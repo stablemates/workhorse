@@ -3,9 +3,9 @@ export const PROTOCOL_VERSION = 5;
 export const MINIMUM_PROTOCOL_VERSION = 5;
 export const MAXIMUM_PROTOCOL_VERSION = 5;
 export const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
-export const WORKHORSE_SCHEMA_VERSION = 112;
-export const MINIMUM_SCHEMA_VERSION = 112;
-export const MAXIMUM_SCHEMA_VERSION = 112;
+export const WORKHORSE_SCHEMA_VERSION = 113;
+export const MINIMUM_SCHEMA_VERSION = 113;
+export const MAXIMUM_SCHEMA_VERSION = 113;
 export const DEFAULT_TASK_VALUE_MAX_BYTES = 1048576;
 export const MAX_ENQUEUE_BATCH_SIZE = 1000;
 
@@ -262,6 +262,7 @@ export const SQL_STATEMENTS = {
   dashboard_task_value_v1: "SELECT workhorse.dashboard_task_value_v1($1::jsonb) AS result",
   dashboard_settings_v1: "SELECT workhorse.dashboard_settings_v1($1::jsonb) AS result",
   dashboard_system_v1: "SELECT workhorse.dashboard_system_v1($1::jsonb) AS result",
+  dashboard_stats_export_v1: "SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result",
   get_retention_policy_v1: "SELECT (policy).* FROM workhorse.get_retention_policy_v1() policy",
   sync_maintenance_policy_v1:
     "SELECT (policy).* FROM workhorse.sync_maintenance_policy_v1(\n         $1::text, $2::integer, $3::integer, $4::time, $5::integer, $6::integer, $7::integer,\n         $8::boolean\n       ) policy",

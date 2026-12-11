@@ -1,7 +1,7 @@
 [tools]
 cargo-deny = "0.20.2"
 dotnet = "10.0.403"
-go = "1.26.11"
+go = "1.26.12"
 gradle = "9.8.2"
 java = "temurin-25.0.4"
 lefthook = "2.2.2"

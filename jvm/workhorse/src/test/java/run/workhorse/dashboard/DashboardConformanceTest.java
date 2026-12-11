@@ -325,7 +325,12 @@ class DashboardConformanceTest {
       Map<String, @Nullable Object> harness)
       throws Exception {
     String origin = (String) Objects.requireNonNull(harness.get("origin"));
-    byte[] body = Json.write(resolve(exchange.get("request"))).getBytes(StandardCharsets.UTF_8);
+    // requestText is the exact body, for a number that a parsed tree cannot keep, such as 1e400.
+    byte[] body =
+        (exchange.get("requestText") instanceof String text
+                ? text
+                : Json.write(resolve(exchange.get("request"))))
+            .getBytes(StandardCharsets.UTF_8);
     Map<String, String> headers = new LinkedHashMap<>();
     headers.put(
         "Host",
@@ -452,6 +457,11 @@ class DashboardConformanceTest {
     return current;
   }
 
+  private static boolean isOptional(@Nullable Object expected) {
+    Map<String, @Nullable Object> matcher = Json.object(expected);
+    return matcher != null && matcher.size() == 1 && "optional".equals(matcher.get("$type"));
+  }
+
   private void assertValue(@Nullable Object expected, @Nullable Object actual, String location) {
     Map<String, @Nullable Object> object = Json.object(expected);
     if (object != null) {
@@ -462,7 +472,7 @@ class DashboardConformanceTest {
       } else if (object.get("$type") instanceof String kind) {
         boolean accepted =
             switch (kind) {
-              case "any" -> true;
+              case "any", "optional" -> true;
               case "uuid" -> actual instanceof String text && UUID_SHAPE.matcher(text).matches();
               case "timestamp" ->
                   actual instanceof String text
@@ -481,11 +491,19 @@ class DashboardConformanceTest {
       } else {
         Map<String, @Nullable Object> map = Json.object(actual);
         assertNotNull(map, location + " expected an object, received " + actual);
+        // A member whose matcher is `optional` may be absent; each other member must be present.
+        Map<String, @Nullable Object> required = new LinkedHashMap<>();
+        object.forEach(
+            (key, value) -> {
+              if (map.containsKey(key) || !isOptional(value)) {
+                required.put(key, value);
+              }
+            });
         assertEquals(
-            new java.util.TreeSet<>(object.keySet()),
+            new java.util.TreeSet<>(required.keySet()),
             new java.util.TreeSet<>(map.keySet()),
             location);
-        object.forEach((key, value) -> assertValue(value, map.get(key), location + "." + key));
+        required.forEach((key, value) -> assertValue(value, map.get(key), location + "." + key));
       }
     } else if (expected instanceof List<?> items) {
       assertTrue(actual instanceof List<?>, location + " expected an array, received " + actual);

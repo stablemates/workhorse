@@ -51,12 +51,29 @@ export function isDemoOperatorMutation(
   return isDashboardMutation(demoRpcProcedure(pathname));
 }
 
+/**
+ * Reads that the demo limits as it limits a mutation. One statistics export reads the rolling
+ * statistics of its whole window and can run for seconds, so an anonymous client must not repeat it without a
+ * limit.
+ */
+const DEMO_LIMITED_READ_PROCEDURES: ReadonlySet<string> = new Set(["dashboard.statsExport"]);
+
+/** Return true for an operator mutation or a limited read, which the demo rate-limits and caps. */
+export function isDemoOperatorLimited(
+  request: Pick<RateLimitedRequest, "method" | "url">,
+): boolean {
+  if (isDemoOperatorMutation(request)) return true;
+  if (request.method !== "POST" || !request.url) return false;
+  const pathname = new URL(request.url, "http://demo.invalid").pathname;
+  return DEMO_LIMITED_READ_PROCEDURES.has(demoRpcProcedure(pathname));
+}
+
 /** A process-local token bucket for the public demo's operator RPC surface. */
 export class DemoOperatorRateLimiter {
   readonly #buckets = new Map<string, ClientBucket>();
 
   check(request: RateLimitedRequest, now = Date.now()): number | undefined {
-    if (!isDemoOperatorMutation(request)) return undefined;
+    if (!isDemoOperatorLimited(request)) return undefined;
 
     const address = demoClientAddress(request);
     const previous = this.#buckets.get(address);

@@ -44,6 +44,7 @@ end
 require_relative "dashboard/v1_generated"
 require_relative "dashboard/validator"
 require_relative "dashboard/backend"
+require_relative "dashboard/stats_export_numbers"
 
 module Stablemates
   module Workhorse
@@ -291,7 +292,9 @@ module Stablemates
         input = nil
         calling = false
         begin
-          envelope = JSON.parse(body.empty? ? "{}" : body)
+          text = body.empty? ? "{}" : body
+          # statsExport reads its two numbers from their tokens, in the same one parse.
+          envelope = (procedure == "statsExport") ? StatsExportNumbers.parse(text) : JSON.parse(text)
           raise InputValidationError, "request envelope must be an object" unless envelope.is_a?(Hash)
 
           input = envelope["json"]

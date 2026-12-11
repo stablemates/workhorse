@@ -1641,3 +1641,111 @@ export interface DashboardTaskGroupDetail {
   /** True when this dashboard can cancel the group: it is writable and has a cancel controller. */
   canCancel: boolean;
 }
+
+/** The tables of a version 1 statistics export, in the order of `dashboard/v1/stats-export-v1.json`. */
+export const dashboardStatsExportTables = [
+  "pairs",
+  "stats",
+  "queues",
+  "backlog",
+  "budgets",
+  "policies",
+  "taskSettings",
+  "keySpread",
+  "errorNames",
+  "errors",
+  "errorsHourly",
+  "workers",
+] as const;
+
+/** One table name of a statistics export. */
+export type DashboardStatsExportTableName = (typeof dashboardStatsExportTables)[number];
+
+/** The bucket size of the `stats` table of a statistics export. */
+export const dashboardStatsExportGrains = ["hour", "day"] as const;
+
+/** One bucket size of a statistics export. */
+export type DashboardStatsExportGrain = (typeof dashboardStatsExportGrains)[number];
+
+/** The metadata of one column of a statistics export table. */
+export interface DashboardStatsExportColumn {
+  name: string;
+  /** `timestamp`, `text`, `integer`, `number`, `boolean`, `json`, `text[]` or `integer[]`. */
+  type: string;
+  /** `count`, `ms`, `ratio`, `timestamp` or `none`. */
+  unit: string;
+  /** `task`, `attempt` or `none`. */
+  grain: string;
+  nullable: boolean;
+}
+
+/** One statistics export table: its columns, and one array of cells per row in column order. */
+export interface DashboardStatsExportTable {
+  columns: DashboardStatsExportColumn[];
+  rows: unknown[][];
+}
+
+/**
+ * The statistics export document of `dashboard_stats_export_v1`.
+ *
+ * It holds the rolling statistics of one database, the current settings of its queues, and the
+ * source of each setting, for analysis outside Workhorse. `coverage` says what the document holds
+ * and what it misses. The dashboard writes the export files from it with `serializeExport` of
+ * `@stablemates/workhorse/stats-export`.
+ */
+export interface DashboardStatsExport {
+  exportVersion: 1;
+  generatedAt: string;
+  schemaVersion: number;
+  request: {
+    windowDays: number;
+    grain: DashboardStatsExportGrain;
+    pairLimit: number;
+    includeErrorMessages: boolean;
+  };
+  coverage: {
+    inputClamped: { field: string; requested: unknown; applied: number }[];
+    rollup: {
+      enabled: boolean;
+      minuteWatermark: string;
+      minuteLagMs: number;
+      tierWatermark: string;
+      tierLagMs: number;
+    };
+    stats: {
+      from: string;
+      to: string;
+      requestedFrom: string;
+      retentionCutoff: string | null;
+      earliestBucket: string | null;
+      emptyReason: "rollupBehindRetention" | "noRows" | "cutBySize" | null;
+      sourceRowsRead: number;
+      limitHit: boolean;
+      namedPairs: number;
+      namedPairsExported: number;
+    };
+    observed: {
+      from: string;
+      to: string;
+      taskRowsRead: number;
+      taskLimitHit: boolean;
+      taskRowsOldest: string | null;
+      attemptRowsRead: number;
+      attemptLimitHit: boolean;
+      attemptRowsOldest: string | null;
+      errorHours: { from: string; to: string };
+    };
+    snapshot: {
+      at: string;
+      liveRowsRead: number;
+      liveLimitHit: boolean;
+    };
+    size: {
+      bytes: number;
+      budgetBytes: number;
+      truncated: { table: DashboardStatsExportTableName; rowsRemoved: number; stage: string }[];
+    };
+    tables: Record<DashboardStatsExportTableName, { rows: number; limitHit: boolean }>;
+  };
+  tables: Record<DashboardStatsExportTableName, DashboardStatsExportTable>;
+}

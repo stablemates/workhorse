@@ -66,14 +66,21 @@ pub fn assert_value(
             let Value::Object(actual_fields) = actual else {
                 return Err(format!("{location} expected an object, received {actual}"));
             };
-            let expected_keys: Vec<_> = fields.keys().collect();
-            let actual_keys: Vec<_> = actual_fields.keys().collect();
+            // A member whose matcher is `optional` may be absent; each other member must be present.
+            let required: Vec<_> = fields
+                .iter()
+                .filter(|(key, value)| actual_fields.contains_key(*key) || !is_optional(value))
+                .collect();
+            let mut expected_keys: Vec<_> = required.iter().map(|(key, _)| *key).collect();
+            let mut actual_keys: Vec<_> = actual_fields.keys().collect();
+            expected_keys.sort();
+            actual_keys.sort();
             if expected_keys != actual_keys {
                 return Err(format!(
                     "{location} expected keys {expected_keys:?}, received {actual_keys:?}"
                 ));
             }
-            for (key, value) in fields {
+            for (key, value) in required {
                 assert_value(value, &actual_fields[key], references, &format!("{location}.{key}"))?;
             }
             Ok(())
@@ -99,10 +106,16 @@ pub fn assert_value(
     }
 }
 
+/// Whether `expected` is the `optional` matcher, which also accepts an absent object member.
+fn is_optional(expected: &Value) -> bool {
+    matches!(expected, Value::Object(fields)
+        if fields.len() == 1 && fields.get("$type").and_then(Value::as_str) == Some("optional"))
+}
+
 /// Accept `actual` when it is a value of the named fixture type.
 pub fn assert_matcher(kind: &str, actual: &Value, location: &str) -> Result<(), String> {
     let accepted = match kind {
-        "any" => true,
+        "any" | "optional" => true,
         "uuid" => actual.as_str().is_some_and(is_uuid),
         "timestamp" => actual.as_str().is_some_and(is_timestamp),
         "string" => actual.is_string(),

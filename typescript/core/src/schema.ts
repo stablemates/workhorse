@@ -813,6 +813,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "give a task group an optional name and search the dashboard group list",
     kind: "additive",
   },
+  {
+    fromVersion: 112,
+    toVersion: 113,
+    file: "0114-export-statistics-and-settings.sql",
+    description: "export the rolling statistics and the current settings as one document",
+    kind: "additive",
+  },
 ];
 
 /**

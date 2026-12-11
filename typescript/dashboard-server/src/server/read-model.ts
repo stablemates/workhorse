@@ -31,6 +31,7 @@ import {
   DashboardMaintenanceLoopCadences,
   DashboardTaskGroupDetail,
   DashboardTaskGroupsPage,
+  DashboardStatsExport,
   DashboardTaskGroupStateFilter,
 } from "../wire.js";
 import { sharedDashboardStatement, sql, type DashboardDatabase } from "./sql.js";
@@ -586,4 +587,20 @@ export async function readDashboardTaskGroupDetail(
     sharedDashboardStatement(dashboardTaskGroupDetailStatement, [JSON.stringify(input)]),
   );
   return expectOneRow(rows, "the dashboard task group detail read").result;
+}
+
+/** The statistics export document of `dashboard_stats_export_v1`, as SQL wrote it. */
+export async function readDashboardStatsExport(
+  database: DashboardDatabase,
+  input: {
+    windowDays?: number;
+    grain?: "hour" | "day";
+    pairLimit?: number;
+    includeErrorMessages?: boolean;
+  },
+): Promise<DashboardStatsExport> {
+  const rows = await database.execute<{ result: DashboardStatsExport }>(sql`
+    SELECT workhorse.dashboard_stats_export_v1(${JSON.stringify(input)}::jsonb) AS result
+  `);
+  return expectOneRow(rows, "the dashboard statistics export read").result;
 }

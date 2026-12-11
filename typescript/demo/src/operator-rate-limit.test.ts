@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   demoClientAddress,
   DemoOperatorRateLimiter,
+  isDemoOperatorLimited,
   isDemoOperatorMutation,
 } from "./operator-rate-limit.js";
 
@@ -70,6 +71,25 @@ describe("demo operator rate limiting", () => {
         mutation: hostVerdict("/rpc", pathname),
       });
     }
+  });
+
+  it("limits the statistics export read and no other read", () => {
+    expect(isDemoOperatorMutation(request("/rpc/dashboard/statsExport"))).toBe(false);
+    expect(isDemoOperatorLimited(request("/rpc/dashboard/statsExport"))).toBe(true);
+    expect(isDemoOperatorLimited(request("/staging/rpc//dashboard/statsExport/"))).toBe(true);
+    expect(isDemoOperatorLimited(request("/rpc/dashboard/purgeQueue"))).toBe(true);
+    expect(isDemoOperatorLimited(request("/rpc/dashboard/tasks"))).toBe(false);
+    expect(isDemoOperatorLimited({ ...request("/rpc/dashboard/statsExport"), method: "GET" })).toBe(
+      false,
+    );
+
+    const limiter = new DemoOperatorRateLimiter();
+    const exportRequest = request("/rpc/dashboard/statsExport");
+    for (let index = 0; index < 5; index += 1) {
+      expect(limiter.check(exportRequest, 0)).toBeUndefined();
+    }
+    expect(limiter.check(exportRequest, 0)).toBe(5);
+    expect(limiter.check(request("/rpc/dashboard/tasks"), 0)).toBeUndefined();
   });
 
   it("uses the address appended by the trusted proxy", () => {

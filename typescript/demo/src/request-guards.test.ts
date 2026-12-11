@@ -58,6 +58,7 @@ describe("demo request body limits", () => {
 
 const mutation = () => request("POST", "/rpc/dashboard/purgeQueue");
 const read = () => request("POST", "/rpc/dashboard/tasks");
+const exportRead = () => request("POST", "/rpc/dashboard/statsExport");
 
 describe("demo operator mutation concurrency", () => {
   it("admits mutations up to the cap, then refuses until a slot frees", () => {
@@ -81,6 +82,19 @@ describe("demo operator mutation concurrency", () => {
     // A non-mutation that "acquired" must be releasable without corrupting the count.
     guard.release(read());
     guard.release(mutation());
+    expect(guard.tryAcquire(mutation())).toBe(true);
+  });
+
+  it("takes a slot for the statistics export read", () => {
+    const guard = new DemoOperatorMutationGuard();
+    for (let index = 0; index < DEMO_OPERATOR_MAX_CONCURRENT_MUTATIONS; index += 1) {
+      expect(guard.tryAcquire(exportRead())).toBe(true);
+    }
+    expect(guard.tryAcquire(exportRead())).toBe(false);
+    expect(guard.tryAcquire(mutation())).toBe(false);
+    expect(guard.tryAcquire(read())).toBe(true);
+
+    guard.release(exportRead());
     expect(guard.tryAcquire(mutation())).toBe(true);
   });
 });

@@ -21,6 +21,7 @@ import {
   dashboardTaskEventTypes,
   dashboardRedriveBatchDefault,
   dashboardRedriveBatchMax,
+  dashboardStatsExportGrains,
   dashboardTaskFacetNames,
   dashboardTaskFilters,
   dashboardTaskValueKinds,
@@ -60,6 +61,7 @@ import {
   readDashboardSettings,
   readDashboardTaskGroups,
   readDashboardTaskGroupDetail,
+  readDashboardStatsExport,
 } from "./read-model.js";
 
 export interface DashboardRpcContext {
@@ -238,6 +240,20 @@ const activityInput = z.object({
   tags: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
   queue: dashboardFilterString.nullable().default(null),
   worker: dashboardFilterString.nullable().default(null),
+});
+/**
+ * One statistics export. Each field is optional, and the SQL function applies its default.
+ *
+ * The numbers are JSON numbers, not integers, and have no range here: hosts do not agree on a JSON
+ * integer such as 200.0. The function reads each number as the nearest double, truncates a
+ * fraction toward zero, clamps a number out of range, and reports both in `coverage.inputClamped`.
+ * So the decimal text that a host passes does not change the answer.
+ */
+const statsExportInput = z.object({
+  windowDays: z.number().optional(),
+  grain: z.enum(dashboardStatsExportGrains).optional(),
+  pairLimit: z.number().optional(),
+  includeErrorMessages: z.boolean().optional(),
 });
 const systemInput = z.object({
   window: z.enum(["15m", "1h", "24h"]).default("1h"),
@@ -662,6 +678,13 @@ export const dashboardRouter = {
         context.operator.mode === "writable" && Boolean(context.workerController?.setWorkerPaused);
       return readDashboardWorkers(context.database, context.configuredWorkers, canManageWorkers);
     }),
+    /**
+     * The statistics export: the rolling statistics and the current settings of the database as one
+     * read-only document, for analysis outside Workhorse.
+     */
+    statsExport: procedure
+      .input(statsExportInput)
+      .handler(({ context, input }) => readDashboardStatsExport(context.database, input)),
     settings: procedure.handler(({ context }) =>
       readDashboardSettings(
         context.database,

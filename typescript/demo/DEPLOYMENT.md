@@ -499,7 +499,8 @@ versions, so `Deprecation` and `Sunset` response headers do not apply. This poli
 transport and the edge allowlist unchanged.
 
 The demo keeps anonymous operator controls available, and the server limits each client to a burst
-of five mutations and then twelve mutations per minute. The proxy in front of it must append the
+of five mutations and then twelve mutations per minute. A statistics export read spends from the
+same budget, because one export can run for seconds. The proxy in front of it must append the
 address it observes to `X-Forwarded-For`; the server uses the right-most address so a caller cannot
 choose the rate-limit key. When single-admin credentials are set, the dashboard's login throttle
 counts failed logins by that same address, so each client gets its own failure window. Any
@@ -519,8 +520,8 @@ length. A request has sixty seconds to arrive in full; past that the server answ
 the connection. Once the application starts handling a request, it has another sixty seconds to
 answer before the server answers 504 in its place.
 
-More than four operator mutations executing at once answer 503. A mutation keeps its slot until its
-database transaction commits or rolls back, even after its client disconnects or receives a 504.
+At most four operator mutations and statistics export reads execute at once. The server refuses
+a fifth with 503 before it starts. A mutation keeps its slot until its database transaction commits or rolls back, even after its client disconnects or receives a 504.
 PostgreSQL cancels any statement inside an operator mutation after ten seconds, which rolls the
 mutation back.
 
@@ -704,8 +705,8 @@ therefore makes this release one offline cutover. For this release only, deploy 
    applies 0025 and leaves the database at version 25. Without `--yes`, the command applies nothing
    and names any old worker that still heartbeated inside its lease.
 4. From the same image, run `workhorse schema migrate` again against each database. It applies the
-   additive steps after 0025 and leaves the database at version 112.
-5. Deploy the new release as usual. Its pre-deploy hook finds version 112, installs the demo's own
+   additive steps after 0025 and leaves the database at version 113.
+5. Deploy the new release as usual. Its pre-deploy hook finds version 113, installs the demo's own
    tables, and verifies both workspaces before any container starts.
 
 The CLI reads the database from `--database-url`, `WORKHORSE_DATABASE_URL`, or `DATABASE_URL`. Pass
@@ -803,13 +804,15 @@ stage, so a new commit invalidates none of the cached layers.
 
 ### Dashboard schema
 
-The current build ships Workhorse schema version 112; its packaged migrations carry a version 6
+The current build ships Workhorse schema version 113; its packaged migrations carry a version 6
 baseline forward to it. Version 25 is a contract step, which the
 [fast-tier cutover](#the-fast-tier-release-needs-one-offline-cutover) applies. Versions 26 through
-112 are additive, so the ordinary schema step applies them to a database at version 25. Every client in
-this build refuses mutations against a schema below 112, because every statement catalogue of this
-build names `create_task_group_v2` and the four other task group functions that version 112 adds.
-Run `workhorse schema migrate` before any process from this build starts. Migration 0113 produces
+113 are additive, so the ordinary schema step applies them to a database at version 25. Every client in
+this build refuses mutations against a schema below 113, because every statement catalogue of this
+build names `dashboard_stats_export_v1`, which version 113 adds. Run `workhorse schema migrate`
+before any process from this build starts. Migration 0114 produces version 113. It adds
+`dashboard_stats_export_v1`, the statistics export, and two internal functions. It changes
+no stored data and raises the floor to 113. Migration 0113 produces
 version 112. It adds the nullable column `task_group.name` with no default, the five `_v2` task
 group functions that return the name, and the `search` key of `dashboard_task_groups_v1`. The step
 changes no stored data and raises the floor to 112. Migration 0112 produces

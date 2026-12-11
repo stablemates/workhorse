@@ -236,6 +236,45 @@ function goDeclaration(name: string, schema: Schema): string {
   return `type ${exportedName(name)} ${goType(schema)}\n`;
 }
 
+/** Python keywords. A TypedDict class cannot declare a field with one of these names. */
+const pythonKeywords = new Set([
+  "False",
+  "None",
+  "True",
+  "and",
+  "as",
+  "assert",
+  "async",
+  "await",
+  "break",
+  "class",
+  "continue",
+  "def",
+  "del",
+  "elif",
+  "else",
+  "except",
+  "finally",
+  "for",
+  "from",
+  "global",
+  "if",
+  "import",
+  "in",
+  "is",
+  "lambda",
+  "nonlocal",
+  "not",
+  "or",
+  "pass",
+  "raise",
+  "return",
+  "try",
+  "while",
+  "with",
+  "yield",
+]);
+
 function pythonDeclaration(name: string, schema: Schema, names: WeakMap<Schema, string>): string {
   const typeName = pythonName(name);
   if (typeName === "JSON") {
@@ -246,9 +285,17 @@ function pythonDeclaration(name: string, schema: Schema, names: WeakMap<Schema, 
   }
   const required = new Set((schema.required as string[] | undefined) ?? []);
   const properties = schema.properties as Record<string, Schema>;
+  const fieldType = (field: string, child: Schema) =>
+    `${required.has(field) ? "Required" : "NotRequired"}[${pythonType(child, names)}]`;
+  // A field named with a keyword, such as the `from` of an interval, needs the functional syntax.
+  if (Object.keys(properties).some((field) => pythonKeywords.has(field))) {
+    const entries = Object.entries(properties).map(
+      ([field, child]) => `        "${field}": ${fieldType(field, child)},`,
+    );
+    return `${typeName} = TypedDict(\n    "${typeName}",\n    {\n${entries.join("\n")}\n    },\n    total=False,\n)\n`;
+  }
   const fields = Object.entries(properties).map(
-    ([field, child]) =>
-      `    ${field}: ${required.has(field) ? "Required" : "NotRequired"}[${pythonType(child, names)}]`,
+    ([field, child]) => `    ${field}: ${fieldType(field, child)}`,
   );
   return `class ${typeName}(TypedDict, total=False):\n${fields.length > 0 ? fields.join("\n") : "    pass"}\n`;
 }

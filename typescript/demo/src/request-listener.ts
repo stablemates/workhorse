@@ -96,7 +96,7 @@ export function createDemoRequestListener(
       return;
     }
     if (!options.mutationGuard.tryAcquire(request)) {
-      reject(503, "Too many concurrent operator mutations", 1);
+      reject(503, "Too many concurrent operator requests", 1);
       return;
     }
     let released = false;

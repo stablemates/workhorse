@@ -1499,7 +1499,9 @@ The demo states its workspace mode at startup:
 
 #### Write rate limit
 
-The demo HTTP server applies a process-local token bucket to writable dashboard RPC paths.
+The demo HTTP server applies a process-local token bucket to writable dashboard RPC paths and to
+the `statsExport` read. One statistics export reads the rolling statistics of its whole window and
+can run for seconds.
 
 - Each client can spend a burst of five tokens.
 - Tokens refill at twelve per minute.
@@ -1509,7 +1511,7 @@ The demo HTTP server applies a process-local token bucket to writable dashboard 
   bucket.
 - Rejected requests return `429`, `Retry-After`, and `Cache-Control: no-store`. The rejection
   happens before the request reaches the dashboard host or appends an audit row.
-- Reads, assets, login routes, and `/up` do not spend tokens.
+- Other reads, assets, login routes, and `/up` do not spend tokens.
 
 #### Request bounds
 
@@ -1518,8 +1520,8 @@ The demo server applies three further bounds before a request reaches the applic
 1. If the declared `Content-Length` of a request exceeds 131,072 bytes, the server refuses it with
    `413`. If a `POST`, `PUT`, or `PATCH` arrives with `Transfer-Encoding` but no declared length,
    the server refuses it with `411`.
-2. At most four operator mutations can run concurrently. Admissions beyond that answer `503` with
-   `Retry-After`.
+2. At most four operator mutations and `statsExport` reads can run concurrently. Admissions beyond
+   that answer `503` with `Retry-After`.
 3. The server sets `server.requestTimeout` to 60,000 milliseconds. This value also bounds how slowly
    an in-limit body can arrive.
 

@@ -1062,6 +1062,33 @@ const UNVERIFIED_COMPATIBILITY: &str =
 mod tests {
     use super::*;
 
+    /// The host reads each JSON number as the nearest double, with ties to even, as `JSON.parse`
+    /// does. statsExport truncates windowDays and pairLimit, so a double next to the nearest one
+    /// can select another window. Without the `float_roundtrip` feature, serde_json gives
+    /// 1.0000000000000002 for the first tie and 0 for the token just past half the smallest
+    /// subnormal double.
+    #[tokio::test]
+    async fn reads_each_stats_export_number_as_the_nearest_double() {
+        let half = "2.4703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081799618989828234772285886546332835517796989819938739800539093906315035659515570226392290858392449105184435931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470454020828166226237857393450736339007967761930577506740176324673600968951340535537458516661134223766678604162159680461914467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186948667994968324049705821028513185451396213837722826145437693412532098591327667236328125e-324";
+        let past_half = half.replace("328125e-324", "328126e-324");
+        let cases = [
+            ("1.00000000000000011102230246251565404236316680908203125", 1.0),
+            ("1.99999999999999988897769753748434595763683319091796875", 2.0),
+            (half, 0.0),
+            (past_half.as_str(), 5e-324),
+            ("0e2147483648", 0.0),
+        ];
+        for (token, expected) in cases {
+            let body =
+                format!(r#"{{"json":{{"windowDays":{token},"pairLimit":{token},"grain":"day"}}}}"#);
+            let input =
+                read_input("statsExport", Full::new(bytes::Bytes::from(body))).await.unwrap();
+            assert_eq!(input["windowDays"].as_f64(), Some(expected), "{token}");
+            assert_eq!(input["pairLimit"].as_f64(), Some(expected), "{token}");
+            assert_eq!(input["grain"], "day");
+        }
+    }
+
     #[test]
     fn canonical_host_drops_only_the_default_port() {
         assert_eq!(canonical_host("Example.COM:80", "http"), "http://example.com");

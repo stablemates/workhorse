@@ -72,6 +72,13 @@ import {
   encodeExternalWaitValue,
 } from "../queue/external-waits.js";
 import { ADMIN_COMMANDS, CLI_OPTIONS } from "./surface.js";
+import {
+  StatsExportTimeoutError,
+  openStatsExportDestinations,
+  parseStatsExportFlags,
+  runStatsExport,
+} from "./stats-export.js";
+import { StatsExportTooLargeError } from "../stats-export/serialize.js";
 
 const ADMIN_HELP = `Usage: workhorse admin <command> [options]
 
@@ -95,6 +102,8 @@ Inspection commands (safe, read-only):
   task-group <group-id>
                Show one task group with its counts, one page of member tasks, and its
                newest 100 events.
+  stats-export Write the statistics export: the rolling statistics, the current settings and
+               the source of each setting as one JSON document, for analysis outside Workhorse.
 
 Guarded commands (mutate; require --env and confirmation):
   cancel <task-id>     Request cooperative cancellation of one task.
@@ -157,6 +166,21 @@ Listing options:
                      100 member tasks by default and 1000 at most.
   --page <number>    Show this task-groups page, from 1 through 1000. Read the next page when
                      the JSON "hasMore" is true.
+
+Statistics export options (stats-export; the output is JSON with or without --json):
+  --window-days <n>  Days of statistics: 1 to 90 for hour grain, 1 to 400 for day grain (default 7).
+  --grain <hour|day> Bucket size of the stats table (default hour).
+  --pair-limit <n>   (queue, task type) pairs kept by name, 1 to 200 (default 50).
+  --alias-labels     Replace queue, task type, budget, and namespace names with aliases.
+  --include-error-names
+                     Keep application error names. By default they become AppError<n>.
+  --include-error-messages
+                     Add error messages. Workhorse does not clean them.
+  --alias-map <file> Write the alias map to this regular file. It must not be the export file,
+                     standard output, or standard error. Without it, no map is written.
+  --timeout-ms <n>   Statement timeout of the read, 1000 to 600000 (default 15000).
+  --output <file>    Write the export to this file instead of standard output. --output and
+                     --alias-map refuse a symbolic link to a missing file and create no file.
   --after <position> Show the task-group member tasks after this position, the JSON "nextAfter".
   --search <text>    Show the task-groups whose name or ID contains this text, without regard to
                      case. * matches any text. At most 200 characters.
@@ -547,6 +571,15 @@ export async function runAdminCommand(
     tier: ["set-tier"],
     "record-attempts": ["set-history"],
     "record-claims": ["set-history"],
+    "window-days": ["stats-export"],
+    grain: ["stats-export"],
+    "pair-limit": ["stats-export"],
+    "alias-labels": ["stats-export"],
+    "alias-map": ["stats-export"],
+    "include-error-names": ["stats-export"],
+    "include-error-messages": ["stats-export"],
+    "timeout-ms": ["stats-export"],
+    output: ["stats-export"],
   };
   for (const [flag, commands] of Object.entries(scopedOptions)) {
     if (values[flag as keyof typeof values] !== undefined && !commands.includes(command)) {
@@ -592,6 +625,33 @@ export async function runAdminCommand(
     finishedAfter,
     finishedBefore,
   };
+  if (command === "stats-export") {
+    // A read-only command: no target check, confirmation, or audit flags.
+    for (const flag of ["env", "yes", "actor", "reason", "request-id"] as const) {
+      if (values[flag] !== undefined) {
+        throw new CliUsageError(`admin ${command} does not support --${flag}`);
+      }
+    }
+    const options = parseStatsExportFlags(values);
+    // The pool opens before the files, because openDatabasePool can refuse the URL. Then a refused
+    // URL leaves no file and no open descriptor. The pool connects only when the export reads, and
+    // the command borrows one connection of it.
+    const exportPool = openDatabasePool(resolveDatabaseUrl(values));
+    try {
+      const destinations = openStatsExportDestinations(options);
+      await runStatsExport(exportPool, options, destinations, io);
+    } catch (error) {
+      if (error instanceof StatsExportTimeoutError || error instanceof StatsExportTooLargeError) {
+        io.error(`${error.message}\n`);
+        process.exitCode = 1;
+        return;
+      }
+      throw error;
+    } finally {
+      await exportPool.end();
+    }
+    return;
+  }
   const json = values.json ?? false;
   const pool = openDatabasePool(resolveDatabaseUrl(values));
   const client = new WorkhorseAdminClient(pool);

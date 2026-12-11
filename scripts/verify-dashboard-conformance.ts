@@ -61,6 +61,12 @@ export interface DashboardConformanceExchange {
   method?: string;
   /** Literal JSON request body (the oRPC envelope), after `$ref` resolution. */
   request: JsonValue;
+  /**
+   * The exact request body. When it is present, the runner sends it in place of `request`, with no
+   * `$ref` resolution. It holds a number that a parsed JSON value of a runner cannot keep, such as
+   * `1e400` or `1.9999999999999999`. Then `request` is `null`.
+   */
+  requestText?: string;
   expect: { status: number; body: JsonValue };
   capture?: Record<string, string>;
   /**
@@ -120,7 +126,7 @@ export function conformanceExchangeRequest(
     `${base}${harness.basePath}/rpc/dashboard/${exchange.procedure}`,
     method === "GET" || method === "HEAD"
       ? { method, headers }
-      : { method, headers, body: JSON.stringify(body) },
+      : { method, headers, body: exchange.requestText ?? JSON.stringify(body) },
   );
 }
 

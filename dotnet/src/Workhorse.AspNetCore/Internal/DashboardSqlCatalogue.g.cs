@@ -137,6 +137,12 @@ internal static class DashboardSqlCatalogue
         "SELECT workhorse.dashboard_system_v1($1::jsonb) AS result",
         1);
 
+    /// <summary><c>dashboard_stats_export_v1</c> (internal, admin).</summary>
+    internal static readonly Statement DashboardStatsExportV1 = new(
+        "dashboard_stats_export_v1",
+        "SELECT workhorse.dashboard_stats_export_v1($1::jsonb) AS result",
+        1);
+
     /// <summary><c>override_maintenance_policy_v2</c> (internal).</summary>
     internal static readonly Statement OverrideMaintenancePolicyV2 = new(
         "override_maintenance_policy_v2",
@@ -172,6 +178,7 @@ internal static class DashboardSqlCatalogue
         DashboardTaskValueV1,
         DashboardSettingsV1,
         DashboardSystemV1,
+        DashboardStatsExportV1,
         OverrideMaintenancePolicyV2,
         RevertMaintenancePolicyV2,
     ];

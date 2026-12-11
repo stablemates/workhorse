@@ -60,6 +60,7 @@ pub(super) const BUILT_INS: &[&str] = &[
     "taskGroups",
     "taskGroupDetail",
     "cancelTaskGroup",
+    "statsExport",
 ];
 
 /// How long one health document serves nearby reads. It matches the TypeScript, Go and Python
@@ -171,6 +172,14 @@ impl<E: Executor> Backend<E> {
             "taskDetail" => self.task_detail(input).await,
             "settings" => self.settings(writable).await,
             "system" => self.system(input).await,
+            // The SQL function applies each default, truncates and clamps each number, and reports it.
+            "statsExport" => match stats_export_query(document(input)) {
+                Ok(query) => {
+                    self.json_query(sql::DASHBOARD_STATS_EXPORT_V1, Some(Value::Object(query)))
+                        .await
+                }
+                Err(error) => Err(error.into()),
+            },
             "checkpointValue" => {
                 let result = self.optional_query(sql::DASHBOARD_CHECKPOINT_VALUE_V1, input).await;
                 found(result, "Checkpoint not found")
@@ -706,6 +715,26 @@ fn found(result: Result<Option<Value>, ProcedureError>, message: &str) -> Proced
     }
 }
 
+/// The `statsExport` input with `windowDays` and `pairLimit` as the nearest doubles, as
+/// `JSON.parse` reads them in the TypeScript host. `serde_json` keeps a 64-bit integer exactly, and
+/// SQL must get the same number from each host. A number past the double range is `BAD_REQUEST`,
+/// because `JSON.parse` reads it as infinity. Only these two fields change.
+fn stats_export_query(mut query: Map<String, Value>) -> Result<Map<String, Value>, RpcError> {
+    for field in ["windowDays", "pairLimit"] {
+        let Some(Value::Number(number)) = query.get(field) else {
+            continue;
+        };
+        let value = number.as_f64().unwrap_or(f64::INFINITY);
+        // JSON.stringify writes -0 as 0.
+        let value = if value == 0.0 { 0.0 } else { value };
+        let Some(number) = serde_json::Number::from_f64(value) else {
+            return Err(RpcError::bad_request(format!("{field} must be inside the double range")));
+        };
+        query.insert(field.to_owned(), Value::Number(number));
+    }
+    Ok(query)
+}
+
 fn document(input: Value) -> Map<String, Value> {
     match input {
         Value::Object(value) => value,
@@ -806,5 +835,20 @@ mod tests {
     #[test]
     fn snake_cases_setting_names() {
         assert_eq!(snake("taskEventRetentionDays"), "task_event_retention_days");
+    }
+
+    /// statsExport reads windowDays and pairLimit as doubles, as JSON.parse does in the
+    /// TypeScript host.
+    #[test]
+    fn reads_the_two_stats_export_numbers_as_doubles() {
+        let input: Value = serde_json::from_str(
+            r#"{"windowDays":9007199254740993,"pairLimit":-1e-20000,"grain":"day"}"#,
+        )
+        .unwrap();
+        let query = stats_export_query(document(input)).unwrap();
+        assert_eq!(
+            Value::Object(query).to_string(),
+            r#"{"grain":"day","pairLimit":0.0,"windowDays":9007199254740992.0}"#
+        );
     }
 }

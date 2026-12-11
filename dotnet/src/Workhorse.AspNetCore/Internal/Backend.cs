@@ -116,6 +116,9 @@ internal sealed class Backend
         ["settings"] = SettingsAsync,
         ["system"] = SystemAsync,
 
+        // The SQL function applies each default, truncates and clamps each number, and reports it.
+        ["statsExport"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardStatsExportV1, StatsExportQuery(input), token),
+
         // The function merges the definition into the current policy and caps each count.
         ["previewRetentionPolicy"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardRetentionPreviewV1, input, token),
         ["setQueuePaused"] = SetQueuePausedAsync,
@@ -614,6 +617,41 @@ internal sealed class Backend
         }
 
         return query;
+    }
+
+    /// <summary>
+    /// A copy of the <c>statsExport</c> input with <c>windowDays</c> and <c>pairLimit</c> as the
+    /// nearest doubles, as <c>JSON.parse</c> reads them in the TypeScript host. A JSON value keeps
+    /// the decimal text, and PostgreSQL refuses a <c>jsonb</c> number such as <c>1e-20000</c> that
+    /// <c>JSON.parse</c> reads as 0. A number past the double range is <c>BAD_REQUEST</c>, because
+    /// <c>JSON.parse</c> reads it as infinity. Only these two fields change.
+    /// </summary>
+    internal static JsonObject? StatsExportQuery(JsonObject? input)
+    {
+        if (input is null)
+        {
+            return null;
+        }
+
+        var copy = input.DeepClone().AsObject();
+        foreach (var field in (string[])["windowDays", "pairLimit"])
+        {
+            if (copy[field] is not JsonValue value || value.GetValueKind() != JsonValueKind.Number)
+            {
+                continue;
+            }
+
+            var number = double.Parse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture);
+            if (!double.IsFinite(number))
+            {
+                throw new DashboardRpcException(400, "BAD_REQUEST", $"{field} must be inside the double range");
+            }
+
+            // JSON.stringify writes -0 as 0.
+            copy[field] = number == 0 ? 0d : number;
+        }
+
+        return copy;
     }
 
     private static JsonObject With(JsonObject input, params (string Name, bool Value)[] flags)

@@ -59,6 +59,12 @@ export default defineConfig({
         replacement: fileURLToPath(new URL("./typescript/core/src/version.ts", import.meta.url)),
       },
       {
+        find: "@stablemates/workhorse/stats-export",
+        replacement: fileURLToPath(
+          new URL("./typescript/core/src/stats-export/index.ts", import.meta.url),
+        ),
+      },
+      {
         find: "workhorse",
         replacement: fileURLToPath(new URL("./typescript/core/src/index.ts", import.meta.url)),
       },

@@ -8,6 +8,7 @@
     "gofmt",
     "gradle",
     "mise",
+    "mkfifo",
     "rustfmt",
     "uv"
   ],

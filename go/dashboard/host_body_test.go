@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -254,5 +255,94 @@ func TestDeclaredOnlyKeepsFreeJSONInLinearTime(t *testing.T) {
 	}).(map[string]any)
 	if _, exists := tasks["cursor"].(map[string]any)["undeclared"]; exists {
 		t.Fatal("the filter kept an undeclared key inside an anyOf branch")
+	}
+}
+
+// A signal payload and a human decision are free JSON, and PostgreSQL stores a large integer
+// exactly. Only statsExport reads its two numbers as doubles, so these checks do not change. An
+// integer inside the double range keeps its digits. As before, the Go host refuses an integer past
+// the double range, as the TypeScript and Rust hosts do (docs/parity.md, Integer semantics).
+func TestValidateInputKeepsALargeIntegerInFreeJSON(t *testing.T) {
+	common := `"id":"00000000-0000-4000-8000-000000000001","name":"n","idempotencyKey":"k",` +
+		`"audit":{"actor":"a","reason":"r","requestId":"q"},`
+	validate := func(name, body string) (any, error) {
+		envelope, err := decodeEnvelope([]byte(body))
+		if err != nil {
+			return nil, err
+		}
+		return envelope.JSON, ValidateInput(name, envelope.JSON)
+	}
+	for _, digits := range []int{300, 309} {
+		large := "1" + strings.Repeat("0", digits)
+		for name, body := range map[string]string{
+			"signalTask":        `{"json":{` + common + `"payload":{"count":[` + large + `,-` + large + `]}}}`,
+			"completeHumanWait": `{"json":{` + common + `"result":` + large + `}}`,
+		} {
+			input, err := validate(name, body)
+			if digits == 309 {
+				if err == nil {
+					t.Fatalf("%s accepted an integer past the double range", name)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if written := string(mustJSON(input)); !strings.Contains(written, large) {
+				t.Fatalf("%s changed the large integer: %s", name, written)
+			}
+		}
+	}
+}
+
+// statsExport reads windowDays and pairLimit as doubles, as JSON.parse does in the TypeScript host.
+func TestStatsExportQueryReadsTheTwoNumbersAsDoubles(t *testing.T) {
+	input := map[string]any{
+		"windowDays": json.Number("1.9999999999999999"), "pairLimit": json.Number("-1e-20000"),
+		"grain": "day", "includeErrorMessages": true,
+	}
+	query, err := statsExportQuery(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written := string(mustJSON(query)); written != `{"grain":"day","includeErrorMessages":true,"pairLimit":0,"windowDays":2}` {
+		t.Fatalf("got %s", written)
+	}
+	if input["pairLimit"] != json.Number("-1e-20000") {
+		t.Fatal("statsExportQuery changed its input")
+	}
+	_, err = statsExportQuery(map[string]any{"pairLimit": json.Number("1e400")})
+	var refused *RPCError
+	if !errors.As(err, &refused) || refused.Status != 400 || refused.Code != "BAD_REQUEST" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// nearestDouble rounds a long token exactly. strconv.ParseFloat reads the first token as 0.
+func TestNearestDoubleReadsLongTokensExactly(t *testing.T) {
+	cases := map[string]float64{
+		"2" + strings.Repeat("0", 10000) + "e-10000":  2,
+		"0." + strings.Repeat("0", 10000) + "3e10001": 3,
+		"0e2147483648":            0,
+		"0e99999999999999999999":  0,
+		"1e-99999999999999999999": 0,
+		"1.9999999999999999":      2,
+		"2.5e-324":                5e-324,
+		"2.4703282292062327e-324": 0,
+		"2.4703282292062328e-324": 5e-324,
+		"1.7976931348623158e308":  math.MaxFloat64,
+		"-0":                      0,
+		"25E+0":                   25,
+	}
+	for token, want := range cases {
+		got, err := nearestDouble(token)
+		if err != nil || got != want {
+			t.Errorf("nearestDouble(%.40q) = %v, %v; want %v", token, got, err, want)
+		}
+	}
+	for _, token := range []string{"1e400", "1.7976931348623159e308", "1e99999999999999999999"} {
+		if got, _ := nearestDouble(token); !math.IsInf(got, 1) {
+			t.Errorf("nearestDouble(%q) = %v; want +Inf", token, got)
+		}
 	}
 }

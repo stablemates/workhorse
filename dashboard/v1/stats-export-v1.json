@@ -1,0 +1,1138 @@
+{
+  "exportVersion": 1,
+  "sqlFunction": "workhorse.dashboard_stats_export_v1",
+  "procedure": "statsExport",
+  "tables": [
+    {
+      "name": "pairs",
+      "columns": [
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "queue",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null only for the queueOverflow pair."
+        },
+        {
+          "name": "taskType",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null for an exportOverflow pair and for the queueOverflow pair."
+        },
+        {
+          "name": "pairKind",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "queueId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null only for the queueOverflow pair."
+        },
+        {
+          "name": "taskTypeId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when taskType is null."
+        }
+      ],
+      "csvAddedColumns": null
+    },
+    {
+      "name": "stats",
+      "columns": [
+        {
+          "name": "bucketStart",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "enqueued",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "taskSucceeded",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "taskFailed",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "taskCanceled",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptSucceeded",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptFailed",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptRetry",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptLeaseExpired",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptCanceled",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptDeadlineOrTimeout",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptDurationMeanMs",
+          "type": "number",
+          "unit": "ms",
+          "grain": "attempt",
+          "nullable": true,
+          "null": "Null when attempts is 0."
+        },
+        {
+          "name": "retryRatio",
+          "type": "number",
+          "unit": "ratio",
+          "grain": "attempt",
+          "nullable": true,
+          "null": "Null when attempts is 0."
+        },
+        {
+          "name": "waitP50Ms",
+          "type": "number",
+          "unit": "ms",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when no task was first claimed in the bucket."
+        },
+        {
+          "name": "waitP95Ms",
+          "type": "number",
+          "unit": "ms",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when no task was first claimed in the bucket."
+        },
+        {
+          "name": "waitP99Ms",
+          "type": "number",
+          "unit": "ms",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when no task was first claimed in the bucket."
+        }
+      ],
+      "csvAddedColumns": {
+        "after": "pairId",
+        "columns": [
+          "queue",
+          "taskType"
+        ]
+      }
+    },
+    {
+      "name": "queues",
+      "columns": [
+        {
+          "name": "queueId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "queue",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "tier",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "tierInWindow",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attemptCoverage",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "waitCoverage",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "paused",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "controlSource",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "controlUpdatedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when no queue_control row exists."
+        },
+        {
+          "name": "recordAttempts",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null for a full-tier queue, which records all history."
+        },
+        {
+          "name": "recordClaims",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null for a full-tier queue, which records all history."
+        },
+        {
+          "name": "rateLimit",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "rateIntervalMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "rateBurst",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "perKeyLimit",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the queue has no per-key rate limit."
+        },
+        {
+          "name": "perKeyIntervalMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no per-key rate limit."
+        },
+        {
+          "name": "perKeyBurst",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the queue has no per-key rate limit."
+        },
+        {
+          "name": "rateLimitSource",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "rateLimitUpdatedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "availableTokens",
+          "type": "number",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "maxActive",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the queue has no concurrency policy."
+        },
+        {
+          "name": "maxActivePerKey",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the policy has no per-key limit or the queue has no concurrency policy."
+        },
+        {
+          "name": "concurrencySource",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no concurrency policy."
+        },
+        {
+          "name": "concurrencyUpdatedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no concurrency policy."
+        },
+        {
+          "name": "liveWorkers",
+          "type": "integer",
+          "unit": "count",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "liveWorkerSlots",
+          "type": "integer",
+          "unit": "count",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "rateLimitNamespaceId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no rate limit policy."
+        },
+        {
+          "name": "concurrencyNamespaceId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no concurrency policy."
+        },
+        {
+          "name": "defaultRetryPolicy",
+          "type": "json",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no default: a new task without a policy of its own then has no policy, and taskSettings.retryPolicy describes that case."
+        },
+        {
+          "name": "defaultRetryPolicySource",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the queue has no default."
+        },
+        {
+          "name": "defaultRetryPolicyUpdatedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when no call ever set or cleared the default of the queue."
+        }
+      ],
+      "csvAddedColumns": null
+    },
+    {
+      "name": "backlog",
+      "columns": [
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "ready",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "scheduled",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "waiting",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "blocked",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "active",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "oldestReadyAgeMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the pair has no ready task, or when the live read hit its limit, because the oldest ready task can be in the rows not read."
+        }
+      ],
+      "csvAddedColumns": {
+        "after": "pairId",
+        "columns": [
+          "queue",
+          "taskType"
+        ]
+      }
+    },
+    {
+      "name": "budgets",
+      "columns": [
+        {
+          "name": "budget",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "maxActive",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the budget has no concurrency limit."
+        },
+        {
+          "name": "rateLimit",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the budget has no rate."
+        },
+        {
+          "name": "rateIntervalMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when the budget has no rate."
+        },
+        {
+          "name": "rateBurst",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the budget has no rate."
+        },
+        {
+          "name": "source",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "updatedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "availableTokens",
+          "type": "number",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when the budget has no rate."
+        },
+        {
+          "name": "activeNow",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null for a budget past the first 100 in name order (statusAvailable is false)."
+        },
+        {
+          "name": "activeNowLowerBound",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "statusAvailable",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "budgetId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "namespaceId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        }
+      ],
+      "csvAddedColumns": null
+    },
+    {
+      "name": "policies",
+      "columns": [
+        {
+          "name": "policy",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "field",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "value",
+          "type": "json",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "A retention window of null means that the category is kept without a time limit."
+        },
+        {
+          "name": "source",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "applicationValue",
+          "type": "json",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "A retention window of null means that the category is kept without a time limit."
+        },
+        {
+          "name": "changedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when no such audit entry exists, which includes a value that the application set and nobody reverted. Always null for queueHealth, which keeps no audit per field."
+        },
+        {
+          "name": "rowUpdatedAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null for maintenance and retention."
+        }
+      ],
+      "csvAddedColumns": null
+    },
+    {
+      "name": "taskSettings",
+      "columns": [
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "combination",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "maxAttempts",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": true,
+          "null": "In an other row: several values. Never null in a top row."
+        },
+        {
+          "name": "retryPolicy",
+          "type": "json",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "In a top row: no policy, because neither the request nor a queue default at the enqueue gave one. A handler failure then waits ((attempt - 1)^4 + 15 + floor(random() * 10) * attempt) seconds, and a lease recovery or an execution timeout retries at once. A queue default set later does not change such a task. In an other row: several values."
+        },
+        {
+          "name": "executionTimeoutMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "attempt",
+          "nullable": true,
+          "null": "In a top row: no timeout (0 also means no timeout). In an other row: several values."
+        },
+        {
+          "name": "hasDeadline",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "task",
+          "nullable": true,
+          "null": "In an other row: several values."
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "unit": "none",
+          "grain": "task",
+          "nullable": true,
+          "null": "In an other row: several values. Never null in a top row."
+        },
+        {
+          "name": "budget",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "In a top row: no budget. In an other row: several values."
+        },
+        {
+          "name": "tasks",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "source",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "budgetId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when budget is null."
+        }
+      ],
+      "csvAddedColumns": {
+        "after": "pairId",
+        "columns": [
+          "queue",
+          "taskType"
+        ]
+      }
+    },
+    {
+      "name": "keySpread",
+      "columns": [
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "tasks",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "tasksWithoutKey",
+          "type": "integer",
+          "unit": "count",
+          "grain": "task",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "distinctKeys",
+          "type": "integer",
+          "unit": "count",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "topKeyShare",
+          "type": "number",
+          "unit": "ratio",
+          "grain": "task",
+          "nullable": true,
+          "null": "Null when no task of the pair has a key."
+        }
+      ],
+      "csvAddedColumns": {
+        "after": "pairId",
+        "columns": [
+          "queue",
+          "taskType"
+        ]
+      }
+    },
+    {
+      "name": "errorNames",
+      "columns": [
+        {
+          "name": "errorId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "errorKind",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "errorName",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null for the overflow row, and for attempts that stored no name."
+        }
+      ],
+      "csvAddedColumns": null
+    },
+    {
+      "name": "errors",
+      "columns": [
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "errorId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "outcome",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "firstAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "lastAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "message",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null unless request.includeErrorMessages is true, and for overflow rows."
+        }
+      ],
+      "csvAddedColumns": {
+        "after": "pairId",
+        "columns": [
+          "queue",
+          "taskType"
+        ]
+      }
+    },
+    {
+      "name": "errorsHourly",
+      "columns": [
+        {
+          "name": "hourStart",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "pairId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "errorId",
+          "type": "integer",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "attempts",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        }
+      ],
+      "csvAddedColumns": {
+        "after": "pairId",
+        "columns": [
+          "queue",
+          "taskType"
+        ]
+      }
+    },
+    {
+      "name": "workers",
+      "columns": [
+        {
+          "name": "worker",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "queueIds",
+          "type": "integer[]",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "queuesTruncated",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "concurrency",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "activeSlots",
+          "type": "integer",
+          "unit": "count",
+          "grain": "attempt",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "draining",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "leaseMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "heartbeatMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "pollMs",
+          "type": "integer",
+          "unit": "ms",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "lastSeenAt",
+          "type": "timestamp",
+          "unit": "timestamp",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "reportSource",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "paused",
+          "type": "boolean",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        },
+        {
+          "name": "pausedSource",
+          "type": "text",
+          "unit": "none",
+          "grain": "none",
+          "nullable": false,
+          "null": "Never null."
+        }
+      ],
+      "csvAddedColumns": null
+    }
+  ],
+  "aliasMap": {
+    "columns": [
+      {
+        "name": "kind",
+        "type": "text",
+        "values": [
+          "queue",
+          "taskType",
+          "budget",
+          "namespace",
+          "errorName"
+        ]
+      },
+      {
+        "name": "alias",
+        "type": "text"
+      },
+      {
+        "name": "value",
+        "type": "text"
+      }
+    ]
+  }
+}
