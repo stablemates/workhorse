@@ -626,7 +626,12 @@ const (
 	maintenanceErrorCodeField        = "code"
 	maintenanceStatementKind         = "maintenance"
 	claimStatementKind               = "claim"
-	handlerFailedSpanStatusMessage   = "handler failed"
+	// An exception event of a span carries only these two fields (SM-2116).
+	exceptionEventName        = "exception"
+	exceptionTypeAttribute    = "exception.type"
+	exceptionEscapedAttribute = "exception.escaped"
+	// The RecordError of OpenTelemetry joins the package path and the name of a named type with it.
+	errorTypePathSeparator = "."
 
 	traceParentField         = "traceparent"
 	traceStateField          = "tracestate"

@@ -244,8 +244,8 @@ func TestWorkerKeepsAPanicAfterShutdownUnreleased(t *testing.T) {
 				exceptions++
 			}
 		}
-		if span.Status.Code != codes.Error || span.Status.Description != "handler failed" || exceptions != 1 {
-			t.Fatalf("the handler span has status %v %q and %d exceptions, want one exception and handler failed",
+		if span.Status.Code != codes.Error || span.Status.Description != "" || exceptions != 1 {
+			t.Fatalf("the handler span has status %v %q and %d exceptions, want one exception and no description",
 				span.Status.Code, span.Status.Description, exceptions)
 		}
 	}

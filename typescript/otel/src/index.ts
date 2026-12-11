@@ -118,16 +118,27 @@ const carrierGetter: TextMapGetter<Record<string, string | undefined>> = {
   get: (carrier, key) => carrier[key.toLowerCase()],
 };
 
-function safeException(error: unknown): Error | string {
+/**
+ * The `exception.type` of an error: a string or number `code`, else a string `name`. This is the
+ * choice of OpenTelemetry's `recordException` for these values. Another `code`, such as an object,
+ * is not read as text, because its conversion can give any text, also a value of a task. A value
+ * that is not an object gives its `typeof`.
+ */
+function exceptionType(error: unknown): string {
+  if (typeof error !== "object" || error === null) return typeof error;
+  const code = ownOrInheritedValue(error, "code");
+  if (typeof code === "string" && code.length > 0) return code;
+  if (typeof code === "number" && code !== 0 && !Number.isNaN(code)) return String(code);
+  const name = ownOrInheritedValue(error, "name");
+  return typeof name === "string" && name.length > 0 ? name : "Error";
+}
+
+function ownOrInheritedValue(value: object, key: "code" | "name"): unknown {
   try {
-    if (error instanceof Error) return error;
+    return (value as Record<string, unknown>)[key];
   } catch {
-    // A revoked Proxy or hostile prototype trap throws on instanceof.
-  }
-  try {
-    return String(error);
-  } catch {
-    return `[unprintable ${typeof error}]`;
+    // A revoked Proxy or a hostile getter throws on the read.
+    return undefined;
   }
 }
 
@@ -146,7 +157,14 @@ function spanAdapter(span: Span): WorkhorseTelemetrySpan {
       return this;
     },
     recordException(error) {
-      span.recordException(safeException(error));
+      // An error can hold any text, also a value of a task, so the event carries no message and no
+      // stack trace. The Python, Ruby, JVM, and .NET SDKs write the same two fields (SM-2116). A
+      // span that does not record keeps no event, so the adapter does not read the error.
+      if (!span.isRecording()) return;
+      span.addEvent("exception", {
+        "exception.type": exceptionType(error),
+        "exception.escaped": false,
+      });
     },
   };
 }

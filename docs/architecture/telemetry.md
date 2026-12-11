@@ -59,7 +59,7 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.handler.batch.size`             | histogram, `{task}`     | Tasks delivered in one `BatchHandler` invocation, by queue, task type, and bounded full/partial flag.                                                                                                                                                                     |
 | `workhorse.handler.batch.linger`           | histogram, `ms`         | Time from the first member reaching its coordinator until batch dispatch, with the same attributes.                                                                                                                                                                       |
 | `workhorse.claim.duration`                 | histogram, `ms`         | One claim observation, by queue and the bounded `workhorse.claim.result` values `claimed` and `empty`. An observation is a claim statement in TypeScript and a queue probe in the other SDKs ([Claim duration observations](#claim-duration-observations)).               |
-| `workhorse.leases.expired`                 | counter, `{lease}`      | Leases that `recover_expired_v1` recovers. A zero-result pass emits nothing, except in TypeScript, which adds zero ([Recovery counter zero values](#recovery-counter-zero-values)).                                                                                       |
+| `workhorse.leases.expired`                 | counter, `{lease}`      | Leases that `recover_expired_v1` recovers. A zero-result pass emits nothing in each SDK ([Recovery counter zero values](#recovery-counter-zero-values)).                                                                                                                  |
 | `workhorse.schedule.fired`                 | counter, `{occurrence}` | One `fire_schedule_v1` call that returns a task ID, by schedule namespace and name.                                                                                                                                                                                       |
 | `workhorse.schedule.lag`                   | histogram, `s`          | Delay from the planned occurrence to a reading of the host clock, with the schedule attributes ([Schedule lag observations](#schedule-lag-observations)).                                                                                                                 |
 | `workhorse.worker.heartbeat.failure`       | counter, `{heartbeat}`  | Every per-task `heartbeat_many_v2` status other than `accepted`, `busy` too, by `workhorse.heartbeat.status`. TypeScript also counts the answers of `Queue.heartbeatStatus` and `Queue.tryHeartbeat`.                                                                     |
@@ -81,15 +81,14 @@ label the same.
 
 #### Recovery counter zero values
 
-The SDKs differ when a recovery recovers no lease. The Python, Go, Rust, Ruby, JVM, and .NET workers
-add to `workhorse.leases.expired` only a count above zero. The TypeScript `recordRecoveryTelemetry`
-also adds zero after `Queue.recoverExpired` and after an unskipped `recover` phase of `tick` without
-an error. A cumulative metric reader then exports a point with the value zero before the first
-recovered lease. A later zero leaves the count as it was. Thus a query that checks if the series
-exists can give a different result for a TypeScript process.
+Each SDK adds to `workhorse.leases.expired` only a count above zero. A recovery that recovers no
+lease adds nothing. Thus the series has no point until a recovery recovers a lease. This rule
+applies to `Queue.recoverExpired` in TypeScript and to the `recover` phase of `tick` in each SDK.
 
-[SM-2119](https://linear.app/stablemates/issue/SM-2119) makes TypeScript add only a count above
-zero.
+Before [SM-2119](https://linear.app/stablemates/issue/SM-2119), the TypeScript
+`recordRecoveryTelemetry` also added zero. A metric reader then exported a point with the value zero
+before the first recovered lease, and a query that checked if the series existed gave a different
+result for a TypeScript process.
 
 #### Claim duration observations
 
@@ -845,26 +844,43 @@ without a handler. This difference stays:
   [Rust spans](#rust-spans) states. [Span and instrument
   differences](../parity.md#span-and-instrument-differences) records the decision.
 
-The details of the error also differ. The TypeScript and Go workers record the error through the
-OpenTelemetry API. The TypeScript `withSpan` helper gives the original error to `recordException`.
-The handler span does the same, unless the task redacts its error details. Thus a TypeScript
-`exception` event can carry `exception.type`, `exception.message`, and `exception.stacktrace`. This
-applies to each TypeScript span that records an error, also to the enqueue, heartbeat, and schedule
-synchronization spans of the queue.
+An error can hold any text, also a value of a task. Thus each `exception` event of the TypeScript,
+Python, Go, Ruby, JVM, and .NET SDKs carries only two fields, and no error message or stack trace:
 
-A Go `exception` event carries `exception.type` and `exception.message`, and the Go worker also sets
-a status description. The Python, Ruby, JVM, and .NET handler events carry only `exception.type` and
-`exception.escaped`, with no status description. The JVM and .NET enqueue events and the JVM
-schedule synchronization event have the same two fields. This difference changes:
-[SM-2116](https://linear.app/stablemates/issue/SM-2116) makes each TypeScript and Go `exception`
-event carry only `exception.type` and `exception.escaped`. It also removes the Go status
-description, because an error can hold a value of a task.
+- `exception.type`, the type of the error
+- `exception.escaped`, always `false`
+
+This rule applies to each span that records an error, such as the handler, retry, enqueue,
+heartbeat, and schedule synchronization spans. The task option that redacts the error details does
+not change it. These workers also set the error status without a status description. The Rust
+handler span gets no `exception` event, as [Rust spans](#rust-spans) states.
+
+The value of `exception.type` follows the SDK. Each worker gives `RedactedTaskError` for a handler
+error of a task that redacts its error details. For other errors, the values are:
+
+- TypeScript: a non-empty string `code` or a number `code` other than `0` and `NaN`, else a
+  non-empty string `name`, else `Error`. This is the choice of the `recordException` of
+  OpenTelemetry for these values. The adapter does not convert a `code` of another type to text,
+  because that conversion can give any text. A thrown value that is not an `Error` gives `string`.
+  A string `code` or `name` goes into the event as it is, so an application must not put a value of
+  a task in them.
+- Go: the type of the error, such as `*pgconn.PgError`. This is the choice of the `RecordError` of
+  OpenTelemetry.
+- Python: the short name of the exception type.
+- Ruby: the full name of the exception type, or of its first named parent type.
+- JVM and .NET: the full name of the exception type on the handler span, and the short name on the
+  queue spans.
+
+A span that does not record gets no event, and the TypeScript adapter then does not read the error.
+
+Before [SM-2116](https://linear.app/stablemates/issue/SM-2116), a TypeScript event could also carry
+`exception.message` and `exception.stacktrace`, and a Go event carried `exception.message`. The Go
+worker also set a status description, such as `handler failed` or the text of a failed statement.
 
 A failed write of the `workhorse.retry` span differs too. The TypeScript and Go spans get the error
-status and an `exception` event, and the Go span also gets a status description. The Rust span gets
-the error status and a status description. The Python, Ruby, JVM, and .NET spans get neither. [Span
-and instrument differences](../parity.md#span-and-instrument-differences) names the issue that
-closes this gap.
+status and an `exception` event. The Rust span gets the error status and a status description. The
+Python, Ruby, JVM, and .NET spans get neither. [Span and instrument
+differences](../parity.md#span-and-instrument-differences) names the issue that closes this gap.
 
 The error status of the `workhorse.claim`, `workhorse.complete`, `workhorse.recovery`, and
 `workhorse.maintenance` spans differs too. If a statement in one of these spans fails, the
@@ -1592,7 +1608,8 @@ Worker hosts and process helpers also keep error text:
 If a phase of `tick_v1` returns an error, the Go worker also writes a warning without an
 `event.name`. Its body is the fixed text `Maintenance phase failed; the next tick retries it`. It
 carries `workhorse.maintenance.phase`, `workhorse.worker.id`, and the SQLSTATE of the error in
-`db.response.status_code`, but not the error text
+`db.response.status_code`, but not the error text. If the code is missing or is not five characters
+of `0`-`9` and `A`-`Z`, the warning has no `db.response.status_code`
 ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md), section
 6.2).
 

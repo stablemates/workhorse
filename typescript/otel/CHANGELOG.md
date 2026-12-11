@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The `exception` event of a span holds only `exception.type` and `exception.escaped`, with no
+  message and no stack trace (SM-2116). A span that does not record gets no event. The
+  [Unreleased entry of `CHANGELOG.md`](../../CHANGELOG.md) gives each change.
+
 ## 1.3.0 — 2026-12-10
 
 - No changes. This is a version-only release of the adapter. The npm packages, Python distribution,

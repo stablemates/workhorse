@@ -116,6 +116,36 @@ name in at most two lines, or a dash when the group has no name. The detail page
 shows "Task group" above the name, and shows the name in at most three lines. The full name and the
 full ID show when the pointer is on them.
 
+### An exception event of a span holds only the error type
+
+An error can hold any text, also a value of a task. Before, the `exception` event that
+`@stablemates/workhorse-otel` wrote on a Workhorse span also held `exception.message` and
+`exception.stacktrace`. Thus a trace backend could get a value of a task, also when the task
+redacts its error details. Now the event holds only `exception.type` and `exception.escaped`, which
+is always `false`, as in the Python, Ruby, JVM, and .NET SDKs (SM-2116). This change applies to
+each Workhorse span that records an error, such as the handler, retry, enqueue, heartbeat, and
+schedule synchronization spans.
+
+- `exception.type` is a non-empty string `code` or a number `code` other than `0` and `NaN`, else a
+  non-empty string `name`, else `Error`, as before. A `code` of another type, such as an object, is
+  no longer converted to text, so such an error gives its `name`. A thrown value that is not an
+  `Error` now gives `string`. Before, such an event had no type. A string `code` or `name` goes into
+  the event as it is, so do not put a value of a task in them.
+- A span that does not record gets no event, and the adapter does not read the error.
+- A trace query on `exception.message` or `exception.stacktrace` finds no event on a Workhorse span
+  from the bundled adapter. The failure envelope of the attempt keeps the error text, unless the
+  task redacts its error details or the write of the failure failed.
+- A custom `WorkhorseTelemetryProvider` still gets the error in `recordException`. It decides which
+  fields its event holds.
+
+### `workhorse.leases.expired` gets no zero point
+
+Before, a recovery that recovered no lease added zero to `workhorse.leases.expired`. This applied to
+`Queue.recoverExpired` and to the `recover` phase of `tick`. A metric reader then exported a point
+with the value zero, so the series existed before a lease expired. Now the worker adds only a count
+above zero, as the other six SDKs do (SM-2119). A query or an alert that checks if the series exists
+gets the same result for each SDK.
+
 ## 1.3.0 — 2026-12-10
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

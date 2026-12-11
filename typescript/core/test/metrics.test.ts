@@ -1029,6 +1029,36 @@ describe("Workhorse OpenTelemetry metrics", () => {
     ]);
   });
 
+  it("records no lease point when a recovery expires no lease", async () => {
+    const { Queue } = await import("../src/queue.js");
+    const database: Queryable = {
+      query: async <R extends QueryResultRow>(sql: string) =>
+        queryResult(
+          (sql.includes("tick_v1")
+            ? [
+                {
+                  phase: "recover",
+                  rows_affected: 0,
+                  duration_ms: 1,
+                  skipped_lock: false,
+                  error: null,
+                  expired_leases: 0,
+                  retried: 0,
+                },
+              ]
+            : [{ rows_affected: 0, expired_leases: 0, retried: 0 }]) as unknown as R[],
+        ),
+    };
+    const queue = new Queue(answerSchemaCheck(database));
+
+    await queue.recoverExpired();
+    await queue.tick();
+    await collect();
+
+    // The other six SDKs add only a count above zero, so the series has no point yet (SM-2119).
+    expect(metric("workhorse.leases.expired")?.dataPoints ?? []).toEqual([]);
+  });
+
   it("counts cancellation requests by their durable result", async () => {
     const { Queue } = await import("../src/queue.js");
     const database: Queryable = {

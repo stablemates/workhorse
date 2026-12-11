@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -134,7 +135,7 @@ func testRefusedSettlementOutcomes(
 		taskID, _ := attributes.Value("workhorse.task.id")
 		outcome, _ := attributes.Value("workhorse.handler.outcome")
 		spanOutcomes[taskID.AsString()] = outcome.AsString()
-		spanErrors[taskID.AsString()] = recordedExceptionMessages(tracetest.SpanStub{Events: span.Events})
+		spanErrors[taskID.AsString()] = recordedExceptionTypes(tracetest.SpanStub{Events: span.Events})
 	}
 	output := logs.String()
 	for _, testCase := range cases {
@@ -143,10 +144,14 @@ func testRefusedSettlementOutcomes(
 			if outcome := spanOutcomes[taskID]; outcome != testCase.span {
 				t.Errorf("handler span outcome = %q, want %q", outcome, testCase.span)
 			}
-			for _, message := range spanErrors[taskID] {
-				if message == context.Canceled.Error() {
-					t.Errorf("the handler span records the stop as an error: %v", spanErrors[taskID])
-				}
+			// The span records only a handler error that the worker sent to fail_v1. The stop and a
+			// refused completion are not errors, so they add no event.
+			var want []string
+			if handlerFails && !afterStop {
+				want = []string{"*errors.errorString"}
+			}
+			if !slices.Equal(spanErrors[taskID], want) {
+				t.Errorf("the handler span records the exception types %q, want %q", spanErrors[taskID], want)
 			}
 			if records := matchingLogRecords(t, output, "workhorse.task.execution_finished", map[string]any{
 				"workhorse.task.id": taskID, "workhorse.handler.outcome": testCase.outcome,

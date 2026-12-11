@@ -360,7 +360,9 @@ export function recordRecoveryTelemetry(
     "workhorse.recovery.expired_leases": recovery.expired_leases,
     "workhorse.recovery.retried": recovery.retried,
   });
-  telemetryMetrics.expiredLeases.add(recovery.expired_leases);
+  // A zero add makes the series exist before a lease expires. The other six SDKs add only a count
+  // above zero (SM-2119).
+  if (recovery.expired_leases > 0) telemetryMetrics.expiredLeases.add(recovery.expired_leases);
   const retriesByTask = new Map<string, { count: number; queue: string; type: string }>();
   for (const dimension of recovery.retry_dimensions ?? []) {
     const key = `${dimension.queue}\u0000${dimension.type}`;
