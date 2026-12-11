@@ -435,29 +435,46 @@ RSpec.describe W::Dashboard do
         {"id" => uuid, "name" => "go", "payload" => {}, "idempotencyKey" => " ", "audit" => audit})[0]).to eq(200)
     end
 
-    it "keeps an integer past the double range in a signal payload and a human decision" do
-      # Free JSON keeps a large integer exactly, as PostgreSQL stores it. Only statsExport reads its
-      # two numbers as doubles.
+    it "refuses a number past the double range in each field, also in free JSON" do
+      # JSON.parse in the TypeScript host reads such a number as infinity (ADR 0132).
       received = []
       record = ->(input, _actor) { received << input and {} }
-      app = dashboard(procedures: {signalTask: record, completeHumanWait: record})
+      app = dashboard(procedures: {signalTask: record, completeHumanWait: record, tasks: record})
+      post = lambda do |procedure, text|
+        env = env_for("/workhorse/rpc/dashboard/#{procedure}", method: "POST")
+        env["rack.input"] = StringIO.new(text)
+        status, _headers, body = app.call(env)
+        [status, JSON.parse(body.join)]
+      end
       uuid = "00000000-0000-4000-8000-000000000001"
-      large = 10**309
+      overflow = (1 << 1024) - (1 << 970)
+      signal = ->(payload) { %({"json":{"id":"#{uuid}","name":"go","payload":#{payload},"idempotencyKey":"k","audit":#{JSON.generate(audit)}}}) }
+      refusal = [400, {"json" => {"defined" => false, "code" => "BAD_REQUEST", "status" => 400,
+                                  "message" => "request body has a number past the double range"}}]
 
-      expect(rpc(app, "signalTask", {"id" => uuid, "name" => "go", "payload" => {"count" => large, "list" => [-large]},
-        "idempotencyKey" => "k1", "audit" => audit})[0]).to eq(200)
-      expect(rpc(app, "completeHumanWait", {"id" => uuid, "name" => "go", "result" => large,
-        "idempotencyKey" => "k2", "audit" => audit})[0]).to eq(200)
-      expect(received.map { |input| input["payload"] || input["result"] })
-        .to eq([{"count" => large, "list" => [-large]}, large])
+      expect(post.call("signalTask", signal.call(%({"count":#{overflow}})))).to eq(refusal)
+      expect(post.call("signalTask", signal.call(%({"list":[1,{"n":-#{overflow}}]})))).to eq(refusal)
+      expect(post.call("signalTask", signal.call(%({"n":1e400})))).to eq(refusal)
+      expect(post.call("signalTask", signal.call(%({"n":-#{"9" * 2000}})))).to eq(refusal)
+      expect(post.call("completeHumanWait", %({"json":{"id":"#{uuid}","name":"go","result":#{overflow},"idempotencyKey":"k","audit":#{JSON.generate(audit)}}}))).to eq(refusal)
+      expect(post.call("tasks", %({"json":{"queue":"mail","unknown":#{overflow}}}))).to eq(refusal)
+      expect(post.call("tasks", %({"json":{"queue":"mail","unknown":{"deep":[1e400]}}}))).to eq(refusal)
+      expect(received).to be_empty
+
+      # The largest integer below the overflow midpoint reads as the largest double. Free JSON keeps
+      # it exactly, and a digit run inside a string is text.
+      expect(post.call("signalTask", signal.call(%({"n":#{overflow - 1},"text":"#{"7" * 400}"})))[0]).to eq(200)
+      expect(received.map { |input| input["payload"] }).to eq([{"n" => overflow - 1, "text" => "7" * 400}])
     end
 
-    it "reads the two statsExport numbers from their tokens as the nearest double" do
-      # The json gem reads 0e2147483648 as Infinity. JSON.parse in the TypeScript host reads it as 0.
+    it "reads each float token as the nearest double in each procedure" do
+      # The json gem reads 0e2147483648 as Infinity, and it rounds a long token to the wrong double.
+      # JSON.parse in the TypeScript host reads each token as the nearest double (ADR 0132).
       received = []
-      app = dashboard(procedures: {statsExport: ->(input, _actor) { received << input and {} }})
-      post = lambda do |text|
-        env = env_for("/workhorse/rpc/dashboard/statsExport", method: "POST")
+      record = ->(input, _actor) { received << input and {} }
+      app = dashboard(procedures: {statsExport: record, signalTask: record, tasks: record})
+      post = lambda do |procedure, text|
+        env = env_for("/workhorse/rpc/dashboard/#{procedure}", method: "POST")
         env["rack.input"] = StringIO.new(text)
         app.call(env)[0]
       end
@@ -469,25 +486,97 @@ RSpec.describe W::Dashboard do
         "37666786041621596804619144672918403005300575308490487653917113865916462395249126236538818796362" \
         "39373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186" \
         "948667994968324049705821028513185451396213837722826145437693412532098591327667236328125e-324"
+      uuid = "00000000-0000-4000-8000-000000000001"
+      payload = %({"zero":0e2147483648,"negative":-0e-2147483649,"midpoint":#{midpoint},) +
+        %("past":#{midpoint.sub("125e-324", "126e-324")},"near":1.9999999999999999,"long":1#{"7" * 100_000}e-100000})
 
-      expect(post.call('{"json":{"pairLimit":0e2147483648,"windowDays":-0e-2147483649}}')).to eq(200)
-      expect(post.call(%({"json":{"pairLimit":#{midpoint},"windowDays":#{midpoint.sub("125e-324", "126e-324")}}}))).to eq(200)
-      expect(post.call('{"json":{"pairLimit":9007199254740993,"windowDays":1.9999999999999999}}')).to eq(200)
-      # The backend refuses Infinity with BAD_REQUEST, as the shared conformance exchanges check.
-      expect(post.call('{"json":{"windowDays":1e2147483648}}')).to eq(200)
-      # An exponent of more than nine digits decides the result without an integer conversion.
-      expect(post.call('{"json":{"pairLimit":5e-99999999999999,"windowDays":-7E+099999999999}}')).to eq(200)
-      expect(received).to eq([
-        {"pairLimit" => 0.0, "windowDays" => 0.0},
-        {"pairLimit" => 0.0, "windowDays" => 5.0e-324},
-        {"pairLimit" => 9007199254740992.0, "windowDays" => 2.0},
-        {"windowDays" => Float::INFINITY},
-        {"pairLimit" => 0.0, "windowDays" => -Float::INFINITY}
+      expect(post.call("signalTask", %({"json":{"id":"#{uuid}","name":"go","payload":#{payload},"idempotencyKey":"k","audit":#{JSON.generate(audit)}}}))).to eq(200)
+      expect(post.call("statsExport", '{"json":{"pairLimit":9007199254740993,"windowDays":1.9999999999999999}}')).to eq(200)
+      expect(post.call("statsExport", '{"json":{"pairLimit":5e-99999999999999,"windowDays":2.5}}')).to eq(200)
+      expect(post.call("tasks", '{"json":{"page":1.0000000000000001,"pageSize":0.5e2,"priority":1e-20000}}')).to eq(200)
+      expect(post.call("tasks", '{"json":{"page":1.5}}')).to eq(400)
+      expect(received).to match([
+        a_hash_including("payload" => {"zero" => 0.0, "negative" => 0.0, "midpoint" => 0.0, "past" => 5.0e-324,
+                                       "near" => 2.0, "long" => 1.7777777777777777}),
+        # A declared number reads as its double, and an integral double is an Integer.
+        {"pairLimit" => 9007199254740992.0, "windowDays" => 2},
+        {"pairLimit" => 0, "windowDays" => 2.5},
+        a_hash_including("page" => 1, "pageSize" => 50, "priority" => 0)
       ])
-      expect(received[0]["windowDays"].to_s).to eq("-0.0")
+      expect(received[0]["payload"]["negative"].to_s).to eq("0.0")
+      expect(received[3].values_at("page", "pageSize", "priority")).to all(be_an(Integer))
     end
 
-    it "parses a statsExport body one time" do
+    it "reads a long number token under the body limit in bounded time" do
+      # The json gem converted an integer token of 2,000,000 digits in about 0.6 s (SM-2124). The
+      # host refuses it before the parse. A long float token gets its exact value from its first
+      # 800 digits.
+      app = dashboard(procedures: {signalTask: ->(_input, _actor) { {} }})
+      post = lambda do |token|
+        env = env_for("/workhorse/rpc/dashboard/signalTask", method: "POST")
+        env["rack.input"] = StringIO.new(%({"json":{"id":"00000000-0000-4000-8000-000000000001","name":"go",) +
+          %("payload":{"n":#{token}},"idempotencyKey":"k","audit":#{JSON.generate(audit)}}}))
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        status = app.call(env)[0]
+        [status, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started]
+      end
+      digits = 2_000_000
+
+      expect(JSON).not_to receive(:parse)
+      status, seconds = post.call("7" * digits)
+      expect([status, seconds]).to match([400, be < 0.4])
+
+      RSpec::Mocks.space.proxy_for(JSON).reset
+      expect(post.call("1.#{"3" * digits}")).to match([200, be < 0.4])
+      expect(post.call("1e-#{"7" * digits}")).to match([200, be < 0.4])
+      expect(post.call("1e#{"7" * digits}")).to match([400, be < 0.4])
+
+      # The tasks procedure drops an undeclared field, but the host still reads its value once for
+      # the double range check. A long fraction costs one search, not a conversion of each digit.
+      env = env_for("/workhorse/rpc/dashboard/tasks", method: "POST")
+      env["rack.input"] = StringIO.new(%({"json":{"queue":"mail","unknown":1.#{"0" * (digits - 1)}1}}))
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      app.call(env)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.4
+
+      # A body of many integers of 308 digits, one digit below the refusal. The search for a long
+      # run must not start again inside each run.
+      run = "7" * 308
+      expect(post.call("[#{([run] * 6_700).join(",")}]")).to match([200, be < 0.4])
+
+      # A short float token with an exponent of three digits does not take the exact reader.
+      numbers = described_class.const_get(:RequestNumbers)
+      expect(numbers).not_to receive(:nearest_double)
+      short = ["1e-101", "-2.5E+280", "7e0", "1e300", "1e-320", "4.9e-324", "1.79e308"]
+      expect(post.call("[#{(short * 1_000).join(",")}]")[0]).to eq(200)
+    end
+
+    it "reads a short token near the ends of the double range as the nearest double" do
+      numbers = described_class.const_get(:RequestNumbers)
+      smallest = Math.ldexp(1.0, -1074)
+      expected = {
+        "2.4703282292062327e-324" => 0.0, "2.4703282292062328e-324" => smallest, "-4.9e-324" => -smallest,
+        "7.4109846876186981e-324" => smallest, "7.4109846876186982e-324" => 2 * smallest,
+        "2.2250738585072014e-308" => Float::MIN, "1.5e-310" => 1.5e-310, "1e-325" => 0.0,
+        "1.7976931348623157e308" => Float::MAX, "1.7976931348623158e308" => Float::MAX
+      }
+
+      expect(expected.keys.to_h { |token| [token, numbers.float(token)] }).to eq(expected)
+      expect { numbers.float("1.797693134862316e308") }.to raise_error(described_class::InputValidationError)
+      expect { numbers.float("1e309") }.to raise_error(described_class::InputValidationError)
+    end
+
+    it "writes each float of a dashboard input with its shortest digits" do
+      # The json gem writes 9.999999999999999e+22 for 1e23. PostgreSQL stores that decimal, and a
+      # signal retry through another host, which writes 1e+23, would get another fingerprint.
+      numbers = described_class.const_get(:RequestNumbers)
+      document = numbers.generate({"payload" => {"n" => [1e23, 5e-324, 0.1, 2.5, 7, "1e23"]}}, "payload")
+
+      expect(document).to eq('{"payload":{"n":[1.0e+23,5.0e-324,0.1,2.5,7,"1e23"]}}')
+      expect(JSON.parse(document).dig("payload", "n").first).to eq(1e23)
+    end
+
+    it "parses a request body one time" do
       received = []
       app = dashboard(procedures: {statsExport: ->(input, _actor) { received << input and {} }})
       env = env_for("/workhorse/rpc/dashboard/statsExport", method: "POST")
@@ -498,7 +587,7 @@ RSpec.describe W::Dashboard do
       expect(received).to eq([{"windowDays" => 2.5}])
     end
 
-    it "refuses a float in a statsExport text field and converts no other float" do
+    it "reads a float token without a Ruby warning" do
       received = []
       app = dashboard(procedures: {statsExport: ->(input, _actor) { received << input and {} }})
       post = lambda do |text|
@@ -513,11 +602,12 @@ RSpec.describe W::Dashboard do
       begin
         expect(post.call('{"json":{"grain":1e400}}')).to eq(400)
         expect(post.call('{"json":{"includeErrorMessages":1.5}}')).to eq(400)
-        expect(post.call('{"json":{"windowDays":3,"extra":1e400},"meta":1e400}')).to eq(200)
+        expect(post.call('{"json":{"windowDays":3,"extra":1e400}}')).to eq(400)
+        expect(post.call('{"json":{"windowDays":1e99,"pairLimit":-1.5e-99,"extra":[1e-400,4.9e-324,1e-320,1e300,1.79e308,2e-324]}}')).to eq(200)
       ensure
         $VERBOSE = verbose
       end
-      expect(received).to eq([{"windowDays" => 3.0}])
+      expect(received).to eq([{"windowDays" => 1.0e99, "pairLimit" => -1.5e-99}])
     end
 
     it "short-circuits free JSON in Validator.declared_only without re-validating" do

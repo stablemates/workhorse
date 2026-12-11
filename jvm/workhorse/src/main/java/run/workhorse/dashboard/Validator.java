@@ -2,6 +2,8 @@ package run.workhorse.dashboard;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +27,12 @@ final class Validator {
       super(message);
     }
   }
+
+  /** The message of the refusal of a number past the double range. Each dashboard host gives it. */
+  static final String NUMBER_PAST_DOUBLE_RANGE = "request body has a number past the double range";
+
+  /** The largest integer that every double up to it holds exactly. */
+  private static final long MAX_SAFE_INTEGER = 1L << 53;
 
   private static final Map<String, @Nullable Object> SCHEMAS =
       Objects.requireNonNull(Json.object(Json.parse(V1.INPUT_SCHEMAS)));
@@ -94,6 +102,9 @@ final class Validator {
       Map<String, @Nullable Object> branch = owner(branches, root, value);
       return branch == null ? value : declared(branch, root, value);
     }
+    if ("integer".equals(schema.get("type")) || "number".equals(schema.get("type"))) {
+      return declaredNumber(value);
+    }
     Map<String, @Nullable Object> object = Json.object(value);
     if (object != null) {
       Map<String, @Nullable Object> kept = new LinkedHashMap<>();
@@ -124,6 +135,96 @@ final class Validator {
       return kept;
     }
     return value;
+  }
+
+  /**
+   * Refuses a request value that holds an integer past the double range, at any depth. {@code
+   * JSON.parse} in the TypeScript host reads such an integer as infinity (ADR 0132). The parser
+   * keeps it as a {@code BigInteger}, and it already refuses a fraction past the double range.
+   */
+  static void requireDoubleRange(@Nullable Object value) {
+    List<@Nullable Object> pending = new ArrayList<>();
+    pending.add(value);
+    while (!pending.isEmpty()) {
+      Object item = pending.removeLast();
+      switch (item) {
+        case BigInteger number when Double.isInfinite(number.doubleValue()) ->
+            throw new InputValidationException(NUMBER_PAST_DOUBLE_RANGE);
+        case Map<?, ?> object -> pending.addAll(object.values());
+        case List<?> list -> pending.addAll(list);
+        case null, default -> {}
+      }
+    }
+  }
+
+  /**
+   * The request value with each double written with the digits of {@code JSON.stringify}, for a
+   * built-in procedure. {@code Double.toString} writes at least two digits, so it writes the
+   * smallest subnormal double as {@code 4.9E-324}, and {@code JSON.stringify} writes {@code
+   * 5e-324}. Both read back as the same double, but PostgreSQL stores each decimal as it is. So a
+   * signal payload could get another fingerprint from this host. A double whose shortest digits are
+   * one digit becomes that digit as a {@code BigDecimal}. Each other double does not change.
+   */
+  static @Nullable Object withScriptDigits(@Nullable Object value) {
+    return switch (value) {
+      case Double number -> scriptDigits(number);
+      case Map<?, ?> object -> {
+        Map<String, @Nullable Object> copy = new LinkedHashMap<>();
+        object.forEach((name, child) -> copy.put((String) name, withScriptDigits(child)));
+        yield copy;
+      }
+      case List<?> list -> {
+        List<@Nullable Object> copy = new ArrayList<>(list.size());
+        for (Object item : list) {
+          copy.add(withScriptDigits(item));
+        }
+        yield copy;
+      }
+      case null, default -> value;
+    };
+  }
+
+  private static Object scriptDigits(double number) {
+    if (!Double.isFinite(number) || number == 0) {
+      return number;
+    }
+    BigDecimal written = new BigDecimal(Double.toString(number));
+    if (written.precision() != 2) {
+      return number;
+    }
+    BigDecimal digit = new BigDecimal(number).round(new MathContext(1, RoundingMode.HALF_EVEN));
+    return Double.parseDouble(digit.toString()) == number && digit.compareTo(written) != 0
+        ? digit
+        : number;
+  }
+
+  /**
+   * A number of a declared field as the TypeScript host sends it to SQL. {@code JSON.stringify}
+   * writes an integral double such as {@code 2.0} as {@code 2}, and a SQL function can read the
+   * field as an integer. So an integral double up to 2^53 in magnitude becomes a {@code Long}. A
+   * larger integer becomes its nearest double, as {@code JSON.parse} reads it. A negative zero
+   * becomes 0.
+   */
+  private static @Nullable Object declaredNumber(@Nullable Object value) {
+    return switch (value) {
+      case Double number when integral(number) && Math.abs(number) <= MAX_SAFE_INTEGER ->
+          number.longValue();
+      case Long number when Math.abs(number) > MAX_SAFE_INTEGER -> number.doubleValue();
+      case BigInteger number -> number.doubleValue();
+      case null, default -> value;
+    };
+  }
+
+  /** Whether a double is an integer by its value, as JSON Schema defines it. */
+  private static boolean integral(double number) {
+    return Double.isFinite(number) && number == Math.rint(number);
+  }
+
+  /** Whether a JSON number is an integer by its value, as JSON Schema defines it. */
+  static boolean isInteger(@Nullable Object value) {
+    return value instanceof Long
+        || value instanceof BigInteger
+        || (value instanceof Double number && integral(number));
   }
 
   /**
@@ -167,7 +268,7 @@ final class Validator {
       case "null" -> value == null;
       case "boolean" -> value instanceof Boolean;
       case "string" -> value instanceof String;
-      case "integer" -> value instanceof Long || value instanceof BigInteger;
+      case "integer" -> isInteger(value);
       case "number" ->
           value instanceof Long || value instanceof BigInteger || value instanceof Double;
       case "array" -> value instanceof List<?>;
@@ -339,7 +440,7 @@ final class Validator {
     if (number == null) {
       throw fail(path, "expected " + type);
     }
-    if (type.equals("integer") && !(value instanceof Long || value instanceof BigInteger)) {
+    if (type.equals("integer") && !isInteger(value)) {
       throw fail(path, "expected integer");
     }
     BigDecimal minimum = decimal(schema.get("minimum"));

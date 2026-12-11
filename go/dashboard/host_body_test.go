@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -258,39 +259,46 @@ func TestDeclaredOnlyKeepsFreeJSONInLinearTime(t *testing.T) {
 	}
 }
 
-// A signal payload and a human decision are free JSON, and PostgreSQL stores a large integer
-// exactly. Only statsExport reads its two numbers as doubles, so these checks do not change. An
-// integer inside the double range keeps its digits. As before, the Go host refuses an integer past
-// the double range, as the TypeScript and Rust hosts do (docs/parity.md, Integer semantics).
-func TestValidateInputKeepsALargeIntegerInFreeJSON(t *testing.T) {
-	common := `"id":"00000000-0000-4000-8000-000000000001","name":"n","idempotencyKey":"k",` +
-		`"audit":{"actor":"a","reason":"r","requestId":"q"},`
-	validate := func(name, body string) (any, error) {
+// readNumbers reads each number as JSON.parse does in the TypeScript host (ADR 0132). A float token
+// becomes its nearest double, an integer token keeps its digits, and a number past the double range
+// is an error in each field. 2^1024 - 2^970 is the midpoint between the largest double and 2^1024,
+// and it rounds to infinity.
+func TestReadNumbersReadsEachNumberAsJSONParse(t *testing.T) {
+	overflow := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 1024), new(big.Int).Lsh(big.NewInt(1), 970))
+	below := new(big.Int).Sub(overflow, big.NewInt(1)).String()
+	read := func(body string) (any, error) {
 		envelope, err := decodeEnvelope([]byte(body))
 		if err != nil {
 			return nil, err
 		}
-		return envelope.JSON, ValidateInput(name, envelope.JSON)
+		return readNumbers(envelope.JSON)
 	}
-	for _, digits := range []int{300, 309} {
-		large := "1" + strings.Repeat("0", digits)
-		for name, body := range map[string]string{
-			"signalTask":        `{"json":{` + common + `"payload":{"count":[` + large + `,-` + large + `]}}}`,
-			"completeHumanWait": `{"json":{` + common + `"result":` + large + `}}`,
-		} {
-			input, err := validate(name, body)
-			if digits == 309 {
-				if err == nil {
-					t.Fatalf("%s accepted an integer past the double range", name)
-				}
-				continue
-			}
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if written := string(mustJSON(input)); !strings.Contains(written, large) {
-				t.Fatalf("%s changed the large integer: %s", name, written)
-			}
+	for _, body := range []string{
+		`{"json":{"payload":{"count":[1,-` + overflow.String() + `]}}}`,
+		`{"json":{"result":` + overflow.String() + `}}`,
+		`{"json":{"queue":"q","undeclared":{"deep":[1e400]}}}`,
+		`{"json":{"n":1` + strings.Repeat("0", 400) + `}}`,
+	} {
+		if _, err := read(body); !errors.Is(err, errNumberPastDoubleRange) {
+			t.Errorf("readNumbers(%.60s) = %v; want the double range refusal", body, err)
+		}
+	}
+	input, err := read(`{"json":{"kept":` + below + `,"small":12,"near":1.9999999999999999,"tiny":2.5e-324,` +
+		`"zero":1e-20000,"negative":-0.0,"exponent":0.5e2,"long":2` + strings.Repeat("0", 10000) + `e-10000}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"exponent":50,"kept":` + below + `,"long":2,"near":2,"negative":0,"small":12,"tiny":5e-324,"zero":0}`
+	if written := string(mustJSON(input)); written != want {
+		t.Fatalf("got %s", written)
+	}
+}
+
+// redriveLimit reads a limit such as 1e1, which readNumbers made a float64.
+func TestRedriveLimitReadsEachNumberForm(t *testing.T) {
+	for value, want := range map[any]int{json.Number("7"): 7, float64(10): 10, nil: 100, "5": 100} {
+		if got := redriveLimit(value); got != want {
+			t.Errorf("redriveLimit(%#v) = %d; want %d", value, got, want)
 		}
 	}
 }

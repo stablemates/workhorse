@@ -769,8 +769,15 @@ fn declared_only(name: &str, input: Value) -> Value {
     }
 }
 
+/// The shared definition of free JSON, such as a signal payload. It keeps each key and each number
+/// as the parser read it, so the filter does not read into it.
+const FREE_JSON_REFERENCE: &str = "#/$defs/__schema0";
+
 fn declared(schema: &Value, root: &Value, value: Value) -> Value {
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        if reference == FREE_JSON_REFERENCE {
+            return value;
+        }
         let name = reference.trim_start_matches("#/$defs/");
         return match root.get("$defs").and_then(|definitions| definitions.get(name)) {
             Some(resolved) => declared(resolved, root, value),
@@ -784,6 +791,9 @@ fn declared(schema: &Value, root: &Value, value: Value) -> Value {
             Some(branch) => declared(branch, root, value),
             None => value,
         };
+    }
+    if matches!(schema.get("type").and_then(Value::as_str), Some("integer" | "number")) {
+        return declared_number(value);
     }
     match value {
         Value::Object(object) => {
@@ -814,6 +824,40 @@ fn declared(schema: &Value, root: &Value, value: Value) -> Value {
     }
 }
 
+/// The largest integer that every double up to it holds exactly.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_992.0;
+
+/// A number of a declared field as the TypeScript host sends it to SQL (ADR 0132). `JSON.stringify`
+/// writes an integral double such as `2.0` as `2`, and a SQL function can read the field as an
+/// integer. So an integral double up to 2^53 in magnitude becomes an integer. A larger integer
+/// becomes its nearest double, as `JSON.parse` reads it. A negative zero becomes 0.
+fn declared_number(value: Value) -> Value {
+    let Value::Number(number) = &value else {
+        return value;
+    };
+    let Some(float) = number.as_f64() else {
+        return value;
+    };
+    if number.is_f64() {
+        if float.fract() == 0.0 && float.abs() <= MAX_SAFE_INTEGER {
+            // The double is an integer of at most 2^53 in magnitude, so the cast is exact.
+            #[allow(clippy::cast_possible_truncation)]
+            return Value::from(float as i64);
+        }
+        return value;
+    }
+    if float.abs() > MAX_SAFE_INTEGER {
+        // `as_f64` rounds a 64-bit integer to the nearest double, with ties to even.
+        return serde_json::Number::from_f64(float).map_or(value, Value::Number);
+    }
+    value
+}
+
+/// Whether a JSON number is an integer by its value, as JSON Schema defines it.
+fn is_integer(value: &Value) -> bool {
+    value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|float| float.fract() == 0.0)
+}
+
 /// Whether a union branch is for the JSON type of `value`.
 fn accepts_kind(branch: &Value, root: &Value, value: &Value) -> bool {
     if let Some(reference) = branch.get("$ref").and_then(Value::as_str) {
@@ -830,7 +874,7 @@ fn accepts_kind(branch: &Value, root: &Value, value: &Value) -> bool {
         Some("object") => value.is_object(),
         Some("array") => value.is_array(),
         Some("string") => value.is_string(),
-        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("integer") => is_integer(value),
         Some("number") => value.is_number(),
         Some("boolean") => value.is_boolean(),
         Some("null") => value.is_null(),
@@ -1087,6 +1131,35 @@ mod tests {
             assert_eq!(input["pairLimit"].as_f64(), Some(expected), "{token}");
             assert_eq!(input["grain"], "day");
         }
+    }
+
+    /// A declared number reads as its double. `JSON.stringify` writes an integral double as an
+    /// integer, and a SQL function can read the field as an integer (ADR 0132). A number past the
+    /// double range is `BAD_REQUEST` in each field, also in free JSON.
+    #[tokio::test]
+    async fn sends_a_declared_integral_number_as_an_integer() {
+        let body = r#"{"json":{"page":1.0000000000000001,"pageSize":0.5e2,"priority":-1e-20000}}"#;
+        let input = read_input("tasks", Full::new(bytes::Bytes::from(body))).await.unwrap();
+        assert_eq!(
+            serde_json::to_string(&input).unwrap(),
+            r#"{"page":1,"pageSize":50,"priority":0}"#
+        );
+        let page = Full::new(bytes::Bytes::from(r#"{"json":{"page":1.5}}"#));
+        assert!(read_input("tasks", page).await.is_err());
+        let overflow = format!(r#"{{"json":{{"queue":"q","undeclared":[{}]}}}}"#, "9".repeat(400));
+        assert!(read_input("tasks", Full::new(bytes::Bytes::from(overflow))).await.is_err());
+    }
+
+    /// Free JSON keeps each number as `serde_json` read it. The declared filter must not make a
+    /// payload integer above 2^53 a double.
+    #[tokio::test]
+    async fn keeps_each_number_of_free_json() {
+        let body = r#"{"json":{"id":"00000000-0000-4000-8000-000000000001","name":"n","payload":{"n":9007199254740993,"u":12345678901234567890,"f":1.0},"idempotencyKey":"k","audit":{"actor":"a","reason":"r","requestId":"q"}}}"#;
+        let input = read_input("signalTask", Full::new(bytes::Bytes::from(body))).await.unwrap();
+        assert_eq!(
+            serde_json::to_string(&input["payload"]).unwrap(),
+            r#"{"f":1.0,"n":9007199254740993,"u":12345678901234567890}"#
+        );
     }
 
     #[test]

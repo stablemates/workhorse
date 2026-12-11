@@ -25216,9 +25216,6 @@
                 "status": 400,
                 "message": {
                   "$type": "string"
-                },
-                "data": {
-                  "$type": "optional"
                 }
               }
             }
@@ -25242,9 +25239,6 @@
                 "status": 400,
                 "message": {
                   "$type": "string"
-                },
-                "data": {
-                  "$type": "optional"
                 }
               }
             }
@@ -25323,6 +25317,531 @@
           "sql": "DO $do$\nBEGIN\n  DROP FUNCTION workhorse.dashboard_stats_export_v1(jsonb);\n  ALTER FUNCTION workhorse.dashboard_stats_export_v1_before_slow_read(jsonb) RENAME TO dashboard_stats_export_v1;\nEND\n$do$",
           "expect": {
             "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "number-reading",
+      "exchanges": [
+        {
+          "id": "tasks-page-near-integer",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"page\":1.0000000000000001,\"pageSize\":25.000000000000001,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 25,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-integers-with-exponents",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"page\":1e0,\"pageSize\":0.5e2,\"priority\":10E-1,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": 1,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-priority-below-double",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"priority\":1e-20000,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": 0,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-priority-zero-huge-exponent",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"priority\":0e2147483648,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": 0,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-priority-negative-zero",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"priority\":-0.0e5,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": 0,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-page-long-token",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"page\":1.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-page-midpoint-ties-to-even",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"page\":1.00000000000000011102230246251565404236316680908203125,\"queue\":\"conformance-number-reading\"}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "conformance-number-reading",
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-page-past-midpoint",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"page\":1.0000000000000001110223024625156540423631668090820312500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001,\"queue\":\"conformance-number-reading\"}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                },
+                "data": {
+                  "$type": "optional"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "task-group-detail-after-below-double",
+          "procedure": "taskGroupDetail",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"after\":1e-20000,\"pageSize\":2.5e1}}",
+          "expect": {
+            "status": 404,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "NOT_FOUND",
+                "status": 404,
+                "message": "Task group not found"
+              }
+            }
+          }
+        },
+        {
+          "id": "preview-retention-policy-exponents",
+          "procedure": "previewRetentionPolicy",
+          "request": null,
+          "requestText": "{\"json\":{\"definition\":{\"statisticsRetentionDays\":3.0,\"terminalTaskPruneLimit\":1.0e3,\"historyPartitionsPerPass\":52.000000000000001}}}",
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "capped": {
+                  "statistics": false,
+                  "taskEvents": false,
+                  "terminalTasks": false,
+                  "attemptHistory": false,
+                  "scheduleOccurrences": false
+                },
+                "eligible": {
+                  "statistics": 0,
+                  "taskEvents": 0,
+                  "terminalTasks": 1,
+                  "attemptHistory": 0,
+                  "scheduleOccurrences": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "override-retention-policy-integral-float",
+          "procedure": "overrideRetentionPolicy",
+          "request": null,
+          "requestText": "{\"json\":{\"definition\":{\"statisticsRetentionDays\":7.0},\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 200,
+            "body": {}
+          }
+        },
+        {
+          "id": "revert-retention-policy-integral-float",
+          "procedure": "revertRetentionPolicy",
+          "request": null,
+          "requestText": "{\"json\":{\"settings\":[\"statisticsRetentionDays\"],\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 200,
+            "body": {}
+          }
+        },
+        {
+          "id": "signal-task-payload-largest-integer",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"n\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791},\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 404,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "NOT_FOUND",
+                "status": 404,
+                "message": "Task not found"
+              }
+            }
+          }
+        },
+        {
+          "id": "signal-task-payload-integer-past-double",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"n\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792},\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "signal-task-payload-nested-integer-past-double",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"items\":[1,{\"n\":-179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792}]},\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "complete-human-wait-result-integer-past-double",
+          "procedure": "completeHumanWait",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"review\",\"result\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792,\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-undeclared-integer-past-double",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\",\"unknown\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-undeclared-number-past-double",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\",\"unknown\":{\"deep\":[1e400]}}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "signal-task-payload-float-below-double",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"n\":1e-20000,\"m\":2.5e-324},\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 404,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "NOT_FOUND",
+                "status": 404,
+                "message": "Task not found"
+              }
+            }
+          }
+        },
+        {
+          "id": "signal-task-read-only-before-body",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"n\":1e400},",
+          "mode": "read-only",
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-envelope-integer-past-double",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\"},\"extra\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-envelope-number-past-double",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\"},\"extra\":{\"deep\":[1e400]}}",
+          "coerce": {
+            "body.json.message": "string",
+            "body.json.data": "optional"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": {
+                  "$type": "string"
+                }
+              }
+            }
           }
         }
       ]

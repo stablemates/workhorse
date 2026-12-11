@@ -2544,7 +2544,8 @@ def _validate_schema(schema: object, root: object, value: object, path: str) -> 
     if kind in ("integer", "number"):
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise DashboardInputValidationError(f"{path}: expected {kind}")
-        if kind == "integer" and not isinstance(value, int):
+        # JSON Schema defines an integer by its value, so a float such as 2.0 is an integer.
+        if kind == "integer" and isinstance(value, float) and not value.is_integer():
             raise DashboardInputValidationError(f"{path}: expected integer")
         if isinstance(schema.get("minimum"), int | float) and value < schema["minimum"]:
             raise DashboardInputValidationError(f"{path}: number is below minimum")

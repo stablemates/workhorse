@@ -88,16 +88,47 @@ interface DashboardProcedureMeta {
 }
 
 /**
+ * The message of the refusal of a number past the double range. Each dashboard host gives it.
+ */
+const NUMBER_PAST_DOUBLE_RANGE = "request body has a number past the double range";
+
+/**
+ * Refuse a request input that holds a number that is not finite, at any depth.
+ *
+ * `JSON.parse` reads a number past the double range, about 1.8e308, as infinity. Each host refuses
+ * such a number in each field of the request, also in free JSON and in a field that the procedure
+ * does not declare (ADR 0132). The input schema drops an undeclared field, so this check runs
+ * before the schema reads the input. The walk uses a stack, because a request can nest deeply.
+ */
+export function refuseNumbersPastDoubleRange(input: unknown): void {
+  const pending: unknown[] = [input];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        throw new ORPCError("BAD_REQUEST", { message: NUMBER_PAST_DOUBLE_RANGE });
+      }
+    } else if (value !== null && typeof value === "object") {
+      for (const child of Array.isArray(value) ? value : Object.values(value)) pending.push(child);
+    }
+  }
+}
+
+/**
  * Answer a read PostgreSQL cancelled for running past its bound with a typed error.
  *
  * Without this the operator's page waits on a connection nobody is coming back to. A dashboard read
  * is a bounded projection, so one that hits the bound reports a database under strain rather than a
  * question that deserved the time; TIMEOUT names exactly that for the browser and for a log reader.
+ *
+ * It also refuses a read input with a number past the double range, before the input schema runs.
+ * A mutation checks its numbers in `mutationAuthorization`, after the read-only refusal.
  */
 const boundedRead = os
   .$context<DashboardRpcContext>()
   .$meta<DashboardProcedureMeta>({})
-  .middleware(async ({ next }) => {
+  .middleware(async ({ next, procedure }, input: unknown) => {
+    if (!procedure["~orpc"].meta.mutation) refuseNumbersPastDoubleRange(input);
     try {
       return await next();
     } catch (error) {
@@ -118,10 +149,11 @@ const procedure = os
 const mutationAuthorization = os
   .$context<DashboardRpcContext>()
   .$meta<DashboardProcedureMeta>({})
-  .middleware(async ({ context, next }) => {
+  .middleware(async ({ context, next }, input: unknown) => {
     if (context.operator.mode !== "writable") {
       throw new ORPCError("FORBIDDEN", { message: "This dashboard is read-only" });
     }
+    refuseNumbersPastDoubleRange(input);
     return next();
   });
 const mutationProcedure = procedure.meta({ mutation: true }).use(mutationAuthorization);
@@ -1021,6 +1053,16 @@ export const dashboardRouter = {
 };
 
 /** Return whether the router declares an RPC path as a state-changing operation. */
+/** Whether the dashboard router has a procedure of this dotted name. */
+export function isDashboardProcedure(procedureName: string): boolean {
+  let route: unknown = dashboardRouter;
+  for (const segment of procedureName.split(".").filter(Boolean)) {
+    if (route === null || typeof route !== "object") return false;
+    route = (route as Record<string, unknown>)[segment];
+  }
+  return isProcedure(route);
+}
+
 export function isDashboardMutation(procedureName: string): boolean {
   let route: unknown = dashboardRouter;
   for (const segment of procedureName.split(".").filter(Boolean)) {

@@ -514,7 +514,7 @@ internal sealed partial class DashboardHost
                 }
             }
 
-            return Integral(JsonNode.Parse(body, documentOptions: new JsonDocumentOptions { MaxDepth = 256, AllowDuplicateProperties = false }));
+            return ReadNumbers(JsonNode.Parse(body, documentOptions: new JsonDocumentOptions { MaxDepth = 256, AllowDuplicateProperties = false }));
         }
         catch (JsonException error)
         {
@@ -522,20 +522,30 @@ internal sealed partial class DashboardHost
         }
     }
 
+    /// <summary>The message of the refusal of a number past the double range. Each dashboard host gives it.</summary>
+    internal const string NumberPastDoubleRange = "request body has a number past the double range";
+
     /// <summary>
-    /// Writes each number whose binary64 value is an integer, such as <c>1.0</c> or <c>1e0</c>, as
-    /// that integer. JSON Schema defines an integer by its value, and the reference server reads the
-    /// body with <c>JSON.parse</c>, which gives the same number. A fraction, such as <c>1e-29</c>,
-    /// and an integer beyond 2^53 keep their text, so the backend changes no other value.
+    /// Reads each number of a request body as <c>JSON.parse</c> does in the TypeScript host (ADR 0132).
+    /// <list type="bullet">
+    /// <item>A token with a fraction or an exponent becomes the nearest double. An integral double of at
+    /// most 2^53 in magnitude, such as <c>1.0</c> or <c>1e0</c>, becomes that integer, as
+    /// <c>JSON.stringify</c> writes it. JSON Schema defines an integer by its value. So SQL gets the
+    /// double and not the decimal text, such as <c>0.30000000000000000001</c> or <c>2.5e-324</c>.</item>
+    /// <item>An integer token keeps its text. A free JSON value, such as a signal payload, keeps the
+    /// integer exactly (see <c>docs/parity.md</c>, Integer semantics).</item>
+    /// <item>A number past the double range is <c>BAD_REQUEST</c> in each field, also in free JSON and
+    /// in a field that the procedure does not declare. <c>JSON.parse</c> reads it as infinity.</item>
+    /// </list>
     /// </summary>
-    private static JsonNode? Integral(JsonNode? node)
+    private static JsonNode? ReadNumbers(JsonNode? node)
     {
         switch (node)
         {
             case JsonObject document:
                 foreach (var key in document.Select(entry => entry.Key).ToList())
                 {
-                    if (Integral(document[key]) is var changed && !ReferenceEquals(changed, document[key]))
+                    if (ReadNumbers(document[key]) is var changed && !ReferenceEquals(changed, document[key]))
                     {
                         document[key] = changed;
                     }
@@ -545,7 +555,7 @@ internal sealed partial class DashboardHost
             case JsonArray items:
                 for (var index = 0; index < items.Count; index++)
                 {
-                    if (Integral(items[index]) is var changed && !ReferenceEquals(changed, items[index]))
+                    if (ReadNumbers(items[index]) is var changed && !ReferenceEquals(changed, items[index]))
                     {
                         items[index] = changed;
                     }
@@ -554,16 +564,29 @@ internal sealed partial class DashboardHost
                 return items;
             case JsonValue value when value.GetValueKind() == JsonValueKind.Number:
                 var text = value.ToJsonString();
-                if (Validator.IsIntegerText(text)
-                    || !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
-                    || !double.IsFinite(number)
-                    || Math.Abs(number) > MaxSafeInteger
-                    || number != Math.Floor(number))
+                var integer = Validator.IsIntegerText(text);
+                // An integer of fewer than 309 digits is below 10^308, inside the double range.
+                if (integer && text.Length - (text[0] == '-' ? 1 : 0) < 309)
                 {
                     return value;
                 }
 
-                return JsonValue.Create((long)number);
+                // .NET parses a number as the nearest double, with ties to even, and gives an infinity
+                // past the double range.
+                var number = double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+                if (!double.IsFinite(number))
+                {
+                    throw new InputValidationException(NumberPastDoubleRange);
+                }
+
+                if (integer)
+                {
+                    return value;
+                }
+
+                return number == Math.Floor(number) && Math.Abs(number) <= MaxSafeInteger
+                    ? JsonValue.Create((long)number)
+                    : JsonValue.Create(number);
             default:
                 return node;
         }

@@ -225,7 +225,7 @@ The file's `scenarios` run strictly in order against one freshly installed schem
 - An exchange can have `requestText` in place of `request`. Then `request` is `null`, and the runner
   sends the text as the body without a change and without `$ref` resolution. A runner that parses
   the fixture file into language values cannot keep each JSON number, and a JSON value cannot
-  hold `1e400`. So the `statsExport` number exchanges use `requestText` to send the same bytes to
+  hold `1e400`. So the `statsExport` and `number-reading` number exchanges use `requestText` to send the same bytes to
   each host. The OpenAPI examples do not use such an exchange.
 
 Expected bodies are exact: every key must appear and no other key may. Two escape hatches keep

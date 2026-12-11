@@ -58,3 +58,32 @@ describe("dashboard read RPC input bounds", () => {
     expect(rpcContext.database.execute).not.toHaveBeenCalled();
   });
 });
+
+describe("dashboard numbers past the double range", () => {
+  // JSON.parse reads a number past the double range as infinity. Each host refuses it in each
+  // field, also in a field that the schema drops (ADR 0132).
+  it("refuses an infinite number in an undeclared field before querying", async () => {
+    const rpcContext = context();
+    const client = createRouterClient(dashboardRouter, { context: rpcContext });
+    const input = { queue: "mail", undeclared: { deep: [Number.POSITIVE_INFINITY] } };
+
+    await expect(client.dashboard.tasks(input as { queue: string })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "request body has a number past the double range",
+    });
+    expect(rpcContext.database.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses a mutation on a read-only host before it reads the numbers", async () => {
+    const client = createRouterClient(dashboardRouter, { context: context() });
+    const input = {
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "approval",
+      payload: { count: Number.NEGATIVE_INFINITY },
+      idempotencyKey: "key",
+      audit: { actor: "operator", reason: "test", requestId: "request" },
+    };
+
+    await expect(client.dashboard.signalTask(input)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});

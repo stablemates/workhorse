@@ -216,7 +216,7 @@ module Stablemates
         def override_retention_policy(input, actor)
           overrides = input.fetch("definition").transform_keys { |name| snake(name) }
           @executor.rows(SqlCatalogue::OVERRIDE_RETENTION_POLICY_V2,
-            [Values.json(overrides, "definition"), *policy_audit(input, actor)])
+            [RequestNumbers.generate(overrides, "definition"), *policy_audit(input, actor)])
           nil
         end
 
@@ -250,7 +250,7 @@ module Stablemates
 
         def signal_task(input, actor)
           row = operation(SqlCatalogue::SEND_SIGNAL_V2, [
-            input.fetch("id"), input.fetch("name"), Values.json(input.fetch("payload"), "payload"),
+            input.fetch("id"), input.fetch("name"), RequestNumbers.generate(input.fetch("payload"), "payload"),
             input.fetch("idempotencyKey"), actor
           ]) do |answer|
             next if answer.fetch("status") == "conflict"
@@ -268,7 +268,7 @@ module Stablemates
 
         def complete_human_wait(input, actor)
           row = operation(SqlCatalogue::COMPLETE_HUMAN_WAIT_V1, [
-            input.fetch("id"), input.fetch("name"), Values.json(input.fetch("result"), "result"),
+            input.fetch("id"), input.fetch("name"), RequestNumbers.generate(input.fetch("result"), "result"),
             input.fetch("idempotencyKey"), actor
           ]) do |answer|
             next if answer.fetch("status") == "conflict"
@@ -320,16 +320,16 @@ module Stablemates
           audit = audit(input, actor)
           request = {"id" => input.fetch("id"), "actor" => audit.actor, "reason" => audit.reason,
                      "requestId" => audit.request_id}
-          rows = @executor.rows(V1::CANCEL_TASK_GROUP, [Values.json(request, "dashboard input")])
+          rows = @executor.rows(V1::CANCEL_TASK_GROUP, [RequestNumbers.generate(request, "dashboard input")])
           found(Values.parse_json(one(rows, "cancel_task_group").fetch("result")), "Task group not found")
         end
 
         private
 
         # The statsExport input with windowDays and pairLimit as the nearest doubles, as JSON.parse
-        # reads them in the TypeScript host. Ruby keeps a JSON integer exactly, so an integer past
-        # the double range must not reach SQL. It is BAD_REQUEST, because JSON.parse reads it as
-        # infinity. Only these two fields change.
+        # reads them in the TypeScript host. The host already read each request number as ADR 0132
+        # states. These two fields have no range, so this step makes each one an explicit double.
+        # A number past the double range is BAD_REQUEST, because JSON.parse reads it as infinity.
         def stats_export_query(input)
           query = input.is_a?(Hash) ? input.dup : {}
           %w[windowDays pairLimit].each do |field|
@@ -347,7 +347,7 @@ module Stablemates
 
         # The parsed +result+ column of a dashboard function, or nil when PostgreSQL returned null.
         def result(sql, document = nil)
-          params = document.nil? ? [] : [Values.json(document, "dashboard input")]
+          params = document.nil? ? [] : [RequestNumbers.generate(document, "dashboard input")]
           Values.parse_json(one(read_rows(sql, params), sql[/workhorse\.(\w+)/, 1]).fetch("result"))
         end
 

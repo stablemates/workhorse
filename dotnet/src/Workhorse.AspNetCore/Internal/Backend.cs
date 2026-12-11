@@ -621,10 +621,10 @@ internal sealed class Backend
 
     /// <summary>
     /// A copy of the <c>statsExport</c> input with <c>windowDays</c> and <c>pairLimit</c> as the
-    /// nearest doubles, as <c>JSON.parse</c> reads them in the TypeScript host. A JSON value keeps
-    /// the decimal text, and PostgreSQL refuses a <c>jsonb</c> number such as <c>1e-20000</c> that
-    /// <c>JSON.parse</c> reads as 0. A number past the double range is <c>BAD_REQUEST</c>, because
-    /// <c>JSON.parse</c> reads it as infinity. Only these two fields change.
+    /// nearest doubles, as <c>JSON.parse</c> reads them in the TypeScript host. The host already read
+    /// each request number as ADR 0132 states, and an integer token keeps its text. These two fields
+    /// have no range, so this step makes each one an explicit double. A number past the double range
+    /// is <c>BAD_REQUEST</c>, because <c>JSON.parse</c> reads it as infinity.
     /// </summary>
     internal static JsonObject? StatsExportQuery(JsonObject? input)
     {
