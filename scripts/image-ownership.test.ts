@@ -16,7 +16,7 @@ async function runtimeStage(dockerfile: string): Promise<string> {
 }
 
 describe.each([
-  { dockerfile: "Dockerfile", writable: ["/opt/workhorse-demo/logs"] },
+  { dockerfile: "Dockerfile", writable: [] },
   { dockerfile: "Dockerfile.dashboard", writable: [] },
 ])("$dockerfile", ({ dockerfile, writable }) => {
   it("copies the application into the runtime stage as root", async () => {

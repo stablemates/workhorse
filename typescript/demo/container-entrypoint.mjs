@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readLines } from "./console-lines.cjs";
+import { isWorkerRecord, readLines } from "./console-lines.cjs";
 
 // This entry point starts processes and installs nothing.
 //
@@ -163,6 +163,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 // Each line of a process goes to the container log with the short name of the process in front,
 // such as `python     | ...`, as `scripts/dev.ts` writes it. Thus `docker logs` tells which process
 // wrote a line, although each worker writes its own console format.
+//
+// A worker record is the exception. Each SDK writes it to standard output as one JSON object with
+// the scope `workhorse` and the service name in its resource (ADR 0131). `isWorkerRecord` checks
+// the shape of section 4.1. A whole line with that shape goes to the container log unchanged, so a
+// log reader gets one JSON object on each of these lines. A part of a longer line keeps the name in
+// front, also when the part looks like a record. `readLines` keeps a record whole up to
+// `MAX_RECORD_LENGTH`.
 function consoleLabel(serviceName) {
   return serviceName.replace(/^workhorse-demo-(worker-)?/, "");
 }
@@ -184,7 +191,13 @@ for (const output of [process.stdout, process.stderr]) {
 
 function forward(stream, tag, output) {
   if (!stream) return;
-  readLines(stream, output, (line) => brokenOutputs.has(output) || output.write(`${tag}${line}\n`));
+  readLines(
+    stream,
+    output,
+    (line, whole) =>
+      brokenOutputs.has(output) ||
+      output.write(whole && isWorkerRecord(line) ? `${line}\n` : `${tag}${line}\n`),
+  );
 }
 
 // Each process connects under its service name, so `pg_stat_activity` names the process that holds a
@@ -206,6 +219,8 @@ function withApplicationName(url, name) {
 
 function launch({ name, command, arguments: arguments_, environment }) {
   const env = { ...process.env, ...environment };
+  // The service name of each worker record (ADR 0131).
+  env.OTEL_SERVICE_NAME = env.WORKHORSE_DEMO_SERVICE_NAME;
   for (const variable of ["DATABASE_URL_PRIMARY", "DATABASE_URL_SECONDARY"]) {
     if (env[variable])
       env[variable] = withApplicationName(env[variable], env.WORKHORSE_DEMO_SERVICE_NAME);

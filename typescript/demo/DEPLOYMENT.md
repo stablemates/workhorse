@@ -55,14 +55,23 @@ the `node` user can only read and run them:
 - `/opt/workhorse-dotnet` and the .NET runtime in `/usr/share/dotnet`;
 - `/usr/local/bin/workhorse-go-demo-worker` and `/usr/local/bin/workhorse-rust-demo-worker`.
 
-The `node` user writes only to the log directory, `/opt/workhorse-demo/logs`, which
-`WORKHORSE_DEMO_LOG_DIRECTORY` names. Every demo process writes its structured log file there,
-including the Python, Go, Rust, Ruby, JVM, and .NET workers. The Python dependencies include the
-OpenTelemetry API, because the Python worker writes its file through that API. If a deployment mounts a volume there, or points that variable
-at another path, the `node` user must be able to write it. The image build runs a check as the
-`node` user before it finishes. The check fails when that user can write any other file in the paths
-above. It also fails when that user cannot write the log directory or cannot load a worker's SDK. The site image copies its
-files as root too, so the nginx user cannot change them.
+The `node` user writes no file in the image. The image build runs a check as the `node` user before
+it finishes. The check fails when that user can write any file in the paths above, or cannot load
+the SDK of a worker. The site image copies its files as root too, so the nginx user cannot change
+them.
+
+The demo container writes no log file. Each demo worker writes its worker records to standard output
+as JSON lines, and the entry point writes each such line to the container log unchanged. Each other
+line gets the short name of its process in front. The `resource` of each worker record names its
+process. The Docker default log driver, `json-file`, does not rotate its files by default. Thus a
+deployment sets the `max-size` and `max-file` options of that driver, or uses another log driver.
+Else the container log grows without a limit.
+
+The documented Kamal deployment has this limit by default. When the deploy configuration has no
+`logging:` block, Kamal gives each container `--log-opt max-size=10m`, and `json-file` then keeps
+one file. Anonymous visitors of the public demo start tasks, and each task writes worker records.
+Thus a `logging:` block in the deploy configuration must keep a `max-size` option, or the records
+of these tasks can fill the disk of the host.
 
 Both builds cap each Node process at a 2 GiB heap. V8 otherwise sizes a heap from a fixed default,
 not from the machine. Concurrent compilers on a small build machine can then ask for more memory

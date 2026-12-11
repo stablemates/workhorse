@@ -141,6 +141,7 @@ func sharedTask(
 	}, nil
 }
 
+// newWorker builds the demo worker. A nil logger sends each worker record to standard output.
 func newWorker(
 	pool *pgxpool.Pool,
 	poll time.Duration,
@@ -201,20 +202,17 @@ func main() {
 	}
 	defer pool.Close()
 
-	logFile, err := newDemoLogFile()
-	if err != nil {
-		panic(err)
-	}
-	logger := demoLogger(logFile)
 	if waits {
-		if err := waitForSchema(runContext, workhorse.NewPGXExecutor(pool), logger); err != nil {
+		console := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+		if err := waitForSchema(runContext, workhorse.NewPGXExecutor(pool), console); err != nil {
 			if runContext.Err() != nil {
 				return
 			}
 			panic(err)
 		}
 	}
-	worker, err := newWorker(pool, poll, id, logger)
+	// No logger: the worker writes each record to standard output as one JSON line (ADR 0131).
+	worker, err := newWorker(pool, poll, id, nil)
 	if err != nil {
 		panic(err)
 	}

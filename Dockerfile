@@ -108,13 +108,10 @@ ENV UV_CONCURRENT_DOWNLOADS=${BUILD_CONCURRENCY}
 ENV UV_CONCURRENT_INSTALLS=${BUILD_CONCURRENCY}
 ENV UV_PYTHON_DOWNLOADS=never
 COPY python/pyproject.toml python/uv.lock ./python/
-# The `telemetry` extra installs the OpenTelemetry API. The demo worker gives the SDK a logs provider
-# that writes the demo log file, and the SDK emits its worker events only through that API.
 RUN uv export \
       --project python \
       --locked \
       --no-dev \
-      --extra telemetry \
       --no-emit-project \
       --quiet \
       --output-file /tmp/requirements.txt \
@@ -192,13 +189,13 @@ ENV PORT=3000
 # container-entrypoint.mjs.
 ENV NODE_OPTIONS=--max-old-space-size=80
 ENV WORKHORSE_DEMO_MODE=production
-ENV WORKHORSE_DEMO_LOG_DIRECTORY=/opt/workhorse-demo/logs
 ENV PYTHONPATH=/opt/workhorse-python
 
 WORKDIR /opt/workhorse-demo
 # root owns the application code, the dependencies, and the worker sources, and the node user can
 # only read them. A compromised process therefore cannot replace the code that the next restart
-# loads (SM-1667). The log directory is the one path the node user writes.
+# loads (SM-1667). Each process writes its log records to standard output, so the node user writes
+# no path in the image.
 COPY --from=build /opt/workhorse-demo/ ./
 COPY --from=go-build /opt/workhorse-go-demo-worker /usr/local/bin/workhorse-go-demo-worker
 COPY --from=rust-build /opt/workhorse-rust-demo-worker /usr/local/bin/workhorse-rust-demo-worker
@@ -214,14 +211,13 @@ ARG ALPINE_PYTHON_VERSION
 # zoneinfo. Without the database, a server time zone such as America/New_York gives a warning, and
 # the Python worker reads timestamps in UTC.
 RUN apk add --no-cache libpq python3=${ALPINE_PYTHON_VERSION} ruby ruby-bundler tzdata
-RUN mkdir logs && chown node:node logs
 
 USER node
 # The image build stops here if the runtime contract breaks: the interpreter is not the pinned
-# version, a worker cannot load its SDK, the time zone database is missing, the node user cannot
-# write its log directory, or the node user can write any other file under the application paths. BusyBox find has no `-writable`, so
-# a file fails the check when node owns it, its group is node, or anyone can write it. `-B` keeps
-# Python from writing bytecode into the layer.
+# version, a worker cannot load its SDK, the time zone database is missing, or the node user can
+# write a file under the application paths. BusyBox find has no `-writable`, so a file fails the
+# check when node owns it, its group is node, or anyone can write it. `-B` keeps Python from writing
+# bytecode into the layer.
 RUN set -eu \
   && python3 -B -c "import platform, sys; expected = sys.argv[1].split('-r')[0]; actual = platform.python_version(); sys.exit(0 if actual == expected else f'python3 is {actual}, the pin is {expected}')" "${ALPINE_PYTHON_VERSION}" \
   && python3 -B -c "import workhorse._contracts" \
@@ -231,9 +227,8 @@ RUN set -eu \
   && /opt/java/openjdk/bin/java --dry-run -cp '/opt/workhorse-jvm/*' run.workhorse.examples.programs.DemoWorkerProgram \
   && dotnet_check="$(/usr/share/dotnet/dotnet /opt/workhorse-dotnet/Workhorse.DemoWorker.dll 2>&1 || true)" \
   && if [ "$dotnet_check" != "DATABASE_URL_PRIMARY is required" ]; then echo "The .NET worker did not start: $dotnet_check" >&2; exit 1; fi \
-  && probe="logs/.write-probe-$$" && : > "$probe" && rm "$probe" \
   && if touch /opt/workhorse-demo/.write-probe 2>/dev/null; then echo "The node user can write /opt/workhorse-demo" >&2; exit 1; fi \
-  && writable="$(find /opt/workhorse-demo /opt/workhorse-python /opt/workhorse-python-worker.py /opt/workhorse-ruby /opt/workhorse-jvm /opt/java/openjdk /opt/workhorse-dotnet /usr/share/dotnet /usr/local/bin/workhorse-go-demo-worker /usr/local/bin/workhorse-rust-demo-worker -path /opt/workhorse-demo/logs -prune -o ! -type l \( -user node -o -group node -o -perm -0002 \) -print)" \
+  && writable="$(find /opt/workhorse-demo /opt/workhorse-python /opt/workhorse-python-worker.py /opt/workhorse-ruby /opt/workhorse-jvm /opt/java/openjdk /opt/workhorse-dotnet /usr/share/dotnet /usr/local/bin/workhorse-go-demo-worker /usr/local/bin/workhorse-rust-demo-worker ! -type l \( -user node -o -group node -o -perm -0002 \) -print)" \
   && if [ -n "$writable" ]; then echo "The node user can write application files:" >&2; echo "$writable" >&2; exit 1; fi
 EXPOSE 3000
 

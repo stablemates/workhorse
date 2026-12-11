@@ -93,6 +93,15 @@ to another place, such as standard error.
   `Workhorse worker registration_error reporter failed`. The logger of the application still gets
   the record at `slog.LevelError`. Standard output gets it at `WARN`.
 
+### The demo worker example writes its records to standard output
+
+The demo worker example in `examples/demo-worker` no longer writes the log file
+`logs/<environment>/<service>.ndjson`, and no longer reads `WORKHORSE_DEMO_LOG_DIRECTORY`,
+`WORKHORSE_DEMO_LOG_MAX_BYTES`, or `WORKHORSE_DEMO_LOG_ARCHIVES`. It gives the worker no
+`WorkerOptions.Logger`, so the worker writes each worker record to standard output as one JSON line
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+The example is not part of the API of the module.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

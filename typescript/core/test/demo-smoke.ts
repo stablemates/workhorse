@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fullBuildOutputDirectories } from "../../../scripts/test-build-outputs.js";
+import { collectDemoOutput } from "./demo-smoke-records.js";
 
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 const scratchRoot = process.env.JCODE_SCRATCH_DIR ?? tmpdir();
@@ -22,6 +23,9 @@ const demoProcessToken = randomUUID();
 // The supervisor force-kills its workers after 5 s and waits 1 s more for their process groups.
 const demoStopTimeoutMs = 10_000;
 const demoKillTimeoutMs = 5_000;
+// The longest wait for a worker record of each demo worker, after the workers registered. It covers
+// a cold build of the Rust and JVM demo workers in a clean checkout.
+const workerRecordTimeoutMs = 8 * 60_000;
 
 interface CommandResult {
   code: number;
@@ -56,7 +60,7 @@ function run(
 }
 
 let demo: ReturnType<typeof spawn> | undefined;
-let demoOutput = "";
+const demoOutput = collectDemoOutput();
 let installed = false;
 let passed = false;
 
@@ -238,20 +242,26 @@ try {
       DATABASE_URL_SECONDARY: "",
       WORKHORSE_DISABLE_PORTLESS: "1",
       WORKHORSE_WORKER_POLL_MS: "15",
+      // A registered telemetry provider takes the records of the TypeScript worker away from
+      // standard output, and the record check below reads standard output.
+      WORKHORSE_DEMO_TELEMETRY: "false",
+      // `scripts/dev.ts` keeps a level that the environment sets, and `off` would stop every worker
+      // record. The demo default is `debug`.
+      WORKHORSE_LOG_LEVEL: "debug",
+      // A Python logger provider from the environment takes the records of the Python worker away
+      // from standard output (ADR 0131 section 3). Node ignores an undefined value, so the demo
+      // processes do not get the variable.
+      OTEL_PYTHON_LOGGER_PROVIDER: undefined,
       WORKHORSE_DEMO_SMOKE_TOKEN: demoProcessToken,
     },
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
   });
   demo.stdout!.on("data", (chunk: Buffer) => {
-    const text = chunk.toString();
-    demoOutput += text;
-    process.stdout.write(text);
+    process.stdout.write(demoOutput.stdout(chunk));
   });
   demo.stderr!.on("data", (chunk: Buffer) => {
-    const text = chunk.toString();
-    demoOutput += text;
-    process.stderr.write(text);
+    process.stderr.write(demoOutput.stderr(chunk));
   });
 
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -259,7 +269,7 @@ try {
   // The clean checkout builds before this command starts. The demo now only starts its server,
   // workers, and dashboard Vite middleware, so readiness measures that path rather than compilation.
   for (let attempt = 0; attempt < 1_800; attempt += 1) {
-    if (demo.exitCode !== null) throw new Error(`Demo exited before readiness\n${demoOutput}`);
+    if (demo.exitCode !== null) throw new Error(`Demo exited before readiness\n${demoOutput.text}`);
     try {
       const [page, api] = await Promise.all([
         fetch(`${baseUrl}/tasks`),
@@ -278,7 +288,7 @@ try {
     }
     await sleep(100);
   }
-  if (!ready) throw new Error(`Timed out waiting for demo readiness\n${demoOutput}`);
+  if (!ready) throw new Error(`Timed out waiting for demo readiness\n${demoOutput.text}`);
 
   const dashboard = await fetch(`${baseUrl}/tasks`);
   const dashboardHtml = await dashboard.text();
@@ -294,7 +304,7 @@ try {
   // Development compiles the dashboard from source, so building the production browser bundle would
   // be wasted work on every start. This guards the regression directly, because the only symptom is
   // a slower startup and a misleading "building client environment for production" line.
-  if (demoOutput.includes("building client environment for production")) {
+  if (demoOutput.text.includes("building client environment for production")) {
     throw new Error("The development demo unexpectedly built a production dashboard bundle");
   }
   for (const token of ["/@vite/client", "/src/browser.tsx"]) {
@@ -372,23 +382,31 @@ try {
     throw new Error(`Out-of-process demo workers never registered: ${workersText}`);
   }
 
-  // Each demo worker gives the SDK its own logger, and that logger wins over standard output. Thus
-  // no console line of a worker is a Workhorse JSON record, and no record goes to two files
-  // (ADR 0131 section 7).
-  const recordLines = demoOutput.split("\n").filter((line) => {
-    const separator = line.indexOf(" | ");
-    const text = separator === -1 ? line : line.slice(separator + 3);
-    if (!text.startsWith("{")) return false;
-    try {
-      const value = JSON.parse(text) as { scope?: { name?: unknown } } | null;
-      return value?.scope?.name === "workhorse";
-    } catch {
-      return false;
+  // Each demo worker gives the SDK no logger, so it writes its worker records to standard output as
+  // JSON lines (ADR 0131 section 7). The launcher writes a worker record without the short name of
+  // the process, and `OTEL_SERVICE_NAME` names the process in the record. `collectDemoOutput` reads
+  // the standard output of the demo alone.
+  // The Rust and JVM demo workers compile when the demo starts. A clean CI checkout builds them
+  // cold, which takes some minutes, so the check waits up to `workerRecordTimeoutMs` for them.
+  const demoWorkers = ["typescript", "python", "go", "rust", "ruby", "jvm", "dotnet"];
+  let silentWorkers = demoWorkers;
+  const recordDeadline = Date.now() + workerRecordTimeoutMs;
+  let nextReport = Date.now() + 30_000;
+  while (Date.now() < recordDeadline) {
+    const found = demoOutput.workersWithRecords();
+    silentWorkers = demoWorkers.filter((worker) => !found.has(worker));
+    if (silentWorkers.length === 0) break;
+    if (Date.now() >= nextReport) {
+      console.log(
+        `JCODE_CHECKPOINT ${JSON.stringify({ message: "Waiting for worker records", silentWorkers })}`,
+      );
+      nextReport += 30_000;
     }
-  });
-  if (recordLines.length > 0) {
+    await sleep(250);
+  }
+  if (silentWorkers.length > 0) {
     throw new Error(
-      `A demo worker wrote Workhorse records to its console:\n${recordLines.slice(0, 5).join("\n")}`,
+      `These demo workers wrote no Workhorse record to standard output: ${silentWorkers.join(", ")}`,
     );
   }
 

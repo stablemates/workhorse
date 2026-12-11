@@ -6,7 +6,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Console;
 using Npgsql;
 using Workhorse.Hosting;
 
@@ -51,29 +50,29 @@ internal static partial class DemoWorkerProgram
     {
         var pollInterval = PollInterval(environment);
         var waits = WaitsForSchema(environment);
-        var logFile = DemoLogFile.FromEnvironment(environment);
         await using var dataSource = NpgsqlDataSource.Create(ConnectionString(DatabaseUrl(environment)));
         if (waits)
         {
             await WaitForSchemaAsync(dataSource, SchemaRetry, CancellationToken.None).ConfigureAwait(false);
         }
 
-        using var host = BuildHost(args, dataSource, pollInterval, WorkerId(), logFile);
+        using var host = BuildHost(args, dataSource, pollInterval, WorkerId());
         await host.RunAsync().ConfigureAwait(false);
         return Environment.ExitCode;
     }
 
     /// <summary>Builds the Generic Host whose worker serves the .NET queue, the fast-tier .NET queue, and the shared queue.</summary>
     /// <remarks>
-    /// The console writes one line for each record. With a <paramref name="logFile"/>, the host also
-    /// writes the Workhorse debug records and every information record to that file.
+    /// The worker gets no logger factory, so it writes each record to standard output as one JSON
+    /// line (ADR 0131). <c>AddWorkhorse</c> gives the worker the factory of the container when its
+    /// options name none, so the demo sets the factory back to null after that step. The console
+    /// logger of the host writes the other records, one line for each record.
     /// </remarks>
     internal static IHost BuildHost(
         string[] args,
         NpgsqlDataSource dataSource,
         TimeSpan? pollInterval,
-        string workerId,
-        DemoLogFile? logFile = null)
+        string workerId)
     {
         var builder = Host.CreateApplicationBuilder(args);
         builder.Logging.AddSimpleConsole(options =>
@@ -82,18 +81,11 @@ internal static partial class DemoWorkerProgram
             options.UseUtcTimestamp = true;
             options.TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z' ";
         });
-        if (logFile is not null)
-        {
-            builder.Logging.SetMinimumLevel(LogLevel.Debug);
-            builder.Logging.AddFilter<ConsoleLoggerProvider>(null, LogLevel.Information);
-            builder.Logging.AddFilter<DemoLogFileProvider>(null, LogLevel.Information);
-            builder.Logging.AddFilter<DemoLogFileProvider>("Workhorse", LogLevel.Debug);
-            builder.Logging.AddProvider(new DemoLogFileProvider(logFile));
-        }
 
         builder.Configuration.AddInMemoryCollection(WorkerSettings(pollInterval, workerId));
         builder.Services.AddSingleton(dataSource);
         builder.Services.AddWorkhorse(builder.Configuration);
+        builder.Services.PostConfigure<WorkerOptions>(options => options.LoggerFactory = null);
         builder.Services.AddWorkhorseWorker(handlers => handlers
             .Handle<JsonElement, Dictionary<string, object>>(LanguageTaskType, LanguageTaskAsync)
             .Handle<JsonElement, Dictionary<string, object>>(SharedTaskType, SharedTaskAsync));

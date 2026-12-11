@@ -117,6 +117,15 @@ also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or set a logger provider.
   longer writes to the `workhorse.worker` logger of `logging`. The body names the reporter with its
   shared value, such as `Workhorse worker registration_error reporter failed`.
 
+### The demo worker example writes its records to standard output
+
+The demo worker example `examples/demo_worker.py` in the source distribution no longer writes the
+log file `logs/<environment>/<service>.ndjson`, and no longer reads `WORKHORSE_DEMO_LOG_DIRECTORY`,
+`WORKHORSE_DEMO_LOG_MAX_BYTES`, or `WORKHORSE_DEMO_LOG_ARCHIVES`. It sets no OpenTelemetry logger
+provider, so the worker writes each worker record to standard output as one JSON line
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+The example is not part of the API of the distribution.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the
