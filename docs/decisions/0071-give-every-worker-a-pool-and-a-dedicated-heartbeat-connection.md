@@ -23,6 +23,8 @@
 - **Amended:** 2026-10-28 (SM-1900): every SDK removes the heartbeat opt-out. Every worker on a
   Workhorse pool reserves the dedicated heartbeat connection. The amendment at the end of this
   record states the reasons and the new answer for each case of the rejected alternative.
+- **Amended:** 2026-12-10 (SM-2105): [ADR 0131](0131-write-worker-log-records-to-standard-output-as-json-lines.md) makes an exception to rule 8. A
+  wait for a log write on the stop path has no deadline. ADR 0131, section 5.5, gives the reasons.
 
 ## Context
 
@@ -337,6 +339,9 @@ for a pool connection before its round bound applied. The pool timeout was 30 s,
 identity. Existing attempts continue until their lease watchdogs end. This pause stops a worker from
 taking leases that it cannot renew. Claims do not wait for the next regular round after the
 replacement is ready.
+
+[ADR 0131](0131-write-worker-log-records-to-standard-output-as-json-lines.md) makes an exception to rule 8 for a wait for a log write. The next paragraph
+stays as the record of the original decision.
 
 **Rule 8.** A process that cannot stop also cannot drain. An unbounded stop path thus turns a full
 pool into an operational incident. On the stop path, every asyncpg `acquire()` call of the worker

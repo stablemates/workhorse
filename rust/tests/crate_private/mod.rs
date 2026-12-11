@@ -21,4 +21,6 @@ mod conformance;
 mod contracts;
 mod runtime;
 mod schema_runner;
+mod stdout_log_process;
+mod worker_log_sink;
 mod worker_pause;

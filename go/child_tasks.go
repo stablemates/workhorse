@@ -306,7 +306,8 @@ func (handler *HandlerContext) createChild(
 }
 
 // logChildEvent writes workhorse.task.child_processed for the parent task, as TypeScript does: the
-// parent ID, the child status, the worker, and the child name or the child count.
+// parent ID, the queue of the parent, the child status, the worker, and the child name or the child
+// count.
 func (handler *HandlerContext) logChildEvent(message, status string, attribute slog.Attr) {
 	if handler.logger == nil {
 		return
@@ -314,6 +315,7 @@ func (handler *HandlerContext) logChildEvent(message, status string, attribute s
 	logWorkerEvent(handler.context, handler.logger, slog.LevelInfo, childProcessedEvent, message, func() []any {
 		return []any{
 			slog.String(taskIDAttribute, handler.Task.ID),
+			slog.String(queueNameAttribute, handler.Task.Queue),
 			attribute,
 			slog.String(childStatusAttribute, status),
 			slog.String(workerIDAttribute, handler.workerID),

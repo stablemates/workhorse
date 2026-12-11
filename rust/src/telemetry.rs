@@ -1,7 +1,8 @@
 //! The worker's metrics and handler span.
 //!
-//! Logs and the span go through `tracing`. With the `opentelemetry` feature, metrics go to the
-//! global meter provider and the span continues the trace stored with the task.
+//! Logs and the span go through `tracing`. Without a `tracing` subscriber, a worker record goes to
+//! standard output instead (`crate::stdout_log`). With the `opentelemetry` feature, metrics go to
+//! the global meter provider and the span continues the trace stored with the task.
 use crate::worker::ClaimedTask;
 
 /// Writes one log record through `tracing` at `$level` (`trace`, `debug`, `info`, `warn`, or
@@ -9,7 +10,8 @@ use crate::worker::ClaimedTask;
 ///
 /// A `tracing` subscriber can panic. This macro stops that panic, so a failing subscriber never
 /// changes the result of a queue, admin, dashboard, or worker operation, and never stops a handler.
-/// Each log record of the SDK goes through this macro.
+/// Each record of a `Queue`, `Admin`, or dashboard goes through this macro. A worker record goes
+/// through `crate::stdout_log::worker_log!`, which also writes to standard output (ADR 0131).
 macro_rules! log_event {
     ($level:ident, $($arguments:tt)+) => {
         $crate::telemetry::contain(|| ::tracing::$level!($($arguments)+))

@@ -32,7 +32,7 @@ internal static class ClientLog
     {
         if (EnqueuedEvent.Enabled(logger))
         {
-            EnqueuedEvent.Write(logger, "Task enqueued: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
+            EnqueuedEvent.Write(logger, "Task enqueued", "Task enqueued: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
                 taskId, taskType, queue);
         }
     }
@@ -41,7 +41,7 @@ internal static class ClientLog
     {
         if (EnqueueReplayedEvent.Enabled(logger))
         {
-            EnqueueReplayedEvent.Write(logger, "Idempotent enqueue replayed: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
+            EnqueueReplayedEvent.Write(logger, "Idempotent enqueue replayed", "Idempotent enqueue replayed: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
                 taskId, taskType, queue);
         }
     }
@@ -50,7 +50,7 @@ internal static class ClientLog
     {
         if (DebouncedEvent.Enabled(logger))
         {
-            DebouncedEvent.Write(logger, "Pending task replaced: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
+            DebouncedEvent.Write(logger, "Pending task replaced", "Pending task replaced: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
                 taskId, taskType, queue);
         }
     }
@@ -59,7 +59,7 @@ internal static class ClientLog
     {
         if (DebounceRejectedEvent.Enabled(logger))
         {
-            DebounceRejectedEvent.Write(logger, "Debounced task not replaceable: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
+            DebounceRejectedEvent.Write(logger, "Debounced task not replaceable", "Debounced task not replaceable: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
                 taskId, taskType, queue);
         }
     }
@@ -68,7 +68,7 @@ internal static class ClientLog
     {
         if (ThrottledEvent.Enabled(logger))
         {
-            ThrottledEvent.Write(logger, "Throttled enqueue coalesced: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
+            ThrottledEvent.Write(logger, "Throttled enqueue coalesced", "Throttled enqueue coalesced: task {workhorse.task.id} of type {workhorse.task.type} on queue {workhorse.queue.name}",
                 taskId, taskType, queue);
         }
     }
@@ -77,7 +77,7 @@ internal static class ClientLog
     {
         if (CancellationProcessedEvent.Enabled(logger))
         {
-            CancellationProcessedEvent.Write(logger, "Task cancellation processed: task {workhorse.task.id} in state {workhorse.task.state}, status {workhorse.operation.status}",
+            CancellationProcessedEvent.Write(logger, "Task cancellation processed", "Task cancellation processed: task {workhorse.task.id} in state {workhorse.task.state}, status {workhorse.operation.status}",
                 taskId, state, status);
         }
     }
@@ -86,7 +86,7 @@ internal static class ClientLog
     {
         if (SignalProcessedEvent.Enabled(logger))
         {
-            SignalProcessedEvent.Write(logger, "Task signal processed: task {workhorse.task.id}, signal {workhorse.signal.name}, status {workhorse.signal.status}",
+            SignalProcessedEvent.Write(logger, "Task signal processed", "Task signal processed: task {workhorse.task.id}, signal {workhorse.signal.name}, status {workhorse.signal.status}",
                 taskId, signalName, status);
         }
     }
@@ -95,7 +95,7 @@ internal static class ClientLog
     {
         if (HumanWaitProcessedEvent.Enabled(logger))
         {
-            HumanWaitProcessedEvent.Write(logger, "Human wait completion processed: task {workhorse.task.id}, wait {workhorse.human_wait.name}, status {workhorse.human_wait.status}",
+            HumanWaitProcessedEvent.Write(logger, "Human wait completion processed", "Human wait completion processed: task {workhorse.task.id}, wait {workhorse.human_wait.name}, status {workhorse.human_wait.status}",
                 taskId, waitName, status);
         }
     }
@@ -104,7 +104,7 @@ internal static class ClientLog
     {
         if (SchedulesSynchronizedEvent.Enabled(logger))
         {
-            SchedulesSynchronizedEvent.Write(logger, "Recurring schedules synchronized in namespace {workhorse.schedule.namespace}: {workhorse.schedule.count} schedules",
+            SchedulesSynchronizedEvent.Write(logger, "Recurring schedules synchronized", "Recurring schedules synchronized in namespace {workhorse.schedule.namespace}: {workhorse.schedule.count} schedules",
                 @namespace, count);
         }
     }
@@ -113,7 +113,7 @@ internal static class ClientLog
     {
         if (RedriveProcessedEvent.Enabled(logger))
         {
-            RedriveProcessedEvent.Write(logger, "Dead-letter task redrive processed: task {workhorse.task.id}, target {workhorse.redrive.target_task_id}, status {workhorse.operation.status}",
+            RedriveProcessedEvent.Write(logger, "Dead-letter task redrive processed", "Dead-letter task redrive processed: task {workhorse.task.id}, target {workhorse.redrive.target_task_id}, status {workhorse.operation.status}",
                 taskId, targetTaskId, status);
         }
     }
@@ -122,7 +122,7 @@ internal static class ClientLog
     {
         if (RedriveBatchProcessedEvent.Enabled(logger))
         {
-            RedriveBatchProcessedEvent.Write(logger, "Dead-letter task redrive batch processed: {workhorse.task.count} tasks (dry run: {workhorse.redrive.dry_run})",
+            RedriveBatchProcessedEvent.Write(logger, "Dead-letter task redrive batch processed", "Dead-letter task redrive batch processed: {workhorse.task.count} tasks (dry run: {workhorse.redrive.dry_run})",
                 count, dryRun);
         }
     }
@@ -131,7 +131,7 @@ internal static class ClientLog
     {
         if (QueuePausedEvent.Enabled(logger))
         {
-            QueuePausedEvent.Write(logger, "Queue paused: {workhorse.queue.name}",
+            QueuePausedEvent.Write(logger, "Queue paused", "Queue paused: {workhorse.queue.name}",
                 queue);
         }
     }
@@ -140,7 +140,7 @@ internal static class ClientLog
     {
         if (QueueResumedEvent.Enabled(logger))
         {
-            QueueResumedEvent.Write(logger, "Queue resumed: {workhorse.queue.name}",
+            QueueResumedEvent.Write(logger, "Queue resumed", "Queue resumed: {workhorse.queue.name}",
                 queue);
         }
     }
@@ -149,7 +149,7 @@ internal static class ClientLog
     {
         if (QueuePurgedEvent.Enabled(logger))
         {
-            QueuePurgedEvent.Write(logger, "Queue purged: {workhorse.queue.name}, {workhorse.task.count} tasks",
+            QueuePurgedEvent.Write(logger, "Queue purged", "Queue purged: {workhorse.queue.name}, {workhorse.task.count} tasks",
                 queue, count);
         }
     }
@@ -158,7 +158,7 @@ internal static class ClientLog
     {
         if (QueueTierSetEvent.Enabled(logger))
         {
-            QueueTierSetEvent.Write(logger, "Queue tier set: {workhorse.queue.name} is {workhorse.queue.tier}",
+            QueueTierSetEvent.Write(logger, "Queue tier set", "Queue tier set: {workhorse.queue.name} is {workhorse.queue.tier}",
                 queue, tier);
         }
     }
@@ -167,7 +167,7 @@ internal static class ClientLog
     {
         if (WorkerPausedEvent.Enabled(logger))
         {
-            WorkerPausedEvent.Write(logger, "Worker paused: {workhorse.worker.id}",
+            WorkerPausedEvent.Write(logger, "Worker paused", "Worker paused: {workhorse.worker.id}",
                 workerId);
         }
     }
@@ -176,7 +176,7 @@ internal static class ClientLog
     {
         if (WorkerResumedEvent.Enabled(logger))
         {
-            WorkerResumedEvent.Write(logger, "Worker resumed: {workhorse.worker.id}",
+            WorkerResumedEvent.Write(logger, "Worker resumed", "Worker resumed: {workhorse.worker.id}",
                 workerId);
         }
     }

@@ -801,3 +801,89 @@ def test_shutdown_grace_end_releases_a_batch_member_whose_token_is_still_live(
 
     assert exits == [0]
     assert states() == ["ready", "ready"]
+
+
+# ADR 0131 section 5.7: the last record of a run path is complete on standard output when the path
+# ends. The child keeps a copy of each line that the writer gives to standard output.
+
+STDOUT_LOG_CHILD = Path(__file__).parent / "stdout_log_child.py"
+
+
+def _one_shot_environment(database_url: str, copy: Path, level: str | None) -> dict[str, str]:
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("OTEL_") and key != "WORKHORSE_LOG_LEVEL"
+    }
+    environment["WORKHORSE_TEST_DATABASE_URL"] = database_url
+    environment["WORKHORSE_TEST_COPY"] = str(copy)
+    if level is not None:
+        environment["WORKHORSE_LOG_LEVEL"] = level
+    return environment
+
+
+def _check_one_shot(stdout: bytes, copy: Path) -> list[dict[str, Any]]:
+    """Standard output ends with a line end, and its lines are the lines of the copy file."""
+    import json
+
+    copied = copy.read_bytes()
+    assert stdout.endswith(b"\n")
+    assert stdout.splitlines() == copied.splitlines()
+    return [json.loads(line) for line in copied.splitlines()]
+
+
+@pytest.mark.parametrize("level", [None, "debug"], ids=["default", "debug"])
+def test_one_shot_exit_after_run_once(database_url: str, tmp_path: Path, level: str | None) -> None:
+    """[one-shot exit] run_once on one successful task."""
+    copy = tmp_path / "copy.ndjson"
+    completed = subprocess.run(
+        [sys.executable, str(STDOUT_LOG_CHILD), "one-shot", "run-once", f"one-shot-{level}"],
+        capture_output=True,
+        timeout=30,
+        env=_one_shot_environment(database_url, copy, level),
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+    records = _check_one_shot(completed.stdout, copy)
+    events = [record["eventName"] for record in records]
+    finished = [
+        record for record in records if record["eventName"] == "workhorse.task.execution_finished"
+    ]
+    assert [record["attributes"]["workhorse.handler.outcome"] for record in finished] == [
+        "succeeded"
+    ]
+    if level is None:
+        assert all(record["severityText"] != "DEBUG" for record in records)
+    else:
+        start = events.index("workhorse.task.execution_finished")
+        assert events[start + 1] == "workhorse.handler.finished"
+
+
+@pytest.mark.parametrize("level", [None, "debug"], ids=["default", "debug"])
+def test_one_shot_exit_after_the_process_runner(
+    database_url: str, tmp_path: Path, level: str | None
+) -> None:
+    """[one-shot exit] run_worker_process ends through _run_continuously after SIGTERM. The copy
+    holds workhorse.worker.stopped, and standard output ends with the same line."""
+    copy = tmp_path / "copy.ndjson"
+    process = subprocess.Popen(
+        [sys.executable, str(STDOUT_LOG_CHILD), "one-shot", "process", f"one-shot-run-{level}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_one_shot_environment(database_url, copy, level),
+    )
+    try:
+        eventually(
+            lambda: copy.exists() and b"workhorse.task.execution_finished" in copy.read_bytes(),
+            "the child process never finished its task",
+            timeout_s=20,
+        )
+        process.send_signal(signal.SIGTERM)
+        stdout, stderr = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(5)
+    assert process.returncode == 0, stderr.decode(errors="replace")
+    records = _check_one_shot(stdout, copy)
+    assert "workhorse.worker.stopped" in [record["eventName"] for record in records]

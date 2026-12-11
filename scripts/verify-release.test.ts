@@ -83,22 +83,51 @@ describe("verificationSteps", () => {
       expect(render(build)).toContain("password=***");
       expect(render(build)).not.toContain("secret");
     }
-    // Each consumer prints its jar and the id of the task it ran and checked.
+    // Each consumer prints its jar, the JSON records of its worker, and the id of the task.
     const [java, kotlin] = builds;
-    expect(
-      java?.expectPattern?.test("workhorse-1.2.3.jar\n0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f"),
-    ).toBe(true);
-    expect(java?.expectPattern?.test("workhorse-1.2.3.jar")).toBe(false);
-    expect(
-      kotlin?.expectPattern?.test(
-        "workhorse-kotlin-1.2.3.jar\n0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f",
-      ),
-    ).toBe(true);
-    expect(
-      kotlin?.expectPattern?.test(
-        "workhorse-kotlin-1.2.4.jar\n0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f",
-      ),
-    ).toBe(false);
+    const id = "0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f";
+    const finished = JSON.stringify({
+      eventName: "workhorse.task.execution_finished",
+      attributes: { "workhorse.task.id": id },
+      scope: { name: "workhorse" },
+    });
+    const stopped = JSON.stringify({
+      eventName: "workhorse.worker.stop_requested",
+      attributes: {},
+      scope: { name: "workhorse" },
+    });
+    expect(() =>
+      java?.checkOutput?.(`workhorse-1.2.3.jar\n${finished}\n${stopped}\n${id}\n`),
+    ).not.toThrow();
+    expect(() =>
+      kotlin?.checkOutput?.(`workhorse-kotlin-1.2.3.jar\n${finished}\n${id}`),
+    ).not.toThrow();
+    // The jar name, a stray line, a broken record, or a missing finish record fails the step.
+    expect(() => kotlin?.checkOutput?.(`workhorse-kotlin-1.2.4.jar\n${finished}\n${id}`)).toThrow(
+      /loaded workhorse-kotlin-1.2.4.jar/,
+    );
+    expect(() =>
+      java?.checkOutput?.(`workhorse-1.2.3.jar\nnot a record\n${finished}\n${id}`),
+    ).toThrow(/not a JSON record/);
+    expect(() =>
+      java?.checkOutput?.(`workhorse-1.2.3.jar\n{broken JSON}\n${finished}\n${id}`),
+    ).toThrow(/not a JSON record/);
+    expect(() => java?.checkOutput?.(`workhorse-1.2.3.jar\n${id}`)).toThrow(
+      /no workhorse.task.execution_finished/,
+    );
+    expect(() => java?.checkOutput?.("workhorse-1.2.3.jar")).toThrow(/printed 1 lines/);
+    // A consumer on Windows ends its lines with CRLF.
+    expect(() =>
+      java?.checkOutput?.(`workhorse-1.2.3.jar\r\n${finished}\r\n${stopped}\r\n${id}\r\n`),
+    ).not.toThrow();
+    // A JSON line that is not a Workhorse record fails the step.
+    expect(() =>
+      java?.checkOutput?.(`workhorse-1.2.3.jar\n{"unrelated":true}\n${finished}\n${id}`),
+    ).toThrow(/not a Workhorse record/);
+    // The output check needs the info record, so an outer level cannot remove it.
+    for (const build of builds) {
+      expect(build.environment?.["WORKHORSE_LOG_LEVEL"]).toBe("info");
+    }
   });
 
   it("matches the jar name as literal text, also for a version with build metadata", async () => {
@@ -109,11 +138,21 @@ describe("verificationSteps", () => {
       { WORKHORSE_VERIFY_DATABASE_URL: "postgres://user:secret@db:5432/app" },
     );
     const java = steps.find((step) => step.command === "gradle");
-    const taskId = "0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f";
-    expect(java?.expectPattern?.test(`workhorse-1.2.3+build.1.jar\n${taskId}`)).toBe(true);
-    // Without the escape, `+` repeats the 3 before it, and these names match.
-    expect(java?.expectPattern?.test(`workhorse-1.2.3build.1.jar\n${taskId}`)).toBe(false);
-    expect(java?.expectPattern?.test(`workhorse-1.2.33build.1.jar\n${taskId}`)).toBe(false);
+    const id = "0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f";
+    const finished = JSON.stringify({
+      eventName: "workhorse.task.execution_finished",
+      attributes: { "workhorse.task.id": id },
+      scope: { name: "workhorse" },
+    });
+    expect(() =>
+      java?.checkOutput?.(`workhorse-1.2.3+build.1.jar\n${finished}\n${id}`),
+    ).not.toThrow();
+    expect(() => java?.checkOutput?.(`workhorse-1.2.3build.1.jar\n${finished}\n${id}`)).toThrow(
+      /consumer loaded/,
+    );
+    expect(() => java?.checkOutput?.(`workhorse-1.2.33build.1.jar\n${finished}\n${id}`)).toThrow(
+      /consumer loaded/,
+    );
   });
 
   it("refuses a cold install without a database to run the task in", async () => {
@@ -206,6 +245,12 @@ describe("verificationSteps", () => {
       true,
     );
     expect(run?.expectPattern?.test(versions)).toBe(false);
+    // The hosted worker logs to standard error, so a JSON line on standard output fails the step.
+    expect(
+      run?.expectPattern?.test(
+        `${versions}\n{"eventName":"workhorse.worker.started"}\n0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f`,
+      ),
+    ).toBe(false);
     expect(
       run?.expectPattern?.test(
         `${consumerVersionLine("1.2.4")}\n0b0e6d1e-5c1a-4d3e-9f00-1a2b3c4d5e6f`,

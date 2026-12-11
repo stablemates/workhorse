@@ -184,6 +184,31 @@ have. The first argument selects the program: `quickstart`, `transaction`, `dedi
 `orchestration`, or `agentic-flow`. Each program reads a PostgreSQL URL from
 `WORKHORSE_DATABASE_URL`. It is not a package and is never published.
 
+## Worker log records
+
+A worker writes its log records to standard output, one JSON object on each line. These are the
+records of its runs, claims, heartbeats, settlements, maintenance, and handler contexts. The format
+is the same in each Workhorse SDK
+([ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  Without a value, the worker writes its `INFO` and `WARN` records. The `Worker` constructor throws
+  `InvalidOperationException` for another value, also when `WorkerOptions.LoggerFactory` is set.
+  The variable does not filter the records that go to a logger factory.
+- If `WorkerOptions.LoggerFactory` is set, each record goes to that factory and not to standard
+  output. `AddWorkhorseWorker` of `Workhorse.Hosting` sets the factory of the container, so a
+  hosted worker keeps the logging of its host.
+- To write no record, set `WORKHORSE_LOG_LEVEL=off`, or set `WorkerOptions.LoggerFactory` to
+  `NullLoggerFactory.Instance`.
+- A process that writes data to standard output and also runs a worker must keep the worker records
+  out of standard output. Give the worker a logger factory, or turn off the records as the item
+  above states.
+- A `Queue` or an `Admin` without a logger factory writes no record, also when a handler calls it.
+- The .NET console stream hides a closed pipe. If the reader of standard output stops, the worker
+  continues, and each later record costs one write that does nothing. A reader that is slow makes
+  each write wait, also the writes of the heartbeat and the stop. If this is a risk, give the worker
+  a logger factory with its own buffer.
+
 ## Package boundary
 
 - `Queue` enqueues, cancels, signals, completes human waits, creates task groups, and synchronizes

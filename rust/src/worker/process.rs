@@ -1,5 +1,6 @@
 //! Runs a worker as a standalone process until the platform asks it to stop.
 use super::Worker;
+use crate::stdout_log::WorkerLog;
 use crate::Error;
 
 /// Runs `worker` until SIGINT or SIGTERM, then drains within its shutdown grace period.
@@ -11,12 +12,14 @@ use crate::Error;
 ///
 /// Returns the first error the worker reports, or a signal handler installation failure.
 pub async fn run_worker_process(worker: &Worker) -> Result<(), Error> {
-    let signal = termination()?;
+    let signal = termination(worker.0.log.clone())?;
     worker.run(signal).await
 }
 
+/// The signal that ends the run. Its record is a worker record, so it goes through the sink of the
+/// worker.
 #[cfg(unix)]
-fn termination() -> Result<impl std::future::Future<Output = ()> + Send, Error> {
+fn termination(log: WorkerLog) -> Result<impl std::future::Future<Output = ()> + Send, Error> {
     use tokio::signal::unix::{signal, SignalKind};
     let install = |kind| {
         signal(kind).map_err(|error| Error::invalid(format!("install signal handler: {error}")))
@@ -25,18 +28,30 @@ fn termination() -> Result<impl std::future::Future<Output = ()> + Send, Error> 
     let mut terminate = install(SignalKind::terminate())?;
     Ok(async move {
         tokio::select! {
-            _ = interrupt.recv() => crate::telemetry::log_event!(info, "Received SIGINT; stopping claims and draining active tasks"),
-            _ = terminate.recv() => crate::telemetry::log_event!(info, "Received SIGTERM; stopping claims and draining active tasks"),
+            _ = interrupt.recv() => crate::stdout_log::worker_log!(
+                log,
+                info,
+                _,
+                "Received SIGINT; stopping claims and draining active tasks"
+            ),
+            _ = terminate.recv() => crate::stdout_log::worker_log!(
+                log,
+                info,
+                _,
+                "Received SIGTERM; stopping claims and draining active tasks"
+            ),
         }
     })
 }
 
 #[cfg(not(unix))]
-fn termination() -> Result<impl std::future::Future<Output = ()> + Send, Error> {
-    Ok(async {
+fn termination(log: WorkerLog) -> Result<impl std::future::Future<Output = ()> + Send, Error> {
+    Ok(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                log,
                 info,
+                _,
                 "Received Ctrl-C; stopping claims and draining active tasks"
             );
         }

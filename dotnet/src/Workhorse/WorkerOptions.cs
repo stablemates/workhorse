@@ -83,6 +83,10 @@ public sealed class WorkerOptions
     /// </summary>
     public JsonSerializerOptions? Json { get; set; }
 
-    /// <summary>The logger factory of the worker. The default logs nothing.</summary>
+    /// <summary>
+    /// The logger factory of the worker. Without a factory, the worker writes its records to standard
+    /// output as JSON lines, at the threshold of <c>WORKHORSE_LOG_LEVEL</c> (ADR 0131). A factory,
+    /// also <c>NullLoggerFactory.Instance</c>, gets each record instead of standard output.
+    /// </summary>
     public ILoggerFactory? LoggerFactory { get; set; }
 }

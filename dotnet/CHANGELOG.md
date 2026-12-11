@@ -28,6 +28,46 @@ TypeScript host, and sends those doubles to SQL. A value past the double range, 
 about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
 to these two fields only. Other numbers in a request do not change.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without `WorkerOptions.LoggerFactory` used `NullLogger` and discarded its log
+records. Now it writes each worker record to standard output, one JSON object on each line, in the
+format that each Workhorse SDK writes
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+To write no record, set `WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output
+and also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or give the worker a logger factory.
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold: `debug`, `info`, `warn`, or `off`. The default is
+  `info`. The `Worker` constructor now throws `InvalidOperationException` with the message
+  `WORKHORSE_LOG_LEVEL must be debug, info, warn, or off` for another value, also when
+  `WorkerOptions.LoggerFactory` is set.
+- A worker with `WorkerOptions.LoggerFactory` writes each record to that factory only, as before.
+  This includes `NullLoggerFactory.Instance`, and the factory of the container that
+  `AddWorkhorseWorker` of `Workhorse.Hosting` gives. Thus a hosted worker writes no line to standard
+  output.
+- A `Queue` or an `Admin` without a logger factory still writes no record, also when a handler
+  calls it. The durable calls of a handler context, such as a task group add, are worker records.
+- The .NET console stream hides a closed pipe, so a worker cannot see that the reader of standard
+  output stopped. The worker continues, and each later record costs one write that does nothing.
+- The standard output record has the fixed body of the event, such as `Task completed`. A logger
+  factory still gets the rendered message.
+- `workhorse.task.completed` is now a debug record. A successful task gives one info record,
+  `workhorse.task.execution_finished`.
+- `workhorse.task.heartbeat_accepted`, `workhorse.task.heartbeat_rejected`,
+  `workhorse.task.release_failed`, `workhorse.task.checkpoint_saved`,
+  `workhorse.task.wait_processed`, `workhorse.task.child_processed`, and
+  `workhorse.task.progress_updated` now carry `workhorse.queue.name`.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed` with
+  `workhorse.worker.id`, `workhorse.heartbeat.failure_reason`, and `error.type`. Each worker whose
+  lease the round did not renew gets one record. The record comes also when no meter listener
+  enables `workhorse.worker.heartbeat.round_failure`.
+  When the round reaches its own deadline, `error.type` is `timeout`.
+- `DisposeAsync` after a completed run writes no `workhorse.worker.stop_requested` record, also to
+  a logger factory. Thus `workhorse.worker.stopped` stays the last record of `await using`. A
+  disposal during a run still stops the run and writes the record.
+- `workhorse.worker.reporter_failed` keeps the error level for a logger factory. Standard output
+  gets it at `WARN`, with the body `Workhorse worker registration_error reporter failed`.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

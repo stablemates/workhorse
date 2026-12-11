@@ -126,3 +126,60 @@ func TestAFailedHeartbeatRoundCountsByReasonAndKeepsTheAttempt(t *testing.T) {
 		t.Fatalf("%s point = %d %v; want 1 %v", roundFailures.Name, point.Value, point.Attributes.ToSlice(), want.ToSlice())
 	}
 }
+
+// [heartbeat round failed record]: a failed round gives one workhorse.worker.heartbeat_round_failed
+// record at warn for the worker, through its sink, with the metric disabled (ADR 0131 section 6.1).
+// A round that reached its deadline before a statement has no error of PostgreSQL, so its
+// error.type is timeout.
+func TestHeartbeatRoundFailedRecord(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		err       error
+		reason    string
+		errorType string
+	}{
+		{"connection", fmt.Errorf("heartbeat_many_v2: %w", socketReset()), heartbeatRoundFailureConnection, "*fmt.wrapError"},
+		{"deadline before a statement", errHeartbeatRoundExpiredBeforeHeartbeat, heartbeatRoundFailureTimeout, "timeout"},
+		{"commit after the deadline", errHeartbeatRoundExpired, heartbeatRoundFailureTimeout, "timeout"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			worker, output := stdoutCaptureWorker(t, "warn", WorkerOptions{
+				Queue: "busy-heartbeat", WorkerID: "round-failed-worker",
+				LeaseDuration: 10 * time.Second, HeartbeatInterval: 20 * time.Millisecond,
+			})
+			// The record does not depend on the metric, so the test turns the metric off.
+			worker.metrics = &workerMetrics{}
+			fake := &fakeHeartbeat{answer: func(call int, tasks []string) (map[string]ownershipStatus, error) {
+				if call == 0 {
+					return nil, test.err
+				}
+				return statusesFor(tasks, workerOwnershipAccepted, nil), nil
+			}}
+			worker.heartbeatRound = fake.round
+			first := superviseAttempt(t, worker, "round-failed-a", 1)
+			second := superviseAttempt(t, worker, "round-failed-b", 1)
+			fake.waitForRounds(t, 3, 5*time.Second)
+			for _, attempt := range []*supervisedAttempt{first, second} {
+				if cause := attempt.cause(); cause != nil {
+					t.Fatalf("a failed round ended the attempt: %v", cause)
+				}
+			}
+			records := stdoutRecordsOf(t, output, heartbeatRoundFailedEvent)
+			if len(records) != 1 {
+				t.Fatalf("records = %v, want one for the failed round", records)
+			}
+			record := records[0]
+			if record["severityText"] != "WARN" || record["body"] != heartbeatRoundFailedLogMessage {
+				t.Fatalf("record = %v", record)
+			}
+			want := map[string]any{
+				workerIDAttribute:        "round-failed-worker",
+				heartbeatReasonAttribute: test.reason,
+				errorTypeAttribute:       test.errorType,
+			}
+			if fmt.Sprint(stdoutAttributes(record)) != fmt.Sprint(want) {
+				t.Fatalf("attributes = %v, want %v", stdoutAttributes(record), want)
+			}
+		})
+	}
+}

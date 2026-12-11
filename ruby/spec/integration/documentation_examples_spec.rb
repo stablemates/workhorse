@@ -437,10 +437,22 @@ RSpec.describe "Documentation examples against PostgreSQL" do
     let(:examples) { File.expand_path("../../examples", __dir__) }
     let(:library) { File.expand_path("../../lib", __dir__) }
 
+    # Each program gets WORKHORSE_LOG_LEVEL=info, so the level of the outer process changes nothing.
     def run_program(name)
-      stdout, stderr, status = Open3.capture3({"DATABASE_URL" => @programs_url, "WORKHORSE_DATABASE_URL" => @programs_url},
-        RbConfig.ruby, "-I", library, File.join(examples, name))
-      [stdout, own_output(stderr), status]
+      stdout, stderr, status = Open3.capture3({"DATABASE_URL" => @programs_url, "WORKHORSE_DATABASE_URL" => @programs_url,
+                                               "WORKHORSE_LOG_LEVEL" => "info"}, RbConfig.ruby, "-I", library, File.join(examples, name))
+      [program_lines(stdout), own_output(stderr), status]
+    end
+
+    # A worker without a logger writes its records to standard output as JSON lines (ADR 0131).
+    # The lines of the program are the other lines.
+    def program_lines(text) = text.lines.reject { |line| workhorse_record?(line) }.join
+
+    def workhorse_record?(line)
+      record = JSON.parse(line)
+      record.is_a?(Hash) && record["scope"] == {"name" => "workhorse"}
+    rescue JSON::ParserError
+      false
     end
 
     # A Bundler older than the running RubyGems redefines RubyGems constants and warns about its
@@ -476,7 +488,7 @@ RSpec.describe "Documentation examples against PostgreSQL" do
     ["dedicated_worker.rb", "orchestration.rb"].each do |name|
       it "drains #{name} on SIGTERM" do
         reader, writer = IO.pipe
-        pid = Process.spawn({"WORKHORSE_DATABASE_URL" => @programs_url}, RbConfig.ruby, "-I", library,
+        pid = Process.spawn({"WORKHORSE_DATABASE_URL" => @programs_url, "WORKHORSE_LOG_LEVEL" => "info"}, RbConfig.ruby, "-I", library,
           File.join(examples, name), out: writer, err: writer)
         writer.close
         worker_id = nil
@@ -490,7 +502,11 @@ RSpec.describe "Documentation examples against PostgreSQL" do
         Process.kill("TERM", pid)
         _, status = Process.wait2(pid)
 
-        expect([worker_id.nil?, status.exitstatus, own_output(reader.read)]).to eq([false, 0, ""])
+        # Both checks read the output without the Bundler lines: the records, and no other line.
+        lines = own_output(reader.read).lines
+        records = lines.select { |line| workhorse_record?(line) }
+        expect([worker_id.nil?, status.exitstatus, (lines - records).join]).to eq([false, 0, ""])
+        expect(records.map { |line| JSON.parse(line)["eventName"] }).to include("workhorse.worker.stopped")
       ensure
         reader&.close
       end

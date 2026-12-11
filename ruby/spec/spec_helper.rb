@@ -7,6 +7,11 @@ require_relative "support/scratch_database"
 
 W = Stablemates::Workhorse
 
+# A worker without a logger writes its records to standard output (ADR 0131). The examples write
+# them to the null device, so the output of RSpec stays readable. An example that checks the
+# records replaces the writer of the process with its own.
+W::StdoutLog.replace_writer(W::StdoutLog::Writer.new(File.open(File::NULL, "w")))
+
 # Answers each statement from a block, after reporting a compatible schema. Each queue reads as
 # fast-tier, so the worker sends its fast claim. A block makes a queue full-tier when it rejects that claim.
 class FakeExecutor < W::Executor
@@ -52,6 +57,7 @@ class RecordingExecutor < W::Executor
 end
 
 require_relative "support/fake_connections"
+require_relative "support/stdout_records"
 
 # An example that runs against the process's scratch database. The examples run one at a time, and
 # each example starts after a reset of the database to its install state (SM-1732). Each example
@@ -82,6 +88,7 @@ end
 
 RSpec.configure do |config|
   config.disable_monkey_patching!
+  config.include StdoutRecords
   config.order = :random
   Kernel.srand config.seed
   config.expect_with(:rspec) { |expectations| expectations.max_formatted_output_length = nil }

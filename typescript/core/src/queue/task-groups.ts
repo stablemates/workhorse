@@ -24,6 +24,7 @@ import {
   validateCallbackRequest,
   validateEnqueueRequests,
 } from "./enqueue-contracts.js";
+import type { WorkerLogSink } from "../stdout-log.js";
 import { QueueModule, type QueueModuleContext } from "./module-context.js";
 import { nullableRowTimestamp, rowTimestamp } from "./row-mapping.js";
 
@@ -558,6 +559,7 @@ export class TaskGroupsModule extends QueueModule {
     requests: readonly EncodedEnqueueRequest[],
     transaction: Queryable = this.context.database,
     member?: { task: ClaimedTask; workerId: string },
+    sink?: WorkerLogSink,
   ): Promise<EnqueueResult[]> {
     if (requests.length === 0) return [];
     return translated(
@@ -574,15 +576,20 @@ export class TaskGroupsModule extends QueueModule {
               member?.task.fenceToken.toString() ?? null,
             ])
           ).rows,
+        sink,
       ),
     );
   }
 
-  /** Add requests that {@link encodeAdd} checked and encoded, under the lease of a member task. */
+  /**
+   * Add requests that {@link encodeAdd} checked and encoded, under the lease of a member task. A
+   * worker gives its log sink, so the enqueue records go to the destination of that worker.
+   */
   async addAsMember(
     task: ClaimedTask,
     workerId: string,
     requests: readonly EncodedEnqueueRequest[],
+    sink?: WorkerLogSink,
   ): Promise<EnqueueResult[]> {
     const link = await this.forTask(task.id);
     if (link?.role !== "member") {
@@ -596,7 +603,7 @@ export class TaskGroupsModule extends QueueModule {
           : request,
       payload,
     }));
-    return this.add(link.group.id, queued, this.context.database, { task, workerId });
+    return this.add(link.group.id, queued, this.context.database, { task, workerId }, sink);
   }
 
   async seal(groupId: string, transaction: Queryable = this.context.database): Promise<TaskGroup> {

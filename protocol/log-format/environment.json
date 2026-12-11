@@ -1,0 +1,78 @@
+{
+  "$comment": [
+    "The environment rules of the standard output log writer of ADR 0131. Each SDK unit test reads this file and calls the internal functions that read the environment, with the value of each case instead of the process environment.",
+    "level: value is the text of WORKHORSE_LOG_LEVEL, or null when the variable is not set. A case with threshold gives the lowest severityNumber that the writer writes. Severity numbers are DEBUG 5, INFO 9, WARN 13, and ERROR 17. A threshold of null means off: the writer writes no record.",
+    "A case with error is an invalid value. The worker constructor of the SDK must refuse it with the error type of the SDK for an invalid argument, and the message must be the text of error.",
+    "serviceName: value is the text of OTEL_SERVICE_NAME, or null when the variable is not set. expected is the value of resource service.name. <language> is the telemetry.sdk.language value of the SDK under test.",
+    "languages: the telemetry.sdk.language value of each SDK.",
+    "The file escapes each character outside printable ASCII, so each code point is visible."
+  ],
+  "format": 1,
+  "levels": [
+    { "id": "unset", "value": null, "threshold": 9 },
+    { "id": "empty", "value": "", "threshold": 9 },
+    { "id": "debug", "value": "debug", "threshold": 5 },
+    { "id": "info", "value": "info", "threshold": 9 },
+    { "id": "warn", "value": "warn", "threshold": 13 },
+    { "id": "off", "value": "off", "threshold": null },
+    { "id": "upper-case", "value": "DEBUG", "threshold": 5 },
+    { "id": "mixed-case", "value": "Warn", "threshold": 13 },
+    { "id": "mixed-case-off", "value": "OFF", "threshold": null },
+    {
+      "id": "warning",
+      "value": "warning",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "error-level",
+      "value": "error",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "trace",
+      "value": "trace",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "leading-space",
+      "value": " info",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "trailing-newline",
+      "value": "info\n",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "number",
+      "value": "9",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "non-ascii-dotless-i",
+      "value": "\u0131nfo",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    },
+    {
+      "id": "non-ascii-dotted-capital-i",
+      "value": "\u0130NFO",
+      "error": "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+    }
+  ],
+  "serviceNames": [
+    { "id": "unset", "value": null, "expected": "unknown_service:<language>" },
+    { "id": "empty", "value": "", "expected": "unknown_service:<language>" },
+    { "id": "set", "value": "billing-worker", "expected": "billing-worker" },
+    { "id": "kept-as-is", "value": " billing worker ", "expected": " billing worker " },
+    { "id": "non-ascii", "value": "caf\u00e9-worker", "expected": "caf\u00e9-worker" }
+  ],
+  "languages": {
+    "typescript": "nodejs",
+    "python": "python",
+    "go": "go",
+    "rust": "rust",
+    "ruby": "ruby",
+    "jvm": "java",
+    "dotnet": "dotnet"
+  }
+}

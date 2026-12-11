@@ -107,8 +107,9 @@ pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL_TEST"))
 
 	command := exec.Command("go", "run", "-mod=mod", ".")
 	command.Dir = consumerRoot
-	command.Env = append(os.Environ(), "GOWORK=off", "DATABASE_URL_TEST="+databaseURL)
-	// The worker logs to slog.Default, which writes to standard error; the task ID is on standard out.
+	// A worker without a logger writes its records to standard output, and this program writes the
+	// task ID there, so the worker writes no record (ADR 0131).
+	command.Env = append(os.Environ(), "GOWORK=off", "DATABASE_URL_TEST="+databaseURL, "WORKHORSE_LOG_LEVEL=off")
 	var stderr strings.Builder
 	command.Stderr = &stderr
 	output, err := command.Output()

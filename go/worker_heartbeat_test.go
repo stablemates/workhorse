@@ -461,7 +461,7 @@ func assertDelayedFinalization(t *testing.T, attempt int, cancel bool, wantState
 		check := starvationCheck{
 			cancel:      cancel,
 			leased:      leased,
-			roundFailed: logs.waitFor(heartbeatRoundFailedMessage, time.Second),
+			roundFailed: logs.waitForEvent(heartbeatRoundFailedEvent, time.Second),
 			roundStarts: rounds.snapshot(),
 		}
 		if leased {
@@ -550,27 +550,29 @@ func assertFinalizationOutcome(
 	}
 }
 
-// heartbeatRoundFailedMessage is the exact message of the record a worker logs for a failed
-// heartbeat round.
-const heartbeatRoundFailedMessage = "heartbeat round failed; retrying"
+// heartbeatRoundFailedEvent is the event.name of the record a worker logs for a failed heartbeat
+// round (ADR 0131 section 6.1).
+const heartbeatRoundFailedEvent = "workhorse.worker.heartbeat_round_failed"
 
-// workerLogRecorder is a slog.Handler that counts the records of each exact message. It also keeps
-// the text of every record, so a test can print the whole log on a failure.
+// heartbeatRoundFailedText is the event name of that record as the text handler of slog writes it.
+const heartbeatRoundFailedText = "event.name=" + heartbeatRoundFailedEvent
+
+// workerLogRecorder is a slog.Handler that keeps the time of the first record of each event. It also
+// keeps the text of every record, so a test can print the whole log on a failure.
 type workerLogRecorder struct {
 	state   *workerLogState
 	handler slog.Handler
 }
 
 type workerLogState struct {
-	mu       sync.Mutex
-	messages map[string]int
+	mu sync.Mutex
 	// events keeps the time of the first record of each event.name value.
 	events map[string]time.Time
 	buffer lockedBuffer
 }
 
 func newWorkerLogRecorder() *workerLogRecorder {
-	state := &workerLogState{messages: make(map[string]int), events: make(map[string]time.Time)}
+	state := &workerLogState{events: make(map[string]time.Time)}
 	return &workerLogRecorder{state: state, handler: slog.NewTextHandler(&state.buffer, nil)}
 }
 
@@ -580,7 +582,6 @@ func (recorder *workerLogRecorder) Enabled(ctx context.Context, level slog.Level
 
 func (recorder *workerLogRecorder) Handle(ctx context.Context, record slog.Record) error {
 	recorder.state.mu.Lock()
-	recorder.state.messages[record.Message]++
 	record.Attrs(func(attribute slog.Attr) bool {
 		if attribute.Key != "event.name" {
 			return true
@@ -602,14 +603,12 @@ func (recorder *workerLogRecorder) WithGroup(name string) slog.Handler {
 	return &workerLogRecorder{state: recorder.state, handler: recorder.handler.WithGroup(name)}
 }
 
-// waitFor reports whether the worker logs a record with exactly message within the given time.
-func (recorder *workerLogRecorder) waitFor(message string, within time.Duration) bool {
+// waitForEvent reports whether the worker logs a record whose event.name is exactly event within
+// the given time.
+func (recorder *workerLogRecorder) waitForEvent(event string, within time.Duration) bool {
 	deadline := time.Now().Add(within)
 	for {
-		recorder.state.mu.Lock()
-		count := recorder.state.messages[message]
-		recorder.state.mu.Unlock()
-		if count > 0 {
+		if _, seen := recorder.eventTime(event); seen {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -852,9 +851,9 @@ func TestWorkerRetriesAFailedHeartbeatRoundAndKeepsTasksRunning(t *testing.T) {
 	// Kill the session the reserved connection heartbeats on. The next round fails on it, and the
 	// round after that renews on a connection the pool lends fresh. A round that the load ended
 	// before this point does not count, so the test waits for a failure logged after the kill.
-	failedRounds := strings.Count(logs.String(), heartbeatRoundFailedMessage)
+	failedRounds := strings.Count(logs.String(), heartbeatRoundFailedText)
 	terminateHeartbeatSession(t, ctx, observer)
-	waitForWorkerLogCount(t, &logs, heartbeatRoundFailedMessage, failedRounds+1, retryRenewalWait)
+	waitForWorkerLogCount(t, &logs, heartbeatRoundFailedText, failedRounds+1, retryRenewalWait)
 	select {
 	case <-cancelled:
 		t.Fatal("a failed heartbeat round cancelled the handler")
@@ -1192,7 +1191,7 @@ func TestWorkerRunSurvivesTheTerminationOfItsIdleHeartbeatConnection(t *testing.
 	}
 	// The reservation held the dead session through the idle stretch, so a round must have failed
 	// on it before the fresh connection renewed.
-	if !strings.Contains(logs.String(), "heartbeat round failed; retrying") {
+	if !strings.Contains(logs.String(), heartbeatRoundFailedText) {
 		t.Fatalf("no heartbeat round failed on the terminated session, logged:\n%s", logs.String())
 	}
 }

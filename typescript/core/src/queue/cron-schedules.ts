@@ -1,5 +1,6 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { expectOneRow } from "../errors.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import { logDebug, logInfo, recordScheduleFired, withSpan } from "../telemetry.js";
 import type { Json, RetryPolicy } from "../types.js";
 import {
@@ -166,6 +167,7 @@ export class CronSchedulesModule extends QueueModule {
     now: Date | null,
     catchupLimit: number,
     evaluationWindowMs: number,
+    sink?: WorkerLogSink,
   ): Promise<void> {
     if (namespaces.length === 0) return;
     const result = await this.context.database.query<{
@@ -184,16 +186,22 @@ export class CronSchedulesModule extends QueueModule {
         const occurrenceAt =
           row.occurrence_at instanceof Date ? row.occurrence_at : new Date(row.occurrence_at);
         recordScheduleFired(row.namespace, row.schedule_name, occurrenceAt);
-        logInfo("workhorse.schedule.fired", "Recurring schedule fired", {
+        writeLog(sink, "info", "workhorse.schedule.fired", "Recurring schedule fired", {
           "workhorse.schedule.namespace": row.namespace,
           "workhorse.schedule.name": row.schedule_name,
           "workhorse.task.id": row.task_id,
         });
       } else {
-        logDebug("workhorse.schedule.fire_replayed", "Recurring schedule occurrence replayed", {
-          "workhorse.schedule.namespace": row.namespace,
-          "workhorse.schedule.name": row.schedule_name,
-        });
+        writeLog(
+          sink,
+          "debug",
+          "workhorse.schedule.fire_replayed",
+          "Recurring schedule occurrence replayed",
+          {
+            "workhorse.schedule.namespace": row.namespace,
+            "workhorse.schedule.name": row.schedule_name,
+          },
+        );
       }
     }
   }

@@ -38,6 +38,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.util.ClassUtils;
 import run.workhorse.Admin;
 import run.workhorse.ConnectionSource;
 import run.workhorse.JsonCodec;
@@ -68,7 +69,10 @@ import tools.jackson.databind.json.JsonMapper;
  *       they read {@code GlobalOpenTelemetry}.
  *   <li>Only when {@code workhorse.worker.enabled=true}: a {@link Worker} with every {@link
  *       TaskHandler} bean, its {@link WorkerLifecycle}, and a health indicator when Actuator is
- *       present.
+ *       present. Without an {@code OpenTelemetry} bean and without a {@link WorkhorseTelemetry}
+ *       bean, the worker writes its log records to the SLF4J logger {@code run.workhorse.Worker}.
+ *       With either bean, the worker uses that telemetry. If it has no logs bridge, the records go
+ *       to standard output.
  *   <li>Only when {@code workhorse.dashboard.enabled=true} in a servlet application: the dashboard
  *       filter, which needs a {@link DashboardAuthorizer} bean.
  * </ul>
@@ -339,6 +343,12 @@ public final class WorkhorseAutoConfiguration {
   @ConditionalOnBooleanProperty("workhorse.worker.enabled")
   @Conditional(DataSourceSelected.class)
   static class WorkerConfiguration {
+    /** The class that tells that the OpenTelemetry API is on the class path. */
+    static final String OPEN_TELEMETRY = "io.opentelemetry.api.OpenTelemetry";
+
+    /** The class that tells that SLF4J is on the class path. */
+    static final String SLF4J = "org.slf4j.LoggerFactory";
+
     // Worker is AutoCloseable, so Spring calls close() when it destroys the bean. That runs before
     // the DataSource closes, and it waits for a drain that the lifecycle stop did not finish.
     @Bean
@@ -383,10 +393,39 @@ public final class WorkhorseAutoConfiguration {
         builder.pollInterval(pollInterval);
       }
       telemetry.ifAvailable(builder::telemetry);
+      // A WorkerCustomizer that calls builder.logger runs after this, so its logger wins.
+      if (!hasOpenTelemetry(beans, telemetry) && isPresent(SLF4J)) {
+        builder.logger(Slf4jWorkerLogger.create());
+      }
       requireOneHandlerPerTaskType(beans);
       handlers.orderedStream().forEach(builder::handle);
       customizers.orderedStream().forEach(customizer -> customizer.customize(builder));
       return builder.build();
+    }
+
+    /**
+     * Whether the worker sends its log records to OpenTelemetry (ADR 0131, section 3.1). That is so
+     * when the context has a {@code WorkhorseTelemetry} bean or an {@code OpenTelemetry} bean. Then
+     * the starter gives the worker no logger. OpenTelemetry gets each worker record when the
+     * selected telemetry has a logs bridge. Without one, the worker writes each record to standard
+     * output. The check loads no OpenTelemetry class when the API is absent.
+     */
+    static boolean hasOpenTelemetry(
+        ListableBeanFactory beans, ObjectProvider<WorkhorseTelemetry> telemetry) {
+      if (telemetry.getIfAvailable() != null) {
+        return true;
+      }
+      if (!isPresent(OPEN_TELEMETRY)) {
+        return false;
+      }
+      Class<?> type =
+          ClassUtils.resolveClassName(OPEN_TELEMETRY, WorkerConfiguration.class.getClassLoader());
+      return BeanFactoryUtils.beanNamesForTypeIncludingAncestors(beans, type, true, false).length
+          > 0;
+    }
+
+    private static boolean isPresent(String className) {
+      return ClassUtils.isPresent(className, WorkerConfiguration.class.getClassLoader());
     }
 
     /**

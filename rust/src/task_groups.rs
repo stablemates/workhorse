@@ -16,6 +16,7 @@ use crate::enqueue::{
 use crate::queue::Rows as _;
 use crate::queue::{exactly_one, Executor, Queue};
 use crate::sql_catalogue_generated as sql;
+use crate::stdout_log::WorkerLog;
 use crate::types::{string_enum, TaskState};
 use crate::{
     EnqueueRequest, EnqueueResult, EnqueueRow, EnqueueValue, Error, HandlerContext, Operation,
@@ -312,7 +313,7 @@ impl<E: Executor> Queue<E> {
         group_id: Uuid,
         requests: Vec<EnqueueRequest>,
     ) -> Result<Vec<EnqueueResult>, Error> {
-        add(self.enqueue_client(), self.executor(), group_id, &requests, None).await
+        add(self.enqueue_client(), self.executor(), group_id, &requests, None, None).await
     }
 
     /// Seals an open group. Sealing a sealed or finished group changes nothing.
@@ -517,7 +518,9 @@ impl TaskGroupContext<'_> {
             }
         };
         let member = Some((task.id, context.worker_id(), task.fence_token));
-        add(context.group_enqueue(), &context.pool(), group_id, &requests, member).await
+        // The records of the add are worker records, because a handler context makes them.
+        let log = Some(context.log());
+        add(context.group_enqueue(), &context.pool(), group_id, &requests, member, log).await
     }
 }
 
@@ -581,7 +584,7 @@ async fn create<E: Executor>(
             continue;
         }
         let tasks = enqueue_results(&enqueued, requests.len())?;
-        client.log_results(requests, &tasks);
+        client.log_results(requests, &tasks, None);
         let group_id =
             group_id.ok_or_else(|| Error::invalid("PostgreSQL created no task group"))?;
         let group = get(executor, group_id).await?.ok_or_else(|| {
@@ -598,6 +601,7 @@ async fn add<E: Executor>(
     group_id: Uuid,
     requests: &[EnqueueRequest],
     member: Member<'_>,
+    log: Option<&WorkerLog>,
 ) -> Result<Vec<EnqueueResult>, Error> {
     validate_add(requests)?;
     if requests.is_empty() {
@@ -620,7 +624,7 @@ async fn add<E: Executor>(
         let rows = rows.iter().map(enqueue_row).collect::<Result<Vec<_>, _>>()?;
         if !client.reload_mismatched(&mut transport, &rows, &known).await? {
             let results = enqueue_results(&rows, requests.len())?;
-            client.log_results(requests, &results);
+            client.log_results(requests, &results, log);
             return Ok(results);
         }
     }

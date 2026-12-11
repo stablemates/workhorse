@@ -280,6 +280,9 @@ module Stablemates
         shutdown_grace: 25, retry_delay: nil, on_registration_error: nil, on_notification_error: nil,
         cohorts: nil, logger: nil, **removed)
         refuse_removed_options(removed)
+        # The worker reads WORKHORSE_LOG_LEVEL also when it has a logger, so a mistake in the value is
+        # never silent. Without a logger, its records go to standard output (ADR 0131).
+        @log_route = Telemetry::LogRoute.new(StdoutLog::Sink.from_environment(ENV), logger)
         @executor = worker_executor(pool)
         @pool = pool
         @queues = unique_names(queues, "queues")
@@ -324,8 +327,7 @@ module Stablemates
         @on_notification_error = on_notification_error
         @reporter_failures = {}
         @reporter_failures_lock = Mutex.new
-        @logger = logger
-        @queue = Queue.new(@executor, default_queue: @queues.first, logger: @logger)
+        @queue = Queue.new(@executor, default_queue: @queues.first, logger: @log_route)
         @heartbeat = Heartbeat.dedicated(pool)
         @handlers = Concurrent::Map.new
         @batch_coordinators = Concurrent::Map.new
@@ -396,6 +398,7 @@ module Stablemates
       # Claims one batch, runs it, and returns whether a handled task ran.
       def run_once
         version = @stop_version.value
+        @log_route.seal
         @run_lock.synchronize { run_loop(false, version) }
       end
 
@@ -432,6 +435,12 @@ module Stablemates
 
       # The executor over the worker's pool. The Active Job adapter reads task tags through it.
       attr_reader :executor # :nodoc:
+
+      # Makes the logger that the block gives the target of the worker records when the worker has
+      # no logger, and returns whether it did. The worker calls the block only when it has no
+      # logger. A record that the worker wrote before went to standard output. The Active Job
+      # adapter gives Rails.logger. Raises ArgumentError after the first run started.
+      def adopt_logger(&) = @log_route.adopt(&) # :nodoc:
 
       private
 
@@ -502,6 +511,7 @@ module Stablemates
       # Runs until a +stop+ issued after +version+ was read. The process helpers read the version
       # before they trap signals, so a signal that arrives before the loop starts still stops it.
       def run_from(version)
+        @log_route.seal
         warn_small_active_record_pool
         @run_lock.synchronize { run_loop(true, version) }
         nil
@@ -524,10 +534,10 @@ module Stablemates
       REPORTER_VALUES = {on_registration_error: "registration_error", on_notification_error: "notification_error"}.freeze
       private_constant :REPORTER_VALUES
 
-      # The logger, or standard error without one, is the diagnostic path, so a failed reporter is
-      # never called again for its own failure. The interval bounds the output of a reporter that
-      # always fails. The report names the error type only, because the message can hold application
-      # data.
+      # The log route is the diagnostic path, so a failed reporter is never called again for its own
+      # failure. The interval bounds the output of a reporter that always fails. The report names the
+      # error type only, because the message can hold application data. A logger gets the record at
+      # error, and standard output at WARN (ADR 0131 section 4.3).
       def reporter_failed(name, failure)
         now = monotonic
         suppressed = @reporter_failures_lock.synchronize do
@@ -542,14 +552,11 @@ module Stablemates
         return if suppressed.nil?
 
         detail = suppressed.positive? ? " after #{suppressed} unreported failures" : ""
-        body = "Workhorse worker #{name} reporter failed#{detail}"
-        attributes = {"workhorse.worker.id" => @worker_id, "workhorse.worker.reporter" => REPORTER_VALUES.fetch(name),
+        reporter = REPORTER_VALUES.fetch(name)
+        body = "Workhorse worker #{reporter} reporter failed#{detail}"
+        attributes = {"workhorse.worker.id" => @worker_id, "workhorse.worker.reporter" => reporter,
                       "error.type" => error_name(failure)}
-        if @logger.nil?
-          Kernel.warn("workhorse: workhorse.worker.reporter_failed: #{body} #{JSON.generate(attributes)}")
-        else
-          Telemetry.log(@logger, :error, "workhorse.worker.reporter_failed", body, attributes)
-        end
+        Telemetry.log(@log_route, :error, "workhorse.worker.reporter_failed", body, attributes)
       rescue
         # Inspecting the failure or writing the log can raise. The diagnostic path must not become a
         # second failure.
@@ -557,7 +564,7 @@ module Stablemates
       end
 
       def log(severity, event, body, attributes = {})
-        Telemetry.log(@logger, severity, event, body, {"workhorse.worker.id" => @worker_id}.merge(attributes))
+        Telemetry.log(@log_route, severity, event, body, {"workhorse.worker.id" => @worker_id}.merge(attributes))
       end
 
       # --- Run loop ---------------------------------------------------------------------------
@@ -1939,7 +1946,7 @@ module Stablemates
         active.ownership.set(ownership)
         ownership.abandon if active.abandoned.true?
         context = HandlerContext.new(executor: @executor, queue: @queue, task: task, worker_id: @worker_id,
-          cancellation: cancellation, arbiter: arbiter, logger: @logger, fast_tier: context_tier(task))
+          cancellation: cancellation, arbiter: arbiter, logger: @log_route, fast_tier: context_tier(task))
         stopped = false
         begin
           begin
@@ -2014,7 +2021,7 @@ module Stablemates
       end
 
       # Handlers that use Active Record wait for its connections, so a pool smaller than
-      # +concurrency+ leaves slots idle. A worker without a logger warns on standard error.
+      # +concurrency+ leaves slots idle.
       def warn_small_active_record_pool
         return unless defined?(::ActiveRecord::Base)
 
@@ -2025,13 +2032,9 @@ module Stablemates
         end
         return if size >= @concurrency
 
-        body = "Active Record pool size #{size} is smaller than worker concurrency #{@concurrency}"
-        if @logger.nil?
-          Kernel.warn("workhorse: #{body}")
-        else
-          log(:warn, "workhorse.worker.active_record_pool_too_small", body,
-            "workhorse.worker.concurrency" => @concurrency, "workhorse.active_record.pool_size" => size)
-        end
+        log(:warn, "workhorse.worker.active_record_pool_too_small",
+          "Active Record pool size #{size} is smaller than worker concurrency #{@concurrency}",
+          "workhorse.worker.concurrency" => @concurrency, "workhorse.active_record.pool_size" => size)
       end
 
       # +after_shutdown+ is true when the handler returned after the shutdown abort.
@@ -2046,9 +2049,9 @@ module Stablemates
           end
           accepted = after_shutdown ? settle_after_shutdown(task, &write) : write.call
           Telemetry.set_attribute(span, "workhorse.complete.accepted", accepted)
-          attributes = Telemetry.task_span_attributes(task).merge("workhorse.complete.accepted" => accepted)
+          attributes = Telemetry.task_log_attributes(task).merge("workhorse.complete.accepted" => accepted)
           if accepted
-            log(:info, "workhorse.task.completed", "Task completed", attributes)
+            log(:debug, "workhorse.task.completed", "Task completed", attributes)
           else
             log(:info, "workhorse.task.completion_rejected", "Stale task completion rejected", attributes)
           end
@@ -2157,7 +2160,7 @@ module Stablemates
             end
           end,
           fail: fail_attempt,
-          logger: @logger,
+          logger: @log_route,
           # The local lease window closes when the watchdog stops the attempt.
           lease_ends_at: -> { ownership.lease_deadline unless ownership.stop.set? }
         )
@@ -2246,7 +2249,7 @@ module Stablemates
           Telemetry.add("workhorse.tasks.retried", 1, Telemetry.task_metric_attributes(task))
         end
         log(:info, "workhorse.task.ownership_expired", "Owned task lease expired",
-          Telemetry.task_span_attributes(task).merge("workhorse.expiration.status" => status))
+          Telemetry.task_log_attributes(task).merge("workhorse.expiration.status" => status))
         status
       end
 
@@ -2337,7 +2340,7 @@ module Stablemates
       def acknowledge_cancel(task)
         accepted = fenced_row(SqlCatalogue::ACKNOWLEDGE_CANCEL_V1, task)["accepted"] == "t"
         log(:info, "workhorse.task.cancellation_acknowledged", "Task cancellation acknowledged",
-          Telemetry.task_span_attributes(task).merge("workhorse.cancel.accepted" => accepted))
+          Telemetry.task_log_attributes(task).merge("workhorse.cancel.accepted" => accepted))
         accepted
       end
 
@@ -2357,7 +2360,7 @@ module Stablemates
           Telemetry.task_metric_attributes(task).merge("workhorse.attempt.outcome" => state))
         Telemetry.add("workhorse.tasks.retried", 1, Telemetry.task_metric_attributes(task)) if retried
         log(:info, "workhorse.task.failure_processed", "Task attempt failure processed",
-          Telemetry.task_span_attributes(task).merge("workhorse.attempt.outcome" => state))
+          Telemetry.task_log_attributes(task).merge("workhorse.attempt.outcome" => state))
         if retried
           arbiter.submit(:retry)
           return state

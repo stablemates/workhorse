@@ -3,6 +3,7 @@ package run.workhorse.testing;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.logs.Severity;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.logs.SdkLoggerProvider;
 import io.opentelemetry.sdk.logs.data.LogRecordData;
@@ -17,6 +18,7 @@ import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import run.workhorse.internal.telemetry.Names;
 
 /**
@@ -72,10 +74,20 @@ public final class RecordingOpenTelemetry implements AutoCloseable {
   }
 
   /**
+   * The warnings that a worker writes without an event name, by body. Each other log record must
+   * have an event name of {@link Names#LOG_EVENTS}. A record without an event name is a WARN record
+   * with one of these bodies.
+   */
+  public static final Set<String> UNNAMED_WARNINGS =
+      // The failed cancellation callback has had no event name since before ADR 0131.
+      Set.of("Cancellation callback failed");
+
+  /**
    * Checks that each recorded span name, span attribute, instrument, metric attribute, and log
    * record attribute that starts with {@code workhorse.} is in {@code api/telemetry.txt}, that each
-   * log record has a TypeScript event name, and that no span carries more than {@code limit}
-   * attributes.
+   * log record has a governed event name or is one of {@link #UNNAMED_WARNINGS}, and that no span
+   * carries more than {@code limit} attributes. The attributes of each log record are checked, also
+   * of an event of the JVM only.
    */
   public void assertGoverned(int limit) {
     TelemetrySurface surface = TelemetrySurface.read();
@@ -99,8 +111,15 @@ public final class RecordingOpenTelemetry implements AutoCloseable {
           .forEach(key -> assertGovernedAttribute(surface, key.getKey()));
     }
     for (LogRecordData log : logs()) {
-      assertTrue(
-          Names.LOG_EVENTS.contains(log.getEventName()), log.getEventName() + " is not governed");
+      String event = log.getEventName();
+      if (event == null) {
+        String body = log.getBodyValue() == null ? null : log.getBodyValue().asString();
+        assertTrue(
+            log.getSeverity() == Severity.WARN && UNNAMED_WARNINGS.contains(body),
+            "a " + log.getSeverity() + " record without an event name: " + body);
+      } else {
+        assertTrue(Names.LOG_EVENTS.contains(event), event + " is not governed");
+      }
       for (AttributeKey<?> key : log.getAttributes().asMap().keySet()) {
         assertGovernedAttribute(surface, key.getKey());
       }

@@ -10,7 +10,11 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Only the test project sees the internals. No shipped assembly does (ADR 0107). -->
+    <!--
+      Only the test projects see the internals: the tests and the log probe that they start in a
+      child process (ADR 0131). No shipped assembly does (ADR 0107).
+    -->
     <InternalsVisibleTo Include="Workhorse.Tests" />
+    <InternalsVisibleTo Include="Workhorse.LogProbe" />
   </ItemGroup>
 </Project>

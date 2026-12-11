@@ -54,6 +54,8 @@ pub(super) trait Dispatch: Send + Sync + 'static {
     /// The wait after `consecutive_empty` claims found nothing to run, with the subscription live
     /// or not.
     fn poll_delay(&self, consecutive_empty: u32, listening: bool) -> Duration;
+    /// The log sink of the worker, for the records of the dispatch loop.
+    fn log(&self) -> &crate::stdout_log::WorkerLog;
     /// Receives the empty wait each time the loop changes it: its deadline, and whether a
     /// notification can end it.
     fn observe_empty_wait(&self, _wait: Option<(Instant, bool)>) {}
@@ -575,7 +577,13 @@ impl<D: Dispatch> Dispatcher<D> {
         let (id, claimed) = match result {
             Ok((id, claimed)) => (id, Some(claimed)),
             Err(error) => {
-                crate::telemetry::log_event!(warn, error.type = if error.is_panic() { "panic" } else { "cancelled" }, "task claim panicked");
+                crate::stdout_log::worker_log!(
+                    self.worker.log(),
+                    warn,
+                    _,
+                    "task claim panicked",
+                    error.type = if error.is_panic() { "panic" } else { "cancelled" }
+                );
                 (error.id(), None)
             }
         };
@@ -745,7 +753,7 @@ pub(super) async fn dispatch<D: Dispatch, F: Future<Output = ()>>(
         };
         tokio::select! {
             () = shutdown.as_mut() => break,
-            Some(result) = executions.join_next() => record(result, first_error),
+            Some(result) = executions.join_next() => record(worker.log(), result, first_error),
             Some(result) = dispatcher.claims.join_next_with_id() => {
                 dispatcher.settle(result, executions);
             }
@@ -857,6 +865,7 @@ mod tests {
         next_queue: AtomicUsize,
         /// The queue the last plain claim asked.
         last_asked: AtomicUsize,
+        log: crate::stdout_log::WorkerLog,
     }
 
     impl Dispatch for Fake {
@@ -901,6 +910,10 @@ mod tests {
         fn poll_delay(&self, consecutive_empty: u32, _: bool) -> Duration {
             lock(&self.polls).push(consecutive_empty);
             self.poll
+        }
+
+        fn log(&self) -> &crate::stdout_log::WorkerLog {
+            &self.log
         }
 
         fn claims_allowed(&self) -> bool {
@@ -999,6 +1012,7 @@ mod tests {
                 gate: watch::Sender::new(true),
                 next_queue: AtomicUsize::new(0),
                 last_asked: AtomicUsize::new(0),
+                log: crate::stdout_log::WorkerLog::off(),
             });
             (worker, claims, fused)
         }

@@ -41,16 +41,18 @@ import org.jspecify.annotations.Nullable;
  * count of numbered archives. A write that fails reports once to standard error and never reaches
  * the worker.
  *
- * <p>The SDK writes each event of the cross-language set to the OpenTelemetry logs API with its
- * attributes, and every event to {@code System.Logger} as text. {@link #openTelemetry} gives the
- * worker a logs bridge that writes the structured records. {@link #julHandler} writes the other
- * {@code java.util.logging} records, such as the Java-only events and the HikariCP log, and skips
- * an event that the logs bridge already wrote.
+ * <p>{@link #openTelemetry} gives a logs bridge that writes structured records. The demo worker
+ * gets it as its telemetry and has no {@code Worker.Builder.logger}, so the bridge is the one
+ * destination of each worker record, with its attributes and at each level (ADR 0131, section 7).
+ * {@link #julHandler} writes the other {@code java.util.logging} records, such as the HikariCP log.
+ * It reads an event name back from the text, and skips an event that the logs bridge already wrote.
  */
 final class DemoLogFile {
   static final long DEFAULT_MAX_BYTES = 10L * 1024 * 1024;
   static final int DEFAULT_ARCHIVES = 5;
   private static final String EVENT_MARKER = " {event.name=";
+  private static final java.util.logging.Formatter FORMATTER =
+      new java.util.logging.SimpleFormatter();
   private static final DateTimeFormatter TIMESTAMP =
       DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
@@ -288,10 +290,11 @@ final class DemoLogFile {
     return new Handler() {
       @Override
       public void publish(LogRecord record) {
-        String message = record.getMessage() == null ? "" : record.getMessage();
-        if (record.getParameters() != null && record.getParameters().length > 0) {
-          message = java.text.MessageFormat.format(message, record.getParameters());
-        }
+        // The rule of java.util.logging: the text is a pattern only when it has a placeholder
+        // such as {0}. A worker record names its attributes in braces, with its attribute map as
+        // the one parameter, so its text stays as it is.
+        String formatted = record.getMessage() == null ? null : FORMATTER.formatMessage(record);
+        String message = formatted == null ? "" : formatted;
         String eventName = null;
         String body = message;
         int marker = message.indexOf(EVENT_MARKER);

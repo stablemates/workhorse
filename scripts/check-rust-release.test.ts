@@ -2,7 +2,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  consumerEnvironment,
   consumerManifest,
+  consumerTaskId,
   httpDependencies,
   publishedCrate,
   scratchDatabaseName,
@@ -104,5 +106,54 @@ describe("the release consumer", () => {
         liveTemplates: new Set(),
       }),
     ).toEqual({ kind: "scratch", retired: true });
+  });
+});
+
+/** One worker record of the consumer on standard output. */
+function record(eventName: string, taskId?: string) {
+  return JSON.stringify({
+    eventName,
+    attributes: taskId === undefined ? {} : { "workhorse.task.id": taskId },
+    scope: { name: "workhorse" },
+  });
+}
+
+describe("consumerTaskId", () => {
+  const id = "0193b3f2-0000-7000-8000-00000000000a";
+
+  it("reads the task ID between the worker records on standard output", () => {
+    const output = [
+      record("workhorse.worker.started"),
+      record("workhorse.task.execution_finished", id),
+      id,
+      "",
+    ].join("\n");
+    expect(consumerTaskId(output)).toBe(id);
+  });
+
+  it("refuses output without the execution record of the task", () => {
+    expect(() => consumerTaskId(`${record("workhorse.worker.started")}\n${id}\n`)).toThrow(
+      /no execution record/,
+    );
+  });
+
+  // An outer WORKHORSE_LOG_LEVEL=warn removed the info record that the parser needs, so the check
+  // refused a consumer run that succeeded. The run now sets the info level for the consumer.
+  it("runs the consumer at the info level whatever the outer level is", () => {
+    for (const outer of ["warn", "error", "off", "not-a-level", undefined]) {
+      const environment = consumerEnvironment({ PATH: "/usr/bin", WORKHORSE_LOG_LEVEL: outer });
+      expect(environment.WORKHORSE_LOG_LEVEL).toBe("info");
+      expect(environment.PATH).toBe("/usr/bin");
+    }
+    // At the warn level the worker writes no info record, and the parser refuses the output.
+    expect(() => consumerTaskId(`${id}\n`)).toThrow(/no execution record/);
+  });
+
+  it("refuses a second data line and a JSON line that is not a Workhorse record", () => {
+    const finished = record("workhorse.task.execution_finished", id);
+    expect(() => consumerTaskId(`${finished}\n${id}\nmore\n`)).toThrow(/2 lines/);
+    expect(() => consumerTaskId(`${finished}\n{"scope":{"name":"other"}}\n${id}\n`)).toThrow(
+      /not a Workhorse record/,
+    );
   });
 });

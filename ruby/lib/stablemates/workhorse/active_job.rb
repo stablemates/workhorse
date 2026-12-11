@@ -59,6 +59,11 @@ module Stablemates
         # Registers the +active_job+ task type and the task type of each typed class in +jobs+ on
         # +worker+. Raises ArgumentError for a class without a task type and for two classes that
         # declare the same one. Returns +worker+.
+        #
+        # A worker without a +logger:+ then writes its records to Rails.logger, when Rails.logger is
+        # not nil, and not to standard output. A record that the worker wrote before went to
+        # standard output. Call +handle+ before the first run of the worker: after it, this change
+        # raises ArgumentError.
         def handle(worker, jobs: [])
           raise ArgumentError, "handle needs a Worker" unless worker.is_a?(Worker)
           raise ArgumentError, "jobs must be an Array of Active Job classes" unless
@@ -77,6 +82,7 @@ module Stablemates
 
             typed[task_type] = job_class
           end
+          adopt_rails_logger(worker)
           admin = Admin.new(worker.executor)
           # The adapter stores no result, so no result contract applies to its task types (ADR 0075).
           default = Worker::UncheckedResultHandler.new do |payload, context|
@@ -174,6 +180,17 @@ module Stablemates
         end
 
         private
+
+        # Gives Rails.logger to a worker without a logger (ADR 0131 section 3.1). The worker reads
+        # Rails.logger only when it has no logger. If the read raises, the worker keeps standard
+        # output, and +handle+ continues.
+        def adopt_rails_logger(worker)
+          worker.adopt_logger do
+            ::Rails.logger if defined?(::Rails) && ::Rails.respond_to?(:logger)
+          rescue
+            nil
+          end
+        end
 
         def validate_option(class_name, key, value)
           valid = case key

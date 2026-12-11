@@ -22,6 +22,8 @@
     <ProjectReference Include="../../src/Workhorse.AspNetCore/Workhorse.AspNetCore.csproj" />
     <!-- The demo worker tests run the demo program against a scratch database. -->
     <ProjectReference Include="../../demo/Workhorse.DemoWorker/Workhorse.DemoWorker.csproj" />
+    <!-- The standard output writer tests run the log probe in a child process (ADR 0131). -->
+    <ProjectReference Include="../Workhorse.LogProbe/Workhorse.LogProbe.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- ScratchDatabase installs the schema of this checkout. -->

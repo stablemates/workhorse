@@ -100,7 +100,7 @@ import {
   validateQueueOptions,
   checkedOptions,
 } from "./queue/enqueue-contracts.js";
-import { encodeStoredJson } from "./queue/stored-json.js";
+import { copyOfEncoded, encodeStoredJson } from "./queue/stored-json.js";
 import type {
   ScheduleCatchupPolicy,
   ScheduleDefinition,
@@ -150,6 +150,7 @@ import type {
 import {
   workerCheckpointsRead,
   workerCompletionPrepare,
+  workerCompletionPrepareFor,
   workerHeartbeatReservation,
   workerHeartbeatReservationProblem,
   workerStatementPoolCapacity,
@@ -158,8 +159,12 @@ import {
   workerQueueTierRead,
   workerSchemaCheck,
   workerWaitsRead,
+  workerOperation,
+  type WorkerCompletionWrites,
   type WorkerHeartbeatChannel,
+  type WorkerOperationName,
 } from "./worker-internal.js";
+import type { WorkerLogSink } from "./stdout-log.js";
 import {
   describePool,
   heartbeatReservationProblem,
@@ -169,7 +174,11 @@ import { statementPoolCapacity } from "./connection-pool.js";
 import { FastTierUnsupportedError, SchemaCompatibilityError } from "./errors.js";
 import { monotonicNow } from "./timers.js";
 import { queryFencedWrite } from "./queue/fenced-write.js";
-import { heartbeatLeaseBatches, reportHeartbeatStatuses } from "./queue/claim-lease-fence.js";
+import {
+  heartbeatLeaseBatches,
+  reportHeartbeatStatuses,
+  type FailureStatus,
+} from "./queue/claim-lease-fence.js";
 import type {
   TaskGroup,
   TaskGroupBlockResult,
@@ -403,14 +412,23 @@ export class Queue {
   }
 
   /** Add tasks to the group of a running member task, under that task's fenced lease. */
-  async addToTaskGroupAsMember(
+  addToTaskGroupAsMember(
+    task: ClaimedTask,
+    workerId: string,
+    requests: readonly EnqueueRequest[],
+  ): Promise<EnqueueResult[]> {
+    return this.addToTaskGroupAsMemberFor(undefined, task, workerId, requests);
+  }
+
+  private async addToTaskGroupAsMemberFor(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     requests: readonly EnqueueRequest[],
   ): Promise<EnqueueResult[]> {
     const encoded = this.modules.taskGroups.encodeAdd(requests);
     await this.checkSchema();
-    return this.modules.taskGroups.addAsMember(task, workerId, encoded);
+    return this.modules.taskGroups.addAsMember(task, workerId, encoded, sink);
   }
 
   /** Seal an open group. Sealing a sealed or finished group changes nothing. */
@@ -466,22 +484,44 @@ export class Queue {
    * call for an ended run cannot remove the row of a later run. Without `instanceId`, the call is not
    * fenced: it removes the row by worker ID only, also when a later run registered that row.
    */
-  async deregisterWorker(workerId: string, instanceId?: string): Promise<boolean> {
+  deregisterWorker(workerId: string, instanceId?: string): Promise<boolean> {
+    return this.deregisterWorkerFor(undefined, workerId, instanceId);
+  }
+
+  private async deregisterWorkerFor(
+    sink: WorkerLogSink | undefined,
+    workerId: string,
+    instanceId?: string,
+  ): Promise<boolean> {
     await this.checkSchema();
-    return this.modules.workerRegistry.deregisterWorker(workerId, instanceId);
+    return this.modules.workerRegistry.deregisterWorker(workerId, instanceId, sink);
   }
 
   /** Drop registrations whose process stopped heartbeating longer ago than the given window. */
-  async pruneWorkerRegistry(maxAgeMs = 60_000): Promise<number> {
-    await this.checkSchema();
-    return this.modules.workerRegistry.pruneWorkerRegistry(maxAgeMs);
+  pruneWorkerRegistry(maxAgeMs = 60_000): Promise<number> {
+    return this.pruneWorkerRegistryFor(undefined, maxAgeMs);
   }
 
-  async tick(
+  private async pruneWorkerRegistryFor(
+    sink: WorkerLogSink | undefined,
+    maxAgeMs = 60_000,
+  ): Promise<number> {
+    await this.checkSchema();
+    return this.modules.workerRegistry.pruneWorkerRegistry(maxAgeMs, sink);
+  }
+
+  tick(
+    options: { promoteLimit?: number; recoverLimit?: number } = {},
+  ): Promise<MaintenancePhaseResult[]> {
+    return this.tickFor(undefined, options);
+  }
+
+  private async tickFor(
+    sink: WorkerLogSink | undefined,
     options: { promoteLimit?: number; recoverLimit?: number } = {},
   ): Promise<MaintenancePhaseResult[]> {
     await this.checkSchema();
-    return this.modules.retentionMaintenance.tick(options);
+    return this.modules.retentionMaintenance.tick(options, sink);
   }
 
   /**
@@ -491,9 +531,16 @@ export class Queue {
    * Pass `now` only to test or to repair at a fixed time. Inside a caller's transaction, the
    * default is the start time of that transaction.
    */
-  async runMaintenance(options: { now?: Date } = {}): Promise<MaintenancePhaseResult[]> {
+  runMaintenance(options: { now?: Date } = {}): Promise<MaintenancePhaseResult[]> {
+    return this.runMaintenanceFor(undefined, options);
+  }
+
+  private async runMaintenanceFor(
+    sink: WorkerLogSink | undefined,
+    options: { now?: Date } = {},
+  ): Promise<MaintenancePhaseResult[]> {
     await this.checkSchema();
-    return this.modules.retentionMaintenance.runMaintenance(options);
+    return this.modules.retentionMaintenance.runMaintenance(options, sink);
   }
 
   /** Without `now`, PostgreSQL uses its own clock. Pass `now` only to test or to repair. */
@@ -808,7 +855,17 @@ export class Queue {
     return this.modules.cronSchedules.fireSchedule(namespace, name, revision, occurrenceAt);
   }
 
-  async fireDueSchedules(
+  fireDueSchedules(
+    namespaces: readonly string[],
+    now: Date | null,
+    catchupLimit: number,
+    evaluationWindowMs: number,
+  ): Promise<void> {
+    return this.fireDueSchedulesFor(undefined, namespaces, now, catchupLimit, evaluationWindowMs);
+  }
+
+  private async fireDueSchedulesFor(
+    sink: WorkerLogSink | undefined,
     namespaces: readonly string[],
     now: Date | null,
     catchupLimit: number,
@@ -820,6 +877,7 @@ export class Queue {
       now,
       catchupLimit,
       evaluationWindowMs,
+      sink,
     );
   }
 
@@ -828,21 +886,38 @@ export class Queue {
     return this.modules.claimLeaseFence.cancel(taskId, request);
   }
 
-  async claim<TPayload extends Json = Json>(
+  claim<TPayload extends Json = Json>(
+    workerId: string,
+    options: ClaimOptions = {},
+  ): Promise<ClaimedTask<TPayload> | null> {
+    return this.claimFor<TPayload>(undefined, workerId, options);
+  }
+
+  private async claimFor<TPayload extends Json = Json>(
+    sink: WorkerLogSink | undefined,
     workerId: string,
     options: ClaimOptions = {},
   ): Promise<ClaimedTask<TPayload> | null> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.claim<TPayload>(workerId, options);
+    return this.modules.claimLeaseFence.claim<TPayload>(workerId, options, sink);
   }
 
-  async claimMany<TPayload extends Json = Json>(
+  claimMany<TPayload extends Json = Json>(
+    workerId: string,
+    limit: number,
+    options: ClaimOptions = {},
+  ): Promise<ClaimedTask<TPayload>[]> {
+    return this.claimManyFor<TPayload>(undefined, workerId, limit, options);
+  }
+
+  private async claimManyFor<TPayload extends Json = Json>(
+    sink: WorkerLogSink | undefined,
     workerId: string,
     limit: number,
     options: ClaimOptions = {},
   ): Promise<ClaimedTask<TPayload>[]> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.claimMany<TPayload>(workerId, limit, options);
+    return this.modules.claimLeaseFence.claimMany<TPayload>(workerId, limit, options, sink);
   }
 
   /** @internal Persist the ordered membership chosen by a worker's batch coordinator. */
@@ -862,13 +937,18 @@ export class Queue {
     return this.modules.claimLeaseFence.heartbeat(task, workerId, leaseMs);
   }
 
-  async heartbeatStatus(
+  heartbeatStatus(task: ClaimedTask, workerId: string, leaseMs = 30_000): Promise<HeartbeatStatus> {
+    return this.heartbeatStatusFor(undefined, task, workerId, leaseMs);
+  }
+
+  private async heartbeatStatusFor(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     leaseMs = 30_000,
   ): Promise<HeartbeatStatus> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.heartbeatStatus(task, workerId, leaseMs);
+    return this.modules.claimLeaseFence.heartbeatStatus(task, workerId, leaseMs, sink);
   }
 
   /**
@@ -888,29 +968,62 @@ export class Queue {
   }
 
   /** @internal Renew every active lease owned by one worker in a single statement. */
-  async heartbeatMany(
+  heartbeatMany(
+    tasks: readonly ClaimedTask[],
+    workerId: string,
+    leaseMs = 30_000,
+  ): Promise<Map<string, HeartbeatBatchStatus>> {
+    return this.heartbeatManyFor(undefined, tasks, workerId, leaseMs);
+  }
+
+  private async heartbeatManyFor(
+    sink: WorkerLogSink | undefined,
     tasks: readonly ClaimedTask[],
     workerId: string,
     leaseMs = 30_000,
   ): Promise<Map<string, HeartbeatBatchStatus>> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.heartbeatMany(tasks, workerId, leaseMs);
+    return this.modules.claimLeaseFence.heartbeatMany(tasks, workerId, leaseMs, sink);
   }
 
-  async expireOwned(task: ClaimedTask, workerId: string): Promise<ExpireOwnedStatus> {
+  expireOwned(task: ClaimedTask, workerId: string): Promise<ExpireOwnedStatus> {
+    return this.expireOwnedFor(undefined, task, workerId);
+  }
+
+  private async expireOwnedFor(
+    sink: WorkerLogSink | undefined,
+    task: ClaimedTask,
+    workerId: string,
+  ): Promise<ExpireOwnedStatus> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.expireOwned(task, workerId);
+    return this.modules.claimLeaseFence.expireOwned(task, workerId, sink);
   }
 
   /** Give an owned task back to its queue with its attempt intact. */
-  async releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus> {
-    await this.checkSchema();
-    return this.modules.claimLeaseFence.releaseOwned(task, workerId);
+  releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus> {
+    return this.releaseOwnedFor(undefined, task, workerId);
   }
 
-  async acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean> {
+  private async releaseOwnedFor(
+    sink: WorkerLogSink | undefined,
+    task: ClaimedTask,
+    workerId: string,
+  ): Promise<ReleaseOwnedStatus> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.acknowledgeCancel(task, workerId);
+    return this.modules.claimLeaseFence.releaseOwned(task, workerId, sink);
+  }
+
+  acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean> {
+    return this.acknowledgeCancelFor(undefined, task, workerId);
+  }
+
+  private async acknowledgeCancelFor(
+    sink: WorkerLogSink | undefined,
+    task: ClaimedTask,
+    workerId: string,
+  ): Promise<boolean> {
+    await this.checkSchema();
+    return this.modules.claimLeaseFence.acknowledgeCancel(task, workerId, sink);
   }
 
   async [workerCheckpointsRead]<TValue extends Json = Json>(
@@ -920,7 +1033,18 @@ export class Queue {
     return this.modules.checkpointsProgressWaits.listCheckpoints<TValue>(taskId);
   }
 
-  async saveCheckpoint<TValue extends Json>(
+  saveCheckpoint<TValue extends Json>(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    value: TValue,
+    options: SaveCheckpointOptions = {},
+  ): Promise<TaskCheckpoint<TValue>> {
+    return this.saveCheckpointFor(undefined, task, workerId, name, value, options);
+  }
+
+  private async saveCheckpointFor<TValue extends Json>(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     name: string,
@@ -940,6 +1064,7 @@ export class Queue {
       name,
       encoded,
       options,
+      sink,
     );
   }
 
@@ -950,14 +1075,28 @@ export class Queue {
     return this.modules.checkpointsProgressWaits.getProgress<TValue>(taskId);
   }
 
-  async updateProgress<TValue extends Json>(
+  updateProgress<TValue extends Json>(
+    task: ClaimedTask,
+    workerId: string,
+    value: TValue,
+  ): Promise<TaskProgress<TValue>> {
+    return this.updateProgressFor(undefined, task, workerId, value);
+  }
+
+  private async updateProgressFor<TValue extends Json>(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     value: TValue,
   ): Promise<TaskProgress<TValue>> {
     const encoded = this.modules.checkpointsProgressWaits.encodeProgress(task, value);
     await this.checkSchema();
-    return this.modules.checkpointsProgressWaits.updateProgress<TValue>(task, workerId, encoded);
+    return this.modules.checkpointsProgressWaits.updateProgress<TValue>(
+      task,
+      workerId,
+      encoded,
+      sink,
+    );
   }
 
   async [workerWaitsRead](taskId: string): Promise<TaskWait[]> {
@@ -965,14 +1104,24 @@ export class Queue {
     return this.modules.checkpointsProgressWaits.listWaits(taskId);
   }
 
-  async scheduleWait(
+  scheduleWait(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    request: ScheduleWaitRequest,
+  ): Promise<ScheduleWaitResult> {
+    return this.scheduleWaitFor(undefined, task, workerId, name, request);
+  }
+
+  private async scheduleWaitFor(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     name: string,
     request: ScheduleWaitRequest,
   ): Promise<ScheduleWaitResult> {
     await this.checkSchema();
-    return this.modules.checkpointsProgressWaits.scheduleWait(task, workerId, name, request);
+    return this.modules.checkpointsProgressWaits.scheduleWait(task, workerId, name, request, sink);
   }
 
   async waitForSignal<TPayload extends Json = Json>(
@@ -1019,7 +1168,27 @@ export class Queue {
     return this.modules.humanWaits.completeHumanWait<TResult>(taskId, name, encoded, request);
   }
 
-  async createChild<TPayload extends Json, TResult extends Json = Json>(
+  createChild<TPayload extends Json, TResult extends Json = Json>(
+    parent: ClaimedTask,
+    workerId: string,
+    name: string,
+    type: string,
+    payload: TPayload,
+    options: ChildTaskOptions = {},
+  ): Promise<CreateChildResult<TResult>> {
+    return this.createChildFor<TPayload, TResult>(
+      undefined,
+      parent,
+      workerId,
+      name,
+      type,
+      payload,
+      options,
+    );
+  }
+
+  private async createChildFor<TPayload extends Json, TResult extends Json = Json>(
+    sink: WorkerLogSink | undefined,
     parent: ClaimedTask,
     workerId: string,
     name: string,
@@ -1038,38 +1207,70 @@ export class Queue {
       type,
       encoded,
       childOptions,
+      sink,
     );
   }
 
-  async createChildren<TResult extends Record<string, Json> = Record<string, Json>>(
+  createChildren<TResult extends Record<string, Json> = Record<string, Json>>(
+    parent: ClaimedTask,
+    workerId: string,
+    children: readonly ChildTaskRequest[],
+  ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
+    return this.createChildrenFor<TResult>(undefined, parent, workerId, children);
+  }
+
+  private async createChildrenFor<TResult extends Record<string, Json> = Record<string, Json>>(
+    sink: WorkerLogSink | undefined,
     parent: ClaimedTask,
     workerId: string,
     children: readonly ChildTaskRequest[],
   ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
     const encoded = this.modules.childTasks.encodeChildren(parent, workerId, children);
     await this.checkSchema();
-    return this.modules.childTasks.createChildren<TResult>(parent, workerId, encoded);
+    return this.modules.childTasks.createChildren<TResult>(parent, workerId, encoded, sink);
   }
 
-  async createChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(
+  createChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(
+    parent: ClaimedTask,
+    workerId: string,
+    children: readonly ChildTaskRequest[],
+  ): Promise<CreateChildrenResult<TResult>> {
+    return this.createChildrenAllFor<TResult>(undefined, parent, workerId, children);
+  }
+
+  private async createChildrenAllFor<TResult extends Record<string, Json> = Record<string, Json>>(
+    sink: WorkerLogSink | undefined,
     parent: ClaimedTask,
     workerId: string,
     children: readonly ChildTaskRequest[],
   ): Promise<CreateChildrenResult<TResult>> {
     const encoded = this.modules.childTasks.encodeChildren(parent, workerId, children);
     await this.checkSchema();
-    return this.modules.childTasks.createChildrenAll<TResult>(parent, workerId, encoded);
+    return this.modules.childTasks.createChildrenAll<TResult>(parent, workerId, encoded, sink);
   }
 
-  async complete<TResult extends Json>(
+  complete<TResult extends Json>(
+    task: ClaimedTask,
+    workerId: string,
+    result: TResult,
+  ): Promise<boolean> {
+    return this.completeFor(undefined, task, workerId, result);
+  }
+
+  private async completeFor<TResult extends Json>(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     result: TResult,
   ): Promise<boolean> {
     const encoded = encodeResult(task, result);
     await this.checkSchema();
-    return this.modules.claimLeaseFence.complete(task, workerId, result, () =>
-      this.modules.enqueueContracts.validateResult(task, encoded),
+    return this.modules.claimLeaseFence.complete(
+      task,
+      workerId,
+      result,
+      () => this.modules.enqueueContracts.validateResult(task, encoded),
+      sink,
     );
   }
 
@@ -1078,7 +1279,17 @@ export class Queue {
    * the same round trip (ADR 0077). Rejects with `FastTierUnsupportedError` when that queue is
    * full-tier. Concurrent calls from one worker for one queue share one statement.
    */
-  async completeAndClaim<TResult extends Json, TPayload extends Json = Json>(
+  completeAndClaim<TResult extends Json, TPayload extends Json = Json>(
+    task: ClaimedTask,
+    workerId: string,
+    result: TResult,
+    claim: CompletionClaim,
+  ): Promise<CompletionClaimResult<TPayload>> {
+    return this.completeAndClaimFor<TResult, TPayload>(undefined, task, workerId, result, claim);
+  }
+
+  private async completeAndClaimFor<TResult extends Json, TPayload extends Json = Json>(
+    sink: WorkerLogSink | undefined,
     task: ClaimedTask,
     workerId: string,
     result: TResult,
@@ -1092,6 +1303,7 @@ export class Queue {
       workerId,
       serialized,
       claim,
+      sink,
     )) as CompletionClaimResult<TPayload>;
   }
 
@@ -1099,13 +1311,91 @@ export class Queue {
    * Claims up to `limit` tasks from a fast-tier queue. Rejects with `FastTierUnsupportedError` when
    * the queue is full-tier; `claimMany` claims from either tier.
    */
-  async claimFast<TPayload extends Json = Json>(
+  claimFast<TPayload extends Json = Json>(
+    workerId: string,
+    limit: number,
+    options: ClaimOptions = {},
+  ): Promise<ClaimedTask<TPayload>[]> {
+    return this.claimFastFor<TPayload>(undefined, workerId, limit, options);
+  }
+
+  private async claimFastFor<TPayload extends Json = Json>(
+    sink: WorkerLogSink | undefined,
     workerId: string,
     limit: number,
     options: ClaimOptions = {},
   ): Promise<ClaimedTask<TPayload>[]> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.claimFast<TPayload>(workerId, limit, options);
+    return this.modules.claimLeaseFence.claimFast<TPayload>(workerId, limit, options, sink);
+  }
+
+  /**
+   * @internal Runs one built-in operation with the log sink of a worker (ADR 0131 section 1). The
+   * worker calls it only while the method on this object is the method of `Queue.prototype`. `this`
+   * is this object, so a subclass keeps its private fields and its instance state.
+   */
+  [workerOperation](
+    sink: WorkerLogSink,
+    name: WorkerOperationName,
+    args: readonly unknown[],
+  ): Promise<unknown> {
+    const a = args as never;
+    switch (name) {
+      case "acknowledgeCancel":
+        return this.acknowledgeCancelFor(sink, ...(a as Parameters<Queue["acknowledgeCancel"]>));
+      case "addToTaskGroupAsMember":
+        return this.addToTaskGroupAsMemberFor(
+          sink,
+          ...(a as Parameters<Queue["addToTaskGroupAsMember"]>),
+        );
+      case "claim":
+        return this.claimFor(sink, ...(a as Parameters<Queue["claim"]>));
+      case "claimFast":
+        return this.claimFastFor(sink, ...(a as Parameters<Queue["claimFast"]>));
+      case "claimMany":
+        return this.claimManyFor(sink, ...(a as Parameters<Queue["claimMany"]>));
+      case "complete":
+        return this.completeFor(sink, ...(a as Parameters<Queue["complete"]>));
+      case "completeAndClaim":
+        return this.completeAndClaimFor(sink, ...(a as Parameters<Queue["completeAndClaim"]>));
+      case "createChild":
+        return this.createChildFor(sink, ...(a as Parameters<Queue["createChild"]>));
+      case "createChildren":
+        return this.createChildrenFor(sink, ...(a as Parameters<Queue["createChildren"]>));
+      case "createChildrenAll":
+        return this.createChildrenAllFor(sink, ...(a as Parameters<Queue["createChildrenAll"]>));
+      case "deregisterWorker":
+        return this.deregisterWorkerFor(sink, ...(a as Parameters<Queue["deregisterWorker"]>));
+      case "expireOwned":
+        return this.expireOwnedFor(sink, ...(a as Parameters<Queue["expireOwned"]>));
+      case "fail":
+        return this.failFor(sink, ...(a as Parameters<Queue["fail"]>));
+      case "fireDueSchedules":
+        return this.fireDueSchedulesFor(sink, ...(a as Parameters<Queue["fireDueSchedules"]>));
+      case "heartbeatMany":
+        return this.heartbeatManyFor(sink, ...(a as Parameters<Queue["heartbeatMany"]>));
+      case "heartbeatStatus":
+        return this.heartbeatStatusFor(sink, ...(a as Parameters<Queue["heartbeatStatus"]>));
+      case "pruneWorkerRegistry":
+        return this.pruneWorkerRegistryFor(
+          sink,
+          ...(a as Parameters<Queue["pruneWorkerRegistry"]>),
+        );
+      case "recoverExpired":
+        return this.recoverExpiredFor(sink, ...(a as Parameters<Queue["recoverExpired"]>));
+      case "releaseOwned":
+        return this.releaseOwnedFor(sink, ...(a as Parameters<Queue["releaseOwned"]>));
+      case "runMaintenance":
+        return this.runMaintenanceFor(sink, ...(a as Parameters<Queue["runMaintenance"]>));
+      case "saveCheckpoint":
+        return this.saveCheckpointFor(sink, ...(a as Parameters<Queue["saveCheckpoint"]>));
+      case "scheduleWait":
+        return this.scheduleWaitFor(sink, ...(a as Parameters<Queue["scheduleWait"]>));
+      case "tick":
+        return this.tickFor(sink, ...(a as Parameters<Queue["tick"]>));
+      case "updateProgress":
+        return this.updateProgressFor(sink, ...(a as Parameters<Queue["updateProgress"]>));
+    }
   }
 
   async [workerQueueTierRead](queueName: string): Promise<boolean> {
@@ -1113,32 +1403,61 @@ export class Queue {
     return (await this.modules.queueAdministration.queueTier(queueName)) === "fast";
   }
 
-  async [workerCompletionPrepare](
+  [workerCompletionPrepare](
     task: ClaimedTask,
     workerId: string,
     result: Json,
   ): Promise<(claim?: CompletionClaim) => Promise<CompletionClaimResult>> {
+    return this[workerCompletionPrepareFor](undefined, task, workerId, result);
+  }
+
+  /**
+   * @internal The completion of a worker, whose records go to the log sink of that worker. The
+   * worker gives each completion method that the application replaced in `writes`. The ordinary
+   * write and the fused write select their method independently, and the fallback after a tier
+   * change uses the ordinary write.
+   */
+  async [workerCompletionPrepareFor](
+    sink: WorkerLogSink | undefined,
+    task: ClaimedTask,
+    workerId: string,
+    result: Json,
+    writes: WorkerCompletionWrites = {},
+  ): Promise<(claim?: CompletionClaim) => Promise<CompletionClaimResult>> {
+    // The validation is the responsibility of the handler, also when an override writes.
     const encoded = encodeResult(task, result);
     await this.checkSchema();
     const serialized = await this.modules.enqueueContracts.validateResult(task, encoded);
+    const replacedComplete = writes.complete;
+    const replacedCompleteAndClaim = writes.completeAndClaim;
+    // Each call of an override gets a deeply frozen copy of the checked text. A `super` call with
+    // that copy stores the checked text without a second encoding, so a `toJSON` of the handler
+    // result runs one time only, and a deep result does not exceed the call stack there.
     const complete = async (): Promise<CompletionClaimResult> => ({
-      accepted: await this.modules.claimLeaseFence.complete(
-        task,
-        workerId,
-        result,
-        async () => serialized,
-      ),
+      accepted:
+        replacedComplete === undefined
+          ? await this.modules.claimLeaseFence.complete(
+              task,
+              workerId,
+              result,
+              async () => serialized,
+              sink,
+            )
+          : await replacedComplete(copyOfEncoded(encoded)),
       claimed: [],
     });
     return async (claim) => {
       if (claim === undefined) return complete();
       try {
-        return await this.modules.claimLeaseFence.completeAndClaim(
-          task,
-          workerId,
-          serialized,
-          claim,
-        );
+        return replacedCompleteAndClaim === undefined
+          ? await this.modules.claimLeaseFence.completeAndClaim(
+              task,
+              workerId,
+              serialized,
+              claim,
+              sink,
+            )
+          : await replacedCompleteAndClaim(claim, copyOfEncoded(encoded));
       } catch (error) {
         // The queue left the fast tier after this worker last claimed from it. complete_v1 settles
         // an attempt on either tier.
@@ -1169,6 +1488,31 @@ export class Queue {
     const connection = holdHeartbeatConnection(this.database, heartbeatMs);
     if (connection === undefined) return undefined;
     const compatibility = this.moduleState.compatibility;
+    // Every worker on the pool renews through one transaction for each round of the shared
+    // connection, so this round sends its batches to the connection instead of statements.
+    const renew = async (
+      sink: WorkerLogSink | undefined,
+      tasks: readonly ClaimedTask[],
+      workerId: string,
+      leaseMs: number,
+      timeoutMs: number,
+    ): Promise<Map<string, HeartbeatBatchStatus>> => {
+      if (tasks.length === 0) return new Map<string, HeartbeatBatchStatus>();
+      const rows = await connection.renew(timeoutMs, () =>
+        heartbeatLeaseBatches(tasks, leaseMs).map((leases) => ({ workerId, leases })),
+      );
+      const statuses = new Map<string, HeartbeatBatchStatus>(
+        rows.map((row) => [row.task_id, row.status]),
+      );
+      reportHeartbeatStatuses(tasks, workerId, statuses, sink);
+      return statuses;
+    };
+    const heartbeatMany: WorkerHeartbeatChannel["heartbeatMany"] = (
+      tasks,
+      workerId,
+      leaseMs,
+      timeoutMs,
+    ) => renew(undefined, tasks, workerId, leaseMs, timeoutMs);
     return {
       pool: describePool(this.database),
       reserve: () => connection.reserve(),
@@ -1196,18 +1540,12 @@ export class Queue {
         if (borrowed === "timeout") return { step: "ordinary", reason: "timeout" };
         return undefined;
       },
-      // Every worker on the pool renews through one transaction for each round of the shared
-      // connection, so this round sends its batches to the connection instead of statements.
-      async heartbeatMany(tasks, workerId, leaseMs, timeoutMs) {
-        if (tasks.length === 0) return new Map<string, HeartbeatBatchStatus>();
-        const rows = await connection.renew(timeoutMs, () =>
-          heartbeatLeaseBatches(tasks, leaseMs).map((leases) => ({ workerId, leases })),
-        );
-        const statuses = new Map<string, HeartbeatBatchStatus>(
-          rows.map((row) => [row.task_id, row.status]),
-        );
-        reportHeartbeatStatuses(tasks, workerId, statuses);
-        return statuses;
+      heartbeatMany,
+      // A heartbeatMany that the caller replaced on the channel runs instead, without the sink.
+      heartbeatManyFor(sink, tasks, workerId, leaseMs, timeoutMs) {
+        return this.heartbeatMany === heartbeatMany
+          ? renew(sink, tasks, workerId, leaseMs, timeoutMs)
+          : this.heartbeatMany(tasks, workerId, leaseMs, timeoutMs);
       },
       close: () => connection.close(),
     };
@@ -1221,7 +1559,7 @@ export class Queue {
     return this.modules.enqueueContracts.syncContracts(definitions);
   }
 
-  async fail(
+  fail(
     task: ClaimedTask,
     workerId: string,
     error: unknown,
@@ -1235,13 +1573,31 @@ export class Queue {
     | "timeout_exceeded"
     | "stale"
   > {
-    await this.checkSchema();
-    return this.modules.claimLeaseFence.fail(task, workerId, error, retryDelayMs);
+    return this.failFor(undefined, task, workerId, error, retryDelayMs);
   }
 
-  async recoverExpired(limit = 100, retryDelayMs?: number): Promise<number> {
+  private async failFor(
+    sink: WorkerLogSink | undefined,
+    task: ClaimedTask,
+    workerId: string,
+    error: unknown,
+    retryDelayMs?: number,
+  ): Promise<FailureStatus> {
     await this.checkSchema();
-    return this.modules.claimLeaseFence.recoverExpired(limit, retryDelayMs);
+    return this.modules.claimLeaseFence.fail(task, workerId, error, retryDelayMs, sink);
+  }
+
+  recoverExpired(limit = 100, retryDelayMs?: number): Promise<number> {
+    return this.recoverExpiredFor(undefined, limit, retryDelayMs);
+  }
+
+  private async recoverExpiredFor(
+    sink: WorkerLogSink | undefined,
+    limit = 100,
+    retryDelayMs?: number,
+  ): Promise<number> {
+    await this.checkSchema();
+    return this.modules.claimLeaseFence.recoverExpired(limit, retryDelayMs, sink);
   }
 
   async health(): Promise<QueueHealth> {

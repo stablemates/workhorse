@@ -203,3 +203,86 @@ func TestWorkerWarnsWhenAHandlerSwallowsItsSuspension(t *testing.T) {
 		})
 	}
 }
+
+// stdoutRecords returns each standard output line in text whose eventName is event.
+func stdoutRecords(t *testing.T, text string, event string) []map[string]any {
+	t.Helper()
+	var records []map[string]any
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		var record map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			t.Fatalf("a standard output line is not JSON: %v: %s", err, scanner.Text())
+		}
+		if record["eventName"] == event {
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
+// [no logger] and [application queue]: a worker without WorkerOptions.Logger writes its records to
+// standard output, also after slog.SetDefault, and writes nothing to slog.Default() (ADR 0131
+// section 3.1). A Queue that a handler calls is not part of the worker, so its records do not go to
+// standard output.
+func TestWorkerLogWithoutALoggerGoesToStandardOutput(t *testing.T) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "worker-log-standard-output")
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	t.Setenv("WORKHORSE_LOG_LEVEL", "debug")
+	var stdout lockedBuffer
+	t.Cleanup(workhorse.UseStdoutLogOutputForTest(&stdout))
+	var defaultLogs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&defaultLogs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	const queueName = "go-worker-log-standard-output"
+	const workerID = "standard-output-worker"
+	applicationQueue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
+	taskID, err := applicationQueue.Enqueue(ctx, "outer", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue:       queueName,
+		WorkerID:    workerID,
+		PollingOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Handle("outer", func(ctx context.Context, _ any, _ *workhorse.HandlerContext) (any, error) {
+		_, err := applicationQueue.Enqueue(ctx, "inner", map[string]any{}, workhorse.EnqueueOptions{Queue: "go-elsewhere"})
+		return nil, err
+	})
+	processed, err := worker.RunOnce(ctx)
+	if err != nil || !processed {
+		t.Fatalf("RunOnce = %t, %v", processed, err)
+	}
+
+	text := stdout.String()
+	finished := stdoutRecords(t, text, "workhorse.task.execution_finished")
+	if len(finished) != 1 {
+		t.Fatalf("standard output has %d execution records:\n%s", len(finished), text)
+	}
+	attributes := finished[0]["attributes"].(map[string]any)
+	if attributes["workhorse.task.id"] != taskID || attributes["workhorse.queue.name"] != queueName ||
+		attributes["workhorse.worker.id"] != workerID || attributes["workhorse.handler.outcome"] != "succeeded" {
+		t.Fatalf("execution record = %v", finished[0])
+	}
+	if len(stdoutRecords(t, text, "workhorse.task.completed")) != 1 {
+		t.Fatalf("no debug completion record on standard output:\n%s", text)
+	}
+	if enqueued := stdoutRecords(t, text, "workhorse.task.enqueued"); len(enqueued) != 0 {
+		t.Fatalf("the application queue wrote to standard output: %v", enqueued)
+	}
+	if logs := defaultLogs.String(); logs != "" {
+		t.Fatalf("the worker wrote to slog.Default():\n%s", logs)
+	}
+}

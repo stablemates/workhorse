@@ -101,6 +101,8 @@ from .types import (
 if TYPE_CHECKING:
     import psycopg
 
+    from ._stdout_log import WorkerLogSink as _WorkerLogSink
+
     _SyncConnection = psycopg.Connection[Any]
     _AsyncPsycopgConnectionInput = psycopg.AsyncConnection[Any]
 else:
@@ -183,11 +185,14 @@ class Queue:
         self,
         requests: Sequence[EnqueueRequest],
         submit: Callable[[str, list[dict[str, Json]]], list[_Row]],
+        log_sink: _WorkerLogSink | None = None,
     ) -> list[_Row]:
         """Serialize ``requests`` under their contracts, submit them, and return the rows.
 
         ``submit`` receives the encoded batch and the serialized values. On a contract mismatch,
         PostgreSQL enqueued nothing: the client reloads the named contracts and submits once more.
+        ``log_sink`` is the sink of the worker that submits, for a durable call of a handler
+        context. Without it, the records go to ``emit_log`` (ADR 0131 section 1).
         """
         # Serialization checks the options first, so an invalid request sends no statement.
         values = _serialize_batch(requests, self.default_queue)
@@ -234,7 +239,7 @@ class Queue:
                 _raise_translated(error)
             stale_types = _contract_mismatch(rows)
             if stale_types is None:
-                _log_enqueue_outcomes(rows, requests, self.default_queue)
+                _log_enqueue_outcomes(rows, requests, self.default_queue, log_sink)
                 return rows
             for task_type in stale_types:
                 loaded.add(task_type)
@@ -486,7 +491,11 @@ class Queue:
         group_id: str,
         requests: Sequence[EnqueueRequest],
         member: tuple[str, str, int] | None,
+        log_sink: _WorkerLogSink | None = None,
     ) -> list[EnqueueResult]:
+        """Add ``requests`` to the group. A running member task gives ``member`` (its task ID,
+        worker ID, and fence) and the sink of its worker, so the enqueue records are worker
+        records."""
         _validate_task_group_add(requests)
         if not requests:
             return []
@@ -497,6 +506,7 @@ class Queue:
                 lambda encoded, _values: self._executor.rows(
                     _ADD_TASK_GROUP_MEMBERS, (group_id, encoded, task_id, worker_id, fence_token)
                 ),
+                log_sink,
             )
         )
 
@@ -1093,13 +1103,18 @@ _ENQUEUE_LOGS: dict[str, tuple[_WorkhorseLogEvent, str]] = {
 
 
 def _log_enqueue_outcomes(
-    rows: Sequence[_Row], requests: Sequence[EnqueueRequest], default_queue: str
+    rows: Sequence[_Row],
+    requests: Sequence[EnqueueRequest],
+    default_queue: str,
+    log_sink: _WorkerLogSink | None = None,
 ) -> None:
     """Write one debug record for each enqueue request that PostgreSQL answered.
 
-    A row without an ordinal is a task group callback, so it writes no record.
+    A row without an ordinal is a task group callback, so it writes no record. With ``log_sink``,
+    each record is a worker record and goes to that sink. Else it goes to ``emit_log``.
     """
-    if not _log_enabled("DEBUG"):
+    emit = _emit_log if log_sink is None else log_sink.emit
+    if log_sink is None and not _log_enabled("DEBUG"):
         return
     for row in rows:
         ordinal = row.get("ordinal")
@@ -1111,7 +1126,7 @@ def _log_enqueue_outcomes(
         if not 0 <= index < len(requests):
             continue
         request = requests[index]
-        _emit_log(
+        emit(
             "DEBUG",
             log[0],
             log[1],

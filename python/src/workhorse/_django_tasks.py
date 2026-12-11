@@ -21,7 +21,7 @@ from django.utils import timezone
 from django.utils.json import normalize_json
 from django.utils.module_loading import import_string
 
-from ._telemetry import emit_log as _emit_log, task_span_attributes as _task_span_attributes
+from ._telemetry import task_span_attributes as _task_span_attributes
 from .django import enqueue as _enqueue, enqueue_in_atomic as _enqueue_in_atomic
 from .types import EnqueueOptions, HandlerContext, Json
 from .worker import Worker
@@ -165,12 +165,14 @@ class WorkhorseTaskBackend(BaseTaskBackend):
                 try:
                     connection.close()
                 except Exception as error:
-                    _emit_log(
+                    # A worker record: it goes to the log sink of the worker (ADR 0131).
+                    worker._log_sink.emit(
                         "WARN",
                         "workhorse.django.connection_close_failed",
                         "Django connection could not be closed after a task",
                         {
                             **_task_span_attributes(context.task),
+                            "workhorse.queue.name": context.task.queue,
                             "workhorse.worker.id": worker.worker_id,
                             "workhorse.django.database_alias": connection.alias,
                             "error.type": error.__class__.__name__,

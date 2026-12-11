@@ -1,0 +1,4 @@
+# An in-place build of a case crate writes these. `rust/tests/stdout_log_features.rs` builds
+# each crate in a copy under `target/` instead.
+Cargo.lock
+target/

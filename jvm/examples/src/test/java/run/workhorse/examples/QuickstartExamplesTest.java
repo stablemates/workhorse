@@ -1,6 +1,7 @@
 package run.workhorse.examples;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,10 @@ class QuickstartExamplesTest {
   void theProgramRunsTheWelcomeTask() throws Exception {
     try (IsolatedExampleDatabase database = IsolatedExampleDatabase.create("quickstart_java_run")) {
       String output = ExampleProgram.run(Quickstart.class.getName(), database.jdbcUrl());
-      assertEquals("SUCCEEDED {deliveredTo=ada@example.com}\n", output);
+      // The worker also writes its info records to standard output (ADR 0131).
+      assertTrue(output.contains("\"eventName\":\"workhorse.task.execution_finished\""), output);
+      assertEquals(
+          "SUCCEEDED {deliveredTo=ada@example.com}\n", ExampleProgram.withoutWorkerRecords(output));
       List<UUID> tasks = database.tasks("email.welcome", "to", "ada@example.com");
       assertEquals(1, tasks.size());
       TaskDetail task = database.detail(tasks.get(0));

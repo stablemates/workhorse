@@ -153,6 +153,34 @@ effects; named checkpoints prevent completed application stages from running aft
   reads its handlers at each claim, so a handler that you register later takes part in the next
   claim.
 
+## Worker log records
+
+A worker writes its log records to standard output, one JSON object on each line. These are the
+records of its runs, claims, heartbeats, settlements, maintenance, and handler contexts. The format
+is the same in each Workhorse SDK
+([ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  Without a value, the worker writes its `INFO` and `WARN` records. `NewWorker` returns an error
+  for another value, also when `WorkerOptions.Logger` is set. The variable does not filter the
+  records that go to `WorkerOptions.Logger`.
+- If `WorkerOptions.Logger` is not nil, each record goes to that logger and not to standard
+  output. The worker does not read `slog.Default()`. To use the `slog` default, pass
+  `slog.Default()` as `WorkerOptions.Logger`.
+- To write no record, set `WORKHORSE_LOG_LEVEL=off`, or pass
+  `slog.New(slog.DiscardHandler)` as `WorkerOptions.Logger`.
+- A process that writes data to standard output and also runs a worker must keep the worker records
+  out of standard output. Pass a `WorkerOptions.Logger` that writes to another place, such as
+  `slog.New(slog.NewJSONHandler(os.Stderr, nil))`, or turn off the records as the item above
+  states.
+- A `Queue` or an `Admin` without `WithLogger` writes no record, also when a handler calls it.
+- If the reader of standard output stops, the worker turns off the route and continues. On Unix,
+  including AIX, the worker writes to a duplicate of descriptor 1, so a closed pipe does not stop
+  the process with `SIGPIPE`. On AIX, a child process that the application starts without the Go
+  runtime, for example through cgo, can get that duplicate. A reader
+  that is slow makes each write wait, also the writes of the heartbeat and the stop. If this is a
+  risk, give the worker a logger with its own buffer.
+
 ## Package boundary
 
 For Go's Bun ORM, use the [transactional enqueue recipe](https://workhorse.run/docs/go-bun).

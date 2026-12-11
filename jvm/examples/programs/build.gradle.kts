@@ -59,3 +59,12 @@ tasks.register<Sync>("demoWorkerClassPath") {
   from(configurations.named("runtimeClasspath"))
   into(layout.buildDirectory.dir("demo-worker"))
 }
+
+// The JVM probe of the log format gate (ADR 0131, section 8). `scripts/log-format-gate.ts` runs this
+// task and starts the probe with the jars in build/log-probe, so the run step starts no Gradle.
+tasks.register<Sync>("logProbeClassPath") {
+  description = "Copies the jars of the log format probe into build/log-probe."
+  from(tasks.named("jar"))
+  from(configurations.named("runtimeClasspath"))
+  into(layout.buildDirectory.dir("log-probe"))
+}

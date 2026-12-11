@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION, SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { expectOneRow } from "../errors.js";
-import { logDebug, logInfo } from "../telemetry.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
+import { logInfo } from "../telemetry.js";
 import { WORKHORSE_VERSION } from "../version.js";
 import type { WorkerPauseResult, WorkerRegistration, WorkerRegistryEntry } from "../types.js";
 import { QueueModule } from "./module-context.js";
@@ -50,7 +51,11 @@ export class WorkerRegistryModule extends QueueModule {
    * Remove one worker registration. With `instanceId`, deregister_worker_v2 removes the row only
    * while it still names that instance. Without it, deregister_worker_v1 removes it by worker ID.
    */
-  async deregisterWorker(workerId: string, instanceId?: string): Promise<boolean> {
+  async deregisterWorker(
+    workerId: string,
+    instanceId?: string,
+    sink?: WorkerLogSink,
+  ): Promise<boolean> {
     const result =
       instanceId === undefined
         ? await this.context.database.query<{ deregistered: boolean }>(
@@ -67,7 +72,7 @@ export class WorkerRegistryModule extends QueueModule {
         ? "workhorse.deregister_worker_v1"
         : "workhorse.deregister_worker_v2",
     ).deregistered;
-    logDebug("workhorse.worker.deregistered", "Worker deregistered", {
+    writeLog(sink, "debug", "workhorse.worker.deregistered", "Worker deregistered", {
       "workhorse.worker.id": workerId,
       "workhorse.worker.deregistered": deregistered,
     });
@@ -149,7 +154,7 @@ export class WorkerRegistryModule extends QueueModule {
     }));
   }
 
-  async pruneWorkerRegistry(maxAgeMs: number): Promise<number> {
+  async pruneWorkerRegistry(maxAgeMs: number, sink?: WorkerLogSink): Promise<number> {
     const result = await this.context.database.query<{ count: number }>(
       SQL_STATEMENTS["prune_worker_registry_v1"],
       [maxAgeMs / 1_000],
@@ -157,9 +162,17 @@ export class WorkerRegistryModule extends QueueModule {
     const count = expectOneRow(result, "workhorse.prune_worker_registry_v1").count;
     const attributes = { "workhorse.worker.count": count };
     if (count > 0) {
-      logInfo("workhorse.worker_registry.pruned", "Stale worker registrations pruned", attributes);
+      writeLog(
+        sink,
+        "info",
+        "workhorse.worker_registry.pruned",
+        "Stale worker registrations pruned",
+        attributes,
+      );
     } else {
-      logDebug(
+      writeLog(
+        sink,
+        "debug",
         "workhorse.worker_registry.pruned",
         "No stale worker registrations found",
         attributes,

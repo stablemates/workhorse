@@ -21,6 +21,7 @@ use crate::fenced_write::fenced_rows;
 use crate::queue::exactly_one;
 use crate::queue::Rows as _;
 use crate::sql_catalogue_generated as sql;
+use crate::stdout_log::WorkerLog;
 use crate::task_groups::{TaskGroupContext, TaskGroupLink};
 use crate::{CancelReason, CancellationToken, ClaimedTask, Error, HandlerError, Operation};
 
@@ -39,6 +40,8 @@ struct Durable {
     /// The longest wait of a checkout for a context statement (ADR 0071, rule 8).
     checkout: std::time::Duration,
     worker_id: String,
+    /// The sink of the worker. Each record of a durable call is a worker record (ADR 0131).
+    log: WorkerLog,
     suspended: AtomicBool,
     calls: InFlight<Error>,
     checkpoints: InFlight<HandlerError>,
@@ -64,6 +67,7 @@ impl HandlerContext {
         pool: deadpool_postgres::Pool,
         checkout: std::time::Duration,
         worker_id: String,
+        log: WorkerLog,
     ) -> Self {
         // A task group add with no queue goes to the queue of the member task that adds it.
         let group_enqueue = EnqueueClient::new(task.queue.as_str());
@@ -73,6 +77,7 @@ impl HandlerContext {
             pool,
             checkout,
             worker_id,
+            log,
             suspended: AtomicBool::new(false),
             calls: InFlight::default(),
             checkpoints: InFlight::new(inputs_agree),
@@ -98,6 +103,11 @@ impl HandlerContext {
 
     pub(crate) fn worker_id(&self) -> &str {
         &self.inner.worker_id
+    }
+
+    /// The sink of the worker that runs this invocation.
+    pub(crate) fn log(&self) -> &WorkerLog {
+        &self.inner.log
     }
 
     /// The task group of this task, read at most once per invocation.
@@ -203,16 +213,18 @@ impl HandlerContext {
         let row = self.call(sql::SAVE_CHECKPOINT_V3, "save_checkpoint_v3", &params).await?;
         match status(&row)?.as_str() {
             status @ ("saved" | "existing") => {
-                crate::telemetry::log_event!(
+                crate::stdout_log::worker_log!(
+                    self.inner.log,
                     debug,
-                    event.name = "workhorse.task.checkpoint_saved",
+                    "workhorse.task.checkpoint_saved",
+                    "Task checkpoint persisted",
                     workhorse.task.id = %task.id,
+                    workhorse.queue.name = %task.queue,
                     workhorse.task.type = %task.task_type,
                     workhorse.task.attempt = task.attempt,
                     workhorse.checkpoint.name = name,
                     workhorse.checkpoint.status = status,
-                    workhorse.worker.id = %self.inner.worker_id,
-                    "Task checkpoint persisted"
+                    workhorse.worker.id = %self.inner.worker_id
                 );
                 Ok(row.try_get::<_, Value>("checkpoint_value")?)
             }
@@ -262,15 +274,17 @@ impl HandlerContext {
         match status(&row)?.as_str() {
             status @ ("updated" | "unchanged") => {
                 let task = &self.inner.task;
-                crate::telemetry::log_event!(
+                crate::stdout_log::worker_log!(
+                    self.inner.log,
                     debug,
-                    event.name = "workhorse.task.progress_updated",
+                    "workhorse.task.progress_updated",
+                    "Task progress persisted",
                     workhorse.task.id = %task.id,
+                    workhorse.queue.name = %task.queue,
                     workhorse.task.type = %task.task_type,
                     workhorse.task.attempt = task.attempt,
                     workhorse.progress.status = status,
-                    workhorse.worker.id = %self.inner.worker_id,
-                    "Task progress persisted"
+                    workhorse.worker.id = %self.inner.worker_id
                 );
                 Ok(())
             }
@@ -1136,7 +1150,14 @@ mod tests {
             claim_sent_at: tokio::time::Instant::now(),
             fast_tier,
         };
-        HandlerContext::new(Arc::new(task), cancellation, pool, CHECKOUT, "worker".into())
+        HandlerContext::new(
+            Arc::new(task),
+            cancellation,
+            pool,
+            CHECKOUT,
+            "worker".into(),
+            WorkerLog::off(),
+        )
     }
 
     /// A pool over a server that accepts connections and never answers the handshake.

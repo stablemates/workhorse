@@ -74,16 +74,18 @@ impl HandlerContext {
         let status = status(&row)?;
         if status == "elapsed" || status == "scheduled" {
             let task = self.task();
-            crate::telemetry::log_event!(
+            crate::stdout_log::worker_log!(
+                self.log(),
                 info,
-                event.name = "workhorse.task.wait_processed",
+                "workhorse.task.wait_processed",
+                "Durable task wait processed",
                 workhorse.task.id = %task.id,
+                workhorse.queue.name = %task.queue,
                 workhorse.task.type = %task.task_type,
                 workhorse.task.attempt = task.attempt,
                 workhorse.wait.name = name,
                 workhorse.wait.status = status.as_str(),
-                workhorse.worker.id = %self.worker_id(),
-                "Durable task wait processed"
+                workhorse.worker.id = %self.worker_id()
             );
         }
         match status.as_str() {

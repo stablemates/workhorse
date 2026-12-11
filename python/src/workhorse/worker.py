@@ -87,10 +87,11 @@ from ._statements import (
     STATEMENTS as _STATEMENTS,
     DriverStatement as _DriverStatement,
 )
+from ._stdout_log import WorkerLogSink as _WorkerLogSink
 from ._telemetry import (
     TaskExecutionOutcome as _TaskExecutionOutcome,
     current_context as _current_context,
-    emit_log as _emit_log,
+    heartbeat_round_failure_reason as _heartbeat_round_failure_reason,
     record_batch as _record_batch_metrics,
     record_claim as _record_claim,
     record_completion as _record_completion,
@@ -735,8 +736,11 @@ class _HandlerDurability:
         fast_tier: bool = False,
         payload_validators: dict[tuple[str, str], Any] | None = None,
         task_groups: Queue | None = None,
+        log_sink: _WorkerLogSink | None = None,
     ) -> None:
         self._executor = executor
+        # The records of the durable calls are worker records (ADR 0131 section 1).
+        self._log_sink = log_sink if log_sink is not None else _WorkerLogSink.from_environment()
         self._task_groups = task_groups
         self._task_group: TaskGroupLink | None = None
         self._task_group_load_error: BaseException | None = None
@@ -909,6 +913,7 @@ class _HandlerDurability:
             link.group.id,
             queued,
             (self._task.id, self._worker_id, self._task.fence_token),
+            self._log_sink,
         )
 
     def get_wait(self, name: str) -> TaskWait | None:
@@ -951,12 +956,13 @@ class _HandlerDurability:
             self._progress_load_attempted = True
             self._progress_load_error = None
             self._progress = progress
-        _emit_log(
+        self._log_sink.emit(
             "DEBUG",
             "workhorse.task.progress_updated",
             "Task progress persisted",
             {
                 **_task_span_attributes(self._task),
+                "workhorse.queue.name": self._task.queue,
                 "workhorse.progress.status": str(status),
                 "workhorse.worker.id": self._worker_id,
             },
@@ -1024,12 +1030,13 @@ class _HandlerDurability:
                     raise CheckpointConflictError(self._task.id, name)
                 if status not in {"saved", "existing"}:
                     raise RuntimeError(f"Unexpected checkpoint status: {status}")
-                _emit_log(
+                self._log_sink.emit(
                     "DEBUG",
                     "workhorse.task.checkpoint_saved",
                     "Task checkpoint persisted",
                     {
                         **_task_span_attributes(self._task),
+                        "workhorse.queue.name": self._task.queue,
                         "workhorse.checkpoint.name": name,
                         "workhorse.checkpoint.status": str(status),
                         "workhorse.worker.id": self._worker_id,
@@ -1120,12 +1127,13 @@ class _HandlerDurability:
                 raise WaitLimitExceededError(self._task.id)
             if status not in {"scheduled", "elapsed"}:
                 raise RuntimeError(f"Unexpected wait status: {status}")
-            _emit_log(
+            self._log_sink.emit(
                 "INFO",
                 "workhorse.task.wait_processed",
                 "Durable task wait processed",
                 {
                     **_task_span_attributes(self._task),
+                    "workhorse.queue.name": self._task.queue,
                     "workhorse.wait.name": name,
                     "workhorse.wait.status": str(status),
                     "workhorse.worker.id": self._worker_id,
@@ -1309,12 +1317,13 @@ class _HandlerDurability:
             if status == "limit_exceeded":
                 raise ChildLimitExceededError(self._task.id)
             if status in {"created", "completed"}:
-                _emit_log(
+                self._log_sink.emit(
                     "INFO",
                     "workhorse.task.child_processed",
                     "Child task processed",
                     {
                         "workhorse.task.id": self._task.id,
+                        "workhorse.queue.name": self._task.queue,
                         "workhorse.child.name": name,
                         "workhorse.child.status": str(status),
                         "workhorse.worker.id": self._worker_id,
@@ -1420,12 +1429,13 @@ class _HandlerDurability:
                     int(cast(int, row["result_limit_bytes"] or 0)),
                 )
             if status in {"created", "completed"}:
-                _emit_log(
+                self._log_sink.emit(
                     "INFO",
                     "workhorse.task.child_processed",
                     "Child set processed",
                     {
                         "workhorse.task.id": self._task.id,
+                        "workhorse.queue.name": self._task.queue,
                         "workhorse.child.count": len(children),
                         "workhorse.child.status": str(status),
                         "workhorse.worker.id": self._worker_id,
@@ -1597,10 +1607,15 @@ class Worker:
     ``lease_ms``. The smallest supported value is 100. The worker accepts a shorter value, but on a
     loaded host it can renew no lease. ``AsyncWorker`` takes the same option.
 
-    ``on_registration_error`` and ``on_notification_error`` are reporter callbacks. If one raises,
-    the worker logs the failure to the ``workhorse.worker`` logger and continues. It logs at most
-    one failure of each callback in each minute. The worker calls them synchronously and does not
-    await a returned awaitable.
+    ``on_registration_error`` and ``on_notification_error`` are reporter callbacks. The worker
+    calls them synchronously and does not await a returned awaitable. If one raises, the worker
+    writes a ``workhorse.worker.reporter_failed`` record and continues. It writes at most one
+    record for each callback in each minute.
+
+    Without an OpenTelemetry logger provider, the worker writes its log records to standard output
+    as JSON lines. ``WORKHORSE_LOG_LEVEL`` (``debug``, ``info``, ``warn``, or ``off``) sets the
+    lowest severity that standard output gets. The constructor raises ``ValueError`` for another
+    value.
     """
 
     def __init__(
@@ -1628,6 +1643,10 @@ class Worker:
         **_removed: Never,
     ) -> None:
         _reject_unknown_options("Worker.__init__", _removed)
+        # WORKHORSE_LOG_LEVEL and OTEL_SERVICE_NAME are read here, not at import, so AsyncWorker
+        # reads them too. An invalid level stops the constructor, also when the application has a
+        # logger provider, so a mistake in the value is never silent (ADR 0131 section 2).
+        self._log_sink = _WorkerLogSink.from_environment()
         reported = _reported_pool_size(pool)
         # The listener and the dedicated heartbeat connection each hold one pooled connection,
         # and claims and completions need at least one more (ADR 0071).
@@ -1693,7 +1712,7 @@ class Worker:
         self._polling_monitor_timer: Timer | None = None
         self._on_notification_error = on_notification_error
         self._on_registration_error = on_registration_error
-        self._reporter_failures = _ReporterFailures(self.worker_id)
+        self._reporter_failures = _ReporterFailures(self.worker_id, self._log_sink)
         if not 100 <= lease_ms <= 86_400_000:
             raise ValueError("lease_ms must be between 100 and 86400000")
         self.lease_ms = lease_ms
@@ -1952,7 +1971,10 @@ class Worker:
             except Exception as error:
                 # A failed round proves nothing about ownership, so every task keeps running and
                 # the next regular round retries. Each attempt's lease watchdog ends it once its
-                # last accepted renewal is a full lease old.
+                # last accepted renewal is a full lease old. The record does not depend on the
+                # metric. The round renewed no lease of this worker, so it writes one record, also
+                # when it held more than one batch.
+                self._log_heartbeat_round_failed(error)
                 _record_heartbeat_round_failure(error)
                 continue
             try:
@@ -1979,20 +2001,25 @@ class Worker:
                             # The answer came after the local lease window ended. The attempt
                             # already ended with lease loss, so the answer renews nothing.
                             continue
-                        _emit_log(
+                        self._log_sink.emit(
                             "DEBUG",
                             "workhorse.task.heartbeat_accepted",
                             "Task heartbeat accepted",
-                            {**_task_span_attributes(task), "workhorse.worker.id": self.worker_id},
+                            {
+                                **_task_span_attributes(task),
+                                "workhorse.queue.name": task.queue,
+                                "workhorse.worker.id": self.worker_id,
+                            },
                         )
                     else:
                         _record_heartbeat_failure(str(status))
-                        _emit_log(
+                        self._log_sink.emit(
                             "INFO",
                             "workhorse.task.heartbeat_rejected",
                             "Task heartbeat rejected",
                             {
                                 **_task_span_attributes(task),
+                                "workhorse.queue.name": task.queue,
                                 "workhorse.heartbeat.status": str(status),
                                 "workhorse.worker.id": self.worker_id,
                             },
@@ -2012,7 +2039,7 @@ class Worker:
                 if late:
                     # One warning for the round. The margin is in whole milliseconds and at least 0.
                     _record_heartbeat_late_renewals(late)
-                    _emit_log(
+                    self._log_sink.emit(
                         "WARN",
                         "workhorse.worker.heartbeat_late",
                         "Worker renewed leases with less than one heartbeat interval left",
@@ -2029,6 +2056,32 @@ class Worker:
                         continue
                     member.errors.append(error)
                     member.cancellation._cancel(error)
+
+    def _log_heartbeat_round_failed(self, error: BaseException) -> None:
+        """Write the record of a failed heartbeat round (ADR 0131 section 6.1).
+
+        A round that reached its deadline has no error of PostgreSQL, so ``error.type`` is
+        ``timeout``, the text of its failure reason.
+        """
+        try:
+            reason = _heartbeat_round_failure_reason(error)
+            error_type = (
+                "timeout"
+                if isinstance(error, _HeartbeatRoundExpired)
+                else str(type(error).__name__)
+            )
+        except Exception:
+            return
+        self._log_sink.emit(
+            "WARN",
+            "workhorse.worker.heartbeat_round_failed",
+            "Heartbeat round failed; the worker retries",
+            {
+                "workhorse.worker.id": self.worker_id,
+                "workhorse.heartbeat.failure_reason": reason,
+                "error.type": error_type,
+            },
+        )
 
     def _settle_rejection(self, member: _HeartbeatMember, status: object) -> None:
         """Settle a rejected lease on its own thread.
@@ -2131,12 +2184,13 @@ class Worker:
             ) as retry_span:
                 retry_span.set_attribute("workhorse.retry.outcome", str(retry_state))
                 _record_retry(task)
-        _emit_log(
+        self._log_sink.emit(
             "INFO",
             "workhorse.task.ownership_expired",
             "Owned task lease expired",
             {
                 **_task_span_attributes(task),
+                "workhorse.queue.name": task.queue,
                 "workhorse.expiration.status": str(status),
                 "workhorse.worker.id": self.worker_id,
             },
@@ -2145,7 +2199,7 @@ class Worker:
 
     def handle(self, type: str, handler: Handler) -> Worker:
         self._handlers[type] = handler
-        _emit_log(
+        self._log_sink.emit(
             "DEBUG",
             "workhorse.handler.registered",
             "Task handler registered",
@@ -2257,7 +2311,7 @@ class Worker:
                     raise RuntimeError("PostgreSQL did not record every batch member")
             except Exception as error:
                 tasks = [member.item.context.task for member in batch]
-                _emit_log(
+                self._log_sink.emit(
                     "WARN",
                     "workhorse.handler.batch_evidence_failed",
                     "Batch execution evidence could not be persisted",
@@ -2284,7 +2338,7 @@ class Worker:
             queue_name = batch[0].item.context.task.queue
             full = len(batch) == max_size
             _record_batch_metrics(queue_name, type, len(batch), actual_linger_ms, full)
-            _emit_log(
+            self._log_sink.emit(
                 "INFO",
                 "workhorse.handler.batch_dispatched",
                 "Task batch dispatched",
@@ -2379,7 +2433,7 @@ class Worker:
             return member.result.result()
 
         self._handlers[type] = batch_member_handler
-        _emit_log(
+        self._log_sink.emit(
             "DEBUG",
             "workhorse.handler.registered",
             "Batch task handler registered",
@@ -2440,7 +2494,7 @@ class Worker:
         """Stop new claims without interrupting running handlers."""
         with self._state_lock:
             self._locally_paused = True
-        _emit_log(
+        self._log_sink.emit(
             "INFO",
             "workhorse.worker.paused",
             "Worker paused locally",
@@ -2452,7 +2506,7 @@ class Worker:
         """Allow claims and wake an idle run loop immediately."""
         with self._state_lock:
             self._locally_paused = False
-        _emit_log(
+        self._log_sink.emit(
             "INFO",
             "workhorse.worker.resumed",
             "Worker resumed locally",
@@ -2472,7 +2526,7 @@ class Worker:
             if self._stop_deadline is None:
                 self._stop_deadline = monotonic() + self._connection_budget_seconds
             active_slots = len(self._active_threads)
-        _emit_log(
+        self._log_sink.emit(
             "INFO",
             "workhorse.worker.stop_requested",
             "Worker stop requested",
@@ -2666,7 +2720,7 @@ class Worker:
         # before the first registration. A one-pass call is not a run, so it writes no start and
         # no stop record.
         if continuous:
-            _emit_log(
+            self._log_sink.emit(
                 "INFO",
                 "workhorse.worker.started",
                 "Worker started",
@@ -2983,7 +3037,7 @@ class Worker:
                 and not maintenance_errors
                 and slots.claim_error is None
             ):
-                _emit_log(
+                self._log_sink.emit(
                     "INFO",
                     "workhorse.worker.stopped",
                     "Worker stopped",
@@ -3137,7 +3191,7 @@ class Worker:
                     for key, value in _task_span_attributes(claimed_tasks[0]).items():
                         claim_span.set_attribute(key, value)
             for task in claimed_tasks:
-                _emit_log(
+                self._log_sink.emit(
                     "DEBUG",
                     "workhorse.task.claimed",
                     "Task claimed",
@@ -3498,7 +3552,7 @@ class Worker:
         if sent_limit[0] > 0:
             _record_claim(queue_name, (monotonic() - sent_at) * 1_000, claimed_tasks)
         for task in claimed_tasks:
-            _emit_log(
+            self._log_sink.emit(
                 "DEBUG",
                 "workhorse.task.claimed",
                 "Task claimed",
@@ -3558,7 +3612,7 @@ class Worker:
         return self._executor.rows(_STATEMENTS.database_time)[0]["now"]
 
     def _warn_slow_statement(self, statement: str, elapsed_ms: int) -> None:
-        _emit_log(
+        self._log_sink.emit(
             "WARN",
             "workhorse.worker.statement_slow",
             "Worker statement is still waiting after the stop budget",
@@ -3627,7 +3681,7 @@ class Worker:
                             row["retry_dimensions"],
                         )
                     if rows_affected > 0:
-                        _emit_log(
+                        self._log_sink.emit(
                             "INFO",
                             "workhorse.leases.recovered",
                             "Expired leases recovered",
@@ -3639,7 +3693,9 @@ class Worker:
                                 "workhorse.recovery.retried": int(cast(int, row["retried"])),
                             },
                         )
-                _log_maintenance_phase("tick", phase, rows_affected, skipped_lock, has_error)
+                _log_maintenance_phase(
+                    self._log_sink, "tick", phase, rows_affected, skipped_lock, has_error
+                )
             slow_maintenance = (
                 self._executor.rows(_STATEMENTS.run_maintenance, (self._maintenance_time(),))
                 if routines_due
@@ -3660,7 +3716,12 @@ class Worker:
                     has_error,
                 )
                 _log_maintenance_phase(
-                    "background_routines", phase, rows_affected, skipped_lock, has_error
+                    self._log_sink,
+                    "background_routines",
+                    phase,
+                    rows_affected,
+                    skipped_lock,
+                    has_error,
                 )
             maintenance_span.set_attribute("workhorse.maintenance.rows_affected", total_rows)
         if not tick_due:
@@ -3686,7 +3747,7 @@ class Worker:
                 "workhorse.schedule.name": str(fired["schedule_name"]),
             }
             if task_id is None:
-                _emit_log(
+                self._log_sink.emit(
                     "DEBUG",
                     "workhorse.schedule.fire_replayed",
                     "Recurring schedule occurrence replayed",
@@ -3698,7 +3759,7 @@ class Worker:
                     str(fired["schedule_name"]),
                     (now - occurrence).total_seconds(),
                 )
-                _emit_log(
+                self._log_sink.emit(
                     "INFO",
                     "workhorse.schedule.fired",
                     "Recurring schedule fired",
@@ -3761,7 +3822,7 @@ class Worker:
             row = _require_lifecycle_row(self._registration_rows(send, end))
             paused = row["paused"] is True
         except Exception as error:
-            _emit_log(
+            self._log_sink.emit(
                 "INFO",
                 "workhorse.worker.registration_failed",
                 "Worker registration failed",
@@ -3784,7 +3845,7 @@ class Worker:
             registration_changed = self._logged_registration != registration
             self._logged_registration = registration
         if registration_changed:
-            _emit_log(
+            self._log_sink.emit(
                 "DEBUG",
                 "workhorse.worker.registered",
                 "Worker registration changed",
@@ -3798,7 +3859,7 @@ class Worker:
                 },
             )
         if changed:
-            _emit_log(
+            self._log_sink.emit(
                 "INFO",
                 "workhorse.worker.paused" if paused else "workhorse.worker.resumed",
                 "Worker paused remotely" if paused else "Worker resumed remotely",
@@ -3863,7 +3924,7 @@ class Worker:
                 remaining if remaining > 0 else self._connection_budget_seconds
             )
             rows = executor.rows(_STATEMENTS.deregister_worker, (worker_id, instance_id))
-            _emit_log(
+            self._log_sink.emit(
                 "DEBUG",
                 "workhorse.worker.deregistered",
                 "Worker deregistered",
@@ -3999,7 +4060,7 @@ class Worker:
         """Warn that this run has no notification listener, so it finds new tasks by polling."""
         # The pool can change its size after the constructor, so the size is read now.
         size = _reported_pool_size(self._pool)
-        _emit_log(
+        self._log_sink.emit(
             "WARN",
             "workhorse.worker.polling_only",
             "Worker has no notification listener and dispatches by polling",
@@ -4171,7 +4232,7 @@ class Worker:
             trace_context=task.trace_context,
             consumer=True,
         ) as handler_span:
-            _emit_log(
+            self._log_sink.emit(
                 "DEBUG",
                 "workhorse.handler.started",
                 "Task handler started",
@@ -4214,7 +4275,7 @@ class Worker:
                 # handler.finished comes last. An attempt whose settlement failed has no outcome.
                 # TypeScript writes no execution record for it, so this worker writes none.
                 if outcome != "unknown":
-                    _emit_log(
+                    self._log_sink.emit(
                         "INFO",
                         "workhorse.task.execution_finished",
                         "Task execution finished",
@@ -4224,7 +4285,7 @@ class Worker:
                             "workhorse.handler.outcome": outcome,
                         },
                     )
-                _emit_log(
+                self._log_sink.emit(
                     "DEBUG",
                     "workhorse.handler.finished",
                     "Task handler finished",
@@ -4484,6 +4545,7 @@ class Worker:
             fast_tier,
             self._child_payload_validators,
             self._task_groups,
+            self._log_sink,
         )
 
         def finish_ownership_lifecycle(cause: Exception | None = None) -> bool:
@@ -4557,14 +4619,17 @@ class Worker:
                     )["accepted"]
                 )
                 completion_span.set_attribute("workhorse.complete.accepted", accepted is True)
-                _emit_log(
-                    "INFO",
+                # A completion is a debug record, so a successful task gives one info record:
+                # workhorse.task.execution_finished (ADR 0131 section 6). A rejection stays info.
+                self._log_sink.emit(
+                    "DEBUG" if accepted is True else "INFO",
                     "workhorse.task.completed"
                     if accepted is True
                     else "workhorse.task.completion_rejected",
                     "Task completed" if accepted is True else "Stale task completion rejected",
                     {
                         **_task_span_attributes(task),
+                        "workhorse.queue.name": task.queue,
                         "workhorse.complete.accepted": accepted is True,
                         "workhorse.worker.id": self.worker_id,
                     },
@@ -4647,12 +4712,13 @@ class Worker:
             )["accepted"]
             is True
         )
-        _emit_log(
+        self._log_sink.emit(
             "INFO",
             "workhorse.task.cancellation_acknowledged",
             "Task cancellation acknowledged",
             {
                 **_task_span_attributes(task),
+                "workhorse.queue.name": task.queue,
                 "workhorse.cancel.accepted": accepted,
                 "workhorse.worker.id": self.worker_id,
             },
@@ -4673,7 +4739,7 @@ class Worker:
             "workhorse.queue.name": task.queue,
             "workhorse.worker.id": self.worker_id,
         }
-        _emit_log(
+        self._log_sink.emit(
             "WARN",
             "workhorse.handler.missing",
             "No handler registered for the claimed task type",
@@ -4742,7 +4808,7 @@ class Worker:
 
         The task still suspends. The record carries no part of the value or the error.
         """
-        _emit_log(
+        self._log_sink.emit(
             "WARN",
             "workhorse.handler.signal_swallowed",
             "Task handler swallowed its abort signal",
@@ -4756,7 +4822,7 @@ class Worker:
 
     def _log_expiration_request_failure(self, task: ClaimedTask, error: Exception) -> None:
         """An expiry request failed while the handler runs. The worker asks again."""
-        _emit_log(
+        self._log_sink.emit(
             "WARN",
             "workhorse.worker.expiration_request_failed",
             "Ownership expiration request failed; the worker asks again",
@@ -4774,7 +4840,7 @@ class Worker:
         Lease recovery settles the task.
         """
         # The caller raises the error next, so the run ends with it.
-        _emit_log(
+        self._log_sink.emit(
             "WARN",
             "workhorse.worker.shutdown_settlement_failed",
             "Worker could not settle a task after the shutdown abort",
@@ -4798,7 +4864,7 @@ class Worker:
             )
         )["status"]
         status_text = str(status)
-        _emit_log(
+        self._log_sink.emit(
             "INFO",
             "workhorse.task.release_processed",
             "Owned task release processed",
@@ -4843,12 +4909,13 @@ class Worker:
             state_text = str(state)
             retry_span.set_attribute("workhorse.retry.outcome", state_text)
             _record_failure(task, state_text)
-            _emit_log(
+            self._log_sink.emit(
                 "INFO",
                 "workhorse.task.failure_processed",
                 "Task attempt failure processed",
                 {
                     **_task_span_attributes(task),
+                    "workhorse.queue.name": task.queue,
                     "workhorse.attempt.outcome": state_text,
                     "workhorse.worker.id": self.worker_id,
                 },
@@ -4875,12 +4942,17 @@ class Worker:
 
 
 def _log_maintenance_phase(
-    operation: str, phase: str, rows_affected: int, skipped_lock: bool, has_error: bool
+    log_sink: _WorkerLogSink,
+    operation: str,
+    phase: str,
+    rows_affected: int,
+    skipped_lock: bool,
+    has_error: bool,
 ) -> None:
     """Log one maintenance phase that changed rows or returned an error, as TypeScript does."""
     if rows_affected == 0 and not has_error:
         return
-    _emit_log(
+    log_sink.emit(
         "INFO",
         "workhorse.maintenance.completed",
         "Maintenance phase completed",

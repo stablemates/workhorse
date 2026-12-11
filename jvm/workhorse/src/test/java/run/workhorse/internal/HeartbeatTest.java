@@ -269,6 +269,9 @@ class HeartbeatTest {
     /** The telemetry that counts a failed round of this member. */
     Telemetry telemetry = Telemetry.NOOP;
 
+    /** Each failed round record that reached this member: the reason and the error type. */
+    final List<String> roundFailures = new CopyOnWriteArrayList<>();
+
     FakeMember(String workerId, long intervalNanos) {
       this(workerId, UUID.randomUUID(), intervalNanos);
     }
@@ -338,6 +341,11 @@ class HeartbeatTest {
     @Override
     public void lateRenewals(int count, long marginNanos) {
       lateReports.add(new long[] {count, marginNanos, renewals.get()});
+    }
+
+    @Override
+    public void roundFailed(String reason, String errorType) {
+      roundFailures.add(reason + " " + errorType);
     }
   }
 
@@ -965,6 +973,58 @@ class HeartbeatTest {
               .noneMatch(metric -> metric.getName().equals("workhorse.worker.heartbeat.failure")),
           "a failed round gives no ownership verdict");
     }
+  }
+
+  /**
+   * [heartbeat round failed record] ADR 0131, 6.1: a shared round fails as one unit, so each
+   * distinct worker of the round gets one record through one of its members, also when the worker
+   * has more than one batch. The record does not depend on the metric: these members count on no
+   * telemetry.
+   */
+  @Test
+  void writesOneFailedRoundRecordForEachWorkerOfASharedRound() throws Exception {
+    long interval = millis(100);
+    List<FakeMember> first = new ArrayList<>();
+    // 101 leases of one worker are two batches of the one statement.
+    for (int index = 0; index < 101; index++) {
+      first.add(new FakeMember("first", interval));
+    }
+    FakeMember second = new FakeMember("second", interval);
+    List<FakeMember> all = new ArrayList<>(first);
+    all.add(second);
+    Recorder round =
+        new Recorder(
+            0,
+            (index, call) -> {
+              throw new SQLException("I/O error", "08006");
+            });
+    List<Heartbeat.Batch> batches = Heartbeat.batches(List.copyOf(all));
+    assertEquals(3, batches.size());
+    Heartbeat heartbeat = new Heartbeat(null, round);
+    assertThrows(
+        SQLException.class,
+        () -> heartbeat.sendBatches(batches, System.nanoTime() + millis(60_000), round));
+    List<String> firstRecords = new ArrayList<>();
+    for (FakeMember member : first) {
+      firstRecords.addAll(member.roundFailures);
+    }
+    assertEquals(List.of("connection java.sql.SQLException"), firstRecords);
+    assertEquals(List.of("connection java.sql.SQLException"), second.roundFailures);
+  }
+
+  /** A round that reaches its deadline before it sends a statement has the error type timeout. */
+  @Test
+  void writesTheErrorTypeTimeoutForARoundThatReachedItsDeadlineBeforeItSent() throws Exception {
+    FakeMember first = new FakeMember("first", millis(1_000));
+    FakeMember second = new FakeMember("second", millis(1_000));
+    Recorder round = new Recorder(0, (index, call) -> Map.of());
+    Heartbeat heartbeat = new Heartbeat(null, round);
+    heartbeat.sendBatches(Heartbeat.batches(List.of(first, second)), System.nanoTime() - 1, round);
+    assertEquals(List.of("timeout timeout"), first.roundFailures);
+    assertEquals(List.of("timeout timeout"), second.roundFailures);
+    assertEquals("timeout", Heartbeat.roundErrorType(new Heartbeat.RoundDeadline("deadline")));
+    assertEquals(
+        "java.sql.SQLTimeoutException", Heartbeat.roundErrorType(new SQLTimeoutException("t")));
   }
 
   /** {@code count} members of one worker that count a failed round on {@code telemetry}. */

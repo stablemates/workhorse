@@ -3,6 +3,7 @@ package workhorse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -83,6 +84,33 @@ func hasNetworkError(err error) bool {
 		return hasNetworkError(tree.Unwrap())
 	}
 	return false
+}
+
+// logHeartbeatRoundFailed writes workhorse.worker.heartbeat_round_failed for one failed round (ADR
+// 0131 section 6.1). A Go round carries only the leases of its worker and is never empty, so the
+// round did not renew a lease of the worker, and the worker gets one record. The record does not
+// depend on the metric. It holds the error type, never the error text. A round that reached its
+// deadline has no error of PostgreSQL, so its error.type is timeout.
+func (worker *Worker) logHeartbeatRoundFailed(err error, deadlineReached bool) {
+	reason := heartbeatRoundFailureReason(err, deadlineReached)
+	errorType := fmt.Sprintf(goTypeFormat, err)
+	if errors.Is(err, errHeartbeatRoundExpired) {
+		errorType = heartbeatRoundTimeoutErrorType
+	}
+	logWorkerEvent(
+		context.Background(),
+		worker.logger,
+		slog.LevelWarn,
+		heartbeatRoundFailedEvent,
+		heartbeatRoundFailedLogMessage,
+		func() []any {
+			return []any{
+				slog.String(workerIDAttribute, worker.workerID),
+				slog.String(heartbeatReasonAttribute, reason),
+				slog.String(errorTypeAttribute, errorType),
+			}
+		},
+	)
 }
 
 // recordHeartbeatRoundFailure counts one heartbeat round that failed before PostgreSQL returned a

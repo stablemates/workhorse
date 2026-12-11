@@ -365,7 +365,8 @@ function handlerCount(count: number): string {
 
 function defaultLogger(): WorkerProcessLogger {
   return {
-    info: (message) => console.log(`[workhorse] ${message}`),
+    // Standard output holds only the JSON lines of the worker records (ADR 0131 section 3.3).
+    info: (message) => console.error(`[workhorse] ${message}`),
     error: (message, error) => {
       console.error(`[workhorse] ${message}`);
       if (error !== undefined) console.error(error);

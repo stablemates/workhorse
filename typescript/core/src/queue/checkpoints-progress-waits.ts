@@ -1,7 +1,8 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { queryFencedWrite } from "./fenced-write.js";
 import { expectOneRow, WorkhorseError } from "../errors.js";
-import { taskSpanAttributes, logDebug, logInfo } from "../telemetry.js";
+import { writeLog, type WorkerLogSink } from "../stdout-log.js";
+import { taskSpanAttributes } from "../telemetry.js";
 import type {
   ClaimedTask,
   SaveCheckpointOptions,
@@ -272,6 +273,7 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
     name: string,
     encodedValue: string,
     options: SaveCheckpointOptions = {},
+    sink?: WorkerLogSink,
   ): Promise<TaskCheckpoint<TValue>> {
     const fingerprint = options.inputFingerprint ?? null;
     const result = await queryFencedWrite<SaveCheckpointRow>(
@@ -301,8 +303,9 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
     if (row.status !== "saved" && row.status !== "existing") {
       throw new Error(`Unexpected checkpoint status: ${String(row.status)}`);
     }
-    logDebug("workhorse.task.checkpoint_saved", "Task checkpoint persisted", {
+    writeLog(sink, "debug", "workhorse.task.checkpoint_saved", "Task checkpoint persisted", {
       ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
       "workhorse.checkpoint.name": name,
       "workhorse.checkpoint.status": row.status,
       "workhorse.worker.id": workerId,
@@ -330,6 +333,7 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
     task: ClaimedTask,
     workerId: string,
     encodedValue: string,
+    sink?: WorkerLogSink,
   ): Promise<TaskProgress<TValue>> {
     const result = await queryFencedWrite<UpdateProgressRow>(
       this.context.database,
@@ -344,8 +348,9 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
     if (row.status !== "updated" && row.status !== "unchanged") {
       throw new Error(`Unexpected progress status: ${String(row.status)}`);
     }
-    logDebug("workhorse.task.progress_updated", "Task progress persisted", {
+    writeLog(sink, "debug", "workhorse.task.progress_updated", "Task progress persisted", {
       ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
       "workhorse.progress.status": row.status,
       "workhorse.worker.id": workerId,
     });
@@ -374,6 +379,7 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
     workerId: string,
     name: string,
     request: ScheduleWaitRequest,
+    sink?: WorkerLogSink,
   ): Promise<ScheduleWaitResult> {
     validateWaitName(name);
     if (typeof workerId !== "string" || workerId.length === 0) {
@@ -423,8 +429,9 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
     if (row.status !== "scheduled" && row.status !== "elapsed") {
       throw new Error(`Unexpected wait status: ${String(row.status)}`);
     }
-    logInfo("workhorse.task.wait_processed", "Durable task wait processed", {
+    writeLog(sink, "info", "workhorse.task.wait_processed", "Durable task wait processed", {
       ...taskSpanAttributes(task),
+      "workhorse.queue.name": task.queue,
       "workhorse.wait.name": name,
       "workhorse.wait.status": row.status,
       "workhorse.worker.id": workerId,

@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken as StopToken;
 
 use super::heartbeat::{self, heartbeat_round_bound_for, RoundFailure};
 use super::{lock, notifications, until};
+use crate::stdout_log::WorkerLog;
 use crate::Error;
 
 /// The address of the manager of a pool. See the module documentation.
@@ -69,6 +70,10 @@ pub(super) struct Request {
     /// The end of the startup budget. It bounds the first acquisition of the heartbeat connection.
     pub(super) startup_deadline: Instant,
     pub(super) listen: Option<Listen>,
+    /// The sink of the worker that joins. A shared connection that this request opens keeps it
+    /// for its diagnostics about the connection of the pool, also after this worker leaves (ADR
+    /// 0131 section 1). Task records and heartbeat round records never use it.
+    pub(super) log: WorkerLog,
 }
 
 pub(super) type ListeningCallback = Arc<dyn Fn(bool, u64) + Send + Sync>;
@@ -94,6 +99,7 @@ pub(super) struct Subscription {
     heartbeat: Arc<HeartbeatConnection>,
     listener: Option<Arc<SharedListener>>,
     released: bool,
+    log: WorkerLog,
 }
 
 /// The result of one attempt to join: the subscription, or a close that must settle first.
@@ -184,15 +190,20 @@ fn try_subscribe(pool: &deadpool_postgres::Pool, request: Request) -> Result<Joi
     entry.subscribers += 1;
     let id = SUBSCRIBERS.fetch_add(1, Ordering::Relaxed);
     let connection = entry.heartbeat.get_or_insert_with(|| {
-        HeartbeatConnection::open(pool, request.interval, request.startup_deadline)
+        HeartbeatConnection::open(
+            pool,
+            request.interval,
+            request.startup_deadline,
+            request.log.clone(),
+        )
     });
     connection.join(request.interval, request.startup_deadline);
     let heartbeat = Arc::clone(connection);
     let listener = request.listen.map(|listen| {
         entry.listener_users += 1;
-        let listener = entry
-            .listener
-            .get_or_insert_with(|| SharedListener::open(listen.config.clone(), listen.tls.clone()));
+        let listener = entry.listener.get_or_insert_with(|| {
+            SharedListener::open(listen.config.clone(), listen.tls.clone(), request.log.clone())
+        });
         let on_listening = listen.on_listening;
         let initial_seq = {
             let mut subscribers = lock(&listener.subscribers);
@@ -212,7 +223,15 @@ fn try_subscribe(pool: &deadpool_postgres::Pool, request: Request) -> Result<Joi
         Arc::clone(listener)
     });
     let generation = entry.generation;
-    Ok(Joined::Ready(Subscription { key, generation, id, heartbeat, listener, released: false }))
+    Ok(Joined::Ready(Subscription {
+        key,
+        generation,
+        id,
+        heartbeat,
+        listener,
+        released: false,
+        log: request.log,
+    }))
 }
 
 impl Subscription {
@@ -233,8 +252,10 @@ impl Subscription {
     pub(super) async fn release(mut self, deadline: Option<Instant>) {
         if let Some(cleanup) = self.detach().hand_over() {
             if !until(deadline, cleanup).await {
-                crate::telemetry::log_event!(
+                crate::stdout_log::worker_log!(
+                    self.log,
                     warn,
+                    _,
                     "the close of the shared connections outlived the shutdown cleanup window"
                 );
             }
@@ -622,6 +643,7 @@ impl HeartbeatConnection {
         pool: &deadpool_postgres::Pool,
         interval: Duration,
         startup_deadline: Instant,
+        log: WorkerLog,
     ) -> Arc<Self> {
         let state = Arc::new(HeartbeatState {
             connection: tokio::sync::Mutex::new(None),
@@ -635,7 +657,7 @@ impl HeartbeatConnection {
             #[cfg(test)]
             failed: std::sync::atomic::AtomicUsize::new(0),
         });
-        let keeper = tokio::spawn(keep(Arc::clone(&state), pool.weak()));
+        let keeper = tokio::spawn(keep(Arc::clone(&state), pool.weak(), log));
         Arc::new(Self { state, keeper: Mutex::new(Some(keeper)), group: Mutex::default() })
     }
 
@@ -859,7 +881,7 @@ impl HeartbeatState {
 /// An acquisition waits for its bound at most. Dropping a deadpool 0.13 checkout before it returns
 /// gives its slot back to the pool, so a timed-out acquisition leaves no pending connection and no
 /// helper task.
-async fn keep(state: Arc<HeartbeatState>, pool: deadpool_postgres::WeakPool) {
+async fn keep(state: Arc<HeartbeatState>, pool: deadpool_postgres::WeakPool, log: WorkerLog) {
     let mut failures = 0u32;
     loop {
         while *state.ready.borrow() {
@@ -896,9 +918,21 @@ async fn keep(state: Arc<HeartbeatState>, pool: deadpool_postgres::WeakPool) {
         state.failed.fetch_add(1, Ordering::SeqCst);
         // One warning for each loss; the retries that follow it log at debug level.
         if failures == 1 {
-            crate::telemetry::log_event!(warn, error.r#type = %error, "heartbeat connection unavailable; claims pause until it returns");
+            crate::stdout_log::worker_log!(
+                log,
+                warn,
+                _,
+                "heartbeat connection unavailable; claims pause until it returns",
+                error.type = %error
+            );
         } else {
-            crate::telemetry::log_event!(debug, error.r#type = %error, "heartbeat connection still unavailable");
+            crate::stdout_log::worker_log!(
+                log,
+                debug,
+                _,
+                "heartbeat connection still unavailable",
+                error.type = %error
+            );
         }
     }
 }
@@ -957,7 +991,11 @@ fn notify_listening(subscribers: &Mutex<SubscriberRegistry>, listening: bool) {
 }
 
 impl SharedListener {
-    fn open(config: tokio_postgres::Config, tls: Option<notifications::ListenTls>) -> Arc<Self> {
+    fn open(
+        config: tokio_postgres::Config,
+        tls: Option<notifications::ListenTls>,
+        log: WorkerLog,
+    ) -> Arc<Self> {
         let subscribers: Arc<Mutex<SubscriberRegistry>> = Arc::default();
         let listening = Arc::new(AtomicBool::new(false));
         let stop = StopToken::new();
@@ -976,6 +1014,7 @@ impl SharedListener {
             on_listening,
             Arc::clone(&listening),
             stop.clone(),
+            log,
         ));
         Arc::new(Self { config, tls, listening, subscribers, stop, task: Mutex::new(Some(task)) })
     }
@@ -1037,6 +1076,7 @@ mod tests {
             &pool,
             Duration::from_secs(1),
             Instant::now() + Duration::from_secs(5),
+            WorkerLog::off(),
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while !log.text().contains("heartbeat connection still unavailable") {
@@ -1066,12 +1106,17 @@ mod tests {
     }
 
     fn request() -> Request {
-        Request { interval: Duration::from_secs(1), startup_deadline: Instant::now(), listen: None }
+        Request {
+            interval: Duration::from_secs(1),
+            startup_deadline: Instant::now(),
+            listen: None,
+            log: WorkerLog::off(),
+        }
     }
 
     /// A heartbeat connection whose group the tests use without a database.
     fn group_connection() -> Arc<HeartbeatConnection> {
-        HeartbeatConnection::open(&pool(), Duration::from_secs(1), Instant::now())
+        HeartbeatConnection::open(&pool(), Duration::from_secs(1), Instant::now(), WorkerLog::off())
     }
 
     fn batch(worker: &str) -> serde_json::Value {
@@ -1843,6 +1888,7 @@ mod tests {
             interval: Duration::from_millis(300),
             startup_deadline: Instant::now(),
             listen: None,
+            log: WorkerLog::off(),
         };
         assert!(
             matches!(try_subscribe(&pool, request.clone()), Ok(Joined::Wait(_))),
@@ -1914,6 +1960,7 @@ mod tests {
             interval: Duration::from_millis(300),
             startup_deadline: Instant::now(),
             listen: None,
+            log: WorkerLog::off(),
         };
         assert!(
             matches!(try_subscribe(&pool, request.clone()), Ok(Joined::Wait(_))),
@@ -2052,6 +2099,7 @@ mod tests {
             interval: Duration::from_millis(100),
             startup_deadline: Instant::now(),
             listen: None,
+            log: WorkerLog::off(),
         };
         let subscription = joined(&pool, request);
         let heartbeat = Arc::clone(subscription.heartbeat());

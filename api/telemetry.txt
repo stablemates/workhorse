@@ -4,7 +4,8 @@
 # governs this surface and ADR 0048 places it in the OpenTelemetry adapter: a removed or renamed
 # instrument, span, or attribute is breaking, as is a changed unit or kind, and an addition is
 # not. Log event names are not listed, because WorkhorseLogEvent is an exported union and
-# api/typescript.txt already prints every member.
+# api/typescript.txt already prints every member. The attributes also include the attribute
+# constants of the JVM Names.java, because the JVM writes log events that only it has.
 
 ## Instruments
 
@@ -121,6 +122,7 @@ workhorse.heartbeat.margin_ms
 workhorse.heartbeat.status
 workhorse.human_wait.name
 workhorse.human_wait.status
+workhorse.isolation_level
 workhorse.maintenance.loop
 workhorse.maintenance.operation
 workhorse.maintenance.phase
@@ -157,6 +159,7 @@ workhorse.wait.kind
 workhorse.wait.name
 workhorse.wait.status
 workhorse.worker.active_slots
+workhorse.worker.claims
 workhorse.worker.concurrency
 workhorse.worker.count
 workhorse.worker.deregistered
@@ -169,3 +172,4 @@ workhorse.worker.queues
 workhorse.worker.reporter
 workhorse.worker.state
 workhorse.worker.statement
+workhorse.worker.stop_step

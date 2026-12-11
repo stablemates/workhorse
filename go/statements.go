@@ -484,7 +484,6 @@ const (
 	invalidChildResultMessage           = "PostgreSQL returned an invalid child result"
 	invalidChildrenResultMessage        = "PostgreSQL returned an invalid child-set result"
 	invalidMaintenanceResultMessage     = "PostgreSQL returned an invalid maintenance result"
-	maintenancePhaseErrorFormat         = "maintenance phase %s failed: %v"
 	unknownChildStatusFormat            = "PostgreSQL returned unknown child status %q"
 	unknownChildrenStatusFormat         = "PostgreSQL returned unknown child-set status %q"
 	workerIDFallbackFormat              = "%s-%d"
@@ -547,7 +546,6 @@ const (
 	startupHeartbeatConnectionStep       = "the reservation of the dedicated heartbeat connection"
 	startupCompatibilityConnectionStep   = "the loan of a connection for the compatibility check"
 	startupCompatibilityCheckStep        = "the compatibility check"
-	heartbeatRoundFailedLogMessage       = "heartbeat round failed; retrying"
 	claimsOutlivedGraceLogMessage        = "claims are still in flight at the end of the shutdown grace; the worker waits for them"
 	claimsInFlightLogField               = "claims"
 	completionClaimsInFlightLogField     = "completion_claims"
@@ -616,9 +614,19 @@ const (
 	batchDispatchedLogMessage      = "Task batch dispatched"
 	statementSlowLogMessage        = "Worker statement is still waiting after the stop budget"
 	heartbeatLateLogMessage        = "Worker renewed leases with less than one heartbeat interval left"
-	maintenanceStatementKind       = "maintenance"
-	claimStatementKind             = "claim"
-	handlerFailedSpanStatusMessage = "handler failed"
+	heartbeatRoundFailedEvent      = "workhorse.worker.heartbeat_round_failed"
+	heartbeatRoundFailedLogMessage = "Heartbeat round failed; the worker retries"
+	// A round that reached its deadline has no error of PostgreSQL, so its error.type is this text,
+	// the same text as its workhorse.heartbeat.failure_reason (ADR 0131 section 6.1).
+	heartbeatRoundTimeoutErrorType = "timeout"
+	// The record of a failed maintenance phase has a fixed body and the SQLSTATE of the error, never
+	// its message (ADR 0131 section 6.2).
+	maintenancePhaseFailedLogMessage = "Maintenance phase failed; the next tick retries it"
+	dbResponseStatusCodeAttribute    = "db.response.status_code"
+	maintenanceErrorCodeField        = "code"
+	maintenanceStatementKind         = "maintenance"
+	claimStatementKind               = "claim"
+	handlerFailedSpanStatusMessage   = "handler failed"
 
 	traceParentField         = "traceparent"
 	traceStateField          = "tracestate"
@@ -668,11 +676,8 @@ const (
 	goTypeFormat = "%T"
 )
 
-// The registration reporter callback, by its option name and its workhorse.worker.reporter value.
-var registrationReporterCallback = reporterCallback{
-	name:  "OnRegistrationError",
-	value: "registration_error",
-}
+// The registration reporter callback, by its workhorse.worker.reporter value.
+var registrationReporterCallback = reporterCallback{value: "registration_error"}
 
 const (
 	invalidPolicyResultMessage      = "PostgreSQL returned an invalid policy result"
@@ -940,4 +945,46 @@ const (
 	workerPoolMaxSizeAttribute    = "workhorse.worker.pool_max_size"
 	noRedriveTargetValue          = "none"
 	rowDeregisteredField          = "deregistered"
+)
+
+// The standard output route of the worker records (ADR 0131): the environment, the reports of the
+// writer, and the fixed parts of each line, in the key order of section 4.1.
+const (
+	logLevelVariable    = "WORKHORSE_LOG_LEVEL"
+	serviceNameVariable = "OTEL_SERVICE_NAME"
+	// The text of an invalid WORKHORSE_LOG_LEVEL. Each SDK uses the same text.
+	logLevelErrorMessage = "WORKHORSE_LOG_LEVEL must be debug, info, warn, or off"
+	logLevelDebugValue   = "debug"
+	logLevelInfoValue    = "info"
+	logLevelWarnValue    = "warn"
+	logLevelOffValue     = "off"
+	// The telemetry.sdk.language value of the Go SDK.
+	stdoutLogLanguage = "go"
+	// The service.name of a process without OTEL_SERVICE_NAME.
+	defaultServiceNamePrefix = "unknown_service:"
+	// The time of a line: UTC, four digits of year, three digits of milliseconds. The Z follows it.
+	stdoutLogTimeLayout     = "2006-01-02T15:04:05.000"
+	stdoutLogClosedReport   = "Workhorse stopped writing log records because standard output is closed"
+	stdoutLogFailureReport  = "Workhorse could not write a log record to standard output (%s)"
+	stdoutSeverityTextDebug = "DEBUG"
+	stdoutSeverityTextInfo  = "INFO"
+	stdoutSeverityTextWarn  = "WARN"
+	stdoutSeverityTextError = "ERROR"
+	// A group name joins its keys with a dot.
+	logGroupSeparator = "."
+	// The digits of a \u00xx escape.
+	lowerHexDigits                = "0123456789abcdef"
+	stdoutLogLineStart            = `{"timestamp":"`
+	stdoutLogObservedTimestampKey = `","observedTimestamp":"`
+	stdoutLogSeverityTextKey      = `","severityText":"`
+	stdoutLogSeverityNumberKey    = `","severityNumber":`
+	stdoutLogEventNameKey         = `,"eventName":`
+	stdoutLogBodyKey              = `,"body":`
+	stdoutLogAttributesKey        = `,"attributes":{`
+	stdoutLogResourceKey          = `},"resource":{"service.name":`
+	stdoutLogLanguageKey          = `,"telemetry.sdk.language":`
+	stdoutLogLineEnd              = `},"scope":{"name":"workhorse"}}`
+	// The names of the files on the duplicates of descriptors 1 and 2.
+	stdoutDuplicateName = "workhorse-stdout"
+	stderrDuplicateName = "workhorse-stderr"
 )

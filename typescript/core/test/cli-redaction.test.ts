@@ -1126,7 +1126,8 @@ export default new Definition();
 `,
     );
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain("[workhorse] Started 1 worker");
+    // The process runner writes its messages to standard error (ADR 0131 section 3.3).
+    expect(result.stderr).toContain("[workhorse] Started 1 worker");
     expect(result.stderr).toContain("Error: WORKER_RAN");
   });
 
@@ -1140,7 +1141,8 @@ export default Object.create(base);
 `,
     );
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain("[workhorse] Started 1 worker");
+    // The process runner writes its messages to standard error (ADR 0131 section 3.3).
+    expect(result.stderr).toContain("[workhorse] Started 1 worker");
     expect(result.stderr).toContain("Error: WORKER_RAN");
   });
 

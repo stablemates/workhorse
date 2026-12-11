@@ -221,6 +221,32 @@ orchestration of child tasks, signals, and human decisions.
   claimed](https://workhorse.run/docs/workers#return-a-task-that-the-worker-cannot-run). If you call
   it in a loop, wait after `false`.
 
+## Worker log records
+
+A worker writes its log records to standard output, one JSON object on each line. These are the
+records of its runs, claims, heartbeats, settlements, maintenance, and handler contexts. The format
+is the same in each Workhorse SDK
+([ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  Without a value, the worker writes its `INFO` and `WARN` records. `Worker::new` returns
+  `Error::InvalidArgument` for another value.
+- If a `tracing` subscriber is current on the thread that writes a record, the record goes to that
+  subscriber and not to standard output. To send each record to your subscriber, install it as the
+  global default before the run, for example with `tracing_subscriber::fmt().init()`. A scoped
+  default is current only on its own thread.
+- To write no record to standard output, set `WORKHORSE_LOG_LEVEL=off`, or install a global
+  subscriber. A process that writes data to standard output and also runs a worker must do one of
+  these.
+- The worker writes each line under the lock of `std::io::Stdout`, which `println!` also takes. If
+  the reader of the output does not read, the write waits, and the worker waits with it.
+- A `Queue` or `Admin` that your code calls, also from a handler, writes its records to `tracing`
+  only.
+- The workers on one pool share one heartbeat connection and one notification listener. The
+  diagnostics of these connections use the sink settings of the worker that opened them:
+  `WORKHORSE_LOG_LEVEL` and `OTEL_SERVICE_NAME` as that worker read them. Each worker writes the
+  records of its own tasks and heartbeat rounds with its own settings.
+
 ## Package boundary
 
 The crate's library name is `workhorse`, and it follows the Python SDK's surface on Tokio.

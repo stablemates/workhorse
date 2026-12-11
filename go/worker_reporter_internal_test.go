@@ -45,7 +45,8 @@ func TestWorkerIsolatesAPanickingRegistrationReporter(t *testing.T) {
 		t.Fatal("a failed registration must not mark the worker registered")
 	}
 	logged := output.String()
-	if count := strings.Count(logged, "Workhorse worker OnRegistrationError reporter failed"); count != 1 {
+	// The body names the callback with its shared workhorse.worker.reporter value (ADR 0131).
+	if count := strings.Count(logged, `msg="Workhorse worker registration_error reporter failed"`); count != 1 {
 		t.Fatalf("expected one bounded report, received %d:\n%s", count, logged)
 	}
 	// SM-1726: the report is the catalogued event with the callback and the panic type. It never
@@ -68,7 +69,7 @@ func TestWorkerIsolatesAPanickingRegistrationReporter(t *testing.T) {
 	// After the interval, the next report states the failures that the worker did not log.
 	worker.registrationReporter.reportedAt = time.Now().Add(-reporterFailureInterval)
 	worker.refreshRegistration(context.Background(), failingRegistryExecutor{}, false)
-	if !strings.Contains(output.String(), "reporter failed after 2 unreported failures") {
+	if !strings.Contains(output.String(), "Workhorse worker registration_error reporter failed after 2 unreported failures") {
 		t.Fatalf("expected the count of unreported failures:\n%s", output.String())
 	}
 }

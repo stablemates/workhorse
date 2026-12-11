@@ -327,9 +327,11 @@ type WorkerOptions struct {
 	// through Concurrency. Zero selects the default: one cohort below concurrency 8, otherwise one
 	// per 8 slots between 2 and 8, and never more than the pool connections the worker leaves spare.
 	Cohorts int
-	// Logger receives the log records of the worker. Nil selects slog.Default(). If its handler
-	// panics, the worker drops that record and continues. A logger panic never changes the
-	// settlement of an attempt.
+	// Logger receives the log records of the worker. Nil writes each record to standard output as
+	// one JSON line, at the threshold of WORKHORSE_LOG_LEVEL (ADR 0131). The worker does not read
+	// slog.Default(): an application that wants its slog default passes slog.Default(). If the
+	// handler of Logger panics, the worker drops that record and continues. A logger panic never
+	// changes the settlement of an attempt.
 	Logger *slog.Logger
 	// OnRegistrationError receives a failed registry write. The worker keeps running. If the
 	// callback panics, the worker recovers, logs the failure through Logger, and continues. It logs
@@ -506,10 +508,16 @@ func (lease fencedLease) parameters() []any {
 }
 
 // NewWorker constructs a bounded worker over a caller-owned pool. It refuses a pool whose maximum
-// size is below 3, because the worker holds a dedicated heartbeat connection (ADR 0071).
+// size is below 3, because the worker holds a dedicated heartbeat connection (ADR 0071). It reads
+// WORKHORSE_LOG_LEVEL and OTEL_SERVICE_NAME, and refuses an invalid WORKHORSE_LOG_LEVEL also when
+// options.Logger is set (ADR 0131).
 func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 	if pool == nil {
 		return nil, errors.New(nilWorkerPoolMessage)
+	}
+	logThreshold, err := readLogThreshold(os.Getenv(logLevelVariable))
+	if err != nil {
+		return nil, err
 	}
 	// The worker holds a dedicated heartbeat connection, borrows one connection for the
 	// compatibility check, and listens on one more unless it polls only (ADR 0071).
@@ -642,9 +650,10 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 		shutdownGracePeriod%time.Millisecond != 0 {
 		return nil, errors.New(workerShutdownGraceRangeMessage)
 	}
+	// The logger of the application wins. Without one, the records go to standard output.
 	logger := options.Logger
 	if logger == nil {
-		logger = slog.Default()
+		logger = slog.New(newStdoutLogHandler(logThreshold, readServiceName(os.Getenv(serviceNameVariable))))
 	}
 	logger = newRecoveringLogger(logger)
 	runPermit := make(chan struct{}, 1)
@@ -1964,8 +1973,12 @@ func (worker *Worker) warnWhenSlow(ctx context.Context, statement string) func()
 }
 
 func (worker *Worker) runMaintenance(ctx context.Context) error {
+	return worker.runMaintenanceOn(ctx, NewPGXExecutor(worker.pool))
+}
+
+// runMaintenanceOn runs one maintenance pass on executor. A test gives it the rows of tick_v1.
+func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) error {
 	defer worker.warnWhenSlow(ctx, maintenanceStatementKind)()
-	executor := NewPGXExecutor(worker.pool)
 	rows, err := executor.Query(
 		ctx,
 		internalStatementRegistry[tickStatementName],
@@ -1991,12 +2004,16 @@ func (worker *Worker) runMaintenance(ctx context.Context) error {
 		if row[rowErrorField] != nil {
 			// tick_v1 reports a phase failure as data, and the next tick retries the phase. Returning
 			// it would stop every worker in the fleet on one lock timeout.
-			worker.logger.WarnContext(
-				ctx,
-				fmt.Sprintf(maintenancePhaseErrorFormat, phase, row[rowErrorField]),
+			// The error holds SQLERRM, which can hold data of a row, so the record has a fixed body
+			// and only the SQLSTATE of the error (ADR 0131 section 6.2).
+			attributes := []any{
 				slog.String(maintenancePhaseAttribute, phase),
 				slog.String(workerIDAttribute, worker.workerID),
-			)
+			}
+			if code, ok := maintenanceErrorCode(row[rowErrorField]); ok {
+				attributes = append(attributes, slog.String(dbResponseStatusCodeAttribute, code))
+			}
+			worker.logger.WarnContext(ctx, maintenancePhaseFailedLogMessage, attributes...)
 			continue
 		}
 		if phase == recoverMaintenancePhase {
@@ -2034,6 +2051,25 @@ func (worker *Worker) runMaintenance(ctx context.Context) error {
 		worker.logMaintenancePhase(ctx, maintenanceRoutinesOperation, phase, skipped, row)
 	}
 	return nil
+}
+
+// maintenanceErrorCode returns the SQLSTATE in the error object of a tick_v1 phase. It accepts only
+// five characters of 0-9 and A-Z, so the record never holds other text of the error.
+func maintenanceErrorCode(value any) (string, bool) {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return emptyString, false
+	}
+	code, ok := object[maintenanceErrorCodeField].(string)
+	if !ok || len(code) != 5 {
+		return emptyString, false
+	}
+	for index := range len(code) {
+		if character := code[index]; (character < '0' || character > '9') && (character < 'A' || character > 'Z') {
+			return emptyString, false
+		}
+	}
+	return code, true
 }
 
 // logMaintenancePhase writes workhorse.maintenance.completed for a phase that changed rows or
@@ -3690,8 +3726,7 @@ func (worker *Worker) refreshOwnershipMany(members []*heartbeatMember, deadline 
 	if err != nil {
 		// The deadline check comes before the log record, so a slow logger cannot change the reason.
 		deadlineReached := !time.Now().Before(deadline)
-		// The record holds the error type, never the error text.
-		worker.logger.Warn(heartbeatRoundFailedLogMessage, slog.String(errorTypeAttribute, fmt.Sprintf(goTypeFormat, err)))
+		worker.logHeartbeatRoundFailed(err, deadlineReached)
 		worker.recordHeartbeatRoundFailure(context.Background(), err, deadlineReached)
 		return nil
 	}
@@ -4172,14 +4207,16 @@ func (worker *Worker) complete(ctx context.Context, executor Executor, task Clai
 	if err != nil {
 		return err
 	}
-	event, message := completionRejectedEvent, completionRejectedLogMessage
+	// A successful task gives one info record, workhorse.task.execution_finished, so the completion
+	// record is debug. A rejected completion stays info (ADR 0131 section 6).
+	event, message, level := completionRejectedEvent, completionRejectedLogMessage, slog.LevelInfo
 	if accepted {
-		event, message = taskCompletedEvent, taskCompletedLogMessage
+		event, message, level = taskCompletedEvent, taskCompletedLogMessage, slog.LevelDebug
 		if worker.metrics.enabled {
 			worker.metrics.completed.Add(ctx, 1, taskMetricOptions(task))
 		}
 	}
-	logWorkerEvent(ctx, worker.logger, slog.LevelInfo, event, message, func() []any {
+	logWorkerEvent(ctx, worker.logger, level, event, message, func() []any {
 		return append(taskLogAttributes(task, worker.workerID), slog.Bool(completeAcceptedAttribute, accepted))
 	})
 	if !accepted {

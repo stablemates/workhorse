@@ -111,6 +111,14 @@ function toolchainCommand(name: string, checkable: ReadonlySet<string>): ToolPro
   return undefined;
 }
 
+/**
+ * True when the check knows how to ask `tool` for its version. `verifyTools` accepts a tool without
+ * a probe, so a caller that must check a pin asks this first.
+ */
+export function hasVersionProbe(tool: string): boolean {
+  return Object.hasOwn(probes, tool);
+}
+
 /** Part of the Go toolchain rather than a `mise.toml` entry, and checked by a rule of its own. */
 export const gofmtTool = "gofmt";
 

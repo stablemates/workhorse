@@ -57,6 +57,7 @@ describe("test build prerequisite", () => {
     "typescript/dashboard-server/dist/app/index.html",
     "typescript/dashboard-server/dist/app/login.html",
     "typescript/core/dist/src/queue.d.ts",
+    "typescript/core/dist/src/stdout-log.js",
   ])("names the build command when %s is missing", async (output) => {
     const root = await makeBuiltFixture();
     await rm(path.join(root, output));

@@ -28,6 +28,51 @@ TypeScript host, and sends those doubles to SQL. A value past the double range, 
 about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
 to these two fields only. Other numbers in a request do not change.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without a `tracing` subscriber discarded its log records. Now it writes each
+worker record to standard output, one JSON object on each line, in the format that each Workhorse
+SDK writes
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+To write no record, set `WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output
+and also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or install a `tracing` subscriber.
+
+- If a `tracing` subscriber is current on the thread that writes a record, the record goes to that
+  subscriber only, as before. The worker checks this for each record. A global default, such as
+  `tracing_subscriber::fmt().init()`, gets each worker record. A scoped default from
+  `tracing::subscriber::set_default` is current only on its thread, so a record of a task on
+  another thread of the runtime goes to standard output.
+- To send each record to another place, install a global `tracing` subscriber before the run. A
+  subscriber that drops the records, such as a filter for the crate of the application only, is an
+  opt-out too.
+- The standard output route makes no `tracing` event. Thus the `tracing` features of the
+  application, such as `max_level_off` and `log-always`, do not remove or copy a record on it.
+- `WORKHORSE_LOG_LEVEL` sets the threshold of standard output: `debug`, `info`, `warn`, or `off`.
+  The default is `info`. `Worker::new` now returns `Error::InvalidArgument` with the message
+  `WORKHORSE_LOG_LEVEL must be debug, info, warn, or off` for another value, also when a
+  subscriber is installed. The variable does not filter the records of a subscriber.
+- A record of a `Queue` or `Admin` that the application calls, also from a handler, goes to
+  `tracing` only, as before.
+- A write to standard output waits while the reader of the output does not read, as `println!`
+  does. If the reader of a pipe ends, the worker stops writing records, reports this once to
+  standard error, and continues.
+- `workhorse.task.completed` is now a debug record in each channel. A successful task gives one
+  info record, `workhorse.task.execution_finished`.
+- Each task record of a worker now carries `workhorse.queue.name`.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed` with
+  `workhorse.worker.id`, `workhorse.heartbeat.failure_reason`, and `error.type`. Before, it wrote
+  the warning `heartbeat round failed; retrying` without an event name.
+  When the workers on one pool share a failed heartbeat transaction, each worker writes one such
+  record through its own sink, with the `error.type` of the original error.
+- The workers on one pool share one heartbeat connection and one notification listener. The
+  diagnostics of these connections use the sink settings of the worker that opened them. Each
+  worker writes the records of its own tasks with its own settings.
+- The body of `workhorse.worker.reporter_failed` names the reporter with its shared value, such as
+  `Workhorse worker registration_error reporter failed`. A subscriber still gets the record at
+  error. Standard output gets it at `WARN`.
+- On standard output, `workhorse.worker.queues` is a list of strings. A subscriber still gets the
+  JSON text of the list, because `tracing` 0.1 records only primitive values.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

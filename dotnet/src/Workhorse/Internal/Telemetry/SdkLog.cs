@@ -24,6 +24,12 @@ namespace Workhorse.Internal.Telemetry;
 /// <para>
 /// A caller checks <see cref="Enabled"/> first, so a disabled logger costs no work.
 /// </para>
+/// <para>
+/// Each call also gives the fixed body of the event, the text of the TypeScript record (ADR 0131
+/// section 4.4). An application logger gets the rendered template, as before. The standard output
+/// sink of a worker without a logger factory (<see cref="StdoutLogger"/>) gets the event name, the
+/// level, the body, and the values under their keys. The template is not rendered for it.
+/// </para>
 /// </remarks>
 internal sealed class SdkLog
 {
@@ -43,13 +49,20 @@ internal sealed class SdkLog
     internal bool Enabled(ILogger logger) => logger.IsEnabled(_level);
 
     /// <summary>
-    /// Writes one record. Each hole of <paramref name="template"/> names the key of the value at the
-    /// same position in <paramref name="values"/>. <c>{{</c> and <c>}}</c> are literal braces.
+    /// Writes one record. <paramref name="body"/> is the fixed body of the standard output record.
+    /// Each hole of <paramref name="template"/> names the key of the value at the same position in
+    /// <paramref name="values"/>. <c>{{</c> and <c>}}</c> are literal braces.
     /// </summary>
-    internal void Write(ILogger logger, string template, params ReadOnlySpan<object?> values)
+    internal void Write(ILogger logger, string body, string template, params ReadOnlySpan<object?> values)
     {
         if (!logger.IsEnabled(_level))
         {
+            return;
+        }
+
+        if (logger is StdoutLogger stdout)
+        {
+            stdout.Write(_eventId.Name, _level, body, Pairs(template, values));
             return;
         }
 
@@ -82,6 +95,30 @@ internal sealed class SdkLog
         Debug.Assert(count == values.Length, $"The template of {_eventId.Name} has {count} holes for {values.Length} values");
         pairs[count] = new KeyValuePair<string, object?>(OriginalFormat, template);
         logger.Log(_level, _eventId, new State(pairs, message.ToString()), null, State.Format);
+    }
+
+    /// <summary>The values under the keys of the holes of <paramref name="template"/>, in order.</summary>
+    private static KeyValuePair<string, object?>[] Pairs(string template, ReadOnlySpan<object?> values)
+    {
+        var pairs = new KeyValuePair<string, object?>[values.Length];
+        var count = 0;
+        for (var index = 0; index < template.Length; index++)
+        {
+            var character = template[index];
+            if ((character == '{' || character == '}') && index + 1 < template.Length && template[index + 1] == character)
+            {
+                index++;
+            }
+            else if (character == '{')
+            {
+                var end = template.IndexOf('}', index + 1);
+                pairs[count] = new KeyValuePair<string, object?>(template[(index + 1)..end], values[count]);
+                count++;
+                index = end;
+            }
+        }
+
+        return pairs;
     }
 
     /// <summary>

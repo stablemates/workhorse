@@ -164,7 +164,7 @@ class TelemetrySurfaceTest {
    * prints the same union, but every CI lane reads the source.
    */
   @Test
-  void forwardsTheLogEventNamesOfTheTypeScriptUnion() throws IOException {
+  void forwardsTheLogEventNamesOfTheTypeScriptUnionAndTheJvmEvents() throws IOException {
     Path file =
         Path.of(System.getProperty("workhorse.schema"))
             .getParent()
@@ -179,8 +179,14 @@ class TelemetrySurfaceTest {
     while (matcher.find()) {
       events.add(matcher.group(1));
     }
-    assertEquals(60, events.size(), "the union has 60 events");
-    assertEquals(events, new TreeSet<>(Names.LOG_EVENTS));
+    assertEquals(61, events.size(), "the union has 61 events");
+    Set<String> forwarded = new TreeSet<>(Names.LOG_EVENTS);
+    forwarded.removeAll(Names.JVM_LOG_EVENTS);
+    assertEquals(events, forwarded);
+    for (String event : Names.JVM_LOG_EVENTS) {
+      assertTrue(Names.LOG_EVENTS.contains(event), event);
+      assertTrue(!events.contains(event), event + " is in the union, so it is not JVM only");
+    }
   }
 
   /** The span names, or the attribute names, of {@link Names}. */

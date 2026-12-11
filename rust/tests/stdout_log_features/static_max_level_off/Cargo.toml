@@ -1,0 +1,17 @@
+# [static max level off] of ADR 0131 section 3.1. An application that builds `tracing` with
+# `max_level_off` removes each `tracing` event at compile time. The stdout route of the worker
+# makes no `tracing` event, so it still writes the record. `rust/tests/stdout_log_features.rs`
+# builds and runs this crate. It has its own workspace, so the feature never reaches the main
+# test build.
+[package]
+name = "workhorse-stdout-log-static-max-level-off"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+workhorse = { path = "../../.." }
+tracing = { version = "0.1", features = ["max_level_off"] }
+serde_json = "1"

@@ -253,15 +253,98 @@ func TestListenerAndHeartbeatRoundFailuresLogOnlyTheErrorType(t *testing.T) {
 	logs.mu.Lock()
 	text := logs.buffer.String()
 	logs.mu.Unlock()
-	for _, message := range []string{notificationListenerLogMessage, heartbeatRoundFailedLogMessage} {
-		if !strings.Contains(text, message) {
-			t.Fatalf("no record %q in %s", message, text)
-		}
+	if !strings.Contains(text, notificationListenerLogMessage) {
+		t.Fatalf("no record %q in %s", notificationListenerLogMessage, text)
+	}
+	if len(logs.records(t, heartbeatRoundFailedEvent)) != 1 {
+		t.Fatalf("no record %s in %s", heartbeatRoundFailedEvent, text)
 	}
 	if strings.Contains(text, secret) {
 		t.Fatalf("a record holds the error text: %s", text)
 	}
 	if strings.Count(text, `"error.type":"*errors.errorString"`) != 2 {
 		t.Fatalf("each record must hold the error type: %s", text)
+	}
+}
+
+// TestMaintenancePhaseErrorOmitsMessage: the error of a tick_v1 phase holds SQLERRM, which can hold
+// data of a row. The record has a fixed body and the SQLSTATE only, in the standard output sink and
+// in a logger of the application (ADR 0131 section 6.2).
+func TestMaintenancePhaseErrorOmitsMessage(t *testing.T) {
+	const secret = "tick-secret-7f3a"
+	tick := func() *answeringExecutor {
+		return &answeringExecutor{answers: []executorAnswer{
+			{rows: []Row{{
+				rowPhaseField:        "promote",
+				rowSkippedLockField:  false,
+				rowRowsAffectedField: int64(0),
+				rowErrorField:        map[string]any{"code": "55P03", "message": secret},
+			}}},
+			// The slow routines are due at the first pass, and they return no row.
+			{},
+		}}
+	}
+	want := map[string]any{
+		maintenancePhaseAttribute:     "promote",
+		workerIDAttribute:             "maintenance-worker",
+		dbResponseStatusCodeAttribute: "55P03",
+	}
+
+	worker, output := stdoutCaptureWorker(t, "debug", WorkerOptions{WorkerID: "maintenance-worker"})
+	if err := worker.runMaintenanceOn(context.Background(), tick()); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := output.snapshot()
+	if strings.Contains(text, secret) {
+		t.Fatalf("standard output holds the error message: %s", text)
+	}
+	var found bool
+	for _, record := range stdoutLines(t, text) {
+		if record["body"] != maintenancePhaseFailedLogMessage {
+			continue
+		}
+		found = true
+		if record["severityText"] != "WARN" || record["eventName"] != nil {
+			t.Fatalf("record = %v", record)
+		}
+		if fmt.Sprint(stdoutAttributes(record)) != fmt.Sprint(want) {
+			t.Fatalf("attributes = %v, want %v", stdoutAttributes(record), want)
+		}
+	}
+	if !found {
+		t.Fatalf("no maintenance warning on standard output: %s", text)
+	}
+
+	var logs internalLogBuffer
+	worker = loggingWorker(t, &logs, WorkerOptions{WorkerID: "maintenance-worker"})
+	if err := worker.runMaintenanceOn(context.Background(), tick()); err != nil {
+		t.Fatal(err)
+	}
+	logs.mu.Lock()
+	text = logs.buffer.String()
+	logs.mu.Unlock()
+	if strings.Contains(text, secret) {
+		t.Fatalf("the application logger got the error message: %s", text)
+	}
+	if !strings.Contains(text, `"msg":"`+maintenancePhaseFailedLogMessage+`"`) ||
+		!strings.Contains(text, `"db.response.status_code":"55P03"`) {
+		t.Fatalf("no maintenance warning with the SQLSTATE: %s", text)
+	}
+}
+
+// The SQLSTATE is five characters of 0-9 and A-Z. Each other value gives no attribute.
+func TestMaintenanceErrorCodeAcceptsOnlyASQLSTATE(t *testing.T) {
+	for value, want := range map[any]string{
+		"55P03": "55P03", "55p03": "", "5P03": "", "55P031": "", "55P0\n": "", "": "",
+	} {
+		code, ok := maintenanceErrorCode(map[string]any{"code": value, "message": "x"})
+		if code != want || ok != (want != "") {
+			t.Errorf("code %q gave %q %t, want %q", value, code, ok, want)
+		}
+	}
+	for _, value := range []any{nil, "55P03", map[string]any{"code": 55}, map[string]any{}} {
+		if code, ok := maintenanceErrorCode(value); ok {
+			t.Errorf("%v gave %q", value, code)
+		}
 	}
 }

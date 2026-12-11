@@ -5,6 +5,9 @@
 - **Amends:** [ADR 0021](0021-no-framework-integration-packages.md),
   [ADR 0054](0054-define-what-1-0-0-promises.md),
   [ADR 0059](0059-assemble-the-1-0-0-specification.md)
+- **Amended:** 2026-12-10 (SM-2105): [ADR 0131](0131-write-worker-log-records-to-standard-output-as-json-lines.md) supersedes the default logger of the
+  worker. A worker without `WorkerOptions.LoggerFactory` writes its records to standard output, not
+  to `NullLoggerFactory`.
 - **Related:** [ADR 0018](0018-framework-neutral-dashboard-host.md),
   [ADR 0023](0023-language-sdks-and-http-boundaries.md),
   [ADR 0028](0028-flat-per-language-repository-layout.md),
@@ -919,6 +922,10 @@ core has no OpenTelemetry package dependency.
   `Histogram<T>`, `Gauge<T>`, and the observable gauge.
 - The enqueue injects W3C trace context through `DistributedContextPropagator.Current`. The worker
   extracts it and starts its span with the enqueue as parent.
+
+[ADR 0131](0131-write-worker-log-records-to-standard-output-as-json-lines.md) supersedes the last sentence of the next paragraph for a worker. A worker
+without a logger factory writes to standard output. A queue without one still gets
+`NullLoggerFactory`. The paragraph stays as the record of the original decision.
 
 The worker and queue log through `ILogger` from `Microsoft.Extensions.Logging.Abstractions`, which
 Npgsql already depends on. A caller without a logger factory gets `NullLoggerFactory`.

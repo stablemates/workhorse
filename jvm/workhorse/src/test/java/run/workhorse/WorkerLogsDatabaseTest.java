@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.logs.Severity;
 import io.opentelemetry.api.trace.StatusCode;
@@ -12,27 +14,33 @@ import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.logs.SdkLoggerProvider;
 import io.opentelemetry.sdk.logs.data.LogRecordData;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.ResourceBundle;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import run.workhorse.internal.Json;
 import run.workhorse.internal.Sql;
 import run.workhorse.internal.SqlCatalogue;
 import run.workhorse.internal.telemetry.Names;
@@ -143,7 +151,10 @@ class WorkerLogsDatabaseTest {
 
     List<LogRecordData> registered = recording.logs("workhorse.handler.registered");
     assertEquals(2, registered.size());
-    LogRecordData batch = registered.get(0);
+    // In the order of registration, as the TypeScript worker writes them (ADR 0131, section 8).
+    assertEquals("email.send", value(registered.get(0), Names.TASK_TYPE));
+    assertEquals("Task handler registered", registered.get(0).getBodyValue().asString());
+    LogRecordData batch = registered.get(1);
     assertEquals("digest", value(batch, Names.TASK_TYPE));
     assertEquals(5L, value(batch, Names.HANDLER_BATCH_MAX_SIZE));
     assertEquals(50L, value(batch, Names.HANDLER_BATCH_LINGER_MS));
@@ -151,13 +162,15 @@ class WorkerLogsDatabaseTest {
     assertEquals(Severity.DEBUG, batch.getSeverity());
     assertEquals("DEBUG", batch.getSeverityText());
     assertEquals("Batch task handler registered", batch.getBodyValue().asString());
-    assertEquals("email.send", value(registered.get(1), Names.TASK_TYPE));
 
     List<String> queues = List.of(queueName);
     for (String event : List.of("workhorse.worker.paused", "workhorse.worker.resumed")) {
       LogRecordData log = only(event);
       assertEquals(queues, value(log, Names.WORKER_QUEUES));
       assertEquals(Severity.INFO, log.getSeverity());
+      assertEquals(
+          event.endsWith("paused") ? "Worker paused locally" : "Worker resumed locally",
+          log.getBodyValue().asString());
     }
     // A one-pass call is not a run, so it writes no start and no stop record, as in TypeScript.
     assertEquals(List.of(), recording.logs("workhorse.worker.started"));
@@ -293,6 +306,7 @@ class WorkerLogsDatabaseTest {
             .orElseThrow();
     assertEquals("one", value(child, Names.CHILD_NAME));
     assertEquals("created", value(child, Names.CHILD_STATUS));
+    assertEquals("Child task processed", child.getBodyValue().asString());
     LogRecordData children =
         recording.logs("workhorse.task.child_processed").stream()
             .filter(log -> value(log, Names.CHILD_COUNT) != null)
@@ -300,6 +314,7 @@ class WorkerLogsDatabaseTest {
             .orElseThrow();
     assertEquals(2L, value(children, Names.CHILD_COUNT));
     assertEquals("created", value(children, Names.CHILD_STATUS));
+    assertEquals("Child set processed", children.getBodyValue().asString());
   }
 
   @Test
@@ -1290,11 +1305,541 @@ class WorkerLogsDatabaseTest {
     assertTrue(value(log, "error.type") instanceof String, "error type");
   }
 
+  /** ADR 0131: each worker record has an OpenTelemetry form, also an event of the JVM only. */
   @Test
-  void keepsAnEventThatOnlyTheJavaSdkWritesOutOfOpenTelemetry() {
+  void sendsAnEventThatOnlyTheJavaSdkWritesToOpenTelemetry() {
     Worker subject =
         worker().handle("email.send", Object.class, (context, payload) -> null).build();
     subject.log(System.Logger.Level.WARNING, "workhorse.worker.claims_abandoned", "test", Map.of());
-    assertEquals(List.of(), recording.logs("workhorse.worker.claims_abandoned"));
+    assertEquals(1, recording.logs("workhorse.worker.claims_abandoned").size());
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The destination of each worker record (ADR 0131, section 3)
+
+  /** A {@code System.Logger} that keeps each message with its level. */
+  private static final class KeptLogger implements System.Logger {
+    final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    @Override
+    public String getName() {
+      return "kept";
+    }
+
+    @Override
+    public boolean isLoggable(Level level) {
+      return true;
+    }
+
+    @Override
+    public void log(
+        Level level,
+        @Nullable ResourceBundle bundle,
+        @Nullable String message,
+        @Nullable Throwable thrown) {
+      messages.add(level + " " + message);
+    }
+
+    @Override
+    public void log(
+        Level level,
+        @Nullable ResourceBundle bundle,
+        @Nullable String format,
+        @Nullable Object... parameters) {
+      messages.add(level + " " + format);
+    }
+
+    List<String> events(String event) {
+      return messages.stream().filter(message -> message.contains("event.name=" + event)).toList();
+    }
+  }
+
+  private static UnaryOperator<@Nullable String> level(@Nullable String value) {
+    return name -> name.equals("WORKHORSE_LOG_LEVEL") ? value : null;
+  }
+
+  /** The OpenTelemetry records of a worker. The enqueue records of the test queue are not. */
+  private List<LogRecordData> workerRecords() {
+    return recording.logs().stream().filter(log -> value(log, Names.WORKER_ID) != null).toList();
+  }
+
+  /** [no logger] */
+  @Test
+  void aWorkerWithoutALoggerOrALogsBridgeWritesToStandardOutputOnly() {
+    UUID taskId = enqueue("email.send", EnqueueOptions.builder());
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker subject =
+          Worker.builder(dataSource)
+              .queues(queueName)
+              .pollingOnly(true)
+              .disableRegistry(true)
+              .telemetry(WorkhorseTelemetry.of(OpenTelemetry.noop()))
+              .environment(level("debug"))
+              .handle("email.send", Object.class, (context, payload) -> null)
+              .build();
+      assertTrue(subject.runOnce());
+      List<String> finished = stdout.events("workhorse.task.execution_finished");
+      assertEquals(1, finished.size(), String.valueOf(stdout.lines));
+      assertTrue(finished.get(0).contains("\"workhorse.task.id\":\"" + taskId + "\""));
+      assertEquals(1, stdout.events("workhorse.task.completed").size());
+      assertTrue(
+          stdout.events("workhorse.task.completed").get(0).contains("\"severityText\":\"DEBUG\""),
+          "workhorse.task.completed is a debug record");
+    }
+    assertEquals(List.of(), workerRecords());
+  }
+
+  /** [task queue name] */
+  @Test
+  void eachTaskRecordOfTheWorkerCarriesTheQueueOfTheTask() {
+    enqueue("email.send", EnqueueOptions.builder());
+    enqueue("broken", EnqueueOptions.builder().maxAttempts(1));
+    Worker subject =
+        worker()
+            .handle("email.send", Object.class, (context, payload) -> null)
+            .handle(
+                "broken",
+                Object.class,
+                (context, payload) -> {
+                  throw new IllegalStateException("broken");
+                })
+            .build();
+    // One pass runs both tasks.
+    assertTrue(subject.runOnce());
+    List<LogRecordData> taskRecords =
+        recording.logs().stream()
+            .filter(log -> value(log, Names.TASK_ID) != null && value(log, Names.WORKER_ID) != null)
+            .toList();
+    assertTrue(taskRecords.size() >= 8, String.valueOf(taskRecords.size()));
+    for (LogRecordData log : taskRecords) {
+      assertEquals(queueName, value(log, Names.QUEUE_NAME), log.getEventName());
+    }
+  }
+
+  /** [logger and OpenTelemetry] */
+  @Test
+  void theLoggerWinsOverOpenTelemetryAndStandardOutput() {
+    enqueue("email.send", EnqueueOptions.builder());
+    KeptLogger logger = new KeptLogger();
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker subject =
+          worker()
+              .logger(logger)
+              .environment(level("debug"))
+              .handle("email.send", Object.class, (context, payload) -> null)
+              .build();
+      assertTrue(subject.runOnce());
+      assertEquals(List.of(), stdout.lines);
+    }
+    assertEquals(List.of(), workerRecords(), "OpenTelemetry gets no worker record");
+    assertEquals(1, logger.events("workhorse.task.execution_finished").size());
+    assertEquals(1, logger.events("workhorse.task.completed").size());
+    assertTrue(logger.events("workhorse.task.completed").get(0).startsWith("DEBUG "));
+  }
+
+  /** [late registration] */
+  @Test
+  void aGlobalOpenTelemetryRegisteredAfterBuildGetsTheNextRecord() {
+    GlobalOpenTelemetry.resetForTest();
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker subject =
+          Worker.builder(dataSource)
+              .queues(queueName)
+              .pollingOnly(true)
+              .disableRegistry(true)
+              .handle("email.send", Object.class, (context, payload) -> null)
+              .build();
+      subject.pause();
+      assertEquals(
+          1, stdout.events("workhorse.worker.paused").size(), String.valueOf(stdout.lines));
+      GlobalOpenTelemetry.set(recording.sdk());
+      subject.resume();
+      assertEquals(List.of(), stdout.events("workhorse.worker.resumed"));
+      assertEquals(1, recording.logs("workhorse.worker.resumed").size());
+      assertEquals(List.of(), recording.logs("workhorse.worker.paused"));
+    } finally {
+      GlobalOpenTelemetry.resetForTest();
+    }
+  }
+
+  /** [late registration] with a logger: the logger still wins after the registration. */
+  @Test
+  void aLaterGlobalOpenTelemetryDoesNotTakeRecordsFromTheLogger() {
+    GlobalOpenTelemetry.resetForTest();
+    KeptLogger logger = new KeptLogger();
+    try {
+      Worker subject =
+          Worker.builder(dataSource)
+              .queues(queueName)
+              .pollingOnly(true)
+              .disableRegistry(true)
+              .logger(logger)
+              .handle("email.send", Object.class, (context, payload) -> null)
+              .build();
+      GlobalOpenTelemetry.set(recording.sdk());
+      subject.pause();
+      assertEquals(1, logger.events("workhorse.worker.paused").size());
+      assertEquals(List.of(), recording.logs());
+    } finally {
+      GlobalOpenTelemetry.resetForTest();
+    }
+  }
+
+  private Worker failingRun(Worker.Builder builder) {
+    return builder
+        .queues(queueName)
+        .pollingOnly(true)
+        .disableRegistry(true)
+        .shutdownGrace(Duration.ZERO)
+        .build();
+  }
+
+  private static void awaitFailure(Worker subject, BooleanSupplier written)
+      throws InterruptedException {
+    subject.start();
+    waitUntil(written);
+    assertThrows(RuntimeException.class, subject::close);
+  }
+
+  /** A {@code java.util.logging} handler on the logger that the worker used before ADR 0131. */
+  private static final class DefaultLoggerRecords extends java.util.logging.Handler
+      implements AutoCloseable {
+    final List<String> messages = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.logging.Logger logger =
+        java.util.logging.Logger.getLogger(Worker.class.getName());
+
+    DefaultLoggerRecords() {
+      logger.addHandler(this);
+    }
+
+    @Override
+    public void publish(java.util.logging.LogRecord record) {
+      messages.add(String.valueOf(record.getMessage()));
+    }
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void close() {
+      logger.removeHandler(this);
+    }
+  }
+
+  /** [run failed route] */
+  @Test
+  void theRecordOfAFailedRunTakesTheRouteOfEachWorkerRecord() throws InterruptedException {
+    // Standard output, at WARN.
+    try (CapturedStdout stdout = new CapturedStdout();
+        DefaultLoggerRecords defaults = new DefaultLoggerRecords()) {
+      Worker subject =
+          failingRun(
+              Worker.builder(new WorkerProcessFixture.Refusing())
+                  .telemetry(WorkhorseTelemetry.of(OpenTelemetry.noop())));
+      awaitFailure(subject, () -> !stdout.events("workhorse.worker.run_failed").isEmpty());
+      String line = stdout.events("workhorse.worker.run_failed").get(0);
+      assertTrue(line.contains("\"severityText\":\"WARN\",\"severityNumber\":13"), line);
+      assertTrue(line.contains("\"body\":\"Worker run ended without a stop\""), line);
+      assertTrue(line.contains("\"error.type\":\""), line);
+      assertTrue(line.contains("\"workhorse.worker.id\":\"" + subject.workerId() + "\""), line);
+      assertEquals(List.of(), defaults.messages);
+    }
+
+    // OpenTelemetry only, at warn. The default System.Logger gets nothing.
+    try (CapturedStdout stdout = new CapturedStdout();
+        DefaultLoggerRecords defaults = new DefaultLoggerRecords()) {
+      Worker subject =
+          failingRun(Worker.builder(new WorkerProcessFixture.Refusing()).telemetry(telemetry));
+      awaitFailure(subject, () -> !recording.logs("workhorse.worker.run_failed").isEmpty());
+      LogRecordData log = only("workhorse.worker.run_failed");
+      assertEquals(Severity.WARN, log.getSeverity());
+      assertEquals(subject.workerId(), value(log, Names.WORKER_ID));
+      assertTrue(value(log, "error.type") instanceof String);
+      assertEquals(List.of(), stdout.lines);
+      assertEquals(List.of(), defaults.messages);
+    }
+
+    // The logger only, at ERROR.
+    KeptLogger logger = new KeptLogger();
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker subject =
+          failingRun(
+              Worker.builder(new WorkerProcessFixture.Refusing())
+                  .telemetry(telemetry)
+                  .logger(logger));
+      awaitFailure(subject, () -> !logger.events("workhorse.worker.run_failed").isEmpty());
+      assertTrue(logger.events("workhorse.worker.run_failed").get(0).startsWith("ERROR "));
+      assertEquals(List.of(), stdout.lines);
+    }
+    assertEquals(1, recording.logs("workhorse.worker.run_failed").size());
+  }
+
+  /** [invalid level] */
+  @Test
+  void anInvalidLevelStopsTheBuildAlsoWithALogger() throws IOException {
+    String file =
+        Files.readString(
+            Path.of(System.getProperty("workhorse.schema"))
+                .getParent()
+                .getParent()
+                .getParent()
+                .resolve("protocol/log-format/environment.json"));
+    Map<String, @Nullable Object> environment =
+        Objects.requireNonNull(Json.object(Json.parse(file)));
+    int invalid = 0;
+    for (Object item : (List<?>) Objects.requireNonNull(environment.get("levels"))) {
+      Map<String, @Nullable Object> level = Objects.requireNonNull(Json.object(item));
+      String value = (String) level.get("value");
+      Object message = level.get("error");
+      for (boolean withLogger : List.of(false, true)) {
+        Worker.Builder builder =
+            worker()
+                .environment(level(value))
+                .handle("email.send", Object.class, (context, payload) -> null);
+        if (withLogger) {
+          builder.logger(new KeptLogger());
+        }
+        if (message == null) {
+          builder.build();
+          continue;
+        }
+        IllegalStateException error = assertThrows(IllegalStateException.class, builder::build);
+        assertEquals(message, error.getMessage(), String.valueOf(level.get("id")));
+        invalid++;
+      }
+    }
+    assertTrue(invalid >= 16, "each invalid case runs with and without a logger");
+  }
+
+  /** [application queue] and a task group add of the handler context. */
+  @Test
+  void aQueueOfTheApplicationWritesNoWorkerRecordButAHandlerContextDoes() {
+    EnqueueOptions options = EnqueueOptions.builder().queue(queueName).build();
+    TaskGroupBlockResult block =
+        queue.taskGroup(
+            TaskGroupCallbacks.none(),
+            group -> group.add(List.of(EnqueueRequest.of("member", Map.of(), options))));
+    Queue application = new Queue(ConnectionSource.of(dataSource));
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker subject =
+          Worker.builder(dataSource)
+              .queues(queueName)
+              .pollingOnly(true)
+              .disableRegistry(true)
+              .telemetry(WorkhorseTelemetry.of(OpenTelemetry.noop()))
+              .environment(level("debug"))
+              .handle(
+                  "member",
+                  Object.class,
+                  (context, payload) -> {
+                    application.enqueue("by-application", Map.of(), options);
+                    context.taskGroup().add(List.of(EnqueueRequest.of("by-context", Map.of())));
+                    return null;
+                  })
+              .build();
+      assertTrue(subject.runOnce());
+      List<String> enqueued = stdout.events("workhorse.task.enqueued");
+      assertEquals(1, enqueued.size(), String.valueOf(stdout.lines));
+      assertTrue(enqueued.get(0).contains("\"workhorse.task.type\":\"by-context\""));
+      assertTrue(enqueued.get(0).contains("\"workhorse.queue.name\":\"" + queueName + "\""));
+      assertTrue(block.tasks().size() == 1);
+    }
+  }
+
+  /** [body variants]: an operator pause, read at registration. */
+  @Test
+  void writesTheRemoteBodiesOfAnOperatorPauseAndResume() throws InterruptedException {
+    Worker subject =
+        worker()
+            .disableRegistry(false)
+            .registryInterval(Duration.ofMillis(100))
+            .workerId("remote-pause-worker")
+            .handle("email.send", Object.class, (context, payload) -> null)
+            .build();
+    Admin admin = new Admin(ConnectionSource.of(dataSource));
+    subject.start();
+    try {
+      waitUntil(() -> !recording.logs("workhorse.worker.registered").isEmpty());
+      assertTrue(
+          admin
+              .setWorkerPaused(
+                  "remote-pause-worker",
+                  true,
+                  new AdminAudit("operator", "pause", UUID.randomUUID().toString()))
+              .isPresent());
+      waitUntil(() -> !recording.logs("workhorse.worker.paused").isEmpty());
+      admin.setWorkerPaused(
+          "remote-pause-worker",
+          false,
+          new AdminAudit("operator", "resume", UUID.randomUUID().toString()));
+      waitUntil(() -> !recording.logs("workhorse.worker.resumed").isEmpty());
+    } finally {
+      subject.close();
+    }
+    assertEquals(
+        "Worker paused remotely", only("workhorse.worker.paused").getBodyValue().asString());
+    assertEquals(
+        "Worker resumed remotely", only("workhorse.worker.resumed").getBodyValue().asString());
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Review findings of the JVM change (SM-2105)
+
+  /**
+   * A telemetry whose logs bridge appears after the first route check. It acts as an application
+   * that registers OpenTelemetry while the worker writes a batch of records.
+   */
+  private static final class LateLogsBridge implements Telemetry {
+    final AtomicInteger checks = new AtomicInteger();
+    final List<String> logs = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    @Override
+    public @Nullable Map<String, String> injectTraceContext() {
+      return null;
+    }
+
+    @Override
+    public @Nullable Object currentContext() {
+      return null;
+    }
+
+    @Override
+    public run.workhorse.internal.telemetry.TelemetrySpan span(
+        String name, Map<String, ? extends @Nullable Object> attributes, @Nullable Object parent) {
+      return run.workhorse.internal.telemetry.TelemetrySpan.NOOP;
+    }
+
+    @Override
+    public run.workhorse.internal.telemetry.TelemetrySpan consumerSpan(
+        String name,
+        Map<String, ? extends @Nullable Object> attributes,
+        @Nullable Object traceContext) {
+      return run.workhorse.internal.telemetry.TelemetrySpan.NOOP;
+    }
+
+    @Override
+    public void add(
+        run.workhorse.internal.telemetry.Instrument instrument,
+        double amount,
+        Map<String, ? extends @Nullable Object> attributes) {}
+
+    @Override
+    public void record(
+        run.workhorse.internal.telemetry.Instrument instrument,
+        double amount,
+        Map<String, ? extends @Nullable Object> attributes) {}
+
+    @Override
+    public boolean logEnabled(Telemetry.Severity severity) {
+      return true;
+    }
+
+    @Override
+    public void log(
+        Telemetry.Severity severity,
+        @Nullable String event,
+        String body,
+        Map<String, ? extends @Nullable Object> attributes) {
+      logs.add(severity + " " + event + " " + attributes.get(Names.TASK_TYPE));
+    }
+
+    @Override
+    public boolean logsConfigured() {
+      // The first check finds no logs bridge. Each later check finds one.
+      return checks.getAndIncrement() > 0;
+    }
+  }
+
+  /**
+   * [enqueue route for each row]: the internal queue of a worker selects the destination and the
+   * level of each enqueue record when it writes that record. A logs bridge that appears after the
+   * first row of a task group gets the record of the second row. The default threshold of standard
+   * output drops the debug record of the first row.
+   */
+  @Test
+  void eachEnqueueRecordOfAWorkerQueueSelectsItsOwnRouteAndLevel() {
+    LateLogsBridge bridge = new LateLogsBridge();
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      run.workhorse.internal.telemetry.WorkerLogSink sink =
+          run.workhorse.internal.telemetry.WorkerLogSink.create(null, bridge, name -> null);
+      Queue internal =
+          new Queue(
+              ConnectionSource.of(dataSource),
+              QueueOptions.builder().telemetry(WorkhorseTelemetry.of(OpenTelemetry.noop())).build(),
+              sink);
+      EnqueueOptions options = EnqueueOptions.builder().queue(queueName).build();
+      internal.taskGroup(
+          TaskGroupCallbacks.none(),
+          group ->
+              group.add(
+                  List.of(
+                      EnqueueRequest.of("first", Map.of(), options),
+                      EnqueueRequest.of("second", Map.of(), options))));
+      assertEquals(List.of(), stdout.lines, "the first record is below the default threshold");
+    }
+    assertEquals(List.of("DEBUG workhorse.task.enqueued second"), bridge.logs);
+  }
+
+  /**
+   * [registration snapshot]: a logger that registers a handler while it writes the first
+   * registration record does not stop {@code build()}. The worker uses one snapshot of the handlers
+   * for its registrations and for its records, in the order of registration.
+   */
+  @Test
+  void aLoggerThatRegistersAHandlerDuringARegistrationRecordDoesNotStopTheBuild() {
+    List<String> registered = new java.util.concurrent.CopyOnWriteArrayList<>();
+    Worker.Builder builder = worker();
+    System.Logger logger =
+        new System.Logger() {
+          private boolean added;
+
+          @Override
+          public String getName() {
+            return "registering";
+          }
+
+          @Override
+          public boolean isLoggable(Level level) {
+            return true;
+          }
+
+          private void record(@Nullable String message) {
+            String text = String.valueOf(message);
+            if (!text.contains("event.name=workhorse.handler.registered")) {
+              return;
+            }
+            registered.add(text.substring(text.indexOf("workhorse.task.type=")));
+            if (!added) {
+              added = true;
+              builder.handle("late", Object.class, (context, payload) -> null);
+            }
+          }
+
+          @Override
+          public void log(
+              Level level,
+              @Nullable ResourceBundle bundle,
+              @Nullable String message,
+              @Nullable Throwable thrown) {
+            record(message);
+          }
+
+          @Override
+          public void log(
+              Level level,
+              @Nullable ResourceBundle bundle,
+              @Nullable String format,
+              @Nullable Object... parameters) {
+            record(format);
+          }
+        };
+    Worker subject =
+        builder
+            .logger(logger)
+            .handle("first", Object.class, (context, payload) -> null)
+            .handle("second", Object.class, (context, payload) -> null)
+            .build();
+    assertEquals(List.of("workhorse.task.type=first}", "workhorse.task.type=second}"), registered);
+    assertEquals(queueName, subject.queues().get(0));
   }
 }

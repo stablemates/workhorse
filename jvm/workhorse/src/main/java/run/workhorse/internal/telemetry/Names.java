@@ -13,7 +13,9 @@ import org.jspecify.annotations.Nullable;
  * <p>The set is the Ruby reference set ({@code ruby/lib/stablemates/workhorse/worker.rb}), the
  * {@code workhorse.enqueue} and {@code workhorse.schedule.synchronize} spans of the TypeScript
  * queue, and the attributes of the log records that the worker, the queue, and the admin emit with
- * the TypeScript event names.
+ * the TypeScript event names. It also holds the attributes of {@link #JVM_LOG_EVENTS}. {@code pnpm
+ * telemetry-surface:generate} reads each attribute constant of this file into {@code
+ * api/telemetry.txt} (ADR 0054), so a rename here changes the governed surface.
  */
 public final class Names {
   /** The span around one enqueue or one batch enqueue. */
@@ -66,6 +68,10 @@ public final class Names {
   public static final String HEARTBEAT_STATUS = "workhorse.heartbeat.status";
   public static final String HUMAN_WAIT_NAME = "workhorse.human_wait.name";
   public static final String HUMAN_WAIT_STATUS = "workhorse.human_wait.status";
+
+  /** The isolation level of a claim transaction, in {@code workhorse.worker.claim_isolation}. */
+  public static final String ISOLATION_LEVEL = "workhorse.isolation_level";
+
   public static final String MAINTENANCE_LOOP = "workhorse.maintenance.loop";
   public static final String MAINTENANCE_OPERATION = "workhorse.maintenance.operation";
   public static final String MAINTENANCE_PHASE = "workhorse.maintenance.phase";
@@ -98,6 +104,10 @@ public final class Names {
   public static final String WAIT_NAME = "workhorse.wait.name";
   public static final String WAIT_STATUS = "workhorse.wait.status";
   public static final String WORKER_ACTIVE_SLOTS = "workhorse.worker.active_slots";
+
+  /** The claims in flight, in {@code workhorse.worker.claims_abandoned}. */
+  public static final String WORKER_CLAIMS = "workhorse.worker.claims";
+
   public static final String WORKER_CONCURRENCY = "workhorse.worker.concurrency";
   public static final String WORKER_DEREGISTERED = "workhorse.worker.deregistered";
   public static final String WORKER_DRAINING = "workhorse.worker.draining";
@@ -109,75 +119,104 @@ public final class Names {
   public static final String WORKER_REPORTER = "workhorse.worker.reporter";
   public static final String WORKER_STATEMENT = "workhorse.worker.statement";
 
+  /** The stop step that did not finish, in {@code workhorse.worker.stop_step_abandoned}. */
+  public static final String WORKER_STOP_STEP = "workhorse.worker.stop_step";
+
   /**
-   * The log event names of the TypeScript {@code WorkhorseLogEvent} union in {@code
-   * typescript/core/src/telemetry.ts}. {@link Telemetry#log} emits a record only for one of them,
-   * so an event that only the Java SDK writes to {@code System.Logger} stays out of OpenTelemetry.
+   * The worker events that only the JVM writes. They are not in the TypeScript union. Their
+   * attributes are constants of this class, so they are in {@code api/telemetry.txt}. {@link
+   * #LOG_EVENTS} holds them, so each worker record has an OpenTelemetry form, and the worker log
+   * sink never sends a record to a second destination (ADR 0131, section 3.1). {@code
+   * workhorse.connection.release_failed} is a worker record only when the internal queue of a
+   * worker writes it. A queue or an admin client of the application writes it to {@code
+   * System.Logger} only.
+   */
+  public static final Set<String> JVM_LOG_EVENTS =
+      Set.of(
+          "workhorse.connection.release_failed",
+          "workhorse.task.release_failed",
+          "workhorse.worker.claim_isolation",
+          "workhorse.worker.claims_abandoned",
+          "workhorse.worker.run_failed",
+          "workhorse.worker.stop_step_abandoned");
+
+  /**
+   * The log event names that {@link Telemetry#log} emits: the TypeScript {@code WorkhorseLogEvent}
+   * union in {@code typescript/core/src/telemetry.ts}, and {@link #JVM_LOG_EVENTS}.
    */
   public static final Set<String> LOG_EVENTS =
-      Set.of(
-          "workhorse.cold_export_policy.synchronized",
-          "workhorse.handler.batch_dispatched",
-          "workhorse.handler.batch_evidence_failed",
-          "workhorse.handler.finished",
-          "workhorse.handler.missing",
-          "workhorse.handler.registered",
-          "workhorse.handler.signal_swallowed",
-          "workhorse.handler.started",
-          "workhorse.leases.recovered",
-          "workhorse.maintenance.completed",
-          "workhorse.maintenance_policy.synchronized",
-          "workhorse.queue.paused",
-          "workhorse.queue.purged",
-          "workhorse.queue.resumed",
-          "workhorse.queue.tier_set",
-          "workhorse.retention_policy.synchronized",
-          "workhorse.schedule.fire_replayed",
-          "workhorse.schedule.fired",
-          "workhorse.schedules.synchronized",
-          "workhorse.task.cancellation_acknowledged",
-          "workhorse.task.cancellation_processed",
-          "workhorse.task.checkpoint_saved",
-          "workhorse.task.child_processed",
-          "workhorse.task.claimed",
-          "workhorse.task.completed",
-          "workhorse.task.completion_rejected",
-          "workhorse.task.debounce_rejected",
-          "workhorse.task.debounced",
-          "workhorse.task.enqueue_replayed",
-          "workhorse.task.enqueued",
-          "workhorse.task.execution_finished",
-          "workhorse.task.failure_processed",
-          "workhorse.task.heartbeat_accepted",
-          "workhorse.task.heartbeat_rejected",
-          "workhorse.task.human_wait_processed",
-          "workhorse.task.ownership_expired",
-          "workhorse.task.progress_updated",
-          "workhorse.task.redrive_processed",
-          "workhorse.task.release_processed",
-          "workhorse.task.run_now_requested",
-          "workhorse.task.signal_processed",
-          "workhorse.task.throttled",
-          "workhorse.task.wait_processed",
-          "workhorse.tasks.promoted",
-          "workhorse.tasks.redrive_processed",
-          "workhorse.worker.deregistered",
-          "workhorse.worker.expiration_request_failed",
-          "workhorse.worker.heartbeat_late",
-          "workhorse.worker.paused",
-          "workhorse.worker.polling_only",
-          "workhorse.worker.registered",
-          "workhorse.worker.registration_failed",
-          "workhorse.worker.reporter_failed",
-          "workhorse.worker.resumed",
-          "workhorse.worker.shutdown_settlement_failed",
-          "workhorse.worker.started",
-          "workhorse.worker.statement_slow",
-          "workhorse.worker.stop_requested",
-          "workhorse.worker.stopped",
-          "workhorse.worker_registry.pruned");
+      union(
+          JVM_LOG_EVENTS,
+          Set.of(
+              "workhorse.cold_export_policy.synchronized",
+              "workhorse.handler.batch_dispatched",
+              "workhorse.handler.batch_evidence_failed",
+              "workhorse.handler.finished",
+              "workhorse.handler.missing",
+              "workhorse.handler.registered",
+              "workhorse.handler.signal_swallowed",
+              "workhorse.handler.started",
+              "workhorse.leases.recovered",
+              "workhorse.maintenance.completed",
+              "workhorse.maintenance_policy.synchronized",
+              "workhorse.queue.paused",
+              "workhorse.queue.purged",
+              "workhorse.queue.resumed",
+              "workhorse.queue.tier_set",
+              "workhorse.retention_policy.synchronized",
+              "workhorse.schedule.fire_replayed",
+              "workhorse.schedule.fired",
+              "workhorse.schedules.synchronized",
+              "workhorse.task.cancellation_acknowledged",
+              "workhorse.task.cancellation_processed",
+              "workhorse.task.checkpoint_saved",
+              "workhorse.task.child_processed",
+              "workhorse.task.claimed",
+              "workhorse.task.completed",
+              "workhorse.task.completion_rejected",
+              "workhorse.task.debounce_rejected",
+              "workhorse.task.debounced",
+              "workhorse.task.enqueue_replayed",
+              "workhorse.task.enqueued",
+              "workhorse.task.execution_finished",
+              "workhorse.task.failure_processed",
+              "workhorse.task.heartbeat_accepted",
+              "workhorse.task.heartbeat_rejected",
+              "workhorse.task.human_wait_processed",
+              "workhorse.task.ownership_expired",
+              "workhorse.task.progress_updated",
+              "workhorse.task.redrive_processed",
+              "workhorse.task.release_processed",
+              "workhorse.task.run_now_requested",
+              "workhorse.task.signal_processed",
+              "workhorse.task.throttled",
+              "workhorse.task.wait_processed",
+              "workhorse.tasks.promoted",
+              "workhorse.tasks.redrive_processed",
+              "workhorse.worker.deregistered",
+              "workhorse.worker.expiration_request_failed",
+              "workhorse.worker.heartbeat_late",
+              "workhorse.worker.heartbeat_round_failed",
+              "workhorse.worker.paused",
+              "workhorse.worker.polling_only",
+              "workhorse.worker.registered",
+              "workhorse.worker.registration_failed",
+              "workhorse.worker.reporter_failed",
+              "workhorse.worker.resumed",
+              "workhorse.worker.shutdown_settlement_failed",
+              "workhorse.worker.started",
+              "workhorse.worker.statement_slow",
+              "workhorse.worker.stop_requested",
+              "workhorse.worker.stopped",
+              "workhorse.worker_registry.pruned"));
 
   private Names() {}
+
+  private static Set<String> union(Set<String> first, Set<String> second) {
+    Set<String> all = new java.util.HashSet<>(first);
+    all.addAll(second);
+    return Set.copyOf(all);
+  }
 
   /**
    * The attributes of a {@link #SPAN_ENQUEUE} span, as the TypeScript queue sets them: the queue

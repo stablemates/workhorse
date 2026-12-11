@@ -1,0 +1,333 @@
+{
+  "$comment": [
+    "The expected records of the log format gate, scripts/log-format-gate.ts (ADR 0131 section 8). A person writes this file from the ADR and the event catalogue. No run of a probe writes it, and the harness has no option that writes it.",
+    "Each probe runs one worker, log-probe-worker, on the queue log-probe, with WORKHORSE_LOG_LEVEL=debug. Task A has the type log-probe.succeed. Task B has the type log-probe.fail and no retry.",
+    "The harness normalizes each record of the probe: it removes timestamp, observedTimestamp, and resource, it replaces the value of workhorse.task.id with A or B, and it replaces the value of each key of typedKeys with <JSON type>, such as <number>. The other values stay as values.",
+    "sequences holds the normalized records of task A, of task B, and of the records without a task ID, in order. The order between the sequences can differ.",
+    "unordered holds the events that can occur any number of times, at any place. The harness compares only their shape: the severity, the body, and the JSON type of each attribute. They are not part of a sequence.",
+    "A record has eventName only when the event has a name."
+  ],
+  "format": 1,
+  "workerId": "log-probe-worker",
+  "queue": "log-probe",
+  "typedKeys": [
+    "error.type",
+    "workhorse.handler.duration_ms",
+    "workhorse.worker.active_slots",
+    "workhorse.worker.elapsed_ms"
+  ],
+  "unordered": {
+    "workhorse.worker.registered": {
+      "severityText": "DEBUG",
+      "severityNumber": 5,
+      "body": "Worker registration changed",
+      "attributes": {
+        "workhorse.worker.active_slots": "<number>",
+        "workhorse.worker.concurrency": "<number>",
+        "workhorse.worker.draining": "<boolean>",
+        "workhorse.worker.id": "<string>",
+        "workhorse.worker.paused": "<boolean>",
+        "workhorse.worker.queues": "<array>"
+      }
+    },
+    "workhorse.maintenance.completed": {
+      "severityText": "INFO",
+      "severityNumber": 9,
+      "body": "Maintenance phase completed",
+      "attributes": {
+        "workhorse.maintenance.operation": "<string>",
+        "workhorse.maintenance.phase": "<string>",
+        "workhorse.maintenance.rows_affected": "<number>",
+        "workhorse.maintenance.skipped_lock": "<boolean>"
+      }
+    },
+    "workhorse.leases.recovered": {
+      "severityText": "INFO",
+      "severityNumber": 9,
+      "body": "Expired leases recovered",
+      "attributes": {
+        "workhorse.recovery.expired_leases": "<number>",
+        "workhorse.recovery.retried": "<number>",
+        "workhorse.recovery.rows_affected": "<number>"
+      }
+    },
+    "workhorse.task.heartbeat_accepted": {
+      "severityText": "DEBUG",
+      "severityNumber": 5,
+      "body": "Task heartbeat accepted",
+      "attributes": {
+        "workhorse.queue.name": "<string>",
+        "workhorse.task.attempt": "<number>",
+        "workhorse.task.id": "<string>",
+        "workhorse.task.type": "<string>",
+        "workhorse.worker.id": "<string>"
+      }
+    },
+    "workhorse.worker.heartbeat_late": {
+      "severityText": "WARN",
+      "severityNumber": 13,
+      "body": "Worker renewed leases with less than one heartbeat interval left",
+      "attributes": {
+        "workhorse.heartbeat.interval_ms": "<number>",
+        "workhorse.heartbeat.margin_ms": "<number>",
+        "workhorse.task.count": "<number>",
+        "workhorse.worker.id": "<string>"
+      }
+    },
+    "workhorse.worker.statement_slow": {
+      "severityText": "WARN",
+      "severityNumber": 13,
+      "body": "Worker statement is still waiting after the stop budget",
+      "attributes": {
+        "workhorse.worker.elapsed_ms": "<number>",
+        "workhorse.worker.id": "<string>",
+        "workhorse.worker.statement": "<string>"
+      }
+    },
+    "workhorse.worker.heartbeat_round_failed": {
+      "severityText": "WARN",
+      "severityNumber": 13,
+      "body": "Heartbeat round failed; the worker retries",
+      "attributes": {
+        "error.type": "<string>",
+        "workhorse.heartbeat.failure_reason": "<string>",
+        "workhorse.worker.id": "<string>"
+      }
+    }
+  },
+  "sequences": {
+    "worker": [
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.handler.registered",
+        "body": "Task handler registered",
+        "attributes": {
+          "workhorse.task.type": "log-probe.succeed",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.handler.registered",
+        "body": "Task handler registered",
+        "attributes": {
+          "workhorse.task.type": "log-probe.fail",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "eventName": "workhorse.worker.started",
+        "body": "Worker started",
+        "attributes": {
+          "workhorse.worker.concurrency": 1,
+          "workhorse.worker.id": "log-probe-worker",
+          "workhorse.worker.queues": ["log-probe"]
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "WARN",
+        "severityNumber": 13,
+        "eventName": "workhorse.worker.polling_only",
+        "body": "Worker has no notification listener and dispatches by polling",
+        "attributes": {
+          "workhorse.worker.id": "log-probe-worker",
+          "workhorse.worker.pool_max_size": 4,
+          "workhorse.worker.queues": ["log-probe"]
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "eventName": "workhorse.worker.stop_requested",
+        "body": "Worker stop requested",
+        "attributes": {
+          "workhorse.worker.active_slots": "<number>",
+          "workhorse.worker.id": "log-probe-worker",
+          "workhorse.worker.queues": ["log-probe"]
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.worker.deregistered",
+        "body": "Worker deregistered",
+        "attributes": {
+          "workhorse.worker.deregistered": true,
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "eventName": "workhorse.worker.stopped",
+        "body": "Worker stopped",
+        "attributes": {
+          "workhorse.worker.active_slots": "<number>",
+          "workhorse.worker.id": "log-probe-worker",
+          "workhorse.worker.queues": ["log-probe"]
+        },
+        "scope": { "name": "workhorse" }
+      }
+    ],
+    "A": [
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.task.claimed",
+        "body": "Task claimed",
+        "attributes": {
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "A",
+          "workhorse.task.type": "log-probe.succeed",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.handler.started",
+        "body": "Task handler started",
+        "attributes": {
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "A",
+          "workhorse.task.type": "log-probe.succeed",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.task.completed",
+        "body": "Task completed",
+        "attributes": {
+          "workhorse.complete.accepted": true,
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "A",
+          "workhorse.task.type": "log-probe.succeed",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "eventName": "workhorse.task.execution_finished",
+        "body": "Task execution finished",
+        "attributes": {
+          "workhorse.handler.outcome": "succeeded",
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "A",
+          "workhorse.task.type": "log-probe.succeed",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.handler.finished",
+        "body": "Task handler finished",
+        "attributes": {
+          "workhorse.handler.duration_ms": "<number>",
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "A",
+          "workhorse.task.type": "log-probe.succeed",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      }
+    ],
+    "B": [
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.task.claimed",
+        "body": "Task claimed",
+        "attributes": {
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "B",
+          "workhorse.task.type": "log-probe.fail",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.handler.started",
+        "body": "Task handler started",
+        "attributes": {
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "B",
+          "workhorse.task.type": "log-probe.fail",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "eventName": "workhorse.task.failure_processed",
+        "body": "Task attempt failure processed",
+        "attributes": {
+          "workhorse.attempt.outcome": "failed",
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "B",
+          "workhorse.task.type": "log-probe.fail",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "INFO",
+        "severityNumber": 9,
+        "eventName": "workhorse.task.execution_finished",
+        "body": "Task execution finished",
+        "attributes": {
+          "workhorse.handler.outcome": "failed",
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "B",
+          "workhorse.task.type": "log-probe.fail",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      },
+      {
+        "severityText": "DEBUG",
+        "severityNumber": 5,
+        "eventName": "workhorse.handler.finished",
+        "body": "Task handler finished",
+        "attributes": {
+          "workhorse.handler.duration_ms": "<number>",
+          "workhorse.queue.name": "log-probe",
+          "workhorse.task.attempt": 1,
+          "workhorse.task.id": "B",
+          "workhorse.task.type": "log-probe.fail",
+          "workhorse.worker.id": "log-probe-worker"
+        },
+        "scope": { "name": "workhorse" }
+      }
+    ]
+  }
+}

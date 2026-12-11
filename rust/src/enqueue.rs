@@ -21,6 +21,7 @@ use crate::queue::{
     validate_options, Executor,
 };
 use crate::sql_catalogue_generated as sql;
+use crate::stdout_log::WorkerLog;
 use crate::{
     EnqueueNonReplaceableReason, EnqueueOptions, EnqueueOutcome, EnqueueRequest, EnqueueResult,
     Error,
@@ -210,7 +211,7 @@ impl EnqueueClient {
             .map_err(Error::translate_enqueue_error)?;
             if !self.reload_mismatched(transport, &rows, &known).await? {
                 let results = enqueue_results(&rows, requests.len())?;
-                self.log_results(&requests, &results);
+                self.log_results(&requests, &results, None);
                 return Ok(results);
             }
         }
@@ -590,27 +591,50 @@ pub(crate) fn validate_callback(request: &EnqueueRequest) -> Result<(), Error> {
 
 impl EnqueueClient {
     /// Writes the debug event of each enqueue result. Each path that enqueues tasks calls it: a
-    /// plain enqueue, and the creation of or an addition to a task group.
-    pub(crate) fn log_results(&self, requests: &[EnqueueRequest], results: &[EnqueueResult]) {
+    /// plain enqueue, and the creation of or an addition to a task group. `log` is the sink of the
+    /// worker when a handler context adds the tasks: then each record is a worker record (ADR
+    /// 0131 section 1). A `Queue` of the application gives no sink.
+    pub(crate) fn log_results(
+        &self,
+        requests: &[EnqueueRequest],
+        results: &[EnqueueResult],
+        log: Option<&WorkerLog>,
+    ) {
         for (request, result) in requests.iter().zip(results) {
-            log_enqueue(request, result, &self.default_queue);
+            log_enqueue(request, result, &self.default_queue, log);
         }
     }
 }
 
 /// Writes the debug event of one enqueue result, named after its outcome as in TypeScript.
-fn log_enqueue(request: &EnqueueRequest, result: &EnqueueResult, default_queue: &str) {
+fn log_enqueue(
+    request: &EnqueueRequest,
+    result: &EnqueueResult,
+    default_queue: &str,
+    log: Option<&WorkerLog>,
+) {
     let queue = request.options.queue.as_deref().unwrap_or(default_queue);
     macro_rules! log {
         ($name:literal, $body:literal) => {
-            crate::telemetry::log_event!(
-                debug,
-                event.name = $name,
-                workhorse.task.id = %result.task_id,
-                workhorse.task.type = %request.task_type,
-                workhorse.queue.name = queue,
-                $body
-            )
+            match log {
+                Some(log) => crate::stdout_log::worker_log!(
+                    log,
+                    debug,
+                    $name,
+                    $body,
+                    workhorse.task.id = %result.task_id,
+                    workhorse.task.type = %request.task_type,
+                    workhorse.queue.name = queue
+                ),
+                None => crate::telemetry::log_event!(
+                    debug,
+                    event.name = $name,
+                    workhorse.task.id = %result.task_id,
+                    workhorse.task.type = %request.task_type,
+                    workhorse.queue.name = queue,
+                    $body
+                ),
+            }
         };
     }
     match result.outcome {

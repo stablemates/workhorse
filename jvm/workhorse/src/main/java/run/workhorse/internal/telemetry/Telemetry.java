@@ -74,7 +74,7 @@ public interface Telemetry {
         @Override
         public void log(
             Severity severity,
-            String event,
+            @Nullable String event,
             String body,
             Map<String, ? extends @Nullable Object> attributes) {}
       };
@@ -181,13 +181,23 @@ public interface Telemetry {
   /**
    * Emits one log record in the current context, as the TypeScript OpenTelemetry adapter emits
    * {@code emitLog}. It sets the event name, the severity, the severity text, and the body. An
-   * {@code event} that is not in {@link Names#LOG_EVENTS} emits nothing, because {@code
-   * api/typescript.txt} governs the event names. A logger that throws never reaches the caller,
-   * because a log record must not change the result of the operation that it observes.
+   * {@code event} that is not in {@link Names#LOG_EVENTS} emits nothing, because the catalogue
+   * governs the event names. A {@code null} {@code event} emits a record without an event name. A
+   * logger that throws never reaches the caller, because a log record must not change the result of
+   * the operation that it observes.
    */
   void log(
       Severity severity,
-      String event,
+      @Nullable String event,
       String body,
       Map<String, ? extends @Nullable Object> attributes);
+
+  /**
+   * Whether the OpenTelemetry instance has a logs bridge other than {@code LoggerProvider.noop()}
+   * at this call (ADR 0131, section 3.1). The worker log sink then sends a worker record to
+   * OpenTelemetry and not to standard output. A check that fails is {@code false}.
+   */
+  default boolean logsConfigured() {
+    return false;
+  }
 }

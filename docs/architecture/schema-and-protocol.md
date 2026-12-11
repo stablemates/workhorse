@@ -1974,22 +1974,22 @@ other. Thus they cannot multiply the concurrency budget or race the queue cursor
 
 #### Worker options
 
-| Option                                     | Default                                                                                           | Accepts                                                                            |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `WorkerOptions.WorkerID`                   | Host name, process ID, and a random suffix                                                        |                                                                                    |
-| `WorkerOptions.Concurrency`                | 1                                                                                                 | Integers from 1 through 100                                                        |
-| `WorkerOptions.LeaseDuration`              | 30,000 milliseconds                                                                               | Whole-millisecond values from 100 through 86,400,000                               |
-| `WorkerOptions.PollInterval`               | 5,000 milliseconds while the listener is live, else 250 milliseconds, doubling toward 5 seconds   | 0, which selects the default, or whole milliseconds from 1 through 2,147,483,647   |
-| `WorkerOptions.HeartbeatInterval`          | The larger of 100 milliseconds and one third of `LeaseDuration`, truncated to a whole millisecond | Positive values shorter than the lease                                             |
-| `WorkerOptions.MaintenanceInterval`        | 1,000 milliseconds                                                                                | 0, which selects the default, or whole milliseconds from 100 through 2,147,483,647 |
-| `WorkerOptions.MaintenanceRoutineInterval` | 60,000 milliseconds                                                                               | 0, which selects the default, or whole milliseconds from 100 through 2,147,483,647 |
-| `WorkerOptions.RetryDelay`                 | Unset                                                                                             | `func(attempt int, task ClaimedTask)` returning a `*time.Duration`                 |
-| `WorkerOptions.RegistryInterval`           | 5,000 milliseconds                                                                                | 0, which selects the default, or whole milliseconds from 100 through 2,147,483,647 |
-| `WorkerOptions.ScheduleNamespaces`         | Empty                                                                                             | Non-empty names; duplicates after the first are removed                            |
-| `WorkerOptions.ScheduleCatchupLimit`       | 100                                                                                               | Integers from 1 through 10,000                                                     |
-| `WorkerOptions.ShutdownGracePeriod`        | 25,000 milliseconds                                                                               | 0, which selects the default, or whole milliseconds from 1 through 86,400,000      |
-| `WorkerOptions.PollingOnly`                | False                                                                                             |                                                                                    |
-| `WorkerOptions.Logger`                     | `slog.Default()`                                                                                  | A `*slog.Logger`                                                                   |
+| Option                                     | Default                                                                                                                                     | Accepts                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `WorkerOptions.WorkerID`                   | Host name, process ID, and a random suffix                                                                                                  |                                                                                    |
+| `WorkerOptions.Concurrency`                | 1                                                                                                                                           | Integers from 1 through 100                                                        |
+| `WorkerOptions.LeaseDuration`              | 30,000 milliseconds                                                                                                                         | Whole-millisecond values from 100 through 86,400,000                               |
+| `WorkerOptions.PollInterval`               | 5,000 milliseconds while the listener is live, else 250 milliseconds, doubling toward 5 seconds                                             | 0, which selects the default, or whole milliseconds from 1 through 2,147,483,647   |
+| `WorkerOptions.HeartbeatInterval`          | The larger of 100 milliseconds and one third of `LeaseDuration`, truncated to a whole millisecond                                           | Positive values shorter than the lease                                             |
+| `WorkerOptions.MaintenanceInterval`        | 1,000 milliseconds                                                                                                                          | 0, which selects the default, or whole milliseconds from 100 through 2,147,483,647 |
+| `WorkerOptions.MaintenanceRoutineInterval` | 60,000 milliseconds                                                                                                                         | 0, which selects the default, or whole milliseconds from 100 through 2,147,483,647 |
+| `WorkerOptions.RetryDelay`                 | Unset                                                                                                                                       | `func(attempt int, task ClaimedTask)` returning a `*time.Duration`                 |
+| `WorkerOptions.RegistryInterval`           | 5,000 milliseconds                                                                                                                          | 0, which selects the default, or whole milliseconds from 100 through 2,147,483,647 |
+| `WorkerOptions.ScheduleNamespaces`         | Empty                                                                                                                                       | Non-empty names; duplicates after the first are removed                            |
+| `WorkerOptions.ScheduleCatchupLimit`       | 100                                                                                                                                         | Integers from 1 through 10,000                                                     |
+| `WorkerOptions.ShutdownGracePeriod`        | 25,000 milliseconds                                                                                                                         | 0, which selects the default, or whole milliseconds from 1 through 86,400,000      |
+| `WorkerOptions.PollingOnly`                | False                                                                                                                                       |                                                                                    |
+| `WorkerOptions.Logger`                     | Standard output, one JSON line for each record ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)) | A `*slog.Logger`                                                                   |
 
 The smallest supported `HeartbeatInterval` is 100 milliseconds. The worker accepts a shorter value
 ([Supported heartbeat interval](lifecycle.md#supported-heartbeat-interval)).
@@ -3545,9 +3545,11 @@ run continues.
   It returns `true` only when it claimed a task whose type has a handler.
 - `start()` runs the loop on its own thread and returns at once. `close()` calls `stop()`, waits for
   the drain, and throws a failure of the `start` loop. If that loop ends with an error and no
-  `stop()` came first, the worker logs the error at once at `ERROR`, as
-  `workhorse.worker.run_failed` with its `error.type` only. The record has no error text and no
-  stack trace, because they can hold application data. `close()` does not log it again.
+  `stop()` came first, the worker writes the error at once, as `workhorse.worker.run_failed` with
+  its `error.type` only. The record takes the route of each worker record: a `Worker.Builder.logger`
+  gets it at `ERROR`, and OpenTelemetry or standard output gets it at warn. The record has no error
+  text and no stack trace, because they can hold application data. `close()` does not log it again.
+  The thread of `start()` ends only after the record is written.
 - `isRunning()` returns `true` from `start` until its thread ends, and while `run` or `runOnce`
   runs, including the drain.
 - `pause()` and `resume()` change a local pause. `isPaused()` is also true while an operator pause
@@ -3700,7 +3702,11 @@ program that closes resources after the drain calls `run` and `stop` itself.
 
 ### JVM telemetry
 
-The worker and the queue log through `System.Logger`. The OpenTelemetry API is an optional
+The worker writes each worker record to one destination: the `System.Logger` of
+`Worker.Builder.logger`, else OpenTelemetry when the worker telemetry has a logs bridge, else
+standard output as one JSON line
+([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)). The
+queue logs through OpenTelemetry. The OpenTelemetry API is an optional
 dependency. If the application does not include it, telemetry does nothing and loads no
 OpenTelemetry code.
 By default the SDK reads `GlobalOpenTelemetry`. `WorkhorseTelemetry.of(OpenTelemetry)` passes an
@@ -4321,7 +4327,8 @@ the worker registry. `PollingOnly = true` opens no listener. On a pooled data so
 `ClaimedTask` that returns a `TimeSpan?`. The worker rounds the delay to the nearest millisecond,
 half up, and `null` keeps the persisted policy. A negative delay, or one that rounds above
 2,147,483,647 milliseconds, throws `ArgumentOutOfRangeException` before `fail_v1` (ADR 0111). `Json` sets the JSON options of payloads and
-results. `LoggerFactory` sets the `ILoggerFactory`, and `null` logs nothing.
+results. `LoggerFactory` sets the `ILoggerFactory`. With `null`, the worker writes JSON lines to
+standard output (ADR 0131).
 
 Three methods register a handler:
 
@@ -4699,7 +4706,9 @@ its handler span with the enqueue as parent. The worker emits the `workhorse.cla
 The worker logs through `ILogger` from `Microsoft.Extensions.Logging.Abstractions`. The queue writes no
 log.
 Each log record has an event name, such as `workhorse.worker.started` or
-`workhorse.task.release_failed`. A worker without `WorkerOptions.LoggerFactory` gets `NullLoggerFactory`, so it logs nothing.
+`workhorse.task.release_failed`. A worker without `WorkerOptions.LoggerFactory` writes each record
+to standard output as one JSON line
+([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
 
 ### .NET values and JSON
 

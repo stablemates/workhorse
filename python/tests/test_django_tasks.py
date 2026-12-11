@@ -394,14 +394,20 @@ def test_a_failed_connection_close_keeps_the_task_outcome(
         return None
 
     records: list[tuple[str, str, str, dict[str, Any]]] = []
-    monkeypatch.setattr(
-        backend_module, "_emit_log", lambda *record: records.append(cast(Any, record))
-    )
     monkeypatch.setattr(wrapper, "close", failing_close)
     queries.__module__ = "django_tasks"
     queries.__qualname__ = "greet"
     monkeypatch.setattr(importlib.import_module("django_tasks"), "greet", Task(func=queries))
     worker = Worker(worker_pool, retry_delay_ms=0)
+    # The record is a worker record, so it goes to the log sink of the worker (ADR 0131).
+    emit = worker._log_sink.emit
+
+    def record_close_failure(*record: Any) -> None:
+        if record[1] == "workhorse.django.connection_close_failed":
+            records.append(cast(Any, record))
+        emit(*record)
+
+    monkeypatch.setattr(worker._log_sink, "emit", record_close_failure)
     backend.bind_worker(worker)
     assert worker.run_once()
     attempts = 1 if outcome == "success" else 2
@@ -433,6 +439,7 @@ def test_a_failed_connection_close_keeps_the_task_outcome(
             "workhorse.task.id": result.id,
             "workhorse.task.type": backend.task_type,
             "workhorse.task.attempt": attempt,
+            "workhorse.queue.name": "default",
             "workhorse.worker.id": worker.worker_id,
             "workhorse.django.database_alias": alias,
             "error.type": "ConnectionError",

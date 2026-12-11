@@ -56,7 +56,7 @@ internal sealed class Heartbeat
     private static readonly ConditionalWeakTable<NpgsqlDataSource, Heartbeat> Dedicated = [];
 
     private readonly NpgsqlDataSource _dataSource;
-    private readonly Func<string, string, IReadOnlyList<Row>>? _fixedRound;
+    private readonly Func<string, string, RoundSend, IReadOnlyList<Row>>? _fixedRound;
 
     /// <summary>The observer of a test for each exception that leaves a round, or <c>null</c>.</summary>
     private readonly Action<Exception>? _roundFailed;
@@ -101,6 +101,21 @@ internal sealed class Heartbeat
     /// <paramref name="roundFailed"/> gets each exception that leaves a round. It must not throw.
     /// </summary>
     internal Heartbeat(NpgsqlDataSource dataSource, Func<string, string, IReadOnlyList<Row>> fixedRound, Action<Exception>? roundFailed = null)
+        : this(dataSource, (workerId, leases, send) =>
+        {
+            send.MarkStatementSent();
+            return fixedRound(workerId, leases);
+        }, roundFailed)
+    {
+    }
+
+    /// <summary>
+    /// A heartbeat whose statements go to <paramref name="fixedRound"/>, as in the other constructor.
+    /// The fixed round marks the <see cref="RoundSend"/> itself, so a test also controls whether a
+    /// failed statement went out. <paramref name="roundFailed"/> gets each exception that leaves a
+    /// round. It must not throw.
+    /// </summary>
+    internal Heartbeat(NpgsqlDataSource dataSource, Func<string, string, RoundSend, IReadOnlyList<Row>> fixedRound, Action<Exception>? roundFailed = null)
         : this(dataSource)
     {
         _fixedRound = fixedRound;
@@ -163,6 +178,17 @@ internal sealed class Heartbeat
         /// time that a lease window had left, and it can be negative (SM-2103).
         /// </summary>
         void LateRenewals(int count, long marginNanos)
+        {
+        }
+
+        /// <summary>
+        /// Reports a round that did not renew at least one lease of this member's worker, because a
+        /// statement failed or the round reached its deadline (ADR 0131 section 6.1). A round calls
+        /// it once for each such worker, on one of its members, also when the round failure
+        /// instrument is disabled. <paramref name="errorType"/> is <c>timeout</c> when no error of
+        /// PostgreSQL exists.
+        /// </summary>
+        void RoundFailed(string failureReason, string errorType)
         {
         }
     }
@@ -719,6 +745,7 @@ internal sealed class Heartbeat
         return selection;
     }
 
+    /// <summary>One statement of a round: the leases of one worker, at most 100.</summary>
     private sealed record Batch(string WorkerId, List<IMember> Members);
 
     /// <summary>The statements of one round: one for each worker and each 100 leases.</summary>
@@ -844,6 +871,7 @@ internal sealed class Heartbeat
                 // The round reached its deadline, and this batch and the batches after it stay
                 // unrenewed. The round counts once.
                 WorkerTelemetry.HeartbeatRoundReachedDeadline();
+                ReportRoundFailure(batches, first, index, null, "timeout", "timeout");
                 return;
             }
 
@@ -857,11 +885,12 @@ internal sealed class Heartbeat
             }
 
             IReadOnlyList<Row> rows;
+            var send = new RoundSend();
             try
             {
                 var leases = Leases(members);
                 NpgsqlParameter[] parameters = [Parameters.Text(batch.WorkerId), Parameters.Json(leases)];
-                rows = _fixedRound is { } fixedRound ? fixedRound(batch.WorkerId, leases) : SendOnHeld(deadline, parameters);
+                rows = _fixedRound is { } fixedRound ? fixedRound(batch.WorkerId, leases, send) : SendOnHeld(deadline, parameters, send);
             }
             catch (RoundExpiredException error)
             {
@@ -871,6 +900,9 @@ internal sealed class Heartbeat
                 if (!_freshConnection)
                 {
                     WorkerTelemetry.HeartbeatRoundFailed(error, deadlineReached: true);
+                    // The statement never went out, so its selection carries no lease that the
+                    // round tried to renew.
+                    ReportRoundFailure(batches, first, index, null, error, deadlineReached: true);
                 }
 
                 return;
@@ -878,7 +910,12 @@ internal sealed class Heartbeat
             catch (Exception error)
             {
                 // A driver timeout at the round deadline is the round's own timeout.
-                WorkerTelemetry.HeartbeatRoundFailed(error, deadlineReached: Monotonic.Now() - deadline >= 0);
+                var deadlineReached = Monotonic.Now() - deadline >= 0;
+                WorkerTelemetry.HeartbeatRoundFailed(error, deadlineReached);
+                // The send path marks the batch when its statement goes out. The type of the error
+                // does not tell it: a RoundDeadlineException comes before the statement when the round
+                // got no connection, and after it when its COMMIT ended after the deadline.
+                ReportRoundFailure(batches, first, index, send.StatementSent ? members : null, error, deadlineReached);
                 throw;
             }
 
@@ -893,12 +930,76 @@ internal sealed class Heartbeat
         }
     }
 
+    private void ReportRoundFailure(List<Batch> batches, int first, int position, List<IMember>? selected, Exception error, bool deadlineReached)
+    {
+        string reason;
+        try
+        {
+            reason = WorkerTelemetry.HeartbeatRoundFailureReason(error, deadlineReached);
+        }
+        catch (Exception)
+        {
+            reason = "unknown";
+        }
+
+        // The deadline exceptions of the heartbeat are no error of PostgreSQL, so their type is the
+        // text of the failure reason, as for a round that reached its deadline before a statement.
+        var errorType = error is RoundExpiredException or RoundDeadlineException or RoundLostException
+            ? "timeout"
+            : error.GetType().FullName ?? error.GetType().Name;
+        ReportRoundFailure(batches, first, position, selected, reason, errorType);
+    }
+
+    /// <summary>
+    /// Gives each worker whose lease the round did not renew one failed-round report (ADR 0131
+    /// section 6.1). The round sends position <c>i</c> as <c>batches[(first + i) % count]</c>, so the
+    /// unrenewed leases are in the positions from <paramref name="position"/> to the end of that
+    /// order, never in the list order. In the failed position, the members are the members that its
+    /// statement carried, when the statement went out (<paramref name="selected"/>). In a position
+    /// whose statement did not go out, a member that left the heartbeat, or whose local lease window
+    /// ended, is not a lease that the round failed to renew. That rule applies to the failed
+    /// position when <paramref name="selected"/> is <c>null</c>, and to each later position. The
+    /// report does not depend on the round failure instrument.
+    /// </summary>
+    private void ReportRoundFailure(List<Batch> batches, int first, int position, List<IMember>? selected, string reason, string errorType)
+    {
+        var now = Monotonic.Now();
+        var workers = new HashSet<string>(StringComparer.Ordinal);
+        var reporters = new List<IMember>();
+        for (var index = position; index < batches.Count; index++)
+        {
+            var batch = batches[(first + index) % batches.Count];
+            var members = index == position && selected is not null
+                ? selected
+                : batch.Members.Where(member => Registered(member) && member.LeaseEndsAt - now > 0);
+            foreach (var member in members)
+            {
+                if (workers.Add(member.WorkerId))
+                {
+                    reporters.Add(member);
+                }
+            }
+        }
+
+        foreach (var reporter in reporters)
+        {
+            try
+            {
+                reporter.RoundFailed(reason, errorType);
+            }
+            catch (Exception)
+            {
+                // The report observes the round. It must not change the round.
+            }
+        }
+    }
+
     /// <summary>
     /// Sends one statement on the held connection. The wait for a checkout counts against the
     /// round's bound. A round that got its connection only during that wait sends nothing, so the
     /// next round starts on it at once with a full bound.
     /// </summary>
-    private IReadOnlyList<Row> SendOnHeld(long deadline, NpgsqlParameter[] parameters)
+    private IReadOnlyList<Row> SendOnHeld(long deadline, NpgsqlParameter[] parameters, RoundSend send)
     {
         HeldConnection? connection;
         bool waited;
@@ -922,7 +1023,7 @@ internal sealed class Heartbeat
 
         try
         {
-            return connection.Round(deadline, SqlCatalogue.HeartbeatManyV2, parameters);
+            return connection.Round(deadline, SqlCatalogue.HeartbeatManyV2, parameters, send);
         }
         catch (RoundLostException)
         {

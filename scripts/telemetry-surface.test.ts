@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { telemetrySurface } from "./telemetry-surface.js";
+import { jvmAttributes, telemetrySurface } from "./telemetry-surface.js";
 
 /**
  * The telemetry reader against the source it reads.
@@ -69,5 +69,21 @@ describe("the telemetry surface reader", () => {
     for (const span of surface.spans) expect(surface.attributes).not.toContain(span);
     expect(surface.attributes).not.toContain("workhorse.task.claimed");
     expect(surface.attributes).not.toContain("workhorse.worker.registered");
+  });
+
+  it("reads the attributes that only the JVM SDK emits from Names.java", () => {
+    expect(surface.attributes).toContain("workhorse.worker.claims");
+    expect(surface.attributes).toContain("workhorse.worker.stop_step");
+    expect(surface.attributes).toContain("workhorse.isolation_level");
+  });
+
+  it("reads a JVM constant over two lines and skips a JVM span constant", () => {
+    const source = [
+      'public static final String SPAN_CLAIM = "workhorse.claim";',
+      "public static final String HANDLER_BATCH_EVIDENCE_PHASE =",
+      '    "workhorse.handler.batch.evidence_phase";',
+      'private static final String OTHER = "workhorse.private";',
+    ].join("\n");
+    expect(jvmAttributes(source)).toEqual(["workhorse.handler.batch.evidence_phase"]);
   });
 });

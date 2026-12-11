@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { escapeRegExp } from "./check-release.js";
+import { readConsumerTaskOutput } from "./release-consumer-output.js";
 import { corePackage, publishedPackages, repositoryRoot } from "./packages.js";
 
 /**
@@ -36,6 +37,8 @@ export interface VerificationStep {
   readonly expect?: string;
   /** A pattern the trimmed stdout must match, for output that names a new task id. */
   readonly expectPattern?: RegExp;
+  /** A check of the stdout that throws when the output is wrong. */
+  readonly checkOutput?: (stdout: string) => void;
 }
 
 /**
@@ -257,7 +260,8 @@ export function jdbcUrl(url: string): string {
  * The Java consumer takes `run.workhorse:workhorse`, and the Kotlin consumer takes
  * `run.workhorse:workhorse-kotlin`. ADR 0103 makes each run a task end to end: each enqueues one
  * task in the database that `WORKHORSE_VERIFY_DATABASE_URL` names, runs it, and checks that it
- * succeeded. Each prints the file name of the jar it loaded, then the task id.
+ * succeeded. Each prints the file name of the jar it loaded, the JSON records of its worker, then
+ * the task id.
  */
 async function mavenSteps(
   version: string,
@@ -265,7 +269,12 @@ async function mavenSteps(
   ambient: NodeJS.ProcessEnv,
 ): Promise<VerificationStep[]> {
   const database = verifyDatabase("maven", ambient);
-  const environment = await toolchainEnvironment(["gradle", "java"]);
+  // The output check needs the info record workhorse.task.execution_finished, so an outer
+  // WORKHORSE_LOG_LEVEL such as `warn` or `off` cannot remove it.
+  const environment = {
+    ...(await toolchainEnvironment(["gradle", "java"])),
+    WORKHORSE_LOG_LEVEL: "info",
+  };
   const properties = [
     ...(await consumerProperties(version)),
     ...(options.mavenRepo === undefined ? [] : [`-PworkhorseRepository=${options.mavenRepo}`]),
@@ -291,9 +300,13 @@ async function mavenSteps(
         `--args=${jdbcUrl(database)}`,
       ],
       environment,
-      expectPattern: new RegExp(
-        `^${escapeRegExp(`${artifact!}-${version}`)}\\.jar\\n[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
-      ),
+      // The worker of the consumer has no logger, so its JSON records come before the task ID.
+      checkOutput: (stdout: string) => {
+        const [jar] = readConsumerTaskOutput(stdout, 1).header;
+        if (jar !== `${artifact!}-${version}.jar`) {
+          throw new Error(`The ${consumer!} consumer loaded ${String(jar)}`);
+        }
+      },
     },
   ]);
 }
@@ -438,8 +451,10 @@ async function nugetSteps(
         connectionString(database),
       ],
       environment,
+      // The hosted worker logs to standard error through its ILoggerFactory, so standard output
+      // holds only the versions and the task ID.
       expectPattern: new RegExp(
-        `^${consumerVersionLine(version).replaceAll(".", "\\.")}\\n[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+        `^${escapeRegExp(consumerVersionLine(version))}\\n[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
       ),
     },
   ];
@@ -613,6 +628,18 @@ async function runStep(
     throw new Error(
       `${render(step)} printed ${JSON.stringify(stdout.trim())}, expected ${step.expect}`,
     );
+  }
+  if (step.checkOutput !== undefined) {
+    try {
+      step.checkOutput(stdout);
+    } catch (error) {
+      throw new Error(
+        `${render(step)} printed ${JSON.stringify(stdout.trim())}: ${String(error)}`,
+        {
+          cause: error,
+        },
+      );
+    }
   }
   if (step.expectPattern !== undefined && !step.expectPattern.test(stdout.trim())) {
     throw new Error(

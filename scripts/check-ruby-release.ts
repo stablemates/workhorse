@@ -13,7 +13,10 @@
  * check refuses any path outside that gem home.
  *
  * When a test database is configured, the consumer enqueues one task into a scratch database and
- * runs it through a worker, and the check reads that row back.
+ * runs it through a worker, and the check reads that row back. The worker of the consumer has no
+ * logger, so it writes its records to standard output as JSON lines (ADR 0131). The consumer prints
+ * the task ID on the last line. The check also requires the `workhorse.task.execution_finished`
+ * line of that task, so the packaged gem must carry the standard output writer.
  *
  * Usage: tsx scripts/with-env.ts tsx scripts/check-ruby-release.ts
  */
@@ -22,6 +25,7 @@ import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { readConsumerTaskOutput } from "./release-consumer-output.js";
 import { withReleaseScratchDatabase } from "./release-scratch-database.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -82,7 +86,12 @@ export function packagedFileProblems(files: readonly string[]): string[] {
   ];
 }
 
-/** The consumer's environment: the ambient one without Ruby settings, plus an isolated gem home. */
+/**
+ * The consumer's environment: the ambient one without Ruby settings, plus an isolated gem home.
+ * `consumerTaskId` needs the info record `workhorse.task.execution_finished`, so the run sets
+ * `WORKHORSE_LOG_LEVEL=info`. An outer value such as `warn`, `off`, or an invalid level thus cannot
+ * remove that record or stop the worker.
+ */
 export function consumerEnvironment(
   ambient: NodeJS.ProcessEnv,
   gemHome: string,
@@ -90,7 +99,18 @@ export function consumerEnvironment(
   const environment = Object.fromEntries(
     Object.entries(ambient).filter(([key]) => !inheritedRubyVariables.test(key)),
   );
-  return { ...environment, GEM_HOME: gemHome, GEM_PATH: gemHome, GEM_SPEC_CACHE: gemHome };
+  return {
+    ...environment,
+    GEM_HOME: gemHome,
+    GEM_PATH: gemHome,
+    GEM_SPEC_CACHE: gemHome,
+    WORKHORSE_LOG_LEVEL: "info",
+  };
+}
+
+/** The task ID that the consumer printed on its last line, after the JSON records of its worker. */
+export function consumerTaskId(output: string): string {
+  return readConsumerTaskOutput(output, 0).taskId;
 }
 
 /** A scratch name `pnpm db:sweep` recognizes: the source name, a tag, and a ten-digit digest. */
@@ -115,7 +135,7 @@ async function runTaskThroughConsumer(
   const source = decodeURIComponent(new URL(sourceUrl).pathname.slice(1));
   const scratch = scratchDatabaseName(source, process.pid);
   await withReleaseScratchDatabase(sourceUrl, scratch, async (scratchUrl, database) => {
-    const taskId = (await consume([scratchUrl])).trim();
+    const taskId = consumerTaskId(await consume([scratchUrl]));
     const { rows } = await database.query<{
       queue_name: string;
       task_type: string;

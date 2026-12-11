@@ -127,6 +127,7 @@ public sealed class TelemetrySurfaceTests
         "workhorse.handler.duration_ms",
         "workhorse.human_wait.name",
         "workhorse.human_wait.status",
+        "workhorse.isolation_level",
         "workhorse.progress.status",
         "workhorse.release.status",
         "workhorse.signal.name",
@@ -134,6 +135,7 @@ public sealed class TelemetrySurfaceTests
         "workhorse.wait.name",
         "workhorse.wait.status",
         "workhorse.worker.active_slots",
+        "workhorse.worker.claims",
         "workhorse.worker.concurrency",
         "workhorse.worker.deregistered",
         "workhorse.worker.draining",
@@ -144,6 +146,7 @@ public sealed class TelemetrySurfaceTests
         "workhorse.worker.queues",
         "workhorse.worker.reporter",
         "workhorse.worker.statement",
+        "workhorse.worker.stop_step",
     ];
 
     /// <summary>The names of <c>api/telemetry.txt</c> that the .NET SDK does not emit.</summary>

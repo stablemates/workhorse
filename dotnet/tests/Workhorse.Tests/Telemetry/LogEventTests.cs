@@ -280,7 +280,9 @@ public sealed class LogEventTests(ScratchDatabase database) : IClassFixture<Scra
         Assert.True(await worker.RunOnceAsync(Token));
 
         var record = _log.Of("workhorse.task.heartbeat_accepted")[0];
-        AssertRecord(record, LogLevel.Debug, "workhorse.task.attempt", "workhorse.task.id", "workhorse.task.type", "workhorse.worker.id");
+        // The record carries the queue of the task (ADR 0131 section 6, item 2).
+        AssertRecord(record, LogLevel.Debug, TaskAttributes);
+        Assert.Equal(_queue, record["workhorse.queue.name"]);
         Assert.Equal(taskId, record["workhorse.task.id"]);
         Assert.Equal("slow", record["workhorse.task.type"]);
         Assert.Equal(1, record["workhorse.task.attempt"]);
@@ -522,7 +524,8 @@ public sealed class LogEventTests(ScratchDatabase database) : IClassFixture<Scra
         }
 
         var completed = _log.Single("workhorse.task.completed", record => Equals(record["workhorse.task.id"], succeeds));
-        AssertRecord(completed, LogLevel.Information, [.. TaskAttributes, "workhorse.complete.accepted"]);
+        // A successful task gives one info record, execution_finished (ADR 0131 section 6, item 1).
+        AssertRecord(completed, LogLevel.Debug, [.. TaskAttributes, "workhorse.complete.accepted"]);
         AssertTask(completed, succeeds, worker.WorkerId);
         Assert.Equal(true, completed["workhorse.complete.accepted"]);
         var failure = _log.Single("workhorse.task.failure_processed");

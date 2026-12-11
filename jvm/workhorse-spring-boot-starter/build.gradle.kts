@@ -74,6 +74,11 @@ dependencies {
   "servletApi"(libs.spring.web)
   "servletApi"(libs.jakarta.servlet.api)
   "opentelemetryApi"(libs.opentelemetry.api)
+  // The worker logger of the starter writes to SLF4J (ADR 0131, section 3.1). An application that
+  // uses spring-boot-starter has SLF4J through spring-boot-starter-logging. The starter checks the
+  // class path before it loads an SLF4J class, so the POM does not name SLF4J. The Spring Boot floor
+  // gives the version.
+  compileOnly("org.slf4j:slf4j-api")
 
   // Writes META-INF/spring-configuration-metadata.json from the property classes.
   annotationProcessor(libs.spring.boot.configuration.processor)

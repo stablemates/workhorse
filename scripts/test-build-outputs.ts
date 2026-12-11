@@ -5,6 +5,7 @@
 export const requiredTestBuildOutputs = [
   "typescript/core/dist/src/index.js",
   "typescript/core/dist/src/queue.d.ts",
+  "typescript/core/dist/src/stdout-log.js",
   "dashboard/app/dist/library/index.js",
   "typescript/dashboard/dist/index.js",
   "typescript/dashboard/development/browser/index.html",

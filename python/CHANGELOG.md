@@ -27,6 +27,44 @@ TypeScript host, and sends those doubles to SQL. A value past the double range, 
 about `4.9e-324`, or exactly halfway (ties to even). `1e-20000` is such a value. This rule applies
 to these two fields only. Other numbers in a request do not change.
 
+### A worker writes its log records to standard output as JSON lines
+
+Before, a worker without an OpenTelemetry logger provider discarded its log records, or did not
+write them when the OpenTelemetry API was not installed. Now it writes each worker record to
+standard output, one JSON object on each line, in the format that each Workhorse SDK writes
+([ADR 0131](../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+To write no record, set `WORKHORSE_LOG_LEVEL=off`. A process that writes data to standard output and
+also runs a worker must set `WORKHORSE_LOG_LEVEL=off` or set a logger provider.
+
+- `WORKHORSE_LOG_LEVEL` sets the threshold: `debug`, `info`, `warn`, or `off`. The default is
+  `info`. The `Worker` and `AsyncWorker` constructors now raise `ValueError` with the message
+  `WORKHORSE_LOG_LEVEL must be debug, info, warn, or off` for another value, also when a logger
+  provider is set.
+- A logger provider from `set_logger_provider` or from `OTEL_PYTHON_LOGGER_PROVIDER` still gets
+  each record, and standard output then gets none. A record of a `Queue` or `Admin` object that the
+  application calls keeps its route: the provider, or nowhere.
+- `import workhorse` no longer loads the provider of `OTEL_PYTHON_LOGGER_PROVIDER`. Before, a
+  provider that failed to load made the import fail. Now the first record loads it. If the load
+  fails, the worker writes to standard output, and a `Queue` or `Admin` record goes nowhere, for the
+  life of the process. A child process of `os.fork` looks up the provider again.
+- A child process of `os.fork`, or of `multiprocessing` with the `fork` start method, resets the
+  writer and gives the provider lookup a new lock through `os.register_at_fork`. The child keeps a
+  provider logger that the parent already got. A `fork` call of the C library that
+  skips those hooks is not supported if the child continues to run Python code.
+- `workhorse.task.completed` is now a debug record in each channel. A successful task gives one
+  info record, `workhorse.task.execution_finished`.
+- Each task record of a worker now carries `workhorse.queue.name`. This includes the progress,
+  checkpoint, wait, child, heartbeat, expiry, completion, cancellation, and failure records, and
+  `workhorse.django.connection_close_failed`.
+- A task that a running member adds with `context.task_group.add()` gives its enqueue record to
+  the worker: to standard output, or to the provider. Before, the record went only to a provider.
+- A failed heartbeat round writes the new warning `workhorse.worker.heartbeat_round_failed`. Each
+  worker that has a lease that the failed round did not renew gets one record. When the heartbeat's
+  own round deadline ends the round, `error.type` is `timeout`.
+- A failed reporter callback writes `workhorse.worker.reporter_failed` to one destination, and no
+  longer writes to the `workhorse.worker` logger of `logging`. The body names the reporter with its
+  shared value, such as `Workhorse worker registration_error reporter failed`.
+
 ### The dashboard shows the task group name in its own column
 
 This entry is about the dashboard that this SDK serves. Before, its Task groups page showed the

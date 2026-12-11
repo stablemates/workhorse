@@ -45,6 +45,146 @@ export function checkedCopy<TValue>(value: TValue, subject: string): TValue {
   return parseExactJson(encodeStoredJson(value, subject)) as TValue;
 }
 
+// A string or number token whose decoded value encodes to other text stays a raw token of its
+// source text, for example a `JSON.rawJSON` string with an escape or a lone surrogate.
+function primitiveOfToken(token: string): Json {
+  const parsed = JSON.parse(token) as Json;
+  return (typeof parsed === "number" || typeof parsed === "string") &&
+    typeof rawJson === "function" &&
+    JSON.stringify(parsed) !== token
+    ? (rawJson(token) as Json)
+    : parsed;
+}
+
+const PRIMITIVE = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+
+// The checked text of each frozen copy that copyOfEncoded made.
+const checkedTexts = new WeakMap<object, EncodedJson>();
+
+/**
+ * The checked text of `value` if it is a copy that {@link copyOfEncoded} made, else `undefined`.
+ * The copy is deeply frozen, so its text is still the checked text, and a second encoding is not
+ * necessary. Only the encoder of a handler result (`encodeResult`) reads it. Another encoder
+ * encodes a copy as any other value.
+ */
+export function checkedTextOf(value: Json): EncodedJson | undefined {
+  return typeof value === "object" && value !== null ? checkedTexts.get(value) : undefined;
+}
+
+/**
+ * A deeply frozen plain JSON copy of text that {@link encodeJson} already checked. It has no
+ * `toJSON` method and no shared object. A string or number token whose decoded value would encode
+ * to other text stays a raw token. {@link checkedTextOf} gives the checked text of the copy, so the
+ * completion of a task that gets the copy back uses that text and does not encode the value again.
+ *
+ * The parser keeps its own stack, so a deep value that the encoder accepted does not exceed the
+ * call stack. A reviver of `JSON.parse` recurses for each level.
+ */
+export function copyOfEncoded(encoded: EncodedJson): Json {
+  const copy = parseCheckedText(encoded.text);
+  if (typeof copy === "object" && copy !== null) checkedTexts.set(copy, encoded);
+  return copy;
+}
+
+function parseCheckedText(text: string): Json {
+  let index = 0;
+  const stack: Array<{ container: Json[] | Record<string, Json>; key: string }> = [];
+  let root: Json = null;
+
+  const skipSpace = (): void => {
+    while (index < text.length && " \t\n\r".includes(text[index]!)) index += 1;
+  };
+  const expect = (character: string): void => {
+    skipSpace();
+    if (text[index] !== character) {
+      throw new SyntaxError(`Expected ${character} at ${String(index)} of checked JSON text`);
+    }
+    index += 1;
+  };
+  const stringToken = (): string => {
+    const start = index;
+    index += 1;
+    while (text[index] !== '"') {
+      if (index >= text.length) throw new SyntaxError("Unterminated string in checked JSON text");
+      index += text[index] === "\\" ? 2 : 1;
+    }
+    index += 1;
+    return text.slice(start, index);
+  };
+  const readKey = (): void => {
+    skipSpace();
+    stack.at(-1)!.key = JSON.parse(stringToken()) as string;
+    expect(":");
+  };
+  const place = (value: Json): void => {
+    // Each container is complete when it is placed, so it is frozen here.
+    if (typeof value === "object" && value !== null) Object.freeze(value);
+    const top = stack.at(-1);
+    if (top === undefined) root = value;
+    else if (Array.isArray(top.container)) top.container.push(value);
+    // A key such as `__proto__` becomes an own property, as in JSON.parse.
+    else {
+      Object.defineProperty(top.container, top.key, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  };
+
+  for (;;) {
+    skipSpace();
+    const character = text[index];
+    if (character === "{" || character === "[") {
+      index += 1;
+      const container: Json[] | Record<string, Json> = character === "{" ? {} : [];
+      skipSpace();
+      if (text[index] === (character === "{" ? "}" : "]")) {
+        index += 1;
+        place(container);
+      } else {
+        stack.push({ container, key: "" });
+        if (character === "{") readKey();
+        continue;
+      }
+    } else if (character === '"') {
+      place(primitiveOfToken(stringToken()));
+    } else {
+      PRIMITIVE.lastIndex = index;
+      const match = PRIMITIVE.exec(text);
+      if (match === null) {
+        throw new SyntaxError(`Unexpected token at ${String(index)} of checked JSON text`);
+      }
+      index = PRIMITIVE.lastIndex;
+      place(primitiveOfToken(match[0]));
+    }
+    // Close each container that ends here, then read the next element or member.
+    for (;;) {
+      const top = stack.at(-1);
+      if (top === undefined) {
+        skipSpace();
+        if (index !== text.length) {
+          throw new SyntaxError(`Unexpected text at ${String(index)} of checked JSON text`);
+        }
+        return root;
+      }
+      skipSpace();
+      const next = text[index];
+      index += 1;
+      if (next === ",") {
+        if (!Array.isArray(top.container)) readKey();
+        break;
+      }
+      if (next !== (Array.isArray(top.container) ? "]" : "}")) {
+        throw new SyntaxError(`Unexpected ${String(next)} in checked JSON text`);
+      }
+      stack.pop();
+      place(top.container);
+    }
+  }
+}
+
 /** Parse JSON text, and keep each number token whose text a double would change as a raw token. */
 function parseExactJson(text: string): unknown {
   return JSON.parse(text, keepNumberText);

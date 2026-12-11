@@ -666,7 +666,7 @@ module Stablemates
 
       def log(severity, event, body, attributes)
         Telemetry.log(@logger, severity, event, body,
-          Telemetry.task_span_attributes(@task).merge(attributes, "workhorse.worker.id" => @worker_id))
+          Telemetry.task_log_attributes(@task).merge(attributes, "workhorse.worker.id" => @worker_id))
       end
     end
   end
