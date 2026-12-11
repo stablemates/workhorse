@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -56,7 +54,6 @@ func TestWorkerCompletesATaskOnItsFastTierQueue(t *testing.T) {
 		pool,
 		50*time.Millisecond,
 		"demo-go-fast-tier-test",
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 	if err != nil {
 		t.Fatal(err)

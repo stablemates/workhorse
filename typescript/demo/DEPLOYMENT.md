@@ -55,14 +55,19 @@ the `node` user can only read and run them:
 - `/opt/workhorse-dotnet` and the .NET runtime in `/usr/share/dotnet`;
 - `/usr/local/bin/workhorse-go-demo-worker` and `/usr/local/bin/workhorse-rust-demo-worker`.
 
-The `node` user writes only to the log directory, `/opt/workhorse-demo/logs`, which
-`WORKHORSE_DEMO_LOG_DIRECTORY` names. Every demo process writes its structured log file there,
-including the Python, Go, Rust, Ruby, JVM, and .NET workers. The Python dependencies include the
-OpenTelemetry API, because the Python worker writes its file through that API. If a deployment mounts a volume there, or points that variable
-at another path, the `node` user must be able to write it. The image build runs a check as the
-`node` user before it finishes. The check fails when that user can write any other file in the paths
-above. It also fails when that user cannot write the log directory or cannot load a worker's SDK. The site image copies its
-files as root too, so the nginx user cannot change them.
+The `node` user writes no path in the image. The image build runs a check as the `node` user
+before it finishes. The check fails when that user can write any file in the paths above, or
+cannot load a worker's SDK. The site image copies its files as root too, so the nginx user cannot
+change them.
+
+The demo writes no log file. Each demo worker writes its worker records to standard output, one
+JSON object on each line ([ADR
+0131](../../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+`container-entrypoint.mjs` writes such a line to the container log without the name of the process
+in front, so `docker logs` gives one JSON object on each such line. The `service.name` of the line
+names the worker. Each other line, such as a message of the server, keeps the short name of its
+process in front. The Docker `json-file` log driver does not rotate the container log, so the
+deployment must set `max-size` and `max-file`, or use a log driver that rotates.
 
 Both builds cap each Node process at a 2 GiB heap. V8 otherwise sizes a heap from a fixed default,
 not from the machine. Concurrent compilers on a small build machine can then ask for more memory

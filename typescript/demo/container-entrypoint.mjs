@@ -160,9 +160,9 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-// Each line of a process goes to the container log with the short name of the process in front,
-// such as `python     | ...`, as `scripts/dev.ts` writes it. Thus `docker logs` tells which process
-// wrote a line, although each worker writes its own console format.
+// A line of a process goes to the container log with the short name of the process in front, such
+// as `python     | ...`, as `scripts/dev.ts` writes it. Thus `docker logs` tells which process wrote
+// a line. A JSON line of a worker is the exception (see `forward`).
 function consoleLabel(serviceName) {
   return serviceName.replace(/^workhorse-demo-(worker-)?/, "");
 }
@@ -182,9 +182,30 @@ for (const output of [process.stdout, process.stderr]) {
   });
 }
 
-function forward(stream, tag, output) {
+/** Whether `line` is one JSON object, such as a worker record that the SDK writes (ADR 0131). */
+function isJsonObject(line) {
+  if (!line.startsWith("{") || !line.endsWith("}")) return false;
+  try {
+    const value = JSON.parse(line);
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+// Each worker writes its records to standard output as JSON lines. Such a line goes to the container
+// log without the label, so each line of `docker logs` is one JSON object that a log collector can
+// read. The `service.name` of its resource names the worker. Each other line keeps the label. A line
+// longer than the limit of `readLines` comes in parts, and each part keeps the label.
+function forward(stream, tag, output, { jsonWithoutLabel = false } = {}) {
   if (!stream) return;
-  readLines(stream, output, (line) => brokenOutputs.has(output) || output.write(`${tag}${line}\n`));
+  readLines(
+    stream,
+    output,
+    (line) =>
+      brokenOutputs.has(output) ||
+      output.write(jsonWithoutLabel && isJsonObject(line) ? `${line}\n` : `${tag}${line}\n`),
+  );
 }
 
 // Each process connects under its service name, so `pg_stat_activity` names the process that holds a
@@ -210,12 +231,16 @@ function launch({ name, command, arguments: arguments_, environment }) {
     if (env[variable])
       env[variable] = withApplicationName(env[variable], env.WORKHORSE_DEMO_SERVICE_NAME);
   }
+  // The SDK writes this name as `service.name` in each JSON line. Each process gets its own name,
+  // also when the container environment sets one.
+  env.OTEL_SERVICE_NAME = env.WORKHORSE_DEMO_SERVICE_NAME;
   const child = spawn(command, arguments_, {
     env,
     stdio: ["inherit", "pipe", "pipe"],
   });
   const tag = `${consoleLabel(env.WORKHORSE_DEMO_SERVICE_NAME).padEnd(labelWidth)} | `;
-  forward(child.stdout, tag, process.stdout);
+  const worker = env.WORKHORSE_DEMO_SERVICE_NAME.startsWith("workhorse-demo-worker-");
+  forward(child.stdout, tag, process.stdout, { jsonWithoutLabel: worker });
   forward(child.stderr, tag, process.stderr);
   const exited = new Promise((resolve) => {
     child.once("error", (error) => {

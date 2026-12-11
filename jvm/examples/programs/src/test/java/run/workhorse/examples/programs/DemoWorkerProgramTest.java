@@ -53,7 +53,6 @@ import run.workhorse.Queue;
 import run.workhorse.TaskDetail;
 import run.workhorse.TaskState;
 import run.workhorse.Worker;
-import run.workhorse.WorkhorseTelemetry;
 import run.workhorse.examples.ExampleDatabase;
 import run.workhorse.examples.IsolatedExampleDatabase;
 import run.workhorse.internal.telemetry.StdoutLogWriter;
@@ -78,11 +77,11 @@ class DemoWorkerProgramTest {
   }
 
   /**
-   * ADR 0131, section 7: without a demo log file, the demo worker gives the SDK its logger, so each
-   * worker record goes to {@code java.util.logging}, and not to OpenTelemetry or standard output.
+   * ADR 0131: the demo worker gives the SDK no logger and no telemetry, so each worker record goes
+   * to standard output as one JSON line, and not to {@code java.util.logging}.
    */
   @Test
-  void itGivesTheSdkItsLoggerSoNoRecordGoesToStandardOutput() {
+  void itGivesTheSdkNoLoggerSoEachRecordGoesToStandardOutput() {
     List<String> logged = new CopyOnWriteArrayList<>();
     java.util.logging.Handler handler =
         new java.util.logging.Handler() {
@@ -97,47 +96,6 @@ class DemoWorkerProgramTest {
           @Override
           public void close() {}
         };
-    Logger logger = Logger.getLogger(Worker.class.getName());
-    List<String> stdout = new CopyOnWriteArrayList<>();
-    StdoutLogWriter previous =
-        StdoutLogWriter.replaceProcess(
-            new StdoutLogWriter(
-                line -> stdout.add(new String(line, StandardCharsets.UTF_8)), message -> {}));
-    logger.addHandler(handler);
-    try {
-      Worker worker =
-          DemoWorkerProgram.buildWorker(
-              DemoWorkerProgram.dataSource("postgres://demo@localhost:5432/demo"),
-              Optional.empty(),
-              "demo-jvm-logger");
-      worker.pause();
-    } finally {
-      logger.removeHandler(handler);
-      StdoutLogWriter.replaceProcess(previous);
-    }
-    assertTrue(
-        logged.stream().anyMatch(message -> message.contains("event.name=workhorse.worker.paused")),
-        logged.toString());
-    assertEquals(List.of(), stdout);
-  }
-
-  /**
-   * ADR 0131, section 7: with a demo log file, the demo worker has no logger. The OpenTelemetry
-   * bridge of the file is the one destination of each worker record, so the file keeps the
-   * structured attributes and the debug records, and standard output gets nothing.
-   */
-  @Test
-  void withALogFileTheOpenTelemetryBridgeWritesEachWorkerRecordWithItsAttributes(
-      @TempDir Path directory) throws IOException {
-    DemoLogFile file =
-        DemoLogFile.fromEnvironment(
-                Map.of(
-                    "WORKHORSE_DEMO_LOG_DIRECTORY",
-                    directory.toString(),
-                    "WORKHORSE_DEMO_SERVICE_NAME",
-                    "workhorse-demo-worker-jvm"))
-            .orElseThrow();
-    java.util.logging.Handler handler = file.julHandler();
     Logger root = Logger.getLogger("");
     List<String> stdout = new CopyOnWriteArrayList<>();
     StdoutLogWriter previous =
@@ -150,34 +108,22 @@ class DemoWorkerProgramTest {
           DemoWorkerProgram.buildWorker(
               DemoWorkerProgram.dataSource("postgres://demo@localhost:5432/demo"),
               Optional.empty(),
-              "demo-jvm-file",
-              Optional.of(WorkhorseTelemetry.of(file.openTelemetry())));
+              "demo-jvm-stdout");
       worker.pause();
     } finally {
       root.removeHandler(handler);
       StdoutLogWriter.replaceProcess(previous);
     }
-    assertEquals(List.of(), stdout);
-    List<String> lines = Files.readAllLines(file.path());
-    List<String> registered =
-        lines.stream()
-            .filter(line -> line.contains("\"eventName\":\"workhorse.handler.registered\""))
-            .toList();
-    assertEquals(2, registered.size(), lines.toString());
-    assertTrue(registered.get(0).contains("\"severityText\":\"DEBUG\""), registered.get(0));
-    String language = registered.get(0);
-    assertTrue(language.contains("\"workhorse.worker.id\":\"demo-jvm-file\""), language);
-    assertTrue(
-        language.contains(
-            "\"workhorse.task.type\":\"" + DemoWorkerProgram.LANGUAGE_TASK_TYPE + "\""),
-        language);
-    assertFalse(language.contains("\"attributes\":{}"), language);
     List<String> paused =
-        lines.stream()
+        stdout.stream()
             .filter(line -> line.contains("\"eventName\":\"workhorse.worker.paused\""))
             .toList();
-    assertEquals(1, paused.size(), lines.toString());
-    assertTrue(paused.get(0).contains("\"workhorse.worker.id\":\"demo-jvm-file\""), paused.get(0));
+    assertEquals(1, paused.size(), stdout.toString());
+    String line = paused.get(0).strip();
+    assertTrue(line.startsWith("{") && line.endsWith("}"), line);
+    assertTrue(line.contains("\"workhorse.worker.id\":\"demo-jvm-stdout\""), line);
+    assertEquals(
+        List.of(), logged.stream().filter(message -> message.contains("workhorse.")).toList());
   }
 
   @Test

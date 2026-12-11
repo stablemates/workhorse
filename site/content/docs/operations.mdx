@@ -483,6 +483,20 @@ bounded buffer, drops the lines above it, and later writes one `workhorse.log.re
 record with the count. On Linux and macOS, a write of the TypeScript worker to a file or a
 terminal waits.
 
+#### Limit the size of the container log
+
+A container runtime keeps the standard output of each container in a log on the host. Workhorse
+does not rotate that log. The default log driver of Docker, `json-file`, does not rotate it either.
+Thus the log of a worker that runs for a long time can fill the disk of the host.
+
+1. For Docker, set `max-size` and `max-file` for the `json-file` driver. Set them in
+   `daemon.json` for all containers, or with `--log-opt` for one container.
+2. Alternatively, use the Docker `local` log driver. It rotates its files without configuration.
+3. On Kubernetes, the kubelet rotates the log of each container. Its configuration sets the limits.
+
+A setting in `daemon.json` applies only to a container that starts after the Docker daemon
+restarts.
+
 #### Use your own logger instead
 
 If you give Workhorse a logger, or register a telemetry provider, the worker writes each record
@@ -736,33 +750,38 @@ More detail: [Telemetry: RPC logs](https://github.com/stablemates/workhorse/blob
 
 </details>
 
-#### Read the demo log files
+#### Read the demo logs
 
-The demo writes the same structured records to local files. The demo server and the demo worker
-each write to a separate file. The files rotate when they get large.
+The demo runs one worker for each of the seven languages. Each demo worker gives the SDK no logger,
+so it writes its records to standard output in the format of this page.
 
-**Example.** A developer runs the demo in plain mode. A demo worker fails a task.
+**Example.** A developer runs the demo. A demo worker fails a task.
 
-1. The worker writes its failure record to its own local log file.
-2. The developer reads the record in the file. The demo exports nothing.
+1. The Go worker writes its failure record as one JSON line on standard output.
+2. The demo launcher shows the line on the console, with the name `go` in front.
 3. The developer starts the demo again in telemetry mode.
-4. The same records now also go to the OTLP backend, in the same format.
+4. The TypeScript workers now send their records to the OTLP backend. The other workers still write
+   to standard output.
 
-Plain mode keeps the local files and does not export traces or metrics. Telemetry mode adds OTLP
-export to the same pipeline. Thus, a local record and its copy in the backend have the same format.
+The development launcher sets the debug level for each worker, so the console also shows the
+claims and the handler boundaries. It also keeps each line of a process in a console log file. In
+the demo image, each worker record goes to the container log as one JSON line without a name in
+front, so `docker logs` gives one JSON object on each line.
 
 <details>
-<summary>Reference: demo log files</summary>
+<summary>Reference: demo logs</summary>
 
-- Path: `logs/<environment>/<service>.ndjson` under the repository root.
-- `WORKHORSE_DEMO_ENV` sets `<environment>`. The default is `development`.
-- A file rotates before it would pass 10,485,760 bytes. The demo keeps five numbered archives.
-- `WORKHORSE_DEMO_LOG_DIRECTORY`, `WORKHORSE_DEMO_LOG_MAX_BYTES`, and `WORKHORSE_DEMO_LOG_ARCHIVES`
-  override the root, the byte limit, and the archive count.
+- The development launcher sets `WORKHORSE_LOG_LEVEL=debug` for each demo worker.
+- Each launcher sets `OTEL_SERVICE_NAME` of each process to its service name, such as
+  `workhorse-demo-worker-go`.
+- Console log file: `logs/<environment>/<service>.console.log` under the repository root.
+  `WORKHORSE_DEMO_ENV` sets `<environment>`. The default is `development`.
+- A console log file rotates before it would pass 10,485,760 bytes. The launcher keeps five numbered
+  archives.
 - `WORKHORSE_DEMO_TELEMETRY = "true"` adds one OTLP log processor plus trace and metric
-  instrumentation.
+  instrumentation to the Node processes. The TypeScript workers then register a telemetry provider.
 
-More detail: [Telemetry: Demo log files](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#demo-log-files).
+More detail: [Telemetry: Demo logs](https://github.com/stablemates/workhorse/blob/main/docs/architecture/telemetry.md#demo-logs).
 
 </details>
 

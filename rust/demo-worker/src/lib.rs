@@ -1,5 +1,4 @@
 //! The Rust worker process the Workhorse demo runs beside its TypeScript, Python, and Go workers.
-pub mod log_file;
 
 use std::future::Future;
 use std::time::Duration;
@@ -125,7 +124,7 @@ pub async fn wait_for_schema<F: Future<Output = ()>>(
             Ok(()) => return Ok(true),
             Err(Error::Compatibility { code: CompatibilityCode::SchemaNotInstalled }) => {
                 if !logged {
-                    tracing::info!("Waiting for the demo server to install the Workhorse schema");
+                    eprintln!("Waiting for the demo server to install the Workhorse schema");
                     logged = true;
                 }
             }

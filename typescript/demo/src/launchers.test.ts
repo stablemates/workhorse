@@ -22,6 +22,7 @@ async function launchPlan(
     keepRunning = false,
     environment = {},
     stdout,
+    stderr,
     onKill,
     onSpawn,
     onHealthCheck,
@@ -32,6 +33,7 @@ async function launchPlan(
     keepRunning?: boolean;
     environment?: NodeJS.ProcessEnv;
     stdout?: { on(event: string, listener: () => void): void; write?(text: string): boolean };
+    stderr?: { on(event: string, listener: () => void): void; write?(text: string): boolean };
     onKill?: () => void;
     onSpawn?: () => void;
     // Runs when the launcher asks the server for `/up`, before the answer.
@@ -48,6 +50,8 @@ async function launchPlan(
   const streams = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
   // How many processes had started when the launcher first asked the server for `/up`.
   const launchedAtFirstHealthCheck: number[] = [];
+  // The lines of each console file of `scripts/dev.ts`, by path.
+  const consoleFiles = new Map<string, string[]>();
   // The sandbox gives the launcher its imports, so remove every import statement.
   const source = (await readFile(path, "utf8")).replaceAll(/^import [^;]+;$/gm, "");
   const code = ts.transpileModule(source, {
@@ -61,27 +65,28 @@ async function launchPlan(
         ...environment,
       },
       stdout,
+      stderr,
       execPath: "node",
       platform: "linux",
       on() {},
       once() {},
     },
     console: { log() {}, error() {} },
-    // The console files of `scripts/dev.ts`: no file opens.
+    // The console files of `scripts/dev.ts`: no file opens. Each file keeps the lines it gets.
     RotatingFile: class {
-      append() {
+      constructor(private readonly file: { path: string }) {}
+      append(lines: string[]) {
+        consoleFiles.set(this.file.path, [...(consoleFiles.get(this.file.path) ?? []), ...lines]);
         return Promise.resolve();
       }
       flush() {
         return Promise.resolve();
       }
     },
-    demoLogFile: () => ({}),
+    consoleLogFile: (service: string, deployment: string) => ({
+      path: `${deployment}/${service}.console.log`,
+    }),
     readLines,
-    resolvePath: (...segments: string[]) => {
-      const joined = segments.join("/");
-      return joined.startsWith("/") ? joined : `/repository/${joined}`;
-    },
     setImmediate,
     setTimeout: () => ({ unref() {} }),
     clearTimeout() {},
@@ -113,8 +118,28 @@ async function launchPlan(
       };
     },
   });
-  return { launches, launchedAtFirstHealthCheck, streams };
+  return { launches, launchedAtFirstHealthCheck, streams, consoleFiles };
 }
+
+/** One worker record as the SDK writes it to standard output (ADR 0131). */
+const workerRecord =
+  '{"timestamp":"2026-12-11T00:00:00.000Z","observedTimestamp":"2026-12-11T00:00:00.000Z",' +
+  '"severityText":"DEBUG","severityNumber":5,"eventName":"workhorse.task.claimed",' +
+  '"body":"Task claimed","attributes":{},' +
+  '"resource":{"service.name":"workhorse-demo-worker-python","telemetry.sdk.language":"python"},' +
+  '"scope":{"name":"workhorse"}}';
+
+/** The service names of the eight workers that each launcher starts with a staging database. */
+const workerServices = [
+  "workhorse-demo-worker-typescript",
+  "workhorse-demo-worker-python",
+  "workhorse-demo-worker-go",
+  "workhorse-demo-worker-rust",
+  "workhorse-demo-worker-ruby",
+  "workhorse-demo-worker-jvm",
+  "workhorse-demo-worker-dotnet",
+  "workhorse-demo-worker-staging",
+];
 
 describe.each(["scripts/dev.ts", "typescript/demo/container-entrypoint.mjs"])("%s", (path) => {
   it("starts exactly one isolated staging worker only when its database exists", async () => {
@@ -224,21 +249,101 @@ async function serviceNames(path: string) {
   return launches.map(({ env }) => env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-server");
 }
 
-describe("scripts/dev.ts log directory", () => {
-  it("names the repository log directory for every process", async () => {
-    const { launches } = await launchPlan("scripts/dev.ts");
-    expect(launches.map(({ env }) => env.WORKHORSE_DEMO_LOG_DIRECTORY)).toEqual(
-      launches.map(() => "/repository/logs"),
-    );
+describe("scripts/dev.ts worker records", () => {
+  // ADR 0131: each worker writes its records to standard output. The launcher shows the debug
+  // records too.
+  it("sets the debug level for each worker and for no other process", async () => {
+    const { launches } = await launchPlan("scripts/dev.ts", "postgres://secondary/staging", {
+      environment: { WORKHORSE_DEMO_DASHBOARD_DEV: "true" },
+    });
+    const debug = launches
+      .filter(({ env }) => env.WORKHORSE_LOG_LEVEL === "debug")
+      .map(({ env }) => env.WORKHORSE_DEMO_SERVICE_NAME);
+    expect(debug).toEqual(workerServices);
+    expect(launches).toHaveLength(workerServices.length + 2);
   });
 
-  it("gives every process one absolute directory for a relative override", async () => {
-    const { launches } = await launchPlan("scripts/dev.ts", undefined, {
-      environment: { WORKHORSE_DEMO_LOG_DIRECTORY: "review-logs" },
+  it("shows the JSON line of each worker with its name in front and keeps it in the console file", async () => {
+    const written: string[] = [];
+    const { streams, consoleFiles } = await launchPlan("scripts/dev.ts", undefined, {
+      stdout: { on() {}, write: (text) => (written.push(text), true) },
     });
-    expect(new Set(launches.map(({ env }) => env.WORKHORSE_DEMO_LOG_DIRECTORY))).toEqual(
-      new Set(["/repository/review-logs"]),
-    );
+    streams.get("workhorse-demo-worker-python")!.stdout.write(`${workerRecord}\n`);
+    await nextTurn();
+    await nextTurn();
+    expect(written).toEqual([`python     | ${workerRecord}\n`]);
+    const file = consoleFiles.get("development/workhorse-demo-worker-python.console.log");
+    expect(file).toHaveLength(1);
+    expect(file![0]).toMatch(/^\S+Z stdout \{/);
+    expect(file![0]!.endsWith(`stdout ${workerRecord}\n`)).toBe(true);
+  });
+});
+
+describe.each(["scripts/dev.ts", "typescript/demo/container-entrypoint.mjs"])(
+  "%s service name",
+  (path) => {
+    // The SDK writes `OTEL_SERVICE_NAME` as the `service.name` of each JSON line.
+    it("gives each process its own service name, also when the environment sets one", async () => {
+      const { launches } = await launchPlan(path, "postgres://secondary/staging", {
+        environment: { OTEL_SERVICE_NAME: "one-name-for-all" },
+      });
+      for (const { env } of launches) {
+        expect(env.OTEL_SERVICE_NAME).toBe(
+          env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-server",
+        );
+      }
+    });
+  },
+);
+
+describe("typescript/demo/container-entrypoint.mjs worker records", () => {
+  const entrypoint = "typescript/demo/container-entrypoint.mjs";
+
+  async function containerLog(service: string, source: "stdout" | "stderr", lines: string[]) {
+    const written: string[] = [];
+    const output = { on() {}, write: (text: string) => (written.push(text), true) };
+    const { streams } = await launchPlan(entrypoint, "postgres://secondary/staging", {
+      stdout: output,
+      stderr: output,
+    });
+    const stream = streams.get(service)![source];
+    stream.write(lines.map((line) => `${line}\n`).join(""));
+    await nextTurn();
+    return written;
+  }
+
+  // ADR 0131: `docker logs` gives one JSON object on each line of a worker record.
+  it.each(workerServices)("writes a JSON line of %s without a label", async (service) => {
+    expect(await containerLog(service, "stdout", [workerRecord])).toEqual([`${workerRecord}\n`]);
+  });
+
+  it("keeps the label of each other line of a worker", async () => {
+    const written = await containerLog("workhorse-demo-worker-go", "stdout", [
+      "Waiting for the demo server to install the Workhorse schema",
+      "{not json}",
+      "[1,2]",
+      '{"timestamp":"2026-12-11T00:00:00.000Z"',
+      ` ${workerRecord}`,
+    ]);
+    expect(written).toEqual([
+      "go         | Waiting for the demo server to install the Workhorse schema\n",
+      "go         | {not json}\n",
+      "go         | [1,2]\n",
+      'go         | {"timestamp":"2026-12-11T00:00:00.000Z"\n',
+      `go         |  ${workerRecord}\n`,
+    ]);
+  });
+
+  it("keeps the label of a JSON line on standard error", async () => {
+    expect(await containerLog("workhorse-demo-worker-ruby", "stderr", [workerRecord])).toEqual([
+      `ruby       | ${workerRecord}\n`,
+    ]);
+  });
+
+  it("keeps the label of a JSON line of the server", async () => {
+    expect(await containerLog("workhorse-demo-server", "stdout", [workerRecord])).toEqual([
+      `server     | ${workerRecord}\n`,
+    ]);
   });
 });
 

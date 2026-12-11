@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Npgsql;
 using Workhorse.Tests.Testing;
 using static Workhorse.DemoWorker.DemoWorkerProgram;
@@ -18,8 +19,10 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
     /// <summary>
     /// Runs the program as its own process, as the JVM test runs <c>DemoWorkerProgram</c>. The
     /// program must read its environment, serve its three queues, refuse a task for another
-    /// language, and drain and deregister on SIGTERM. Only this test runs a worker on the demo
-    /// queues, because the scratch database is shared and the queue names are fixed.
+    /// language, and drain and deregister on SIGTERM. The worker has no logger, so it writes each
+    /// worker record to standard output as one JSON line, debug records too (ADR 0131). Only this
+    /// test runs a worker on the demo queues, because the scratch database is shared and the queue
+    /// names are fixed.
     /// </summary>
     [Fact]
     public async Task TheProgramReadsItsEnvironmentRunsATaskAndDrainsOnSigterm()
@@ -41,9 +44,21 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
         start.Environment["DATABASE_URL_PRIMARY"] = url;
         start.Environment["WORKHORSE_DEMO_MODE"] = "development";
         start.Environment["WORKHORSE_WORKER_POLL_MS"] = "50";
+        start.Environment["WORKHORSE_LOG_LEVEL"] = "debug";
         var output = new StringBuilder();
+        var standardOutput = new List<string>();
         using var program = new Process { StartInfo = start };
-        program.OutputDataReceived += (_, line) => { lock (output) { output.AppendLine(line.Data); } };
+        program.OutputDataReceived += (_, line) =>
+        {
+            lock (output)
+            {
+                output.AppendLine(line.Data);
+                if (line.Data is not null)
+                {
+                    standardOutput.Add(line.Data);
+                }
+            }
+        };
         program.ErrorDataReceived += (_, line) => { lock (output) { output.AppendLine(line.Data); } };
         var clock = Stopwatch.StartNew();
         Assert.True(program.Start());
@@ -141,6 +156,24 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
             }
 
             Assert.Equal(0, await RegisteredAsync(program.Id));
+
+            // Each worker record is one JSON object on its own line of standard output.
+            List<JsonElement> records;
+            lock (output)
+            {
+                records = [.. standardOutput
+                    .Where(line => line.StartsWith('{'))
+                    .Select(line => JsonDocument.Parse(line).RootElement.Clone())];
+            }
+
+            static string? EventName(JsonElement record) =>
+                record.TryGetProperty("eventName", out var name) ? name.GetString() : null;
+            Assert.Contains(records, record =>
+                EventName(record) == "workhorse.task.claimed"
+                && record.GetProperty("severityText").GetString() == "DEBUG");
+            Assert.Contains(records, record =>
+                EventName(record) == "workhorse.task.execution_finished"
+                && record.GetProperty("attributes").GetProperty("workhorse.task.id").GetString() == language.ToString());
         }
         finally
         {

@@ -46,24 +46,24 @@ The demo needs these prerequisites:
 
 No PostgreSQL extensions are required; recurring work runs through the workers themselves.
 
-Every demo process writes structured logs to `logs/<environment>/<service>.ndjson`, such as
-`logs/development/workhorse-demo-server.ndjson` and
-`logs/development/workhorse-demo-worker-python.ndjson`. All processes use one record format, so
-this command shows the records of all languages in time order:
-
-```bash
-cat logs/development/*.ndjson | jq -sc 'sort_by(.timestamp)[] | {timestamp, service: .resource["service.name"], severityText, eventName, body}'
-```
-
-`WORKHORSE_DEMO_ENV` supplies the dashboard and telemetry label and the `<environment>` directory;
-it defaults to `development`. Each file rotates at 10 MiB and retains five archives. Set
-`WORKHORSE_DEMO_LOG_MAX_BYTES`, `WORKHORSE_DEMO_LOG_ARCHIVES`, or `WORKHORSE_DEMO_LOG_DIRECTORY` to
-override those defaults.
+Each demo worker writes its worker records to standard output, one JSON object on each line, in
+the format of [ADR 0131](../../docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md).
+The demo gives no SDK a logger, so the records of all seven languages have one format. The launcher
+sets `WORKHORSE_LOG_LEVEL=debug` for each worker, so the console also shows the debug records. The
+demo writes no log file of its own records.
 
 The console puts the short name of the process in front of each line, such as `go | ...`. The
-launcher also keeps the console output of each process in `logs/<environment>/<service>.console.log`,
-which holds compiler output and crashes too. [Demo log
-files](../../docs/architecture/telemetry.md#demo-log-files) gives the record format.
+launcher also keeps each line of each process in `logs/<environment>/<service>.console.log`, with
+the compiler output and crashes. `WORKHORSE_DEMO_ENV` supplies the dashboard and telemetry label
+and the `<environment>` directory; it defaults to `development`. Each console log file rotates at
+10 MiB and keeps five archives. This command shows the worker records of all languages in time
+order:
+
+```bash
+cat logs/development/workhorse-demo-worker-*.console.log | grep -o ' stdout {.*' | cut -c9- | jq -sc 'sort_by(.timestamp)[] | {timestamp, service: .resource["service.name"], severityText, eventName, body}'
+```
+
+[Demo logs](../../docs/architecture/telemetry.md#demo-logs) gives the details.
 
 The observability demo additionally exports logs, traces, and metrics to a local SigNoz collector. Install the
 supported SigNoz Foundry CLI, then start SigNoz and the instrumented demo from the repository root:
@@ -75,13 +75,15 @@ pnpm demo:otel
 
 Open SigNoz at `http://signoz.localhost:43155`. The server and worker appear as separate services, while HTTP,
 PostgreSQL, Node.js runtime, and Workhorse queue, execution, schedule, maintenance, and fleet telemetry share
-the same local OTLP endpoint. Structured logs retain their active trace context, so SigNoz can correlate
-handler activity with its trace. The server owns the database-wide metric observations, so queue and worker
+the same local OTLP endpoint. The log records of the Node processes keep their active trace context, so
+SigNoz can correlate handler activity with its trace. In this mode, the TypeScript workers send their worker
+records to SigNoz and not to standard output. The workers of the other languages still write theirs to
+standard output. The server owns the database-wide metric observations, so queue and worker
 gauges are not duplicated by the worker process. `signoz:up` also reconciles the version-controlled
 **Workhorse Operations**, **Workhorse Reliability**, and **Workhorse tasks** dashboards. Run
 `pnpm signoz:dashboards` to apply dashboard changes without restarting SigNoz. Run
-`pnpm signoz:down` to stop the containers without deleting their volumes. Plain `pnpm demo` installs only
-the local log pipeline and does not require SigNoz. The loopback-only local stack uses SigNoz impersonation
+`pnpm signoz:down` to stop the containers without deleting their volumes. Plain `pnpm demo` exports nothing
+and does not require SigNoz. The loopback-only local stack uses SigNoz impersonation
 mode, so any process on this machine has administrator access to it.
 
 From the repository root, run the complete demo with one command:

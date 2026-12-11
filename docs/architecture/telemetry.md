@@ -1313,6 +1313,18 @@ the same exposure, and a container runtime or a log agent reads standard output 
 the default threshold, an accepted heartbeat writes no record. The mitigation is
 `WORKHORSE_LOG_LEVEL=off`, or a logger of the application with its own buffer.
 
+**The container log.** A container runtime keeps the standard output of each container in a log on
+the host. Workhorse does not rotate or limit that log. The runtime or the operator must do it:
+
+| Runtime                        | Rotation without configuration                               | Settings                                                                      |
+| ------------------------------ | ------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| Docker, `json-file` log driver | None. The log grows until the container is removed.          | `max-size` and `max-file` in `log-opts` of `daemon.json`, or `--log-opt`      |
+| Docker, `local` log driver     | Yes. The driver keeps a fixed number of files of fixed size. | `max-size` and `max-file`                                                     |
+| Kubernetes                     | Yes. The kubelet rotates the log of each container.          | `containerLogMaxSize` and `containerLogMaxFiles` of the kubelet configuration |
+
+`json-file` is the default log driver of Docker. A setting in `daemon.json` applies only to a
+container that starts after the daemon restarts.
+
 **Write errors and a closed output.** An error of the encoder or the writer never reaches worker
 code, a handler, or an application callback. If a write fails with `EPIPE`, `EBADF`, or a closed
 handle, the writer turns off the route for the life of the process. It reports
@@ -1911,95 +1923,67 @@ pass can remove more rows than the rate limiter can admit between passes.
 - A failed periodic pass emits `workhorse.demo.audit_retention_failed`.
 - A failed startup pass prevents the server from accepting traffic.
 
-#### Demo log files
+#### Demo logs
 
-Each demo process writes its log records to one local NDJSON file. One record format and one path
-rule apply to every process, so an operator can read the records of all languages together.
+The demo writes no log file of its own records. Each demo worker writes its worker records to
+standard output in the JSON line format of [ADR
+0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md). Thus the
+records of all seven languages have one format, and an operator can read them together.
 
-The path is `<root>/<environment>/<service>.ndjson`. `<service>` is the value of
-`WORKHORSE_DEMO_SERVICE_NAME`, such as `workhorse-demo-worker-go`. `WORKHORSE_DEMO_ENV` supplies
-these values and defaults to `development`:
+##### Demo workers
 
-- the dashboard environment, `<environment>`
-- the OpenTelemetry `deployment.environment.name` and `deployment.environment` resource attributes
+No demo worker gives the SDK a logger, so the logger of the application never wins (ADR 0131,
+section 3):
 
-Each line is one JSON object. Its keys come in this order:
+| Worker     | How the worker gets no logger                                                                                                                                  |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript | `telemetry-register.mjs` registers no Workhorse provider when `WORKHORSE_DEMO_TELEMETRY` is not `"true"`.                                                      |
+| Python     | The worker sets no OpenTelemetry logger provider. The demo image installs no `telemetry` extra.                                                                |
+| Go         | `WorkerOptions.Logger` is nil.                                                                                                                                 |
+| Rust       | The process installs no `tracing` subscriber.                                                                                                                  |
+| Ruby       | `Worker.new` gets no `logger:`.                                                                                                                                |
+| JVM        | The worker calls no `Worker.Builder.logger` and gets no telemetry. The demo worker has no OpenTelemetry API jar, so no logs bridge exists.                     |
+| .NET       | `Workhorse.Hosting` sets `WorkerOptions.LoggerFactory` from the container. A `PostConfigure<WorkerOptions>` of the demo, which runs after it, sets it to null. |
 
-| Key                 | Value                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------- |
-| `timestamp`         | The time of the record, in UTC with milliseconds, such as `2026-11-21T15:12:55.802Z`.                 |
-| `observedTimestamp` | The time when the process wrote the record, in the same format.                                       |
-| `severityText`      | `DEBUG`, `INFO`, `WARN`, `ERROR`, or `FATAL`.                                                         |
-| `severityNumber`    | The OpenTelemetry severity number: 5, 9, 13, 17, or 21.                                               |
-| `eventName`         | The Workhorse event name, such as `workhorse.task.completed`. A record without a name has no key.     |
-| `body`              | The text of the record.                                                                               |
-| `attributes`        | The attributes of the record, without `event.name`.                                                   |
-| `resource`          | `service.name`, the deployment environment, `host.name`, `process.pid`, and `telemetry.sdk.language`. |
-| `scope`             | The `name` of the logger or the instrumentation scope.                                                |
+Both launchers set `OTEL_SERVICE_NAME` of each process to its `WORKHORSE_DEMO_SERVICE_NAME`, such as
+`workhorse-demo-worker-go`. The SDK writes that value as `service.name` in each JSON line. The
+launchers replace a value from their own environment, so each process has its own name.
+`scripts/dev.ts` also sets `WORKHORSE_LOG_LEVEL=debug` for each worker, so the console shows the
+debug records too. The demo image does not set the level, so the workers write info and above.
 
-A writer rotates the file before the next record would take the current file past 10,485,760
-bytes. It keeps five numbered archives. These variables override the defaults:
+The demo writes its own output as text lines. Examples are the schema wait of a worker, the host
+lifetime records of the .NET worker, and the `[workhorse-demo]` lines of the Node processes.
 
-| Variable                       | Overrides     |
-| ------------------------------ | ------------- |
-| `WORKHORSE_DEMO_LOG_DIRECTORY` | root          |
-| `WORKHORSE_DEMO_LOG_MAX_BYTES` | byte limit    |
-| `WORKHORSE_DEMO_LOG_ARCHIVES`  | archive count |
+##### OpenTelemetry export of the Node processes
 
-A process stops at startup if a limit is not a positive integer. A write that fails does not stop
-the worker. The writer reports the first failure to standard error.
+The demo preload `telemetry.cjs` installs one `NodeSDK`. If `WORKHORSE_DEMO_TELEMETRY = "true"`, it
+adds exactly one OTLP log processor plus automatic trace and metric instrumentation. Otherwise, it
+adds no log processor, and the trace and metric exporters stay disabled.
 
-The processes use different `service.name` values, so no two processes write the same file.
-
-##### Node processes
-
-The demo preload `telemetry.cjs` installs one `NodeSDK` and one rotating file log processor. The
-preload resolves the default root from its own location: the `logs/` directory of the repository.
-It does not use the working directory.
-
-A second preload, `telemetry-register.mjs`, registers the Workhorse OpenTelemetry provider. It
-loads with `--import`, so it registers the provider on the ESM instance of `@stablemates/workhorse`
-that the application imports. Under the `tsx` loader of the development demo, a `require` from the
-CommonJS preload gets a second, CommonJS instance of the SDK sources. A provider on that instance
-receives no SDK record.
-
-If `WORKHORSE_DEMO_TELEMETRY = "true"`, the same SDK adds exactly one OTLP log processor plus
-automatic trace and metric instrumentation. Otherwise, the trace and metric exporters stay disabled.
-Local structured logs stay active.
-
-##### Other demo workers
-
-The Python, Go, Rust, Ruby, JVM, and .NET demo workers write the file only if
-`WORKHORSE_DEMO_LOG_DIRECTORY` names a directory. `scripts/dev.ts` sets it to the `logs/` directory
-of the repository, and the demo image sets it to `/opt/workhorse-demo/logs`. Each worker takes the
-records from the structured log channel of its SDK:
-
-| Worker | Source of the records                                                                                                                                                              |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Python | An OpenTelemetry logger provider, plus a `logging` handler for the records that the SDK writes to `logging`.                                                                       |
-| Go     | A `slog` handler next to the JSON console handler.                                                                                                                                 |
-| Rust   | A `tracing` layer. A record also gets the fields of its spans, apart from the `otel.*` fields.                                                                                     |
-| Ruby   | The `Logger` that the worker gives the SDK. The worker reads the event name and the attributes back from the text of the SDK.                                                      |
-| JVM    | An OpenTelemetry logs bridge for the events of the cross-language set, plus a `java.util.logging` handler for the other records. The handler skips an event that the bridge wrote. |
-| .NET   | An `ILoggerProvider`. The `EventId` name gives the event name, and the template values give the attributes.                                                                        |
-
-The Python provider also writes each record to `logging`, because the Python SDK writes its worker
-events only to the OpenTelemetry logs API. Without a provider, the Python worker shows no event.
-
-The files of the Node, Python, Ruby, and JVM processes hold every severity. The Go, Rust, and .NET
-files hold the debug records of Workhorse and the info records of every library. The consoles show
-info and above.
+A second preload, `telemetry-register.mjs`, registers the Workhorse OpenTelemetry provider only if
+`WORKHORSE_DEMO_TELEMETRY = "true"`. A registered provider wins, so the TypeScript workers then send
+their worker records to OTLP and not to standard output. The preload loads with `--import`, so it
+registers the provider on the ESM instance of `@stablemates/workhorse` that the application
+imports. Under the `tsx` loader of the development demo, a `require` from the CommonJS preload gets
+a second, CommonJS instance of the SDK sources. A provider on that instance receives no SDK record.
 
 ##### Console output
 
 `scripts/dev.ts` reads the standard output and the standard error of each process. It writes each
-line to its own console with the short service name in front, such as `python | ...`. It also
-appends each line to `<root>/<environment>/<service>.console.log` with a UTC timestamp and the
-stream name. That file keeps the output that the structured log does not hold, such as compiler
-output and a crash. It rotates with the same limits. The demo image does not write this file.
+line to its own console with the short service name in front, such as `python | ...`. This
+includes the JSON lines of the workers. It also appends each line to
+`logs/<environment>/<service>.console.log` in the repository, with a UTC timestamp and the stream
+name. `WORKHORSE_DEMO_ENV` gives `<environment>` and defaults to `development`. The file keeps each
+line of the process, also text such as compiler output and a crash. The launcher rotates the file
+before the next line would take it past 10,485,760 bytes, and keeps five numbered archives. The
+demo image does not write this file.
 
-`container-entrypoint.mjs` also puts the short service name in front of each line, so the container
-log tells which process wrote a line. It writes no color codes and no console file.
+`container-entrypoint.mjs` puts the short service name in front of each line, so the container log
+tells which process wrote a line. A line of the standard output of a worker that is one JSON object
+is the exception: it goes to the container log unchanged. Thus `docker logs` gives each worker
+record as one JSON object on one line, and `service.name` names the worker. A JSON line of the
+server, a JSON line on standard error, and each part of a long line keep the label. The entry point
+writes no color codes and no file.
 
 Both launchers split the output with `typescript/demo/console-lines.cjs`. A line longer than 65,536
 characters goes out in parts of at most that length, so a line without a line end cannot fill the

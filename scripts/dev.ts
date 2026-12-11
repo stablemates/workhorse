@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process";
-import { resolve as resolvePath } from "node:path";
 import type { Readable } from "node:stream";
 import { readLines } from "../typescript/demo/console-lines.cjs";
-import { RotatingFile, demoLogFile } from "../typescript/demo/file-log-exporter.cjs";
+import { RotatingFile, consoleLogFile } from "./console-log-file.js";
 
 const usesProcessGroups = process.platform !== "win32";
 const forceKillAfterMs = 5_000;
@@ -14,10 +13,6 @@ const publicPort = Number(process.env.PORT ?? 3000);
 const dashboardDevPort = Number(process.env.WORKHORSE_DASHBOARD_DEV_PORT ?? 4173);
 const mode = process.env.WORKHORSE_DEMO_MODE ?? "development";
 const logEnvironment = process.env.WORKHORSE_DEMO_ENV ?? "development";
-// Every demo worker writes `<directory>/<environment>/<service>.ndjson`. The Node processes default
-// to the repository's `logs/` directory; the other workers write a file only when this is set.
-// The value is absolute, because the commands start in different directories, such as `go -C go`.
-const logDirectory = resolvePath(process.env.WORKHORSE_DEMO_LOG_DIRECTORY ?? "logs");
 const serverScript = mode === "production" ? "start" : "dev:server";
 const typescriptWorkerScript = mode === "production" ? "start:worker" : "dev:worker";
 // `workhorse-source` rather than the conventional `development`: bundlers apply `development`
@@ -209,12 +204,13 @@ function withApplicationName(url: string, name: string) {
 }
 
 for (const { env } of commands) {
-  env.WORKHORSE_DEMO_LOG_DIRECTORY = logDirectory;
   const name = env.WORKHORSE_DEMO_SERVICE_NAME;
-  // Each demo worker gets every record, the debug records too. While a demo worker gives the SDK
-  // its own logger, that logger wins and the level changes no output. The worker still checks the
-  // value (ADR 0131 section 7).
+  // Each demo worker gives the SDK no logger, so the SDK writes each worker record to standard output
+  // as one JSON line (ADR 0131). The debug level shows the debug records too.
   if (name?.startsWith("workhorse-demo-worker-") === true) env.WORKHORSE_LOG_LEVEL = "debug";
+  // The SDK writes this name as `service.name` in each JSON line. The launcher sets it for each
+  // process, so a value in the environment of the launcher does not give each process one name.
+  if (name) env.OTEL_SERVICE_NAME = name;
   for (const variable of ["DATABASE_URL_PRIMARY", "DATABASE_URL_SECONDARY"]) {
     const url = env[variable];
     if (url && name) env[variable] = withApplicationName(url, name);
@@ -244,8 +240,8 @@ for (const output of [process.stdout, process.stderr]) {
 
 /**
  * Prints each line of one child stream with the child's name in front, and appends it to the
- * child's `<service>.console.log` with a timestamp. The file keeps what the structured log does not
- * hold, such as compiler output and a crash.
+ * child's `<service>.console.log` with a timestamp. The file keeps each line of the process: the
+ * JSON lines of the SDK, and also text such as compiler output and a crash.
  */
 function forward(
   stream: Readable | null,
@@ -278,12 +274,7 @@ function forward(
 for (const [index, { command, arguments: arguments_, env }] of commands.entries()) {
   const name = label(env);
   const file = new RotatingFile(
-    demoLogFile(
-      env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-dashboard",
-      logEnvironment,
-      ".console.log",
-      env,
-    ),
+    consoleLogFile(env.WORKHORSE_DEMO_SERVICE_NAME ?? "workhorse-demo-dashboard", logEnvironment),
   );
   consoleFiles.push(file);
   const child = spawn(command, arguments_, {

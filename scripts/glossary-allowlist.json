@@ -86,7 +86,7 @@
       "word": "archive",
       "files": "docs/{architecture/telemetry,guides/350-production-telemetry}.md",
       "context": "numbered archives|archive count",
-      "reason": "These archives are rotated demo log files."
+      "reason": "These archives are rotated demo console log files."
     },
     {
       "word": "backup",

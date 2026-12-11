@@ -59,6 +59,18 @@ RSpec.describe "Ruby demo worker" do
     expect(first).not_to eq(second)
   end
 
+  # ADR 0131: the demo gives the SDK no logger, so each worker record goes to standard output.
+  it "gives the SDK no logger, so the worker writes its records to standard output" do
+    capture_stdout_records(level: "debug") do |output|
+      demo.build_worker(ConnectionPool.new(size: demo::WORKER_CONCURRENCY + 4) { nil }, poll_interval: nil,
+        worker_id: "demo-ruby-stdout")
+      registered = output.records.select { |record| record["eventName"] == "workhorse.handler.registered" }
+      expect(registered.map { |record| record["attributes"]["workhorse.task.type"] })
+        .to eq([demo::LANGUAGE_TASK_TYPE, demo::SHARED_TASK_TYPE])
+      expect(registered.map { |record| record["severityText"] }).to eq(%w[DEBUG DEBUG])
+    end
+  end
+
   context "against PostgreSQL" do
     around do |example|
       @url = ScratchDatabase.extra("demo-worker")

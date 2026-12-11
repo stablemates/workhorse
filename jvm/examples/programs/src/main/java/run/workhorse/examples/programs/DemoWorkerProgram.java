@@ -42,7 +42,6 @@ import run.workhorse.ConnectionSource;
 import run.workhorse.Queue;
 import run.workhorse.Worker;
 import run.workhorse.WorkerProcess;
-import run.workhorse.WorkhorseTelemetry;
 
 /**
  * Serves the JVM queues of the dashboard demo, plus the queue every demo language shares. It is the
@@ -348,26 +347,14 @@ public final class DemoWorkerProgram {
         + HexFormat.of().formatHex(suffix);
   }
 
-  /** Builds the worker that serves the JVM queue, the fast-tier JVM queue, and the shared queue. */
-  static Worker buildWorker(
-      DataSource dataSource, Optional<Duration> pollInterval, String workerId) {
-    return buildWorker(dataSource, pollInterval, workerId, Optional.empty());
-  }
-
   /**
-   * Builds the worker with the telemetry that receives its log records (ADR 0131, section 7).
+   * Builds the worker that serves the JVM queue, the fast-tier JVM queue, and the shared queue.
    *
-   * <p>With {@code telemetry}, the worker has no logger. Its telemetry has a logs bridge, so the
-   * bridge is the one destination of each worker record, with its attributes as data and at each
-   * level. {@link #main} gives the bridge of the demo log file. Without {@code telemetry}, the
-   * worker reads the global telemetry and writes each record to the {@code java.util.logging}
-   * logger {@code run.workhorse.Worker}. That logger skips debug records at its default level.
+   * <p>The worker gets no logger and no telemetry. The global telemetry of the process has no logs
+   * bridge, so the SDK writes each worker record to standard output as one JSON line (ADR 0131).
    */
   static Worker buildWorker(
-      DataSource dataSource,
-      Optional<Duration> pollInterval,
-      String workerId,
-      Optional<WorkhorseTelemetry> telemetry) {
+      DataSource dataSource, Optional<Duration> pollInterval, String workerId) {
     Worker.Builder builder =
         Worker.builder(dataSource)
             .queues(JVM_QUEUE, SHARED_QUEUE, JVM_FAST_QUEUE)
@@ -381,9 +368,6 @@ public final class DemoWorkerProgram {
             .heartbeat(HEARTBEAT)
             .shutdownGrace(Duration.ofSeconds(25));
     pollInterval.ifPresent(builder::pollInterval);
-    // One destination for each worker record, and never standard output (ADR 0131, section 7).
-    telemetry.ifPresentOrElse(
-        builder::telemetry, () -> builder.logger(System.getLogger(Worker.class.getName())));
     return builder
         .handle(
             LANGUAGE_TASK_TYPE,
@@ -403,10 +387,6 @@ public final class DemoWorkerProgram {
       System.setProperty(LOG_FORMAT_PROPERTY, "%1$tFT%1$tT.%1$tL%1$tz %4$s %3$s %5$s%6$s%n");
     }
     Map<String, String> environment = System.getenv();
-    Optional<DemoLogFile> logFile = DemoLogFile.fromEnvironment(environment);
-    logFile.ifPresent(file -> java.util.logging.Logger.getLogger("").addHandler(file.julHandler()));
-    Optional<WorkhorseTelemetry> telemetry =
-        logFile.map(file -> WorkhorseTelemetry.of(file.openTelemetry()));
     Optional<Duration> poll = pollInterval(environment);
     boolean waits = waitsForSchema(environment);
     // The process exits when the worker stops, and PostgreSQL then ends the pool's sessions.
@@ -414,7 +394,7 @@ public final class DemoWorkerProgram {
     if (waits) {
       waitForSchema(pool, SCHEMA_RETRY);
     }
-    WorkerProcess.runWorkerProcess(buildWorker(pool, poll, workerId(), telemetry));
+    WorkerProcess.runWorkerProcess(buildWorker(pool, poll, workerId()));
   }
 
   /**

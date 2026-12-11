@@ -145,8 +145,9 @@ func newWorker(
 	pool *pgxpool.Pool,
 	poll time.Duration,
 	id string,
-	logger *slog.Logger,
 ) (*workhorse.Worker, error) {
+	// The worker gets no logger, so the SDK writes each worker record to standard output as one JSON
+	// line (ADR 0131).
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queues:              []string{goQueue, sharedQueue, goFastQueue},
 		WorkerID:            id,
@@ -158,7 +159,6 @@ func newWorker(
 		LeaseDuration:       leaseDuration,
 		HeartbeatInterval:   heartbeatInterval,
 		ShutdownGracePeriod: 25 * time.Second,
-		Logger:              logger,
 	})
 	if err != nil {
 		return nil, err
@@ -201,20 +201,17 @@ func main() {
 	}
 	defer pool.Close()
 
-	logFile, err := newDemoLogFile()
-	if err != nil {
-		panic(err)
-	}
-	logger := demoLogger(logFile)
 	if waits {
-		if err := waitForSchema(runContext, workhorse.NewPGXExecutor(pool), logger); err != nil {
+		// The wait message goes to standard error as text, so standard output holds only the JSON
+		// lines of the SDK.
+		if err := waitForSchema(runContext, workhorse.NewPGXExecutor(pool), slog.Default()); err != nil {
 			if runContext.Err() != nil {
 				return
 			}
 			panic(err)
 		}
 	}
-	worker, err := newWorker(pool, poll, id, logger)
+	worker, err := newWorker(pool, poll, id)
 	if err != nil {
 		panic(err)
 	}

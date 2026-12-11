@@ -18,7 +18,7 @@ import {
 import { repositoryRoot } from "./packages.js";
 import { hasVersionProbe } from "./verify-toolchain.js";
 
-// The tool keys of each SDK probe, from the table of the SM-2105 implementation plan.
+// The tool keys that each SDK probe needs.
 const PLANNED_TOOL_KEYS: Readonly<Record<string, readonly string[]>> = {
   typescript: ["node"],
   python: ["uv"],

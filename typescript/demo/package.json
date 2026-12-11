@@ -8,7 +8,6 @@
     "container-entrypoint.mjs",
     "telemetry.cjs",
     "telemetry-register.mjs",
-    "file-log-exporter.cjs",
     "console-lines.cjs"
   ],
   "type": "module",
