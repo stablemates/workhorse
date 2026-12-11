@@ -78,6 +78,22 @@ name in at most two lines, or a dash when the group has no name. The detail page
 shows "Task group" above the name, and shows the name in at most three lines. The full name and the
 full ID show when the pointer is on them.
 
+### An exception event of a span holds only the error type
+
+An error can hold any text, also a value of a task. Before, the `exception` event of the
+`workhorse.handler` and `workhorse.retry` spans held `exception.message`, and the span status held a
+description: `handler failed` or the text of a failed statement. Now the event holds only
+`exception.type` and `exception.escaped`, which is always `false`, and the status has no
+description. The Python, Ruby, JVM, and .NET SDKs write the same fields (SM-2116).
+
+- `exception.type` keeps its value for most errors: the Go type of the error, such as
+  `*pgconn.PgError`, as the `RecordError` of OpenTelemetry gives it.
+- A handler error of a task that redacts its error details now gives the type `RedactedTaskError`.
+  Before, that event had the type `*errors.errorString` and the message `RedactedTaskError`.
+- A trace query on `exception.message` or on the status description finds no span now. The
+  failure envelope of the attempt keeps the error text, unless the task redacts its error details
+  or the write of the failure failed.
+
 ## 1.3.0 — 2026-12-10
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

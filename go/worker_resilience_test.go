@@ -157,6 +157,24 @@ func TestWorkerLogsAFailingMaintenancePhaseAndKeepsRunning(t *testing.T) {
 		strings.Contains(text, "injected promote failure") {
 		t.Fatalf("the maintenance warning must have the fixed body and no error message:\n%s", text)
 	}
+	// As in Rust, the phase also gets workhorse.maintenance.completed, without an error field
+	// (SM-2115).
+	completed := false
+	for line := range strings.Lines(logs.String()) {
+		if !strings.Contains(line, `msg="Maintenance phase completed"`) ||
+			!strings.Contains(line, " workhorse.maintenance.phase=promote ") {
+			continue
+		}
+		completed = true
+		if !strings.Contains(line, " workhorse.maintenance.operation=tick ") ||
+			!strings.Contains(line, " workhorse.maintenance.rows_affected=0 ") ||
+			strings.Contains(line, "error") || strings.Contains(line, "injected promote failure") {
+			t.Fatalf("the completed record of the failed phase has wrong fields: %s", line)
+		}
+	}
+	if !completed {
+		t.Fatalf("the failed phase has no completed record:\n%s", logs.String())
+	}
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
 	if _, err := queue.Enqueue(ctx, "after-phase-error", map[string]any{"value": "still-running"}); err != nil {
 		t.Fatal(err)

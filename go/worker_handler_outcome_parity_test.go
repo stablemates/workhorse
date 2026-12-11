@@ -3,6 +3,7 @@ package workhorse_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,16 +56,17 @@ func spanAttribute(span tracetest.SpanStub, key string) string {
 	return value.AsString()
 }
 
-// recordedExceptionMessages returns the message of each exception event of span.
-func recordedExceptionMessages(span tracetest.SpanStub) []string {
-	var messages []string
+// recordedExceptionTypes returns the exception.type of each exception event of span. The event has
+// no message (SM-2116), so a test compares the list of types.
+func recordedExceptionTypes(span tracetest.SpanStub) []string {
+	var types []string
 	for _, event := range span.Events {
 		if event.Name != "exception" {
 			continue
 		}
-		messages = append(messages, spanAttribute(tracetest.SpanStub{Attributes: event.Attributes}, "exception.message"))
+		types = append(types, spanAttribute(tracetest.SpanStub{Attributes: event.Attributes}, "exception.type"))
 	}
-	return messages
+	return types
 }
 
 func outcomeTestPool(t *testing.T, name string) *pgxpool.Pool {
@@ -288,10 +290,11 @@ func TestAPanicOutsideTheHandlerSettledAfterTheStopWritesItsExecutionRecord(t *t
 	if outcome := spanAttribute(span, "workhorse.handler.outcome"); outcome != "failed" {
 		t.Fatalf("handler span outcome = %q, want failed", outcome)
 	}
-	for _, message := range recordedExceptionMessages(span) {
-		if message == context.Canceled.Error() {
-			t.Fatalf("the handler span records the stop as an error: %v", recordedExceptionMessages(span))
-		}
+	// The span records the handler error and the panic of its Error method, not the stop. The stop
+	// would add a third event.
+	want := []string{"github.com/stablemates/workhorse/go_test.panickingError", "*workhorse.HandlerPanicError"}
+	if types := recordedExceptionTypes(span); !slices.Equal(types, want) {
+		t.Fatalf("the handler span records the exception types %q, want %q", types, want)
 	}
 }
 

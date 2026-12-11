@@ -23,7 +23,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -3011,8 +3010,7 @@ func (worker *Worker) execute(
 			}
 		}
 		if failAfterStop {
-			span.RecordError(handlerTelemetryError(handlerError, task.RedactErrorDetails))
-			span.SetStatus(codes.Error, handlerFailedSpanStatusMessage)
+			recordSpanError(span, handlerSpanErrorType(handlerError, task.RedactErrorDetails))
 			// A written failure keeps the handler error as the only exception of the span.
 			var err error
 			outcome, err = worker.failAfterShutdown(ctx, executor, task, handlerError)
@@ -3109,8 +3107,7 @@ func (worker *Worker) execute(
 		encodedResult, handlerError = worker.encodeResult(ctx, executor, task, result)
 	}
 	if handlerError != nil {
-		span.RecordError(handlerTelemetryError(handlerError, task.RedactErrorDetails))
-		span.SetStatus(codes.Error, handlerFailedSpanStatusMessage)
+		recordSpanError(span, handlerSpanErrorType(handlerError, task.RedactErrorDetails))
 		failed, err := worker.failAttempt(ctx, executor, task, handlerError)
 		if err != nil {
 			return err
@@ -3150,8 +3147,7 @@ func (worker *Worker) failPanickedExecution(
 	}()
 	panicked := newHandlerPanicError(executionPanicFormat, task.Type, recovered)
 	if span != nil {
-		span.RecordError(handlerTelemetryError(panicked, task.RedactErrorDetails))
-		span.SetStatus(codes.Error, handlerFailedSpanStatusMessage)
+		recordSpanError(span, handlerSpanErrorType(panicked, task.RedactErrorDetails))
 	}
 	if ctx.Err() != nil {
 		// A failed write of the panic after the stop is an error of the run, as in settleStopped.
@@ -4779,8 +4775,7 @@ func (worker *Worker) writeFailure(
 	ctx, span := startRetrySpan(ctx, task)
 	defer func() {
 		if resultError != nil {
-			span.RecordError(resultError)
-			span.SetStatus(codes.Error, resultError.Error())
+			recordSpanError(span, spanErrorType(resultError))
 		}
 		span.End()
 	}()

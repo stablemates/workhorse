@@ -3,9 +3,9 @@ package workhorse
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -511,17 +511,43 @@ func extractWithPropagator(ctx context.Context, carrier propagation.MapCarrier) 
 func finishHandlerSpan(ctx context.Context, span trace.Span, outcome handlerOutcome, err error) {
 	span.SetAttributes(attribute.String(handlerOutcomeAttribute, handlerSpanOutcome(ctx, outcome)))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		recordSpanError(span, spanErrorType(err))
 	}
 	span.End()
 }
 
-func handlerTelemetryError(err error, redact bool) error {
-	if err == nil || !redact {
-		return err
+// recordSpanError gives span the error status and an exception event with only the type of the
+// error. An error can hold any text, also a value of a task, so the event has no message and the
+// status has no description. The Python, Ruby, JVM, and .NET workers write the same fields
+// (SM-2116).
+func recordSpanError(span trace.Span, errorType string) {
+	span.AddEvent(exceptionEventName, trace.WithAttributes(
+		attribute.String(exceptionTypeAttribute, errorType),
+		attribute.Bool(exceptionEscapedAttribute, false),
+	))
+	span.SetStatus(codes.Error, emptyString)
+}
+
+// spanErrorType returns the exception.type that the RecordError of OpenTelemetry gives err, so a
+// trace query on the type finds the same values as before.
+func spanErrorType(err error) string {
+	value := reflect.TypeOf(err)
+	if value == nil {
+		return emptyString
 	}
-	return errors.New(redactedHandlerErrorNameValue)
+	if value.PkgPath() == emptyString && value.Name() == emptyString {
+		return value.String()
+	}
+	return value.PkgPath() + errorTypePathSeparator + value.Name()
+}
+
+// handlerSpanErrorType returns the exception.type of a handler error. A task that redacts its error
+// details gives RedactedTaskError, as in the Python worker.
+func handlerSpanErrorType(err error, redact bool) string {
+	if redact {
+		return redactedHandlerErrorNameValue
+	}
+	return spanErrorType(err)
 }
 
 func taskLogAttributes(task ClaimedTask, workerID string) []any {

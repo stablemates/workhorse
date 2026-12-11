@@ -10,6 +10,8 @@ import {
   propagation,
   trace,
   type Context,
+  SpanStatusCode,
+  TraceFlags,
   type TextMapGetter,
 } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
@@ -19,6 +21,7 @@ import {
   BasicTracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
+  type ReadableSpan,
 } from "@opentelemetry/sdk-trace-base";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Queue } from "../src/queue.js";
@@ -62,6 +65,12 @@ afterAll(() => {
   trace.disable();
   metrics.disable();
 });
+
+function exceptionEvents(spans: readonly ReadableSpan[]): unknown[] {
+  return spans.flatMap((span) =>
+    span.events.filter((event) => event.name === "exception").map((event) => event.attributes),
+  );
+}
 
 function queryable(
   query: (text: string, values?: readonly unknown[]) => Promise<{ rows: never[] }>,
@@ -373,9 +382,169 @@ describe("OpenTelemetry", () => {
     expect(persistedError).not.toContain(secret);
     const spans = spanExporter.getFinishedSpans();
     expect(JSON.stringify(spans.map((span) => span.events))).not.toContain(secret);
-    expect(JSON.stringify(spans.map((span) => span.events))).toContain(
-      "Task handler failed; details redacted",
+    // The exception event carries only the type, so the redacted message is not in it either.
+    expect(exceptionEvents(spans)).toEqual([
+      { "exception.type": "RedactedTaskError", "exception.escaped": false },
+    ]);
+  });
+
+  it("writes only exception.type and exception.escaped on each exception event", async () => {
+    spanExporter.reset();
+    const secret = "exception-event-secret";
+    let claims = 0;
+    const database = queryable(
+      vi.fn(async (sql: string) => {
+        if (sql.includes("tick_v1") || sql.includes("run_maintenance_v1")) {
+          return { rows: [] };
+        }
+        if (sql.includes("enqueue_many_v1")) {
+          throw Object.assign(new Error(`duplicate key value (${secret})`), {
+            name: "DatabaseError",
+            code: "23505",
+          });
+        }
+        const tier = fullTierRead(sql);
+        if (tier) return tier as never;
+        if (sql.includes("claim_many_v2")) {
+          if (claims === 2) return { rows: [] };
+          claims += 1;
+          return {
+            rows: [
+              {
+                task_id: `00000000-0000-4000-8000-00000000000${claims + 4}`,
+                task_type: claims === 1 ? "mail.send" : "mail.throw_text",
+                payload: {},
+                contract_version: "1",
+                result_max_bytes: 1_048_576,
+                redact_error_details: false,
+                trace_context: null,
+                attempt: 1,
+                max_attempts: 1,
+                retry_policy: null,
+                deadline_at: null,
+                execution_timeout_ms: null,
+                attempt_timeout_at: null,
+                fence_token: "5",
+                lease_expires_at: new Date(Date.now() + 30_000),
+              },
+            ] as never[],
+          };
+        }
+        if (sql.includes("fail_v2")) {
+          return { rows: [{ state: "failed" }] as never[] };
+        }
+        throw new Error(`Unexpected query: ${sql}`);
+      }),
     );
+    const queue = new Queue(database, "mail");
+    await expect(queue.enqueue("mail.send", { value: 1 })).rejects.toThrow(secret);
+    const worker = new Worker(unreservedQueue(queue), {
+      workerId: "worker-exception-fields",
+      registryIntervalMs: 0,
+    })
+      .handle("mail.send", async () => {
+        throw new TypeError(`provider rejected ${secret}`);
+      })
+      .handle("mail.throw_text", async () => {
+        throw `provider rejected ${secret}`;
+      });
+    expect(await worker.runOnce()).toBe(true);
+    expect(await worker.runOnce()).toBe(true);
+
+    const spans = spanExporter.getFinishedSpans();
+    const enqueueSpan = spans.find((span) => span.name === "workhorse.enqueue");
+    const [handlerSpan, textHandlerSpan] = spans.filter(
+      (span) => span.name === "workhorse.handler",
+    );
+    // The type keeps the value that OpenTelemetry wrote before: the code of the error, or its name.
+    expect(exceptionEvents([enqueueSpan!])).toEqual([
+      { "exception.type": "23505", "exception.escaped": false },
+    ]);
+    expect(exceptionEvents([handlerSpan!])).toEqual([
+      { "exception.type": "TypeError", "exception.escaped": false },
+    ]);
+    // A thrown value that is not an Error reaches the adapter as its text.
+    expect(exceptionEvents([textHandlerSpan!])).toEqual([
+      { "exception.type": "string", "exception.escaped": false },
+    ]);
+    expect(enqueueSpan?.status).toEqual({ code: SpanStatusCode.ERROR });
+    expect(handlerSpan?.status).toEqual({ code: SpanStatusCode.ERROR });
+    expect(JSON.stringify(spans.map((span) => [span.events, span.status]))).not.toContain(secret);
+  });
+
+  it("takes exception.type only from a scalar code or a name", async () => {
+    spanExporter.reset();
+    const secret = "exception-type-secret";
+    const reads: string[] = [];
+    const objectCode = Object.assign(new Error(secret), {
+      name: "DomainError",
+      code: { toString: () => "DOMAIN_CODE", [Symbol.toPrimitive]: () => secret },
+    });
+    const hostileName = Object.defineProperty(
+      Object.assign(new Error(secret), { code: "23505" }),
+      "name",
+      {
+        get() {
+          throw new Error("hostile name getter");
+        },
+      },
+    );
+    // Workhorse reads the code of an enqueue error too, so the test compares the reads of a recording
+    // span with the reads of a span that does not record.
+    const counted = () =>
+      Object.defineProperties(new Error(secret), {
+        code: {
+          get() {
+            reads.push("code");
+            return "40001";
+          },
+        },
+        name: {
+          get() {
+            reads.push("name");
+            return "CountedError";
+          },
+        },
+      });
+    const numericCode = Object.assign(new Error(secret), { name: "NumericError", code: 7 });
+    const failures: Error[] = [objectCode, hostileName, numericCode, counted(), counted()];
+    const database = queryable(
+      vi.fn(async (sql: string) => {
+        if (sql.includes("enqueue_many_v1")) throw failures.shift()!;
+        throw new Error(`Unexpected query: ${sql}`);
+      }),
+    );
+    const queue = new Queue(database, "mail");
+
+    await expect(queue.enqueue("mail.send", {})).rejects.toBe(objectCode);
+    await expect(queue.enqueue("mail.send", {})).rejects.toBe(hostileName);
+    await expect(queue.enqueue("mail.send", {})).rejects.toBe(numericCode);
+    // A parent that is not sampled gives a span that does not record.
+    const unsampled = trace.setSpanContext(context.active(), {
+      traceId: "0af7651916cd43dd8448eb211c80319c",
+      spanId: "b7ad6b7169203331",
+      traceFlags: TraceFlags.NONE,
+      isRemote: true,
+    });
+    await expect(queue.enqueue("mail.send", {})).rejects.toThrow(secret);
+    const recordingReads = reads.length;
+    reads.length = 0;
+    await expect(context.with(unsampled, () => queue.enqueue("mail.send", {}))).rejects.toThrow(
+      secret,
+    );
+
+    const spans = spanExporter
+      .getFinishedSpans()
+      .filter((span) => span.name === "workhorse.enqueue");
+    expect(spans.map((span) => exceptionEvents([span]))).toEqual([
+      [{ "exception.type": "DomainError", "exception.escaped": false }],
+      [{ "exception.type": "23505", "exception.escaped": false }],
+      [{ "exception.type": "7", "exception.escaped": false }],
+      [{ "exception.type": "40001", "exception.escaped": false }],
+    ]);
+    expect(JSON.stringify(spans.map((span) => span.events))).not.toContain(secret);
+    // The adapter reads the code once for a recording span, and not at all for the other span.
+    expect(reads.length).toBe(recordingReads - 1);
   });
 
   it("emits recovery telemetry from the production tick path", async () => {
