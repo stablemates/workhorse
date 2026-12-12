@@ -10,6 +10,7 @@
     "---Producing work---",
     "enqueue",
     "contracts",
+    "choosing-limits",
     "idempotency",
     "debounce",
     "throttle",

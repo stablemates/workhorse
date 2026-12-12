@@ -6,7 +6,7 @@ Some limits belong to the application, not to one worker process. Examples are t
 limit of a database, the API limit of a provider, or a fair share for each tenant.
 `WorkerOptions.concurrency` limits one process, so each new worker increases the total. A
 concurrency policy limits the active tasks of a queue across all workers that share the database.
-If you add workers, the limit stays the same.
+If you add workers, the limit stays the same. [Compare worker slots, concurrency, and start rates](235-choosing-limits.md).
 
 An active task is a task that a worker holds with a valid lease. Workhorse admits a task when it
 lets a worker claim the task. A concurrency key names the group of a task, such as a tenant.

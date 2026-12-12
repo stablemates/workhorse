@@ -421,7 +421,7 @@ checks are first, with advice to fix them.
 3. A minute later, the operator selects the last hour as the time range.
 4. The Activity over time section shows the new range. The health checks show a new snapshot.
 
-Some checks show a neutral state, not a failure. A rate limit shows "Throttling" when ready tasks
+Some checks show a neutral state, not a failure. A rate limit shows "Start rate limited" when ready tasks
 wait for tokens. A concurrency limit or a shared budget shows "Limiting" when it holds ready tasks
 back. The dashboard does not show the verdict of the full queue. `QueueHealth.status` still holds
 the verdict from the database.
@@ -436,7 +436,7 @@ snapshot.
 
 - `DashboardSystemPage.status` carries `level` and the raw reasons.
 - The SPA lists all 17 reason-code checks through `systemHealthChecks`, including passing checks.
-- It labels `rate-limit-throttled` as `Throttling`. It labels `concurrency-blocked` and
+- It labels `rate-limit-throttled` as `Start rate limited`. It labels `concurrency-blocked` and
   `budget-blocked` as `Limiting`. Their protocol severity does not change.
 - It does not display `status.level` or add thresholds.
 - `dashboard_system_v1` calls `queue_health_v1()` once per invocation. Its `window` is `15m`, `1h`,

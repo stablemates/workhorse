@@ -6,7 +6,7 @@ const checkStatuses = {
   critical: { label: "Critical", color: "red" },
   degraded: { label: "Degraded", color: "yellow" },
   passing: { label: "Passing", color: "teal" },
-  throttling: { label: "Throttling", color: "gray" },
+  throttling: { label: "Start rate limited", color: "gray" },
   limiting: { label: "Limiting", color: "gray" },
 };
 

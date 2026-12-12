@@ -719,7 +719,7 @@ html[data-mantine-color-scheme="dark"] .mantine-Badge-root[data-variant="light"]
 
 .system-health-check {
   display: grid;
-  grid-template-columns: minmax(10rem, 1fr) 6rem minmax(0, 3fr);
+  grid-template-columns: minmax(10rem, 1fr) 9rem minmax(0, 3fr);
   grid-template-areas: "name status details";
   align-items: start;
   gap: var(--mantine-spacing-md);

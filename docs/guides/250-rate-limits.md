@@ -7,6 +7,7 @@ provider can accept sixty requests each minute. A [concurrency policy](240-concu
 cannot enforce this limit, because it limits only the tasks that run at the same time. A rate-limit
 policy sets how quickly new tasks start, even when each task ends quickly. PostgreSQL stores the
 state of each limit, so all worker processes see the same state.
+[Compare rate limits with throttle and other controls](235-choosing-limits.md).
 
 ## Limit how quickly a queue starts tasks
 
@@ -219,7 +220,7 @@ More detail: [Data model: Synchronization](../architecture/data-model.md#synchro
 2. The status shows no available tokens, a sampled count of ready tasks that wait for tokens, and a
    next start in about one second.
 3. The health of the queue reports `rate-limit-throttled`. The dashboard shows it as an expected
-   `Throttling` check, not as a failure.
+   `Start rate limited` check, not as a failure.
 4. At about 40 s, the last task starts. The status shows no waiting tasks, and the check clears.
 
 `Queue.rateLimitStatuses` shows the available queue tokens and the ready tasks that wait for tokens.
@@ -228,7 +229,7 @@ facts show the difference between a task that waits for a token and a queue with
 `Queue.health()` includes the same summary.
 
 If ready tasks wait for tokens, queue health reports a degraded reason. The dashboard shows this
-reason as a neutral `Throttling` check. The Queues page of the dashboard shows the concurrency and
+reason as a neutral `Start rate limited` check. The Queues page of the dashboard shows the concurrency and
 the start rate in separate columns.
 
 <details>
@@ -248,7 +249,7 @@ the start rate in separate columns.
 - The call observes at most 100 policies, and the oldest 100 ready rows per policy.
 - `QueueHealth.rateLimitPolicies` carries the same observations and sets `capped` when either limit
   applies.
-- `rate-limit-throttled` is a degraded health reason code. The dashboard labels it `Throttling`.
+- `rate-limit-throttled` is a degraded health reason code. The dashboard labels it `Start rate limited`.
 - The Queues page of the dashboard shows concurrency and start rate in separate columns.
 - OpenTelemetry exports configured starts per second, available queue tokens, throttled ready
   depth, and next-eligibility delay. Queue name is the only policy dimension.

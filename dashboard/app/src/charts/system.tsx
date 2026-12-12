@@ -254,7 +254,7 @@ export function QueuePressure({
                   <span>Admission</span>
                   <HelpButton
                     label="Admission"
-                    help="Concurrency caps simultaneous active work, while a token bucket caps how quickly work starts. Blocked and throttled counts are bounded lower bounds."
+                    help="Concurrency limits active tasks. A token bucket limits how quickly tasks start. The counts show the minimum number of ready tasks that wait for capacity or tokens."
                   />
                 </Group>
               </Table.Th>
@@ -335,7 +335,7 @@ export function QueuePressure({
                         explanation={throttled.title}
                       >
                         {rate.label}
-                        {throttled.throttling ? ` · ${throttled.label} throttled` : ""}
+                        {throttled.throttling ? ` · Waiting for tokens: ${throttled.label}` : ""}
                       </ExplainedValue>
                     )}
                   </Table.Td>

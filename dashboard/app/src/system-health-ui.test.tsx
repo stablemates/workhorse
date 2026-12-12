@@ -225,7 +225,7 @@ describe("individual system health checks", () => {
       },
       { code: "rollup-stalled", severity: "degraded", observed: 7_200_000, budget: 1_800_000 },
     ]);
-    expect(html.match(/>Throttling<\/span>/g)).toHaveLength(1);
+    expect(html.match(/>Start rate limited<\/span>/g)).toHaveLength(1);
     expect(html.match(/>Limiting<\/span>/g)).toHaveLength(2);
     expect(html.match(/>Degraded<\/span>/g)).toHaveLength(1);
     expect(html).toContain(
@@ -269,7 +269,7 @@ describe("individual system health checks", () => {
       ),
     );
     expect(html).toContain("Health checks");
-    expect(html).toContain(">Throttling</span>");
+    expect(html).toContain(">Start rate limited</span>");
     expect(html).not.toContain(">Expected</span>");
     expect(html).not.toContain(">degraded</span>");
     expect(html).not.toContain(">Degraded</span>");

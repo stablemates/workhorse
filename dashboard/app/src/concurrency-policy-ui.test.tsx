@@ -265,7 +265,7 @@ describe("queues page rate-limit columns", () => {
     const html = renderQueues(queuesPage({ queues: [queueRow({ rateLimitPolicy })] }), QueuesPage);
 
     expect(html).toContain(">Start rate<");
-    expect(html).toContain(">Rate-limited<");
+    expect(html).toContain(">Start rate limited<");
     expect(html).toContain("12/1m · burst 3");
     expect(html).toContain("2/1s · burst 1 per key");
     expect(html).toContain("4 · 2 keys");
@@ -609,6 +609,15 @@ describe("system queue pressure concurrency column", () => {
             retrying: 0,
             enqueuedPerMinute: 2,
             completedPerMinute: 1,
+            rateLimitPolicy: {
+              namespace: "demo",
+              rate: { limit: 12, intervalMs: 60_000, burst: 3 },
+              perKey: null,
+              availableTokens: 0,
+              throttledReady: 4,
+              throttledKeys: 0,
+              nextEligibleAt: null,
+            },
             concurrencyPolicy: policy({
               active: 4,
               maxActive: 4,
@@ -624,6 +633,7 @@ describe("system queue pressure concurrency column", () => {
     expect(html).toContain(">Admission<");
     expect(html).toContain("4 / 4");
     expect(html).toContain("3 blocked");
+    expect(html).toContain("Waiting for tokens: 4");
     expect(html).toContain(">. At least 3 ready tasks");
     expect(html).not.toMatch(/<p[^>]*aria-label=/);
   });

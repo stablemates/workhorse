@@ -2,10 +2,9 @@
 
 <!-- scenario-names: acct-7 -->
 
-Some work must run a maximum of one time in each period, but many requests can ask for it. For
-example, an account must get a maximum of one summary email in ten minutes. Keyed throttle accepts
-the first request for a key. Each equivalent request with that key returns the same task, until the
-window closes.
+Many requests can ask for the same summary email. Keyed throttle accepts the first request for a
+key. Each equivalent request returns the same task until the window closes. Throttle limits which
+requests create tasks, not when workers start them. [Compare enqueue and start limits](235-choosing-limits.md).
 
 ## Accept one task in each window
 
