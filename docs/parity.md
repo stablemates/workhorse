@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 128. It owns one question: which language can use which capability today. What each
+version 129. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1078,6 +1078,26 @@ A worker just ran that member task, so a worker serves its queue. The queue of a
 agrees for the same reason. If a child task request names no queue, all seven SDKs put the child in
 the queue of the parent task. [ADR
 0097](decisions/0097-put-work-that-a-handler-creates-on-the-queue-of-its-task.md) records the rule.
+
+Every SDK accepts a cancellation policy on one child or each member of either child set.
+TypeScript uses `cancelWithParent` in `ChildTaskOptions`. Ruby uses the `cancel_with_parent`
+keyword. The other SDKs use shared enqueue options: `CancelWithParent` in Go and .NET,
+`cancel_with_parent` in Python and Rust, and `cancelWithParent` on the Java builder for Java
+and Kotlin. TypeScript and Python reject a non-boolean child option with `TypeError`. Ruby
+uses `ArgumentError`. The other SDKs use a boolean type. All omit false from the child request.
+
+On ordinary enqueue, true gives `TypeError` in TypeScript, `ValueError` in Python,
+`ErrInvalidEnqueueOptions` in Go, an invalid option error in Rust, `IllegalArgumentException`
+on the JVM and `ArgumentException` in .NET. Ruby rejects the keyword with `ArgumentError`,
+even for false. The other SDKs accept false at run time. The TypeScript type exposes the
+option only on child requests. Python checks the boolean type before it checks whether the
+request is for a child. TypeScript reports `TypeError` for both errors. The exact error message
+depends on the SDK. When several options are invalid, the SDK can report either error first.
+Group members and callbacks cannot opt in. They can report the same error as an ordinary enqueue.
+
+Only a tick delivers requests. The TypeScript `Queue.recoverExpired` call does not deliver them.
+No SDK adds a log record or a span for delivery. The usual cancellation and
+recovery records still apply. See [ADR 0140](decisions/0140-request-cancellation-on-selected-child-edges.md).
 
 ### Named budget costs
 

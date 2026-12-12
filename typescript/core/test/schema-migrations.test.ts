@@ -1138,6 +1138,14 @@ describe("schema migrations", () => {
     }
 
     for (const [index, { replay, policy }] of cases.entries()) {
+      const edge = await releaseDatabase.pool.query(
+        `SELECT cancel_with_parent, request_fingerprint FROM workhorse.task_child
+          WHERE child_task_id = $1`,
+        [created[index]!.childId],
+      );
+      expect(edge.rows).toEqual([
+        { cancel_with_parent: false, request_fingerprint: replay.request },
+      ]);
       replay.request.budgetCost = policy ? 1 : null;
       const replayed = await replayChild(releaseDatabase.pool, replay, created[index]!);
       expect(replayed).toEqual({

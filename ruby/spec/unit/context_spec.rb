@@ -418,6 +418,19 @@ RSpec.describe W::HandlerContext do
     expect([token.cancelled?, arbiter.outcome]).to eq([false, nil])
   end
 
+  it "accepts cancel_with_parent only as a boolean on child requests" do
+    executor = FakeExecutor.new
+    ctx = context(executor)
+    [nil, 1, "false"].each do |value|
+      child = W::ChildTaskRequest.new(name: "c", task_type: "t", payload: {}, options: {cancel_with_parent: value})
+      expect { ctx.run_child("c", "t", {}, cancel_with_parent: value) }.to raise_error(ArgumentError, /cancel_with_parent/)
+      expect { ctx.run_children([child]) }.to raise_error(ArgumentError, /cancel_with_parent/)
+    end
+    expect { W::Queue.new(executor).enqueue("t", {}, cancel_with_parent: true) }
+      .to raise_error(ArgumentError, /cancel_with_parent/)
+    expect(executor.statements).to be_empty
+  end
+
   it "suspends the attempt for a created child" do
     executor = FakeExecutor.new { [{"status" => "created"}] }
     expect { context(executor).run_child("c", "t", {}) }.to raise_error(W::HandlerContext::Suspension)

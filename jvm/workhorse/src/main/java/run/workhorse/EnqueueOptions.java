@@ -35,6 +35,8 @@ import run.workhorse.internal.Values;
  * @param dependencies the prerequisite tasks, or {@code null}
  * @param budgetCost the cost against the named budget, 1 to 1,000,000, or {@code null} for 1
  * @param handlerVersion the required handler version, or {@code null} for any version
+ * @param cancelWithParent whether to request cancellation when the parent is cancelled. Only child
+ *     requests accept {@code true}.
  */
 public record EnqueueOptions(
     @Nullable String queue,
@@ -52,7 +54,8 @@ public record EnqueueOptions(
     @Nullable Throttle throttle,
     @Nullable Dependencies dependencies,
     @Nullable Integer budgetCost,
-    @Nullable String handlerVersion) {
+    @Nullable String handlerVersion,
+    boolean cancelWithParent) {
   private static final EnqueueOptions DEFAULTS = builder().build();
 
   /** Copies the tags, and copies the retry policy into an unmodifiable map. */
@@ -64,7 +67,57 @@ public record EnqueueOptions(
     }
   }
 
-  /** The options without a required handler version. */
+  /** The options without a child cancellation policy. */
+  public EnqueueOptions(
+      @Nullable String queue,
+      @Nullable Integer priority,
+      @Nullable String concurrencyKey,
+      @Nullable String budget,
+      @Nullable Instant runAt,
+      @Nullable Instant deadline,
+      @Nullable Duration executionTimeout,
+      @Nullable Integer maxAttempts,
+      @Nullable Map<String, ?> retryPolicy,
+      List<String> tags,
+      @Nullable Idempotency idempotency,
+      @Nullable Debounce debounce,
+      @Nullable Throttle throttle,
+      @Nullable Dependencies dependencies,
+      @Nullable Integer budgetCost,
+      @Nullable String handlerVersion) {
+    this(
+        queue,
+        priority,
+        concurrencyKey,
+        budget,
+        runAt,
+        deadline,
+        executionTimeout,
+        maxAttempts,
+        retryPolicy,
+        tags,
+        idempotency,
+        debounce,
+        throttle,
+        dependencies,
+        budgetCost,
+        handlerVersion,
+        false);
+  }
+
+  static String requireHandlerVersion(@Nullable String version) {
+    if (version == null
+        || version.isEmpty()
+        || version.indexOf('\0') >= 0
+        || version.length() > 256
+        || !StandardCharsets.UTF_8.newEncoder().canEncode(version)
+        || version.getBytes(StandardCharsets.UTF_8).length > 256) {
+      throw new IllegalArgumentException(
+          "handlerVersion must contain 1 to 256 UTF-8 bytes and no NUL");
+    }
+    return version;
+  }
+
   public EnqueueOptions(
       @Nullable String queue,
       @Nullable Integer priority,
@@ -98,19 +151,6 @@ public record EnqueueOptions(
         dependencies,
         budgetCost,
         null);
-  }
-
-  static String requireHandlerVersion(@Nullable String version) {
-    if (version == null
-        || version.isEmpty()
-        || version.indexOf('\0') >= 0
-        || version.length() > 256
-        || !StandardCharsets.UTF_8.newEncoder().canEncode(version)
-        || version.getBytes(StandardCharsets.UTF_8).length > 256) {
-      throw new IllegalArgumentException(
-          "handlerVersion must contain 1 to 256 UTF-8 bytes and no NUL");
-    }
-    return version;
   }
 
   /** The earlier constructor uses the default cost of 1. */
@@ -175,7 +215,8 @@ public record EnqueueOptions(
         .debounce(debounce)
         .throttle(throttle)
         .dependencies(dependencies)
-        .handlerVersion(handlerVersion);
+        .handlerVersion(handlerVersion)
+        .cancelWithParent(cancelWithParent);
   }
 
   /** Builds {@link EnqueueOptions}. Each method replaces one field. */
@@ -196,6 +237,7 @@ public record EnqueueOptions(
     private @Nullable Throttle throttle;
     private @Nullable Dependencies dependencies;
     private @Nullable String handlerVersion;
+    private boolean cancelWithParent;
 
     private Builder() {}
 
@@ -301,6 +343,12 @@ public record EnqueueOptions(
       return this;
     }
 
+    /** Sets whether to request cancellation when the parent is explicitly cancelled. */
+    public Builder cancelWithParent(boolean cancelWithParent) {
+      this.cancelWithParent = cancelWithParent;
+      return this;
+    }
+
     /** The options. */
     public EnqueueOptions build() {
       return new EnqueueOptions(
@@ -319,7 +367,8 @@ public record EnqueueOptions(
           throttle,
           dependencies,
           budgetCost,
-          handlerVersion);
+          handlerVersion,
+          cancelWithParent);
     }
   }
 }

@@ -287,6 +287,7 @@ public sealed class QueueEnqueueTests(ScratchDatabase database) : IClassFixture<
     [InlineData("keys")]
     [InlineData("debounce-run-at")]
     [InlineData("dependencies")]
+    [InlineData("cancel-with-parent")]
     [InlineData("retry")]
     [InlineData("payload")]
     public async Task RefusesInvalidOptionsBeforeAnyStatement(string invalid)
@@ -297,6 +298,7 @@ public sealed class QueueEnqueueTests(ScratchDatabase database) : IClassFixture<
         var options = invalid switch
         {
             "priority" => new EnqueueOptions { Priority = 101 },
+            "cancel-with-parent" => new EnqueueOptions { CancelWithParent = true },
             "tags" => new EnqueueOptions { Tags = [new string('x', 101)] },
             "keys" => new EnqueueOptions { Idempotency = new Idempotency { Key = "a" }, Throttle = new Throttle { Key = "b", Window = TimeSpan.FromSeconds(1) } },
             "debounce-run-at" => new EnqueueOptions { RunAt = DateTimeOffset.UtcNow, Debounce = new Debounce { Key = "a", Window = TimeSpan.FromSeconds(1) } },

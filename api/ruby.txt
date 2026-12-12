@@ -300,7 +300,7 @@ class Stablemates::Workhorse::HandlerContext
   def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress
-  def run_child(name, task_type, payload, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
+  def run_child(name, task_type, payload, cancel_with_parent: false, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
   def run_children(children)
   def run_children_all(children)
   def set_progress(progress)

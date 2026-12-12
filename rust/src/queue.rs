@@ -678,6 +678,13 @@ pub(crate) fn validate_options(options: &EnqueueOptions) -> Result<(), &'static 
             return Err("cannot combine a handler version with debounce or throttle");
         }
     }
+    if options.cancel_with_parent {
+        return Err("cancel_with_parent is only valid for child tasks");
+    }
+    validate_common_options(options)
+}
+
+pub(crate) fn validate_common_options(options: &EnqueueOptions) -> Result<(), &'static str> {
     let keyed =
         [options.idempotency.is_some(), options.debounce.is_some(), options.throttle.is_some()];
     if keyed.iter().filter(|present| **present).count() > 1 {

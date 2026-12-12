@@ -852,6 +852,9 @@ public final class Queue {
     input.put("prerequisiteTaskId", null);
     input.put("dependencies", null);
     input.put("tags", tags(options.tags()));
+    if (options.cancelWithParent()) {
+      input.put("cancelWithParent", true);
+    }
     if (parent.traceContext() != null) {
       input.put("traceContext", parent.traceContext());
     }
@@ -1826,6 +1829,9 @@ public final class Queue {
     if (options.handlerVersion() != null
         && (options.debounce() != null || options.throttle() != null)) {
       throw new IllegalArgumentException("cannot combine handlerVersion with debounce or throttle");
+    }
+    if (options.cancelWithParent()) {
+      throw new IllegalArgumentException("only child requests accept cancelWithParent");
     }
     int keyed =
         (options.idempotency() == null ? 0 : 1)

@@ -18,13 +18,16 @@ export function budgetCostValue({
 
 export function childOptionsForComparison(options: ChildTaskOptions = {}): ChildTaskOptions {
   const budgetCost = budgetCostValue(options);
+  if (options.cancelWithParent === false) {
+    const { cancelWithParent: _policy, ...rest } = options;
+    return { ...rest, budgetCost };
+  }
   return budgetCost === options.budgetCost ? options : { ...options, budgetCost };
 }
 
 export function childSetForComparison(children: readonly ChildTaskRequest[]): ChildTaskRequest[] {
-  return children.map((child) =>
-    child.options === undefined
-      ? child
-      : { ...child, options: childOptionsForComparison(child.options) },
-  );
+  return children.map((child) => ({
+    ...child,
+    options: childOptionsForComparison(child.options),
+  }));
 }

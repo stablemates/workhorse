@@ -279,9 +279,11 @@ module Stablemates
 
       # Returns the result of the child task +name+, creating it and suspending the attempt until it
       # succeeds. +enqueue_options+ are the keywords Queue#enqueue takes, less the coalescing and
-      # dependency options.
-      def run_child(name, task_type, payload, **enqueue_options)
+      # dependency options. Set +cancel_with_parent+ to request cancellation of this child when
+      # the parent is explicitly canceled.
+      def run_child(name, task_type, payload, cancel_with_parent: false, **enqueue_options)
         child_name(name)
+        enqueue_options[:cancel_with_parent] = cancel_with_parent
         # The request is checked before the deferred tier read, as each child of a child set is.
         @queue.check_child_request(@task, task_type, payload, enqueue_options)
         durable!("child tasks")

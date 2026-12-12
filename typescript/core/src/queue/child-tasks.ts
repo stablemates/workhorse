@@ -157,7 +157,10 @@ export function validateChildSetOptions(children: readonly ChildTaskRequest[]): 
 }
 
 function validateChildOptions(options: ChildTaskOptions): void {
-  const unsafe = options as EnqueueOptions;
+  const { cancelWithParent, ...unsafe } = options as ChildTaskOptions & EnqueueOptions;
+  if (cancelWithParent !== undefined && typeof cancelWithParent !== "boolean") {
+    throw new TypeError("cancelWithParent must be a boolean");
+  }
   if (unsafe.handlerVersion !== undefined) {
     throw new TypeError("Child tasks cannot use handlerVersion");
   }
@@ -211,6 +214,7 @@ export class ChildTasksModule extends QueueModule {
         // A request with no queue goes to the queue of the parent task. A replay keeps the queue of
         // the stored child, so a child created before that rule does not conflict.
         queue: enqueueQueueName(options.queue, storedQueue ?? parent.queue),
+        ...(options.cancelWithParent ? { cancelWithParent: true } : {}),
         type,
         priority: validateTaskPriority(options.priority),
         ...acceptance,

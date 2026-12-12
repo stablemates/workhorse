@@ -672,7 +672,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         worker.Handle<Amount, object?>("parent", async (context, payload) =>
         {
             Interlocked.Increment(ref parentRuns);
-            return new { child = await context.RunChildAsync<Amount, Amount>("double", "double", payload, new EnqueueOptions()) };
+            return new { child = await context.RunChildAsync<Amount, Amount>("double", "double", payload, new EnqueueOptions { CancelWithParent = true }) };
         });
         worker.Handle<Amount, Amount>("double", (_, payload) => Task.FromResult(new Amount(payload.Value * 2)));
 
@@ -684,7 +684,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             1L,
             await ScalarAsync(
                 DataSource,
-                "SELECT count(*) FROM workhorse.task_child edge JOIN workhorse.task child ON child.id = edge.child_task_id WHERE edge.parent_task_id = $1 AND child.queue_name = $2",
+                "SELECT count(*) FROM workhorse.task_child edge JOIN workhorse.task child ON child.id = edge.child_task_id WHERE edge.parent_task_id = $1 AND child.queue_name = $2 AND edge.request_fingerprint->'cancelWithParent' = 'true'::jsonb",
                 parentId,
                 _queue));
     }
@@ -726,12 +726,40 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         worker.Handle<object?, IReadOnlyDictionary<string, JsonElement>>("fan-out-all", (context, _) =>
             context.RunChildrenAllAsync(
             [
-                new ChildRequest { Name = "one", TaskType = "child-ok", Payload = 1 },
+                new ChildRequest { Name = "one", TaskType = "child-ok", Payload = 1, Options = new EnqueueOptions { CancelWithParent = true } },
                 new ChildRequest { Name = "two", TaskType = "child-ok", Payload = 2 },
             ]));
         worker.Handle<int, int>("child-ok", (_, payload) => Task.FromResult(payload * 10));
 
         Assert.Equal("""{"one":10,"two":20}""", Canonical((await DriveAsync(worker, parentId, "succeeded")).Json("result")));
+        Assert.Equal(
+            2L,
+            await ScalarAsync(
+                DataSource,
+                """
+                SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = $1
+                  AND ((child_name = 'one' AND request_fingerprint->'cancelWithParent' = 'true'::jsonb)
+                    OR (child_name = 'two' AND request_fingerprint->'cancelWithParent' IS NULL))
+                """,
+                parentId));
+    }
+
+    [Fact]
+    public async Task ChangingOnlyCancelWithParentConflictsOnReplay()
+    {
+        var parentId = await EnqueueAsync("parent", null);
+        var runs = 0;
+        await using var worker = Worker();
+        worker.Handle<object?, IReadOnlyDictionary<string, ChildOutcome>>("parent", (context, _) =>
+        {
+            var options = new EnqueueOptions { CancelWithParent = Interlocked.Increment(ref runs) > 1 };
+            return context.RunChildrenAsync([new ChildRequest { Name = "one", TaskType = "child", Payload = 1, Options = options }]);
+        });
+        worker.Handle<int, int>("child", (_, payload) => Task.FromResult(payload));
+
+        var after = await DriveAsync(worker, parentId, "failed");
+        Assert.Equal("ConflictException", after.Json("error")!.Value.GetProperty("name").GetString());
+        Assert.Equal(1, after.RequiredInteger("current_attempt"));
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -1047,6 +1047,8 @@ One immutable row links a parent identity to each named child.
 - One parent can own at most 100 children.
 - Names contain 1 through 200 characters.
 - `request_fingerprint` stores the complete normalized child request for replay comparison.
+- `cancel_with_parent` records whether to request cancellation when the parent is canceled.
+  The default is false. The SDKs send `cancelWithParent` in the request only when it is true.
 - `created_as_set` distinguishes `runChildren` edges from the compatible single-child contract.
 - `created_at` records creation.
 - Nullable `joined_at` records the first accepted result read.
@@ -1218,8 +1220,28 @@ resolution selected the parent outcome, regardless of settlement order.
 
 #### Cancellation and errors
 
-Canceling a blocked parent does not cancel the child. A later child outcome cannot resurrect that
-terminal parent.
+By default, a child keeps running when its parent is canceled. For each live, unjoined child
+with `cancel_with_parent` set, a `CancellationRequested` outcome queues a request in the same
+transaction. A group cancellation uses the same rule. If a purge deletes the parent, the edge
+delete trigger queues a request for each such child that stays. A deadline, failure, or
+dependency outcome does not queue a request. A child outcome cannot restart a terminal parent.
+
+`pending_child_cancellation` holds the child ID, requester, reason and queue time. To check the
+backlog, run `SELECT count(*) FROM workhorse.pending_child_cancellation`. After recovery,
+`tick_v1` takes the recovery limit, with a minimum of 1 and a maximum of 32 requests per tick.
+It orders them by `queued_at` and `child_task_id`. It puts busy or failed requests and requests
+for tasks due for deadline recovery at the end. It removes requests for tasks that have ended
+or no longer exist. Neither `recover_expired_v1` nor TypeScript `Queue.recoverExpired` delivers
+requests. Use `tick_v1` or let a worker run its ticks.
+
+Before delivery, a child can start, resume, retry, create children or finish. Delivery calls
+`cancel_v1`. An active owner must acknowledge the request or lose its lease. The first request
+keeps its requester and reason. A busy child or dependent does not fail the tick. For other
+delivery errors, check `maintenance_run.phases` for `deliveryError` in the `recover` entry.
+The request stays pending. Correct the reported error so a later tick can deliver it.
+Each failed attempt marks the maintenance run as failed and leaves `last_completed_at` unchanged.
+Delivery does not change the recovery error or counts that the tick returns.
+See [ADR 0140](../decisions/0140-request-cancellation-on-selected-child-edges.md).
 
 | Error                     | Meaning                                                                |
 | ------------------------- | ---------------------------------------------------------------------- |

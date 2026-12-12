@@ -3521,6 +3521,9 @@ include `retry_policy`, `retry_delay_ms`, and `retry_delay_source`.
 - For other rows, it does policy selection and an increment-and-requeue or delete-and-outcome
   transition. The observed fence and expiry are the CAS guards.
 
+TypeScript `Queue.recoverExpired` does not deliver pending child cancellation requests.
+Only a [maintenance tick](data-model.md#cancellation-and-errors) delivers them.
+
 If the caller omits the delay, `Queue.recoverExpired(limit)` passes SQL `NULL`. This permits
 persisted policy selection. An explicit number stays an override. `lease_expired` details include
 the policy, selected delay, and source. An old worker cannot complete later, because its active

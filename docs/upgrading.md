@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 127. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 129. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -86,13 +86,13 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    [prepare the function grants](#function-grants-for-restricted-callers). This also applies to
    existing dashboard hosts and callers that do not set a handler version.
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0129 and leaves the schema at
-   version 128. The SDK schema floor rises from 112 to 127. SQL protocol 5 does not change.
-   The new SDKs need `enqueue_many_v2` and the versioned claims. They refuse every mutation on a schema below version 127.
+   release starts. The command applies migrations 0114 through 0130 and leaves the schema at
+   version 129. The SDK schema floor rises from 112 to 129. SQL protocol 5 does not change.
+   The new SDKs need `enqueue_many_v2` and the versioned claims. They refuse every mutation on a schema below version 129.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
    If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 128 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 129 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -100,7 +100,7 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 128. This also applies when a task resumes after a suspension.
+   a charge, even on schema 129. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
@@ -127,9 +127,11 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0127-index-ready-handler-routes.sql`                           | 126            | Validates the checks and builds six partial indexes concurrently                                                                                                                             |
 | `0128-activate-handler-version-routing.sql`                     | 127            | Checks the indexes and enables versioned enqueue and claim calls together                                                                                                                    |
 | `0129-dashboard-task-feature-hints.sql`                         | 128            | Adds optional `featureHints` to task rows and task detail in the dashboard                                                                                                                   |
+| `0130-cancel-children-that-opt-in.sql`                          | 129            | Stores the cancellation policy of each child and delivers requests on a tick                                                                                                                 |
 
-On schema 127, the dashboard shows only the [task indicators](architecture/dashboard.md#task-indicators)
-that it can identify without `featureHints`. Migration 0129 does not change stored tasks or events.
+If an older host omits `featureHints`, the dashboard shows only the
+[task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
+Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 129.
 
 Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
 Upgrade the database before you start a dashboard host from the new release.
@@ -153,6 +155,12 @@ token per start. A request without `budgetCost` and a request with a cost of 1 k
 fingerprint. Before you set a higher cost, check the burst of the
 [named budget](guides/250-rate-limits.md#charge-a-different-cost-for-each-start). The burst must
 cover the full cost. Migration 0121 checks existing rows in a separate step.
+
+Migration 0130 leaves existing children running when a parent is canceled. Before you enable
+`cancelWithParent`, update all workers that can replay the same parent. Repeat the writable
+grants for separate dashboard roles so they can queue requests in `pending_child_cancellation`.
+Canceling a task with no selected children does not need access to that table. Keep the old
+policy for existing child requests. A replay with a different policy conflicts with the stored request.
 
 After migration 0116, a `latest` schedule can fire an occurrence that it did not fire before. Across
 a daylight-saving gap, a wall-clock time in the gap can have a later instant than a later wall-clock
@@ -220,6 +228,18 @@ schema for each path the role uses:
   - `workhorse.dashboard_initial_enqueue_v1(uuid, timestamptz)` (0129)
   - `workhorse.dashboard_task_live_hints_v1(uuid, timestamptz, text, boolean, text)` (0129)
   - `workhorse.dashboard_task_feature_hints_v1(uuid, timestamptz, timestamptz, bigint, boolean, text, integer, text, jsonb)` (0129)
+
+Migration 0130 adds these requirements for restricted callers:
+
+- **Maintenance.** Every `tick_v1` calls `deliver_child_cancellations_internal_v1(integer)`,
+  even when no request is pending. Grant `EXECUTE` on that function and `cancel_v1(uuid, text, text)`.
+  Grant `SELECT` on `workhorse.task_child` and `SELECT`, `INSERT`, `UPDATE` and `DELETE` on
+  `workhorse.pending_child_cancellation`. Delivery can queue requests for the next level.
+  Check `maintenance_run.phases` for `deliveryError` if a tick fails.
+- **Cancellation and purge.** Grant `SELECT` on `workhorse.task_child` to callers that can
+  record a cancellation. Grant `INSERT` on `workhorse.pending_child_cancellation` to callers
+  that can cancel or purge a parent with selected children. Include group cancellation callers.
+  Keep the existing grants on task and runtime rows.
 
 ## Upgrade from 1.2.x to 1.3.0
 

@@ -419,6 +419,13 @@ export function validateHandlerVersion(version: string): void {
  * the handler version when it reads it.
  */
 export function validateEnqueueOptions(options: EnqueueOptions): void {
+  if (
+    "cancelWithParent" in options &&
+    options.cancelWithParent !== undefined &&
+    options.cancelWithParent !== false
+  ) {
+    throw new TypeError("Only child tasks can use cancelWithParent");
+  }
   checkQueueName(options.queue);
   budgetCostValue(options);
   const coalescingModes = [options.idempotency, options.debounce, options.throttle].filter(

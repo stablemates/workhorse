@@ -131,7 +131,8 @@ type EnqueueOptions struct {
 	Throttle           *Throttle
 	Dependencies       *Dependencies
 	// HandlerVersion requires a matching handler. Nil accepts any version.
-	HandlerVersion *string
+	HandlerVersion   *string
+	CancelWithParent bool
 }
 
 // EnqueueRequest is one task submitted through an atomic enqueue batch.
@@ -1146,6 +1147,13 @@ func validateEnqueueOptions(options EnqueueOptions) error {
 	if options.HandlerVersion != nil && (options.Debounce != nil || options.Throttle != nil) {
 		return fmt.Errorf(coalescedHandlerVersionMessage, ErrInvalidEnqueueOptions)
 	}
+	if options.CancelWithParent {
+		return fmt.Errorf(cancelWithParentOnlyMessage, ErrInvalidEnqueueOptions)
+	}
+	return validateCommonEnqueueOptions(options)
+}
+
+func validateCommonEnqueueOptions(options EnqueueOptions) error {
 	modes := 0
 	for _, present := range []bool{options.Idempotency != nil, options.Debounce != nil, options.Throttle != nil} {
 		if present {

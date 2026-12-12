@@ -895,6 +895,7 @@ describe("schema installation", () => {
         description: "route tasks by handler version",
       },
       { version: 128, description: "add dashboard task feature hints" },
+      { version: 129, description: "cancel children that opt in when the parent is canceled" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

@@ -270,6 +270,23 @@ def test_reads_a_zero_max_attempts_as_the_default(max_attempts: int, expected: i
     assert scheduled["maxAttempts"] == expected
 
 
+def test_cancel_with_parent_is_only_valid_for_a_child() -> None:
+    connection = Connection([])
+    with pytest.raises(ValueError, match="cancel_with_parent"):
+        Queue(connection).enqueue("parent", {}, EnqueueOptions(cancel_with_parent=True))
+    assert connection.calls == []
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "false", "true"])
+def test_cancel_with_parent_requires_a_boolean(value: object) -> None:
+    options = EnqueueOptions(cancel_with_parent=cast(bool, value))
+    parent = cast(Any, SimpleNamespace(queue="parents", trace_context=None))
+    with pytest.raises(TypeError, match="cancel_with_parent must be a boolean"):
+        serialize_child_request(parent, "child", {}, options)
+    with pytest.raises(TypeError, match="cancel_with_parent must be a boolean"):
+        serialize_request(EnqueueRequest("parent", {}, options), "default")
+
+
 @pytest.mark.parametrize("max_attempts", [-1, 101])
 def test_refuses_a_max_attempts_outside_the_range_before_the_enqueue(max_attempts: int) -> None:
     message = "max_attempts must be between 1 and 100, or 0 for the default"

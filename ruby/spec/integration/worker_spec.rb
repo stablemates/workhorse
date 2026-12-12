@@ -354,6 +354,48 @@ RSpec.describe "Worker against PostgreSQL" do
     expect(queues.column_values(0)).to eq([@queue_name] * 3)
   end
 
+  it "refuses a change to cancel_with_parent on replay" do
+    parent = queue.enqueue("parent", {}).task_id
+    activations = 0
+    subject = worker.handle("child") { "done" }
+    subject.handle("parent") do |_payload, context|
+      activations += 1
+      context.run_child("one", "child", {}, cancel_with_parent: activations == 1)
+    rescue W::ConflictError
+      "conflict"
+    end
+    expect(subject.run_once).to be(true)
+    row = @connection.exec_params("SELECT request_fingerprint, cancel_with_parent FROM workhorse.task_child WHERE parent_task_id = $1", [parent]).first
+    expect(JSON.parse(row.fetch("request_fingerprint"))).to include("cancelWithParent" => true)
+    expect(row.fetch("cancel_with_parent")).to eq("t")
+    2.times { subject.run_once unless status(parent)["state"] == "succeeded" }
+    expect(JSON.parse(status(parent).fetch("result"))).to eq("conflict")
+  end
+
+  %i[run_children run_children_all].each do |operation|
+    it "stores cancel_with_parent only for the selected children of #{operation}" do
+      parent = queue.enqueue("parent", {}).task_id
+      subject = worker.handle("child") { "done" }
+      subject.handle("parent") do |_payload, context|
+        children = {"linked" => {cancel_with_parent: true}, "independent" => {cancel_with_parent: false}, "default" => {}}
+        context.public_send(operation, children.map do |name, options|
+          W::ChildTaskRequest.new(name: name, task_type: "child", payload: {}, options: options)
+        end)
+        "joined"
+      end
+      expect(subject.run_once).to be(true)
+      rows = @connection.exec_params("SELECT child_name, request_fingerprint, cancel_with_parent FROM workhorse.task_child WHERE parent_task_id = $1", [parent])
+      expect(rows.to_h { |row| [row.fetch("child_name"), row.fetch("cancel_with_parent")] })
+        .to eq("linked" => "t", "independent" => "f", "default" => "f")
+      requests = rows.to_h { |row| [row.fetch("child_name"), JSON.parse(row.fetch("request_fingerprint"))] }
+      expect(requests.fetch("linked")).to include("cancelWithParent" => true)
+      expect(requests.fetch("independent")).not_to have_key("cancelWithParent")
+      expect(requests.fetch("default")).not_to have_key("cancelWithParent")
+      4.times { subject.run_once unless status(parent)["state"] == "succeeded" }
+      expect(JSON.parse(status(parent).fetch("result"))).to eq("joined")
+    end
+  end
+
   it "puts a child request with no queue on the queue of the parent task" do
     parent = queue.enqueue("parent", {}).task_id
     other = "#{@queue_name}-other"

@@ -1,7 +1,7 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
@@ -11,8 +11,9 @@
     "installedSchemaVersion": 127,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
-    "compatible": true,
-    "note": "The dashboard can read task lists and task details without featureHints."
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "The dashboard can read task lists and task details without featureHints, but mutations require the child cancellation policy."
   },
   {
     "id": "schema-before-claim-budget-details",
@@ -25,7 +26,7 @@
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 129,
+    "installedSchemaVersion": 130,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -33,11 +34,20 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
+  },
+  {
+    "id": "schema-before-child-cancellation",
+    "installedSchemaVersion": 128,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: schema 128 ignores cancelWithParent on a child request."
   },
   {
     "id": "schema-before-handler-versions",
@@ -291,7 +301,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -310,7 +320,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -319,7 +329,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -329,7 +339,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

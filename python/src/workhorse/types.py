@@ -111,6 +111,7 @@ class EnqueueOptions:
     dependencies: Dependencies | None = None
     budget_cost: int | None = None
     handler_version: str | None = None
+    cancel_with_parent: bool = False
 
 
 @dataclass(frozen=True)

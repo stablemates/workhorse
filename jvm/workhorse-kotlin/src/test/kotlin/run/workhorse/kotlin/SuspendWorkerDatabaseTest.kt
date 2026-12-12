@@ -305,6 +305,33 @@ class SuspendWorkerDatabaseTest {
   }
 
   @Test
+  fun runChildKeepsCancelWithParentOnReplay() {
+    val parentId = enqueue("parent", null)
+    val options = EnqueueOptions.builder().cancelWithParent(true).build()
+    val worker =
+      worker("kotlin-parent") {
+        handle<Any?>("parent") { ctx, _ ->
+          ctx.runChild<Long>("one", "child", 7L, options.toBuilder().build())
+        }
+        handle<Long>("child") { _, payload -> payload }
+      }
+
+    assertEquals("7", drive(worker, parentId, "succeeded").result)
+    val sql =
+      "SELECT request_fingerprint->'cancelWithParent' = 'true'::jsonb" +
+        " FROM workhorse.task_child WHERE parent_task_id = ?::uuid"
+    ScratchDatabase.connect().use { connection ->
+      connection.prepareStatement(sql).use { statement ->
+        statement.setString(1, parentId.toString())
+        statement.executeQuery().use { result ->
+          assertTrue(result.next())
+          assertTrue(result.getBoolean(1))
+        }
+      }
+    }
+  }
+
+  @Test
   fun cooldownReturnsNullOnlyWhenTheBudgetHasNoRateLimit() {
     execute(
       """SELECT * FROM workhorse.sync_budgets_v1('test', '[

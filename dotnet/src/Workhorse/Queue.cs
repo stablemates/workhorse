@@ -1169,6 +1169,10 @@ public sealed partial class Queue
         {
             throw new ArgumentException("cannot combine handlerVersion with debounce or throttle");
         }
+        if (options.CancelWithParent)
+        {
+            throw new ArgumentException("only child requests accept CancelWithParent");
+        }
 
         var keyed = (options.Idempotency is null ? 0 : 1) + (options.Debounce is null ? 0 : 1) + (options.Throttle is null ? 0 : 1);
         if (keyed > 1)

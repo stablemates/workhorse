@@ -1058,6 +1058,7 @@ class DurableContextDatabaseTest {
   @Test
   void runChildCreatesTheChildAndReturnsItsResult() throws SQLException {
     UUID parentId = enqueue("parent", object("amount", 7L));
+    EnqueueOptions options = EnqueueOptions.builder().cancelWithParent(true).build();
     AtomicInteger parentRuns = new AtomicInteger();
     Worker worker =
         worker()
@@ -1067,9 +1068,7 @@ class DurableContextDatabaseTest {
                 (ctx, payload) -> {
                   parentRuns.incrementAndGet();
                   return object(
-                      "child",
-                      ctx.runChild(
-                          "double", "double", payload, EnqueueOptions.defaults(), Map.class));
+                      "child", ctx.runChild("double", "double", payload, options, Map.class));
                 })
             .handle(
                 "double",
@@ -1085,6 +1084,7 @@ class DurableContextDatabaseTest {
         count(
             "SELECT count(*) FROM workhorse.task_child edge JOIN workhorse.task child"
                 + " ON child.id = edge.child_task_id WHERE edge.parent_task_id = ?::uuid"
+                + " AND edge.request_fingerprint->'cancelWithParent' = 'true'::jsonb"
                 + " AND child.queue_name = '"
                 + queueName
                 + "'",
@@ -1139,6 +1139,7 @@ class DurableContextDatabaseTest {
   @Test
   void runChildrenAllReturnsEachResultByName() throws SQLException {
     UUID parentId = enqueue("fan-out-all", null);
+    EnqueueOptions options = EnqueueOptions.builder().cancelWithParent(true).build();
     Worker worker =
         worker()
             .handle(
@@ -1147,11 +1148,40 @@ class DurableContextDatabaseTest {
                 (ctx, payload) ->
                     ctx.runChildrenAll(
                         List.of(
-                            ChildRequest.of("one", "child-ok", 1L),
+                            ChildRequest.of("one", "child-ok", 1L, options),
                             ChildRequest.of("two", "child-ok", 2L))))
             .handle("child-ok", Long.class, (ctx, payload) -> payload * 10)
             .build();
     assertEquals(object("one", 10L, "two", 20L), drive(worker, parentId, "succeeded").result);
+    assertEquals(
+        2,
+        count(
+            "SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = ?::uuid"
+                + " AND ((child_name = 'one' AND request_fingerprint->'cancelWithParent' = 'true'::jsonb)"
+                + " OR (child_name = 'two' AND request_fingerprint->'cancelWithParent' IS NULL))",
+            parentId.toString()));
+  }
+
+  @Test
+  void changingOnlyCancelWithParentConflictsOnReplay() throws SQLException {
+    UUID parentId = enqueue("parent", null);
+    AtomicInteger runs = new AtomicInteger();
+    Worker worker =
+        worker()
+            .handle(
+                "parent",
+                Object.class,
+                (ctx, payload) -> {
+                  EnqueueOptions options =
+                      EnqueueOptions.builder().cancelWithParent(runs.incrementAndGet() > 1).build();
+                  return ctx.runChildren(List.of(ChildRequest.of("one", "child", 1L, options)));
+                })
+            .handle("child", Long.class, (ctx, payload) -> payload)
+            .build();
+    State after = drive(worker, parentId, "failed");
+    assertNotNull(after.error);
+    assertEquals("ConflictException", after.error.get("name"));
+    assertEquals(1, after.attempt);
   }
 
   @Test
