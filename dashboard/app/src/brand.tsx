@@ -1,4 +1,6 @@
-import { Anchor, Box, Group, Text, type BoxProps } from "@mantine/core";
+import { Anchor, Box, Group, Text, useComputedColorScheme, type BoxProps } from "@mantine/core";
+import { useWinterMark } from "./winter-mark.js";
+
 const workhorseMarkUrl = new URL("./assets/workhorse-mark.svg", import.meta.url).href;
 const workhorseWordmarkUrl = new URL("./assets/workhorse-wordmark.svg", import.meta.url).href;
 
@@ -7,7 +9,9 @@ interface WorkhorseMarkProps extends BoxProps {
 }
 
 function WorkhorseMark({ label = "Workhorse", ...props }: WorkhorseMarkProps) {
-  return <Box component="img" src={workhorseMarkUrl} alt={label} {...props} />;
+  const winter = useWinterMark();
+  const scheme = useComputedColorScheme();
+  return <Box component="img" src={winter?.[scheme] ?? workhorseMarkUrl} alt={label} {...props} />;
 }
 
 export function WorkhorseBrand() {

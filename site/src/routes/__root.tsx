@@ -1,5 +1,6 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
 import { RootProvider } from "fumadocs-ui/provider/tanstack";
+import { useWinterMark } from "../../../dashboard/app/src/winter-mark";
 
 import { StaticSearchDialog } from "@/components/search";
 import { organization, siteConfig } from "@/lib/site";
@@ -48,11 +49,7 @@ export const Route = createRootRoute({
       { name: "twitter:image", content: siteConfig.socialImage },
       { name: "twitter:image:alt", content: "Workhorse horse mark" },
     ],
-    links: [
-      { rel: "stylesheet", href: appCss },
-      { rel: "icon", href: "/icon.png" },
-      { rel: "apple-touch-icon", href: "/apple-icon.png" },
-    ],
+    links: [{ rel: "stylesheet", href: appCss }],
     // The publisher, once, on every page (ADR 0062). Each page's own JSON-LD
     // record names this node by `@id`, so an agent verifying who stands behind
     // the site finds the answer wherever it landed.
@@ -67,10 +64,13 @@ export const Route = createRootRoute({
 });
 
 function RootDocument() {
+  const winter = useWinterMark();
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <link rel="icon" href={winter?.icon ?? "/icon.png"} />
+        <link rel="apple-touch-icon" href={winter?.icon ?? "/apple-icon.png"} />
         <script async src="https://www.googletagmanager.com/gtag/js?id=G-9NC8FKZPVB" />
         <script
           dangerouslySetInnerHTML={{

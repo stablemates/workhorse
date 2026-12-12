@@ -1,7 +1,70 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MantineProvider } from "@mantine/core";
 import { WorkhorseBrand, WorkhorseVersion } from "./brand.js";
+import { subscribeWinterMark, winterMarkAt } from "./winter-mark.js";
+
+describe("winter mark", () => {
+  it.each([
+    ["2026-12-12T00:00:00Z", "comet"],
+    ["2026-12-12T23:59:59.999Z", "comet"],
+    ["2026-12-12T19:00:00-05:00", "northern-lights"],
+    ["2026-12-14T00:00:00Z", "comet"],
+    ["2026-12-31T23:59:59.999Z", "northern-lights"],
+    ["2027-01-01T00:00:00Z", "comet"],
+    ["2027-01-05T23:59:59.999Z", "comet"],
+  ])("uses the same design for both themes and the icon at %s", (time, design) => {
+    const mark = winterMarkAt(Date.parse(time));
+    expect(mark?.light).toContain(`workhorse-${design}-on-light.svg`);
+    expect(mark?.dark).toContain(`workhorse-${design}-on-dark.svg`);
+    expect(mark?.icon).toContain(`workhorse-${design}.png`);
+  });
+
+  it.each(["2026-12-11T23:59:59.999Z", "2027-01-06T00:00:00Z", "2027-12-12T00:00:00Z"])(
+    "uses the regular mark outside this winter at %s",
+    (time) => expect(winterMarkAt(Date.parse(time))).toBeNull(),
+  );
+});
+
+describe("winter mark on an open page", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("updates at each UTC midnight and stops on 6 January", () => {
+    vi.useFakeTimers({ now: Date.parse("2027-01-04T23:59:59.999Z") });
+    const readMark = vi.fn<() => string | null>(() => winterMarkAt(Date.now())?.icon ?? null);
+    const unsubscribe = subscribeWinterMark(readMark, new EventTarget());
+
+    vi.advanceTimersByTime(1);
+    expect(readMark).toHaveLastReturnedWith(expect.stringContaining("workhorse-comet.png"));
+    vi.advanceTimersByTime(86_399_999);
+    expect(readMark).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(readMark).toHaveLastReturnedWith(null);
+    expect(vi.getTimerCount()).toBe(0);
+    unsubscribe();
+  });
+
+  it("catches up after a suspended tab resumes and removes both updates on unmount", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-12T12:00:00Z") });
+    const browserDocument = new EventTarget();
+    const readMark = vi.fn<() => string | null>(() => winterMarkAt(Date.now())?.icon ?? null);
+    const unsubscribe = subscribeWinterMark(readMark, browserDocument);
+
+    vi.setSystemTime(new Date("2026-12-13T23:59:59.999Z"));
+    browserDocument.dispatchEvent(new Event("visibilitychange"));
+    expect(readMark).toHaveLastReturnedWith(
+      expect.stringContaining("workhorse-northern-lights.png"),
+    );
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(readMark).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    expect(vi.getTimerCount()).toBe(0);
+    browserDocument.dispatchEvent(new Event("visibilitychange"));
+    expect(readMark).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("WorkhorseBrand", () => {
   it("does not include the Workhorse version", () => {
