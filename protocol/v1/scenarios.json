@@ -2428,6 +2428,107 @@
         }
       },
       {
+        "id": "enqueue-named-parent",
+        "sql": "SELECT jsonb_build_object('taskId', task_id, 'outcome', outcome) AS value FROM workhorse.enqueue_many_v2($1::jsonb)",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-named-parent",
+              "type": "protocol.named-parent",
+              "payload": {},
+              "handlerVersion": "parent-blue"
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [{ "value": { "taskId": { "$type": "uuid" }, "outcome": "accepted" } }]
+        },
+        "capture": { "namedParent": "0.value.taskId" }
+      },
+      {
+        "id": "claim-named-parent",
+        "sql": "SELECT jsonb_build_object('taskId', task_id, 'fence', fence_token) AS value FROM workhorse.claim_many_v3($1, $2, 1, 30000, NULL, '{\"protocol.named-parent\":\"parent-blue\"}'::jsonb)",
+        "parameters": ["protocol-named-parent", "named-worker"],
+        "expect": {
+          "rows": [
+            { "value": { "taskId": { "$ref": "namedParent" }, "fence": { "$type": "integer" } } }
+          ]
+        },
+        "capture": { "namedFence": "0.value.fence" }
+      },
+      {
+        "id": "create-named-single",
+        "sql": "SELECT status FROM workhorse.create_child_v3($1::uuid, 'named-worker', $2::bigint, 'calculate', $3::jsonb, 'estimate')",
+        "parameters": [
+          { "$ref": "namedParent" },
+          { "$ref": "namedFence" },
+          { "queue": "protocol-named-child", "type": "protocol.calculate", "payload": {} }
+        ],
+        "expect": { "rows": [{ "status": "created" }] }
+      },
+      {
+        "id": "complete-named-single",
+        "sql": "WITH claimed AS (SELECT * FROM workhorse.claim_v1($1, $2, 30000)) SELECT workhorse.complete_v1(task_id, $2, fence_token, '1'::jsonb) AS accepted FROM claimed",
+        "parameters": ["protocol-named-child", "named-child-worker"],
+        "expect": { "rows": [{ "accepted": true }] }
+      },
+      {
+        "id": "reclaim-named-parent",
+        "sql": "SELECT jsonb_build_object('fence', fence_token) AS value FROM workhorse.claim_many_v3($1, $2, 1, 30000, NULL, '{\"protocol.named-parent\":\"parent-blue\"}'::jsonb)",
+        "parameters": ["protocol-named-parent", "named-worker"],
+        "expect": { "rows": [{ "value": { "fence": { "$type": "integer" } } }] },
+        "capture": { "namedReplayFence": "0.value.fence" }
+      },
+      {
+        "id": "reject-renamed-join",
+        "sql": "SELECT status FROM workhorse.create_child_v3($1::uuid, 'named-worker', $2::bigint, 'calculate', $3::jsonb, 'confirm')",
+        "parameters": [
+          { "$ref": "namedParent" },
+          { "$ref": "namedReplayFence" },
+          { "queue": "protocol-named-child", "type": "protocol.calculate", "payload": {} }
+        ],
+        "expect": { "rows": [{ "status": "conflict" }] }
+      },
+      {
+        "id": "reject-named-as-legacy",
+        "sql": "SELECT status FROM workhorse.create_child_v2($1::uuid, 'named-worker', $2::bigint, 'calculate', $3::jsonb)",
+        "parameters": [
+          { "$ref": "namedParent" },
+          { "$ref": "namedReplayFence" },
+          { "queue": "protocol-named-child", "type": "protocol.calculate", "payload": {} }
+        ],
+        "expect": { "rows": [{ "status": "conflict" }] }
+      },
+      {
+        "id": "replay-named-single",
+        "sql": "SELECT status FROM workhorse.create_child_v3($1::uuid, 'named-worker', $2::bigint, 'calculate', $3::jsonb, 'estimate')",
+        "parameters": [
+          { "$ref": "namedParent" },
+          { "$ref": "namedReplayFence" },
+          { "queue": "protocol-named-child", "type": "protocol.calculate", "payload": {} }
+        ],
+        "expect": { "rows": [{ "status": "completed" }] }
+      },
+      {
+        "id": "append-named-set-with-same-child-name",
+        "sql": "SELECT status FROM workhorse.create_children_v3($1::uuid, 'named-worker', $2::bigint, $3::jsonb, 'settled', 'confirm')",
+        "parameters": [
+          { "$ref": "namedParent" },
+          { "$ref": "namedReplayFence" },
+          [
+            {
+              "name": "calculate",
+              "request": {
+                "queue": "protocol-named-child",
+                "type": "protocol.calculate",
+                "payload": {}
+              }
+            }
+          ]
+        ],
+        "expect": { "rows": [{ "status": "created" }] }
+      },
+      {
         "id": "enqueue-and-claim-single-parent",
         "sql": "WITH enqueued AS (SELECT workhorse.enqueue_v1($1, $2, '{}'::jsonb) AS task_id), claimed AS (SELECT claim.* FROM enqueued CROSS JOIN LATERAL workhorse.claim_v1($1, $3, 30000) claim) SELECT jsonb_build_object('taskId', task_id, 'fenceToken', fence_token) AS value FROM claimed",
         "parameters": [
@@ -3070,7 +3171,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 129,
+                "schemaVersion": 131,
                 "terminalCleanupBacklogMs": 21600000
               }
             }

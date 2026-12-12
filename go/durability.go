@@ -204,9 +204,7 @@ type HandlerContext struct {
 	human         sync.Mutex
 	humanWaits    map[string]*humanWaitCall
 	child         sync.Mutex
-	children      map[string]*childCall
-	childSet      sync.Mutex
-	childSetCall  *childrenCall
+	children      map[childCallKey]*childCall
 	suspended     atomic.Bool
 	// taskGroup guards the group read and the member-add queue of this activation.
 	taskGroup      sync.Mutex

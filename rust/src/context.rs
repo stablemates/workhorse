@@ -466,9 +466,9 @@ impl HandlerContext {
         Fut: Future<Output = Result<Value, Error>>,
     {
         let name = key.split_once(':').map_or(key, |(_, name)| name);
-        // A task holds one child set, so a second set in the same activation is a limit.
+        // A task can have only one unnamed child set.
         let conflict = |_: &str| match operation {
-            Operation::RunChildren => second_child_set_limit(),
+            Operation::RunChildren if key == "children" => second_child_set_limit(),
             _ => Error::Conflict { operation, name: name.to_owned() },
         };
         self.inner.calls.run(key, request, conflict, drive).await
@@ -1568,6 +1568,143 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.message, "Checkpoint input value must contain only finite numbers");
         assert!(!refused.is_conflict());
+    }
+
+    #[tokio::test]
+    async fn named_child_joins_validate_before_contract_lookup() {
+        let context = context(false, CancellationToken::default(), unreachable_pool());
+        let children = || vec![ChildTaskRequest::new("calculate", "tool", &json!({})).unwrap()];
+        for name in ["", "a\0b", &"界".repeat(201)] {
+            let single = context
+                .run_child_in::<_, Value>(
+                    name,
+                    "calculate",
+                    "tool",
+                    &json!({}),
+                    EnqueueOptions::default(),
+                )
+                .await;
+            assert!(matches!(single, Err(Error::InvalidArgument(_))));
+            assert!(matches!(
+                context.run_children_in(name, children()).await,
+                Err(Error::InvalidArgument(_))
+            ));
+            assert!(matches!(
+                context.run_children_all_in(name, children()).await,
+                Err(Error::InvalidArgument(_))
+            ));
+        }
+        let name = "界".repeat(200);
+        let settled = context.run_children_in(&name, vec![]).await.unwrap_err();
+        let all = context.run_children_all_in(&name, vec![]).await.unwrap_err();
+        for error in [settled, all] {
+            assert!(
+                matches!(error, Error::InvalidArgument(message) if message.contains("at least one child"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn overlapping_named_child_joins_share_only_identical_calls() {
+        let (pool, server) = stalled_pool().await;
+        let context = context(false, CancellationToken::default(), pool);
+        let payload = json!({});
+        let options = |cost, version: Option<&str>| EnqueueOptions {
+            budget: Some("named-join-budget".into()),
+            budget_cost: Some(cost),
+            handler_version: version.map(str::to_owned),
+            ..EnqueueOptions::default()
+        };
+        let version = Some("calculate-green");
+        let single = |join, cost, version| {
+            context.run_child_in::<_, Value>(
+                join,
+                "calculate",
+                "tool",
+                &payload,
+                options(cost, version),
+            )
+        };
+        let set = |cost, version| {
+            let mut child = ChildTaskRequest::new("calculate", "tool", &payload).unwrap();
+            child.options = options(cost, version);
+            context.run_children_in("first", vec![child])
+        };
+        let checks = async {
+            tokio::select! {
+                biased;
+                result = single("first", 2, version) => panic!("the first lookup returned: {result:?}"),
+                result = single("first", 2, version) => panic!("the duplicate did not wait: {result:?}"),
+                () = async {
+                    assert!(matches!(single("second", 2, version).await, Err(Error::Conflict { operation: Operation::RunChild, .. })));
+                    assert!(matches!(single("first", 3, version).await, Err(Error::Conflict { operation: Operation::RunChild, .. })));
+                    assert!(matches!(single("first", 2, None).await, Err(Error::Conflict { operation: Operation::RunChild, .. })));
+                    assert!(matches!(set(2, version).await, Err(Error::Conflict { operation: Operation::RunChildren, .. })));
+                    assert_eq!(context.inner.calls.calls.lock().unwrap().len(), 1);
+                } => {}
+            }
+            tokio::select! {
+                biased;
+                result = set(2, version) => panic!("the set lookup returned: {result:?}"),
+                result = set(2, version) => panic!("the duplicate set did not wait: {result:?}"),
+                () = async {
+                    assert!(matches!(set(3, version).await, Err(Error::Conflict { operation: Operation::RunChildren, .. })));
+                    assert!(matches!(set(2, Some("calculate-blue")).await, Err(Error::Conflict { operation: Operation::RunChildren, .. })));
+                    assert_eq!(context.inner.calls.calls.lock().unwrap().len(), 1);
+                } => {}
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_millis(500), checks).await;
+        server.abort();
+        result.expect("another named join waited on the stalled database");
+    }
+
+    #[tokio::test]
+    async fn overlapping_named_child_joins_compare_cancellation_policy() {
+        let (pool, server) = stalled_pool().await;
+        let context = context(false, CancellationToken::default(), pool);
+        let checks = async {
+            for operation in [Operation::RunChild, Operation::RunChildren] {
+                let call = |options| {
+                    let context = &context;
+                    async move {
+                        if operation == Operation::RunChild {
+                            context
+                                .run_child_in::<_, Value>(
+                                    "first",
+                                    "calculate",
+                                    "tool",
+                                    &json!(1),
+                                    options,
+                                )
+                                .await?;
+                        } else {
+                            let mut member = ChildTaskRequest::new("calculate", "tool", &json!(1))?;
+                            member.options = options;
+                            context.run_children_in("first", vec![member]).await?;
+                        }
+                        Ok::<_, Error>(())
+                    }
+                };
+                let policy = |cancel_with_parent| EnqueueOptions {
+                    cancel_with_parent,
+                    ..EnqueueOptions::default()
+                };
+                tokio::select! {
+                    biased;
+                    result = call(EnqueueOptions::default()) => panic!("the first lookup returned: {result:?}"),
+                    result = call(policy(false)) => panic!("the duplicate did not wait: {result:?}"),
+                    () = async {
+                        let result = call(policy(true)).await;
+                        assert!(matches!(result, Err(Error::Conflict { operation: actual, .. }) if actual == operation));
+                        assert_eq!(context.inner.calls.calls.lock().unwrap().len(), 1);
+                    } => {}
+                }
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_millis(500), checks).await;
+        server.abort();
+        result.expect("the changed cancellation policy waited on the stalled database");
     }
 
     // Any round trip would wait on the stalled server, so only a check before the contract

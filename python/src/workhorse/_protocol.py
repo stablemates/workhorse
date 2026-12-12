@@ -265,13 +265,15 @@ def serialize_child_request(
     type: str,
     payload: Json,
     options: EnqueueOptions,
+    *,
+    join_name: str | None = None,
 ) -> dict[str, Json]:
     # A child keeps the task type of its request without a check here: the replay of a parent that
     # an earlier release started must get its stored child, and PostgreSQL refuses a new child with
     # a longer type (ADR 0133).
     check_queue_name(options.queue)
     _validate_options(options)
-    if options.handler_version is not None:
+    if join_name is None and options.handler_version is not None:
         raise ValueError("child tasks cannot specify a handler version")
     if any((options.idempotency, options.debounce, options.throttle, options.dependencies)):
         raise TypeError("Child tasks cannot use coalescing or dependency enqueue options")
@@ -299,6 +301,8 @@ def serialize_child_request(
     _add_budget_cost(value, options)
     if options.cancel_with_parent:
         value["cancelWithParent"] = True
+    if options.handler_version is not None:
+        value["handlerVersion"] = check_handler_version(options.handler_version)
     if parent.trace_context is not None:
         value["traceContext"] = parent.trace_context
     if options.run_at is not None:

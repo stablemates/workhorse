@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 129
-	maximumSchemaVersion   = 129
+	minimumSchemaVersion   = 130
+	maximumSchemaVersion   = 131
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -266,12 +266,21 @@ var internalStatementRegistry = map[string]string{
 	"task_child": `SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,
               child.task_type AS child_type, edge.created_at, edge.joined_at,
               outcome.state AS outcome_state, outcome.error AS outcome_error
-         FROM workhorse.task_child edge
+         FROM workhorse.dashboard_task_child_v1 edge
          JOIN workhorse.task child ON child.id = edge.child_task_id
          LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id
         WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid
         ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
         LIMIT $2::integer`,
+	"task_child_in": `SELECT edge.parent_task_id, edge.child_task_id, edge.member_name AS child_name,
+              child.task_type AS child_type, edge.created_at, edge.joined_at,
+              outcome.state AS outcome_state, outcome.error AS outcome_error
+         FROM workhorse.task_child edge
+         JOIN workhorse.task child ON child.id = edge.child_task_id
+         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id
+        WHERE edge.parent_task_id = $1::uuid AND edge.join_name = $2::text
+        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
+        LIMIT 100`,
 	"redact_top_level_keys_v1": `SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,
               workhorse.redact_top_level_keys_v1(j.payload, j.payload_redact_keys) AS payload,
               j.contract_version, j.tags, j.retry_policy,
@@ -847,8 +856,10 @@ var protocolStatementRegistry = map[string]string{
 	"complete_v1":                  `SELECT workhorse.complete_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS accepted`,
 	"create_child_v1":              `SELECT status, child_task_id, child_type, created_at, joined_at, result FROM workhorse.create_child_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)`,
 	"create_child_v2":              `SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name FROM workhorse.create_child_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)`,
+	"create_child_v3":              `SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)`,
 	"create_children_v1":           `SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v1($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)`,
 	"create_children_v2":           `SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)`,
+	"create_children_v3":           `SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text, $6::text)`,
 	"dashboard_human_wait_v1":      `SELECT task_id, queue_name, task_type, token_name AS wait_name, context, attempt, created_at, deadline_at, created_at::text AS cursor_created_at FROM workhorse.dashboard_human_wait_v1 WHERE ($2::timestamptz IS NULL OR (created_at, task_id, token_name) > ($2::timestamptz, $3::uuid, $4::text)) ORDER BY created_at, task_id, token_name LIMIT $1::integer`,
 	"dashboard_signal_wait_v1":     `SELECT task_id, queue_name, task_type, signal_name AS wait_name, attempt, created_at, deadline_at, created_at::text AS cursor_created_at FROM workhorse.dashboard_signal_wait_v1 WHERE ($2::timestamptz IS NULL OR (created_at, task_id, signal_name) > ($2::timestamptz, $3::uuid, $4::text)) ORDER BY created_at, task_id, signal_name LIMIT $1::integer`,
 	"enqueue_many_v1":              `SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal`,

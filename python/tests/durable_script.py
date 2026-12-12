@@ -37,7 +37,7 @@ from workhorse import (
 # can claim more than one task, so a step names the work that ends, not a count of claims.
 MAXIMUM_DRAIN_PASSES = 20
 
-# The step worker, the fixture field of its queue, and the suffix of its worker ID. A child with
+# The step worker, the fixture field of its queue, and the suffix of its worker name. A child with
 # ``secondQueue`` goes to ``secondChildQueue``, so one child of a set can end before the other.
 CHILD_WORKERS = (
     ("child", "childQueue", "children"),
@@ -104,7 +104,9 @@ def prepare_task(
         assert row is not None
         payload = json.loads(row[0])
     return Queue(connection).enqueue(
-        fixture["taskType"], payload, EnqueueOptions(queue=queue_name(fixture))
+        fixture["taskType"],
+        payload,
+        EnqueueOptions(queue=queue_name(fixture), handler_version=fixture.get("handlerVersion")),
     )
 
 
@@ -162,6 +164,18 @@ def json_equal(left: Any, right: Any) -> bool:
     return type(left) is type(right) and left == right
 
 
+def register_handler(
+    worker: Worker | AsyncWorker,
+    task_type: str,
+    version: str | None,
+    handler: Callable[..., Any],
+) -> None:
+    if version is None:
+        worker.handle(task_type, handler)
+    else:
+        worker.handle_versioned(task_type, version, handler)
+
+
 def run_phase(
     connection: psycopg.Connection[Any],
     pool: ConnectionPool,
@@ -174,8 +188,11 @@ def run_phase(
     counters = Counters()
     worker = Worker(
         pool, queue=queue_name(fixture), worker_name=f"python-{fixture['id']}", concurrency=1
-    ).handle(
+    )
+    register_handler(
+        worker,
         fixture["taskType"],
+        fixture.get("handlerVersion"),
         lambda payload, context: run_script(fixture, payload, context, counters),
     )
     workers: dict[str, Worker] = {"task": worker}
@@ -186,7 +203,13 @@ def run_phase(
                 queue=fixture[field],
                 worker_name=f"python-{fixture['id']}-{suffix}",
                 concurrency=1,
-            ).handle(fixture["childTaskType"], lambda payload, _context: {"echo": payload})
+            )
+            register_handler(
+                workers[name],
+                fixture["childTaskType"],
+                fixture.get("childHandlerVersion"),
+                lambda payload, _context: {"echo": payload},
+            )
     for index, step in enumerate(steps):
         where = f"{fixture['id']} step {index + 1} ({step['action']})"
         if step["action"] == "run":
@@ -229,7 +252,7 @@ async def run_async_phase(
         async def child(payload: Any, _context: AsyncHandlerContext) -> Any:
             return {"echo": payload}
 
-        worker.handle(fixture["taskType"], handler)
+        register_handler(worker, fixture["taskType"], fixture.get("handlerVersion"), handler)
         workers = {"task": worker}
         for name, field, suffix in CHILD_WORKERS:
             if field in fixture:
@@ -239,7 +262,12 @@ async def run_async_phase(
                     worker_name=f"python-async-{fixture['id']}-{suffix}",
                     concurrency=1,
                 )
-                workers[name].handle(fixture["childTaskType"], child)
+                register_handler(
+                    workers[name],
+                    fixture["childTaskType"],
+                    fixture.get("childHandlerVersion"),
+                    child,
+                )
         for index, step in enumerate(steps):
             where = f"{fixture['id']} step {index + 1} ({step['action']})"
             if step["action"] == "run":
@@ -266,7 +294,11 @@ def child_options(
     fixture: Mapping[str, Any], operation: Mapping[str, Any], payload: Any
 ) -> EnqueueOptions:
     return EnqueueOptions(
-        queue=fixture["childQueue"],
+        queue=fixture["secondChildQueue" if operation.get("secondQueue") else "childQueue"],
+        handler_version=operation.get("handlerVersion"),
+        cancel_with_parent=operation.get("cancelWithParent", False),
+        budget=operation.get("budget"),
+        budget_cost=operation.get("budgetCost"),
         deadline=payload_time(payload, operation["deadlineField"])
         if "deadlineField" in operation
         else None,
@@ -277,16 +309,14 @@ def child_options(
 
 
 def child_requests(
-    fixture: Mapping[str, Any], operation: Mapping[str, Any]
+    fixture: Mapping[str, Any], operation: Mapping[str, Any], payload: Any
 ) -> list[ChildTaskRequest]:
     return [
         ChildTaskRequest(
             name=child["name"],
             type=fixture["childTaskType"],
             payload=child["payload"],
-            options=EnqueueOptions(
-                queue=fixture["secondChildQueue" if child.get("secondQueue") else "childQueue"]
-            ),
+            options=child_options(fixture, child, payload),
         )
         for child in operation["children"]
     ]
@@ -358,14 +388,27 @@ def run_operation_once(
     if op == "waitForHuman":
         return context.wait_for_human(operation["name"], operation["context"])
     if op == "runChild":
-        return context.run_child(
+        arguments = (
             operation["name"],
             fixture["childTaskType"],
             operation["payload"],
             child_options(fixture, operation, payload),
         )
+        if "joinName" in operation:
+            return context.run_child_in(operation["joinName"], *arguments)
+        return context.run_child(*arguments)
     if op == "runChildren":
-        joined = context.run_children(child_requests(fixture, operation))
+        requests = child_requests(fixture, operation, payload)
+        if operation.get("allSuccess"):
+            results = context.run_children_all_in(operation["joinName"], requests)
+            with counters.lock:
+                counters.returned_suspending_calls += 1
+            return results
+        joined = (
+            context.run_children_in(operation["joinName"], requests)
+            if "joinName" in operation
+            else context.run_children(requests)
+        )
         # The set join counts as returned before the runner reads its outcomes, so a wrong value
         # still counts.
         with counters.lock:
@@ -498,14 +541,27 @@ async def run_async_operation_once(
     if op == "waitForHuman":
         return await context.wait_for_human(operation["name"], operation["context"])
     if op == "runChild":
-        return await context.run_child(
+        arguments = (
             operation["name"],
             fixture["childTaskType"],
             operation["payload"],
             child_options(fixture, operation, payload),
         )
+        if "joinName" in operation:
+            return await context.run_child_in(operation["joinName"], *arguments)
+        return await context.run_child(*arguments)
     if op == "runChildren":
-        joined = await context.run_children(child_requests(fixture, operation))
+        requests = child_requests(fixture, operation, payload)
+        if operation.get("allSuccess"):
+            results = await context.run_children_all_in(operation["joinName"], requests)
+            with counters.lock:
+                counters.returned_suspending_calls += 1
+            return results
+        joined = (
+            await context.run_children_in(operation["joinName"], requests)
+            if "joinName" in operation
+            else await context.run_children(requests)
+        )
         with counters.lock:
             counters.returned_suspending_calls += 1
         return outcomes(joined)

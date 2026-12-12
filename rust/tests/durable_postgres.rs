@@ -64,6 +64,12 @@ impl Harness {
         self.queue.enqueue(task_type, &payload, EnqueueOptions::default()).await.unwrap().task_id
     }
 
+    async fn enqueue_named_join_parent(&self, payload: Value) -> Uuid {
+        let mut options = EnqueueOptions::default();
+        options.handler_version = Some("parent-blue".into());
+        self.queue.enqueue("parent", &payload, options).await.unwrap().task_id
+    }
+
     async fn run_once(&self) {
         assert!(self.worker.run_once().await.unwrap(), "run_once() processed nothing");
     }
@@ -313,6 +319,167 @@ async fn run_child_suspends_the_parent_until_the_child_succeeds() {
     stop.send(()).unwrap();
     running.await.unwrap().unwrap();
     assert_eq!(harness.result(parent).await, Some(json!(42)));
+}
+
+#[tokio::test]
+async fn named_child_joins_keep_separate_contracts_on_replay() {
+    let Some(harness) = harness("durable_named_child_joins").await else { return };
+    let first = counted_contract(4096);
+    sync_contract(&harness, "tool", "v1", vec![("v1", first.clone())]).await;
+    let parent = harness.enqueue_named_join_parent(Value::Null).await;
+    harness
+        .worker
+        .handle_versioned("tool", "calculate-green", |input: Value, _| async move { Ok(input) });
+    let handler = |_: Value, context: HandlerContext| async move {
+        let options = |cost, version: Option<&str>, cancel_with_parent| {
+            let mut options = children_options();
+            options.budget = Some("named-join-budget".into());
+            options.budget_cost = Some(cost);
+            options.handler_version = version.map(str::to_owned);
+            options.cancel_with_parent = cancel_with_parent;
+            options
+        };
+        let payload = json!({"n": 1});
+        let single = |cancel_with_parent| {
+            context.run_child_in::<_, Value>(
+                "first",
+                "calculate",
+                "tool",
+                &payload,
+                options(2, Some("calculate-green"), cancel_with_parent),
+            )
+        };
+        let first = single(true).await?;
+        assert!(matches!(
+            single(false).await,
+            Err(Error::Conflict { operation: Operation::RunChild, .. })
+        ));
+        let mut calculate = child("calculate", "tool", json!({"m": 2}));
+        calculate.options = options(3, None, false);
+        let mut confirm = child("confirm", "tool", json!({"m": 4}));
+        confirm.options = options(5, Some("calculate-green"), true);
+        let mut members = vec![calculate, confirm];
+        let second = context.run_children_in("second", members.clone()).await?;
+        members[1].options.cancel_with_parent = false;
+        assert!(matches!(
+            context.run_children_in("second", members).await,
+            Err(Error::Conflict { operation: Operation::RunChildren, .. })
+        ));
+        let ChildOutcome::Succeeded(second) = &second["calculate"] else {
+            return Err(HandlerError::new("the second child did not succeed"));
+        };
+        let mut third = child("calculate", "tool", json!({"m": 3}));
+        third.options = options(4, Some("calculate-green"), true);
+        let third = context.run_children_all_in("third", vec![third]).await?;
+        Ok(json!([first, second, third["calculate"]]))
+    };
+    harness.worker.handle_versioned("parent", "parent-blue", handler);
+    harness.run_once().await;
+    let mut second = counted_contract(4096);
+    second.payload_schema = json!({"type": "object", "required": ["m"]});
+    sync_contract(&harness, "tool", "v2", vec![("v1", first.clone()), ("v2", second.clone())])
+        .await;
+    harness.run_once().await;
+    harness.run_once().await;
+    let mut third = counted_contract(8192);
+    third.payload_schema = json!(true);
+    sync_contract(&harness, "tool", "v3", vec![("v1", first), ("v2", second), ("v3", third)]).await;
+    for _ in 0..5 {
+        harness.run_once().await;
+    }
+    let stamps: Value = harness
+        .database
+        .connect()
+        .await
+        .query_one(
+            "SELECT jsonb_agg(jsonb_build_array(task.contract_version, task.handler_version,
+                                               task.budget_name, task.budget_cost,
+                                               child.cancel_with_parent,
+                                               child.request_fingerprint ? 'cancelWithParent',
+                                               child.request_fingerprint->'cancelWithParent')
+                              ORDER BY child.join_position, child.member_name)
+               FROM workhorse.task_child child JOIN workhorse.task task ON task.id = child.child_task_id
+              WHERE child.parent_task_id = $1",
+            &[&parent],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        stamps,
+        json!([
+            ["v1", "calculate-green", "named-join-budget", 2, true, true, true],
+            ["v2", null, "named-join-budget", 3, false, false, null],
+            ["v2", "calculate-green", "named-join-budget", 5, true, true, true],
+            ["v3", "calculate-green", "named-join-budget", 4, true, true, true]
+        ])
+    );
+    assert_eq!(harness.result(parent).await, Some(json!([{"n": 1}, {"m": 2}, {"m": 3}])));
+}
+
+#[tokio::test]
+async fn named_child_joins_require_a_parent_handler_version() {
+    let Some(harness) = harness("durable_unversioned_parent").await else { return };
+    let handler = |shape: String, context: HandlerContext| async move {
+        if shape == "single" {
+            let mut options = children_options();
+            options.handler_version = Some("calculate-green".into());
+            context
+                .run_child_in::<_, Value>("first", "calculate", "tool", &Value::Null, options)
+                .await?;
+        } else {
+            let request = child("calculate", "tool", Value::Null);
+            context.run_children_in("first", vec![request]).await?;
+        }
+        Ok(Value::Null)
+    };
+    harness.worker.handle_versioned("parent", "parent-blue", handler);
+    let client = harness.database.connect().await;
+    for shape in ["single", "set"] {
+        let mut options = EnqueueOptions::default();
+        options.max_attempts = 3;
+        let parent = harness.queue.enqueue("parent", &shape, options).await.unwrap().task_id;
+        harness.run_once().await;
+        let failed = harness.admin.get_task(parent).await.unwrap().expect("parent exists");
+        assert_eq!(failed.state, TaskState::Failed, "{shape}");
+        assert_eq!(failed.current_attempt, 1, "{shape}");
+        assert_eq!(failed.error.unwrap()["name"], "ChildConflictError", "{shape}");
+        let row = client
+            .query_one(
+                "SELECT (SELECT count(*) FROM workhorse.task WHERE task_type = 'tool'),
+                        (SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = $1),
+                        (SELECT count(*) FROM workhorse.task_dependency WHERE dependent_task_id = $1)",
+                &[&parent],
+            )
+            .await
+            .unwrap();
+        assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1), row.get::<_, i64>(2)), (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+async fn named_child_reports_the_parent_result_limit() {
+    let Some(harness) = harness("durable_named_child_limit").await else { return };
+    let mut contract = counted_contract(4096);
+    contract.max_result_bytes = 1;
+    sync_contract(&harness, "parent", "v1", vec![("v1", contract)]).await;
+    let parent = harness.enqueue_named_join_parent(json!({"n": 1})).await;
+    harness.worker.handle("tool", |_: Value, _| async move { Ok(42) });
+    let handler = |_: Value, context: HandlerContext| async move {
+        match context
+            .run_child_in::<_, Value>(" ", "calculate", "tool", &json!(1), children_options())
+            .await
+        {
+            Err(Error::ChildResultLimitExceeded { result_bytes: 2, limit_bytes: 1, .. }) => Ok(0),
+            Err(error) => Err(error.into()),
+            Ok(_) => Err(HandlerError::new("the joined result exceeded the parent limit")),
+        }
+    };
+    harness.worker.handle_versioned("parent", "parent-blue", handler);
+    for _ in 0..3 {
+        harness.run_once().await;
+    }
+    assert_eq!(harness.result(parent).await, Some(json!(0)));
 }
 
 /// The queue of each child of `parent`, by child name.

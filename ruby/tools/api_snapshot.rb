@@ -32,6 +32,7 @@ module ApiSnapshot
   POSITIONAL_ENQUEUE = "Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:"
   KEYWORD_SOURCES = {
     "Stablemates::Workhorse::HandlerContext#run_child" => POSITIONAL_ENQUEUE,
+    "Stablemates::Workhorse::HandlerContext#run_child_in" => POSITIONAL_ENQUEUE,
     "Stablemates::Workhorse::Queue#enqueue" => POSITIONAL_ENQUEUE,
     "Stablemates::Workhorse::TaskGroupBuilder#enqueue" => POSITIONAL_ENQUEUE,
     "Stablemates::Workhorse::ActiveJob::Options::ClassMethods#workhorse_options" =>

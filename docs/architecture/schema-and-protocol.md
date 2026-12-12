@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 129 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 131 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 129 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 131 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0130`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0132`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 129.
+- An installed version below the baseline 6 or above the current 131.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -140,13 +140,15 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 129 and newer inside the major line, and client protocol 5 only. Version 129 is
-the installed version and the floor. Older schemas ignore the child
-[cancellation policy](data-model.md#cancellation-and-errors) that migration 0130 adds.
+schema versions 130 and newer inside the major line, and client protocol 5 only. Version 131
+validates the child join constraint. Version 130 is the floor because all SDKs call `create_child_v3`
+and `create_children_v3` for [named joins](data-model.md#named-child-joins).
+
+Migration 0130 adds the child [cancellation policy](data-model.md#cancellation-and-errors).
 
 Migration 0129 adds optional `featureHints` to the results of `dashboard_tasks_v1`,
 `dashboard_tasks_cursor_v1`, and `dashboard_task_detail_v1`. The dashboard can display results
-without this field from an older host. The host in this release requires schema 129.
+without this field from an older host. The host in this release requires schema 130.
 
 Migrations 0126 through 0128 add handler versions. The SDKs
 use `enqueue_many_v2`, `claim_many_v3` and `complete_many_and_claim_v3` for requests with versions.
@@ -363,7 +365,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 129, includes it.
+Thus workers require schema version 54 or newer. The current floor, 130, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -625,7 +627,14 @@ The report `outcome` is `completed` with the handler result, or `suspended` with
 error that the handler throws reaches the caller unchanged, unless the replay found a problem or
 reached a suspension first.
 
-The child rules follow `create_child_v2` and `create_children_v1`:
+For named joins, give `replayHandler` an ordered `childJoins` array instead of `children`.
+Each entry has a `joinName` and a `children` record keyed by member name. Each value is a
+`DurableStateChild`. For example, two entries can each hold `calculate` with different outcomes.
+The replay compares the calls in order and reports `joinName` on each child `DurableName`.
+It suspends at a new join only after it reads the stored joins. A rename, a change of call kind,
+or a mix of named and unnamed joins conflicts. See [named child joins](data-model.md#named-child-joins).
+
+The unnamed child rules follow `create_child_v2` and `create_children_v1`:
 
 1. A task creates one child through `runChild`. A `runChild` call conflicts when `state` holds a
    child with another name, or when the replay already asked for another `runChild` name. A child
@@ -1066,7 +1075,7 @@ through a cached check for each queue instead. Thus a warm enqueue sends only `e
 `serialize_request` in `_protocol.py` refuses an option, the call raises `ValueError` and sends no
 statement. PostgreSQL checks the other limits.
 
-`python/src/workhorse/_protocol.py` accepts schema version 129 or newer and client protocol 5. Before
+`python/src/workhorse/_protocol.py` accepts schema version 130 or newer and client protocol 5. Before
 the mutating statement, it refuses an unreadable, missing or older schema.
 
 `python/src/workhorse/_statements.py` owns each statement in `STATEMENTS`, with explicit Psycopg and
@@ -2730,7 +2739,7 @@ accepted request, which includes the contract stamp. Thus, on `conflict`, the co
 those versions stamped. If the current contract rejects a replayed payload, the context builds the
 request again under those versions before it writes.
 
-A parent holds one individual child or one child set.
+With the unnamed methods, a parent holds one individual child or one child set.
 
 - `run_child` under a second name, or after a child set, raises `LimitExceededError`.
 - A child set after an individual child raises `ConflictError`.

@@ -1,16 +1,17 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { checkedPermit } from "./checkpoint-permit.js";
 import { FastTierUnsupportedError } from "./errors.js";
-import {
-  budgetCostValue,
-  childOptionsForComparison,
-  childSetForComparison,
-} from "./queue/budget-cost.js";
+import { childOptionsForComparison, childSetForComparison } from "./queue/budget-cost.js";
 import {
   CheckpointInputConflictError,
   CheckpointLeaseLostError,
 } from "./queue/checkpoints-progress-waits.js";
-import { ChildConflictError, validateChildSetOptions } from "./queue/child-tasks.js";
+import {
+  ChildConflictError,
+  snapshotChildOptions,
+  validateChildJoin,
+  validateChildSetOptions,
+} from "./queue/child-tasks.js";
 import { checkedOptions } from "./queue/enqueue-contracts.js";
 import { encodeExternalWaitValue, type ExternalWaitOptions } from "./queue/external-waits.js";
 import { checkedCopy } from "./queue/stored-json.js";
@@ -18,8 +19,8 @@ import type { TaskAttempt } from "./task-attempt.js";
 import type { TaskGroupLink } from "./queue/task-groups.js";
 import type {
   CheckpointOptions,
-  ChildTaskOptions,
-  ChildTaskRequest,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   EnqueueRequest,
   ClaimedTask,
   Json,
@@ -56,24 +57,53 @@ function canonicalJsonKey(value: unknown): string | undefined {
 }
 
 /** Give back child options with a checked plain copy of the retry policy. */
-function checkedChildOptions(options: ChildTaskOptions | undefined): ChildTaskOptions | undefined {
+function checkedChildOptions(
+  options: NamedChildTaskOptions | undefined,
+): NamedChildTaskOptions | undefined {
   if (options === undefined) return undefined;
-  budgetCostValue(options);
   return checkedOptions(options, "Child options");
+}
+
+function checkedChild(
+  name: string,
+  type: string,
+  payload: Json,
+  options?: NamedChildTaskOptions,
+  joinName?: string,
+): Parameters<HandlerContext["runChild"]> {
+  return [
+    name,
+    type,
+    checkedCopy(payload, `Payload of task type ${type}`),
+    checkedChildOptions(options && snapshotChildOptions(options, joinName)),
+  ];
+}
+
+function checkedNamedChildren(
+  joinName: string,
+  children: readonly NamedChildTaskRequest[],
+): Parameters<HandlerContext["runChildrenIn"]> {
+  validateChildJoin(joinName, children);
+  return [joinName, ...checkedChildren(children, joinName)];
 }
 
 /**
  * Check every child of a set before a tier read, and give each child a checked copy of its payload
  * and of its retry policy.
  */
-function checkedChildren(children: readonly ChildTaskRequest[]): [ChildTaskRequest[]] {
+function checkedChildren(
+  children: readonly NamedChildTaskRequest[],
+  joinName?: string,
+): [NamedChildTaskRequest[]] {
   // Every child option of a set is checked before the first payload.
-  validateChildSetOptions(children);
+  const snapshots = validateChildSetOptions(children, joinName);
   return [
-    children.map((child) => {
-      const payload = checkedCopy(child.payload, `Payload of task type ${child.type}`);
-      return { ...child, payload, options: checkedChildOptions(child.options) };
-    }),
+    snapshots.map(({ name, type, payload, options }) => ({
+      name,
+      type,
+      payload: checkedCopy(payload, `Payload of task type ${type}`),
+      options: checkedChildOptions(options),
+    })),
   ];
 }
 
@@ -143,18 +173,19 @@ export function createHandlerContext(
         return [name, copy, options];
       },
     ),
-    runChild: checked(
-      "child tasks",
-      context.runChild,
-      (name: string, type: string, payload: Json, options?: ChildTaskOptions) => [
-        name,
-        type,
-        checkedCopy(payload, `Payload of task type ${type}`),
-        checkedChildOptions(options),
-      ],
-    ),
+    runChild: checked("child tasks", context.runChild, checkedChild),
     runChildren: checked("child tasks", context.runChildren, checkedChildren),
     runChildrenAll: checked("child tasks", context.runChildrenAll, checkedChildren),
+    runChildIn: checked(
+      "child tasks",
+      context.runChildIn,
+      (joinName, name, type, payload, options) => {
+        validateChildJoin(joinName);
+        return [joinName, ...checkedChild(name, type, payload, options, joinName)];
+      },
+    ),
+    runChildrenIn: checked("child tasks", context.runChildrenIn, checkedNamedChildren),
+    runChildrenAllIn: checked("child tasks", context.runChildrenAllIn, checkedNamedChildren),
   };
 }
 
@@ -388,96 +419,81 @@ function createDurableHandlerContext(
       if (currentWait?.execution === execution) inFlightHumanWaits.delete(name);
     }
   };
+  const childSet = Symbol();
+  const namedJoin = Symbol();
   const inFlightChildren = new Map<
-    string,
+    string | symbol,
     { request: string | undefined; execution: Promise<Json> }
   >();
-  const runChild: HandlerContext["runChild"] = <
-    TChildPayload extends Json,
-    TResult extends Json = Json,
-  >(
+  const joinChildren = async <TResult extends Json>(
+    key: string | symbol,
     name: string,
-    type: string,
-    payload: TChildPayload,
-    options?: ChildTaskOptions,
+    input: unknown,
+    run: () => Promise<TResult>,
   ): Promise<TResult> => {
-    let request: string | undefined;
-    try {
-      request = canonicalJsonKey({ type, payload, options: childOptionsForComparison(options) });
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    const pending = inFlightChildren.get(name);
+    const request = canonicalJsonKey(input);
+    const pending = inFlightChildren.get(key);
     if (pending) {
-      if (pending.request !== request) {
-        return Promise.reject(new ChildConflictError(task.id, name));
-      }
+      if (pending.request !== request) throw new ChildConflictError(task.id, name);
       return pending.execution as Promise<TResult>;
     }
-    const execution = (async (): Promise<TResult> => {
-      attempt.requireLease();
-      const processed = await queue.createChild<TChildPayload, TResult>(
-        task,
-        workerId,
-        name,
-        type,
-        payload,
-        options,
-      );
-      if (processed.status === "created") {
-        attempt.suspend("suspended_for_child");
-      }
-      return processed.child.result as TResult;
-    })();
-    inFlightChildren.set(name, { request, execution: execution as Promise<Json> });
-    void execution
-      .finally(() => {
-        if (inFlightChildren.get(name)?.execution === execution) inFlightChildren.delete(name);
-      })
-      .catch(() => undefined);
-    return execution;
+    attempt.requireLease();
+    const execution = run();
+    inFlightChildren.set(key, { request, execution });
+    try {
+      return await execution;
+    } finally {
+      if (inFlightChildren.get(key)?.execution === execution) inFlightChildren.delete(key);
+    }
   };
-  let inFlightChildSet:
-    | { request: string | undefined; execution: Promise<Record<string, Json>> }
-    | undefined;
-  const runChildSet = <TJoined extends Record<string, Json>>(
-    children: readonly ChildTaskRequest[],
+  const runSingle = async <TResult extends Json>(
+    joinName: string | undefined,
+    name: string,
+    type: string,
+    payload: Json,
+    input?: NamedChildTaskOptions,
+  ): Promise<TResult> => {
+    const options = input && snapshotChildOptions(input, joinName);
+    return joinChildren(
+      joinName === undefined ? name : namedJoin,
+      name,
+      { joinName, name, type, payload, options: childOptionsForComparison(options) },
+      async () => {
+        const processed =
+          joinName === undefined
+            ? await queue.createChild(task, workerId, name, type, payload, options)
+            : await queue.createChildIn?.(task, workerId, joinName, name, type, payload, options);
+        if (!processed) throw new TypeError("This worker queue does not support named child joins");
+        if (processed.status === "created") attempt.suspend("suspended_for_child");
+        return processed.child.result as TResult;
+      },
+    );
+  };
+  const runChildSet = async <TJoined extends Record<string, Json>>(
+    joinName: string | undefined,
+    members: readonly NamedChildTaskRequest[],
     mode: "settled" | "all_success",
   ): Promise<TJoined> => {
-    let request: string | undefined;
-    try {
-      request = canonicalJsonKey({ children: childSetForComparison(children), mode });
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    if (inFlightChildSet) {
-      if (inFlightChildSet.request !== request) {
-        return Promise.reject(new ChildConflictError(task.id, "child set"));
-      }
-      return inFlightChildSet.execution as Promise<TJoined>;
-    }
-    const execution = (async (): Promise<TJoined> => {
-      attempt.requireLease();
-      const processed =
-        mode === "settled"
-          ? await queue.createChildren(task, workerId, children)
-          : await queue.createChildrenAll(task, workerId, children);
-      if (processed.status === "created") {
-        return attempt.suspend("suspended_for_child");
-      }
-      return processed.results as TJoined;
-    })();
-    inFlightChildSet = { request, execution: execution as Promise<Record<string, Json>> };
-    void execution
-      .finally(() => {
-        if (inFlightChildSet?.execution === execution) inFlightChildSet = undefined;
-      })
-      .catch(() => undefined);
-    return execution;
+    const children = validateChildSetOptions(members, joinName);
+    return joinChildren(
+      joinName === undefined ? childSet : namedJoin,
+      "child set",
+      { joinName, children: childSetForComparison(children), mode },
+      async () => {
+        const named = mode === "settled" ? "createChildrenIn" : "createChildrenAllIn";
+        const legacy = mode === "settled" ? "createChildren" : "createChildrenAll";
+        const processed =
+          joinName === undefined
+            ? await queue[legacy](task, workerId, children)
+            : await queue[named]?.(task, workerId, joinName, children);
+        if (!processed) throw new TypeError("This worker queue does not support named child joins");
+        if (processed.status === "created") {
+          return attempt.suspend("suspended_for_child");
+        }
+        return processed.results as TJoined;
+      },
+    );
   };
-  const runChildren: HandlerContext["runChildren"] = (children) => runChildSet(children, "settled");
-  const runChildrenAll: HandlerContext["runChildrenAll"] = (children) =>
-    runChildSet(children, "all_success");
   let taskGroupLoad: Promise<TaskGroupLink | null> | undefined;
   const taskGroup: HandlerContext["taskGroup"] = {
     get() {
@@ -530,9 +546,21 @@ function createDurableHandlerContext(
     sleepUntil,
     waitForSignal,
     waitForHuman,
-    runChild,
-    runChildren,
-    runChildrenAll,
+    runChild: (name, type, payload, options) => runSingle(undefined, name, type, payload, options),
+    runChildren: (children) => runChildSet(undefined, children, "settled"),
+    runChildrenAll: (children) => runChildSet(undefined, children, "all_success"),
+    async runChildIn(joinName, name, type, payload, options) {
+      validateChildJoin(joinName);
+      return runSingle(joinName, name, type, payload, options);
+    },
+    async runChildrenIn(joinName, children) {
+      validateChildJoin(joinName, children);
+      return runChildSet(joinName, children, "settled");
+    },
+    async runChildrenAllIn(joinName, children) {
+      validateChildJoin(joinName, children);
+      return runChildSet(joinName, children, "all_success");
+    },
     taskGroup,
   };
 }

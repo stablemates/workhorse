@@ -188,7 +188,8 @@ class NameSizeLimitTest {
             1,
             null);
     assertThrows(
-        IllegalArgumentException.class, () -> queue.checkChildRequest(parent, "work", options));
+        IllegalArgumentException.class,
+        () -> queue.checkChildRequest(parent, "work", options, null));
     assertEquals(0, statements.get());
   }
 

@@ -17,6 +17,7 @@ use crate::sql_catalogue_generated as sql;
 use crate::{ClaimedTask, EnqueueOptions, Error, HandlerContext, Operation};
 
 const MAX_CHILDREN: usize = 100;
+const NAMED_JOIN_KEY: &str = "child join";
 
 /// The stored contract version and queue of each existing child, by child name. A child absent from
 /// the map takes its type's current contract, and a `None` version stamps no contract.
@@ -104,13 +105,37 @@ impl HandlerContext {
         payload: &P,
         options: EnqueueOptions,
     ) -> Result<R, Error> {
+        self.create_child(None, name, task_type, payload, options).await
+    }
+
+    /// Creates one child in a named join. Replay named joins in the same order.
+    pub async fn run_child_in<P: Serialize, R: DeserializeOwned>(
+        &self,
+        join_name: &str,
+        name: &str,
+        task_type: &str,
+        payload: &P,
+        options: EnqueueOptions,
+    ) -> Result<R, Error> {
+        self.create_child(Some(join_name), name, task_type, payload, options).await
+    }
+
+    async fn create_child<P: Serialize, R: DeserializeOwned>(
+        &self,
+        join_name: Option<&str>,
+        name: &str,
+        task_type: &str,
+        payload: &P,
+        options: EnqueueOptions,
+    ) -> Result<R, Error> {
         self.fast_tier_guard("child tasks")?;
+        validate_child_join(join_name, 1)?;
         validate_name(name, "child")?;
         // A child keeps its task type without a check here: the replay of a parent that an earlier
         // release started must get its stored child, and PostgreSQL refuses a new child with a
         // longer type (ADR 0133).
         options.queue.as_deref().map_or(Ok(()), check_queue_name)?;
-        validate_child_options(&options)?;
+        validate_child_options(join_name, &options)?;
         let child = ChildTaskRequest {
             name: name.into(),
             task_type: task_type.into(),
@@ -120,20 +145,29 @@ impl HandlerContext {
         let children = std::slice::from_ref(&child);
         // A canceled handler unwinds before the contract lookups can wait on PostgreSQL.
         self.check(Operation::RunChild)?;
-        let request = self.initial(children, Shape::Single).await?;
         let identity = self.identity(children, Shape::Single)?;
-        let key = format!("child:{name}");
+        let (key, identity, legacy_request) = match join_name {
+            Some(join) => {
+                (NAMED_JOIN_KEY.to_owned(), format!("{join:?}:{name:?}:{identity}"), None)
+            }
+            None => (
+                format!("child:{name}"),
+                identity.to_string(),
+                Some(self.initial(None, children, Shape::Single).await?),
+            ),
+        };
         let value = self
-            .shared(Operation::RunChild, &key, identity.to_string(), || async {
+            .shared(Operation::RunChild, &key, identity, || async {
+                let request = match legacy_request {
+                    Some(request) => request,
+                    None => self.initial(join_name, children, Shape::Single).await?,
+                };
                 self.check(Operation::RunChild)?;
-                let mut row =
-                    self.call(sql::CREATE_CHILD_V2, "create_child_v2", &[&name, &request]).await?;
+                let mut row = self.write_child(join_name, name, &request).await?;
                 if let Some(accepted) =
-                    self.replayed(&row, &request, children, Shape::Single).await?
+                    self.replayed(join_name, &row, &request, children, Shape::Single).await?
                 {
-                    row = self
-                        .call(sql::CREATE_CHILD_V2, "create_child_v2", &[&name, &accepted])
-                        .await?;
+                    row = self.write_child(join_name, name, &accepted).await?;
                 }
                 let status = status(&row)?;
                 if status == "completed" || status == "created" {
@@ -154,6 +188,7 @@ impl HandlerContext {
                         Ok(row.try_get::<_, Option<Value>>("result")?.unwrap_or_default())
                     }
                     "created" => Err(self.suspend()),
+                    "result_too_large" => Err(child_result_limit(&row)?),
                     "conflict" => {
                         let stored: Option<String> = row.try_get("stored_child_name")?;
                         let diagnosis = match stored {
@@ -171,12 +206,43 @@ impl HandlerContext {
         Ok(serde_json::from_value(value)?)
     }
 
+    async fn write_child(
+        &self,
+        join_name: Option<&str>,
+        name: &str,
+        request: &Value,
+    ) -> Result<Row, Error> {
+        match join_name {
+            Some(join) => {
+                self.call(sql::CREATE_CHILD_V3, "create_child_v3", &[&name, request, &join]).await
+            }
+            None => self.call(sql::CREATE_CHILD_V2, "create_child_v2", &[&name, request]).await,
+        }
+    }
+
     /// Creates a set of children and returns how each one ended, by name.
     pub async fn run_children(
         &self,
         children: Vec<ChildTaskRequest>,
     ) -> Result<BTreeMap<String, ChildOutcome>, Error> {
-        let results = self.create_children(children, "settled").await?;
+        self.settled_children(None, children).await
+    }
+
+    /// Returns the outcome of each child in a named join, by child name.
+    pub async fn run_children_in(
+        &self,
+        join_name: &str,
+        children: Vec<ChildTaskRequest>,
+    ) -> Result<BTreeMap<String, ChildOutcome>, Error> {
+        self.settled_children(Some(join_name), children).await
+    }
+
+    async fn settled_children(
+        &self,
+        join_name: Option<&str>,
+        children: Vec<ChildTaskRequest>,
+    ) -> Result<BTreeMap<String, ChildOutcome>, Error> {
+        let results = self.create_children(join_name, children, "settled").await?;
         results
             .into_iter()
             .map(|(name, value)| {
@@ -197,15 +263,26 @@ impl HandlerContext {
         &self,
         children: Vec<ChildTaskRequest>,
     ) -> Result<BTreeMap<String, Value>, Error> {
-        self.create_children(children, "all_success").await
+        self.create_children(None, children, "all_success").await
+    }
+
+    /// Returns the results of a named join when all its children succeed.
+    pub async fn run_children_all_in(
+        &self,
+        join_name: &str,
+        children: Vec<ChildTaskRequest>,
+    ) -> Result<BTreeMap<String, Value>, Error> {
+        self.create_children(Some(join_name), children, "all_success").await
     }
 
     async fn create_children(
         &self,
+        join_name: Option<&str>,
         children: Vec<ChildTaskRequest>,
         mode: &'static str,
     ) -> Result<BTreeMap<String, Value>, Error> {
         self.fast_tier_guard("child tasks")?;
+        validate_child_join(join_name, children.len())?;
         if children.len() > MAX_CHILDREN {
             let name = "children".to_owned();
             return Err(Error::LimitExceeded { operation: Operation::RunChildren, name });
@@ -217,23 +294,30 @@ impl HandlerContext {
                 return Err(Error::invalid("child names must be unique"));
             }
             child.options.queue.as_deref().map_or(Ok(()), check_queue_name)?;
-            validate_child_options(&child.options)?;
+            validate_child_options(join_name, &child.options)?;
         }
         self.check(Operation::RunChildren)?;
-        let requests = self.initial(&children, Shape::Set).await?;
-        let identity = format!("{mode}:{}", self.identity(&children, Shape::Set)?);
+        let identity = self.identity(&children, Shape::Set)?;
+        let (key, identity, legacy_requests) = match join_name {
+            Some(join) => (NAMED_JOIN_KEY, format!("{join:?}:{mode}:{identity}"), None),
+            None => (
+                "children",
+                format!("{mode}:{identity}"),
+                Some(self.initial(None, &children, Shape::Set).await?),
+            ),
+        };
         let value = self
-            .shared(Operation::RunChildren, "children", identity, || async {
+            .shared(Operation::RunChildren, key, identity, || async {
+                let requests = match legacy_requests {
+                    Some(requests) => requests,
+                    None => self.initial(join_name, &children, Shape::Set).await?,
+                };
                 self.check(Operation::RunChildren)?;
-                let mut row = self
-                    .call(sql::CREATE_CHILDREN_V2, "create_children_v2", &[&requests, &mode])
-                    .await?;
+                let mut row = self.write_children(join_name, &requests, mode).await?;
                 if let Some(accepted) =
-                    self.replayed(&row, &requests, &children, Shape::Set).await?
+                    self.replayed(join_name, &row, &requests, &children, Shape::Set).await?
                 {
-                    row = self
-                        .call(sql::CREATE_CHILDREN_V2, "create_children_v2", &[&accepted, &mode])
-                        .await?;
+                    row = self.write_children(join_name, &accepted, mode).await?;
                 }
                 let status = status(&row)?;
                 if status == "completed" || status == "created" {
@@ -254,19 +338,10 @@ impl HandlerContext {
                         Ok(row.try_get::<_, Option<Value>>("results")?.unwrap_or_default())
                     }
                     "created" => Err(self.suspend()),
-                    "result_too_large" => Err(Error::ChildResultLimitExceeded {
-                        result_bytes: row
-                            .try_get::<_, Option<i32>>("result_bytes")?
-                            .unwrap_or(0)
-                            .into(),
-                        limit_bytes: row
-                            .try_get::<_, Option<i32>>("result_limit_bytes")?
-                            .unwrap_or(0)
-                            .into(),
-                    }),
-                    // The set has at most MAX_CHILDREN children, which the check above proves, so
-                    // the limit is the second child set of this activation.
-                    "limit_exceeded" => Err(crate::context::second_child_set_limit()),
+                    "result_too_large" => Err(child_result_limit(&row)?),
+                    "limit_exceeded" if join_name.is_none() => {
+                        Err(crate::context::second_child_set_limit())
+                    }
                     other => Err(self.refusal(Operation::RunChildren, "children", other)),
                 }
             })
@@ -277,18 +352,47 @@ impl HandlerContext {
             _ => Err(Error::invalid("workhorse.create_children_v1 returned invalid results")),
         }
     }
+
+    async fn write_children(
+        &self,
+        join_name: Option<&str>,
+        requests: &Value,
+        mode: &str,
+    ) -> Result<Row, Error> {
+        match join_name {
+            Some(join) => {
+                self.call(sql::CREATE_CHILDREN_V3, "create_children_v3", &[requests, &mode, &join])
+                    .await
+            }
+            None => {
+                self.call(sql::CREATE_CHILDREN_V2, "create_children_v2", &[requests, &mode]).await
+            }
+        }
+    }
+}
+
+fn child_result_limit(row: &Row) -> Result<Error, tokio_postgres::Error> {
+    Ok(Error::ChildResultLimitExceeded {
+        result_bytes: row.try_get::<_, Option<i32>>("result_bytes")?.unwrap_or(0).into(),
+        limit_bytes: row.try_get::<_, Option<i32>>("result_limit_bytes")?.unwrap_or(0).into(),
+    })
 }
 
 impl HandlerContext {
     /// Builds the request under each child type's current contract. A replayed request that the
     /// current contract rejects builds again with each existing child at the version it was created
     /// under; PostgreSQL still rejects a request that differs from the accepted one.
-    async fn initial(&self, children: &[ChildTaskRequest], shape: Shape) -> Result<Value, Error> {
+    async fn initial(
+        &self,
+        join_name: Option<&str>,
+        children: &[ChildTaskRequest],
+        shape: Shape,
+    ) -> Result<Value, Error> {
         let error = match self.child_document(children, shape, &Versions::new()).await {
             Err(error @ Error::ContractValidation { .. }) => error,
             built => return built,
         };
-        let versions = self.accepted_contract_versions().await?;
+        let versions = self.accepted_contract_versions(join_name).await?;
         if versions.is_empty() {
             return Err(error);
         }
@@ -303,6 +407,7 @@ impl HandlerContext {
     /// stamped with the contract version it was created under; this returns that request.
     async fn replayed(
         &self,
+        join_name: Option<&str>,
         row: &Row,
         sent: &Value,
         children: &[ChildTaskRequest],
@@ -311,7 +416,7 @@ impl HandlerContext {
         if status(row)? != "conflict" {
             return Ok(None);
         }
-        let versions = self.accepted_contract_versions().await?;
+        let versions = self.accepted_contract_versions(join_name).await?;
         if versions.is_empty() {
             return Ok(None);
         }
@@ -364,11 +469,14 @@ impl HandlerContext {
         shaped(children, shape, requests.collect::<Result<_, _>>()?)
     }
 
-    /// The contract version and the queue of each child this task created, by child name.
-    async fn accepted_contract_versions(&self) -> Result<Versions, Error> {
+    /// The contract version and queue of each child in this join, by child name.
+    async fn accepted_contract_versions(&self, join_name: Option<&str>) -> Result<Versions, Error> {
         let task_id = self.task().id;
         let limit = MAX_CHILDREN as i32 + 1;
-        let edges = self.pool().rows(sql::TASK_CHILD, &[&task_id, &limit]).await?;
+        let edges = match join_name {
+            Some(join) => self.pool().rows(sql::TASK_CHILD_IN, &[&task_id, &join]).await?,
+            None => self.pool().rows(sql::TASK_CHILD, &[&task_id, &limit]).await?,
+        };
         let mut versions = Versions::new();
         for edge in edges {
             if edge.try_get::<_, Uuid>("parent_task_id")? != task_id {
@@ -410,10 +518,26 @@ fn shaped(
     }
 }
 
+fn validate_child_join(join_name: Option<&str>, count: usize) -> Result<(), Error> {
+    if let Some(join) = join_name {
+        validate_name(join, "child join")?;
+        if join.contains('\0') {
+            return Err(Error::invalid("child join name must not contain NUL"));
+        }
+        if count == 0 {
+            return Err(Error::invalid("a named child join must have at least one child"));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses child options a child cannot use before any statement.
-fn validate_child_options(options: &EnqueueOptions) -> Result<(), Error> {
-    if options.handler_version.is_some() {
-        return Err(Error::invalid("child tasks cannot use a handler version"));
+fn validate_child_options(join_name: Option<&str>, options: &EnqueueOptions) -> Result<(), Error> {
+    if let Some(version) = &options.handler_version {
+        if join_name.is_none() {
+            return Err(Error::invalid("child tasks cannot use a handler version"));
+        }
+        crate::names::check_handler_version(version).map_err(Error::invalid)?;
     }
     validate_common_options(options)
         .map_err(|message| Error::invalid(format!("invalid child options: {message}")))?;
@@ -460,6 +584,9 @@ fn child_request(
     input.insert("tags".into(), json!(options.tags));
     if options.cancel_with_parent {
         input.insert("cancelWithParent".into(), Value::Bool(true));
+    }
+    if let Some(version) = &options.handler_version {
+        input.insert("handlerVersion".into(), json!(version));
     }
     if let Some(trace) = &parent.trace_context {
         input.insert("traceContext".into(), trace.clone());
@@ -518,7 +645,7 @@ mod tests {
                     ChildTaskRequest::new("invoice", "invoice.create", &json!({})).unwrap();
                 child.options.budget = Some("vendor".into());
                 child.options.budget_cost = cost;
-                validate_child_options(&child.options)?;
+                validate_child_options(None, &child.options)?;
                 child_request(&parent, &child, None, stored_queue)
             };
             let mut original = request(None).unwrap();
@@ -531,9 +658,20 @@ mod tests {
     }
 
     #[test]
-    fn a_child_refuses_a_handler_version() {
-        let options = EnqueueOptions { handler_version: Some("v1".into()), ..Default::default() };
-        assert!(validate_child_options(&options).is_err());
+    fn only_a_named_join_accepts_a_child_handler_version() {
+        let mut child = ChildTaskRequest::new("calculate", "tool", &json!({})).unwrap();
+        let request =
+            |child: &ChildTaskRequest| child_request(&parent(), child, None, None).unwrap();
+        assert!(request(&child).get("handlerVersion").is_none());
+        let version = "é".repeat(128);
+        child.options.handler_version = Some(version.clone());
+        assert!(validate_child_options(None, &child.options).is_err());
+        validate_child_options(Some("first"), &child.options).unwrap();
+        assert_eq!(request(&child)["handlerVersion"], version);
+        for invalid in [String::new(), "a\0b".into(), format!("{version}a")] {
+            child.options.handler_version = Some(invalid);
+            assert!(validate_child_options(Some("first"), &child.options).is_err());
+        }
     }
 
     #[test]

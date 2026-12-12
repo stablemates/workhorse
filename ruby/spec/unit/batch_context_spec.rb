@@ -31,7 +31,8 @@ RSpec.describe W::BatchHandlerContext do
 
   it "offers no call that suspends or starts a child" do
     context = member(FakeExecutor.new)
-    %i[sleep sleep_until wait_for_signal wait_for_human run_child run_children run_children_all tasks].each do |name|
+    %i[sleep sleep_until wait_for_signal wait_for_human run_child run_children run_children_all
+      run_child_in run_children_in run_children_all_in tasks].each do |name|
       expect(context).not_to respond_to(name)
     end
   end

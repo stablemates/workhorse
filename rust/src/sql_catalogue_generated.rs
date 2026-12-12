@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 129;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 129;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 130;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 131;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -46,11 +46,17 @@ pub const CREATE_CHILD_V1: &str = r#"SELECT status, child_task_id, child_type, c
 /// `create_child_v2` (protocol)
 pub const CREATE_CHILD_V2: &str = r#"SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name FROM workhorse.create_child_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)"#;
 
+/// `create_child_v3` (protocol)
+pub const CREATE_CHILD_V3: &str = r#"SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)"#;
+
 /// `create_children_v1` (protocol)
 pub const CREATE_CHILDREN_V1: &str = r#"SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v1($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)"#;
 
 /// `create_children_v2` (protocol)
 pub const CREATE_CHILDREN_V2: &str = r#"SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)"#;
+
+/// `create_children_v3` (protocol)
+pub const CREATE_CHILDREN_V3: &str = r#"SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text, $6::text)"#;
 
 /// `dashboard_human_wait_v1` (protocol)
 pub const DASHBOARD_HUMAN_WAIT_V1: &str = r#"SELECT task_id, queue_name, task_type, token_name AS wait_name, context, attempt, created_at, deadline_at, created_at::text AS cursor_created_at FROM workhorse.dashboard_human_wait_v1 WHERE ($2::timestamptz IS NULL OR (created_at, task_id, token_name) > ($2::timestamptz, $3::uuid, $4::text)) ORDER BY created_at, task_id, token_name LIMIT $1::integer"#;
@@ -657,12 +663,23 @@ pub const TASK_DEPENDENCY: &str = r#"SELECT dependent_task_id, prerequisite_task
 pub const TASK_CHILD: &str = r#"SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,
               child.task_type AS child_type, edge.created_at, edge.joined_at,
               outcome.state AS outcome_state, outcome.error AS outcome_error
-         FROM workhorse.task_child edge
+         FROM workhorse.dashboard_task_child_v1 edge
          JOIN workhorse.task child ON child.id = edge.child_task_id
          LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id
         WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid
         ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
         LIMIT $2::integer"#;
+
+/// `task_child_in` (internal)
+pub const TASK_CHILD_IN: &str = r#"SELECT edge.parent_task_id, edge.child_task_id, edge.member_name AS child_name,
+              child.task_type AS child_type, edge.created_at, edge.joined_at,
+              outcome.state AS outcome_state, outcome.error AS outcome_error
+         FROM workhorse.task_child edge
+         JOIN workhorse.task child ON child.id = edge.child_task_id
+         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id
+        WHERE edge.parent_task_id = $1::uuid AND edge.join_name = $2::text
+        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
+        LIMIT 100"#;
 
 /// `redact_top_level_keys_v1` (internal)
 pub const REDACT_TOP_LEVEL_KEYS_V1: &str = r#"SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,

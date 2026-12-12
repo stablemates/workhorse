@@ -262,6 +262,9 @@ RSpec.describe W::HandlerContext do
     expect { fast.sleep_until("s", Time.now + 1) }.to raise_error(W::FastTierUnsupportedError, /durable waits/)
     expect { fast.run_children([child]) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
     expect { fast.run_children_all([child]) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
+    expect { fast.run_child_in("first", "c", "t", {}) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
+    expect { fast.run_children_in("first", [child]) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
+    expect { fast.run_children_all_in("first", [child]) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
     expect { fast.sleep("s", -1) }.to raise_error(W::FastTierUnsupportedError)
     expect(executor.statements).to be_empty
     expect(fast.get_progress).to be_nil
@@ -425,6 +428,10 @@ RSpec.describe W::HandlerContext do
       child = W::ChildTaskRequest.new(name: "c", task_type: "t", payload: {}, options: {cancel_with_parent: value})
       expect { ctx.run_child("c", "t", {}, cancel_with_parent: value) }.to raise_error(ArgumentError, /cancel_with_parent/)
       expect { ctx.run_children([child]) }.to raise_error(ArgumentError, /cancel_with_parent/)
+      expect { ctx.run_child_in("first", "c", "t", {}, cancel_with_parent: value) }
+        .to raise_error(ArgumentError, /cancel_with_parent/)
+      expect { ctx.run_children_in("first", [child]) }.to raise_error(ArgumentError, /cancel_with_parent/)
+      expect { ctx.run_children_all_in("first", [child]) }.to raise_error(ArgumentError, /cancel_with_parent/)
     end
     expect { W::Queue.new(executor).enqueue("t", {}, cancel_with_parent: true) }
       .to raise_error(ArgumentError, /cancel_with_parent/)
@@ -457,6 +464,127 @@ RSpec.describe W::HandlerContext do
     child = W::ChildTaskRequest.new(name: "a", task_type: "t", payload: {})
     expect { context(FakeExecutor.new).run_children([child, child]) }.to raise_error(ArgumentError)
     expect { context(FakeExecutor.new).run_children_all([child] * 101) }.to raise_error(W::LimitExceededError)
+  end
+
+  it "checks the join name and child set before any statement" do
+    executor = RecordingExecutor.new
+    ctx = context(executor)
+    child = W::ChildTaskRequest.new(name: "calculate", task_type: "tool", payload: {})
+    ["", "é" * 201, nil, :a, "a\0b", "\xFF"].each do |name|
+      expect { ctx.run_child_in(name, "calculate", "tool", {}) }.to raise_error(ArgumentError, /join name/)
+      expect { ctx.run_children_in(name, [child]) }.to raise_error(ArgumentError, /join name/)
+      expect { ctx.run_children_all_in(name, [child]) }.to raise_error(ArgumentError, /join name/)
+    end
+    expect { ctx.run_children_in("first", []) }.to raise_error(ArgumentError, /at least one child/)
+    expect { ctx.run_children_all_in("first", []) }.to raise_error(ArgumentError, /at least one child/)
+    expect { ctx.run_children_in("first", [child, child]) }.to raise_error(ArgumentError, /unique/)
+    expect { ctx.run_children_all_in("first", [child] * 101) }.to raise_error(W::LimitExceededError)
+    expect(executor.statements).to be_empty
+  end
+
+  it "accepts child handler versions only in named joins and checks them before any statement" do
+    executor = RecordingExecutor.new
+    ctx = context(executor)
+    child = W::ChildTaskRequest.new(name: "calculate", task_type: "tool", payload: {}, options: {handler_version: "green"})
+    expect { ctx.run_child("calculate", "tool", {}, **child.options) }.to raise_error(ArgumentError, /handler version/)
+    expect { ctx.run_children([child]) }.to raise_error(ArgumentError, /handler version/)
+    expect { ctx.run_children_all([child]) }.to raise_error(ArgumentError, /handler version/)
+    ["", "é" * 128 + "x", "v\0a", "\xFF", false].each do |version|
+      invalid = child.with(name: "next", options: {handler_version: version})
+      expect { ctx.run_child_in("first", "calculate", "tool", {}, **invalid.options) }
+        .to raise_error(ArgumentError, /handler version/)
+      expect { ctx.run_children_in("first", [child, invalid]) }.to raise_error(ArgumentError, /handler version/)
+      expect { ctx.run_children_all_in("first", [child, invalid]) }.to raise_error(ArgumentError, /handler version/)
+    end
+    expect(executor.statements).to be_empty
+  end
+
+  it "shares only identical named joins while a child call runs" do
+    started = Concurrent::Event.new
+    release = Concurrent::Event.new
+    executor = FakeExecutor.new do
+      started.set
+      raise "child call did not finish" unless release.wait(5)
+
+      [{"status" => "completed", "result" => "42"}]
+    end
+    ctx = context(executor)
+    options = {budget: "named-join-budget", budget_cost: 2, handler_version: "é" * 128}
+    first = Thread.new { ctx.run_child_in(" ", "calculate", "tool", {}, **options) }
+    begin
+      expect(started.wait(5)).to be(true)
+      expect { ctx.run_child_in("next", "calculate", "tool", {}, **options) }.to raise_error(W::ConflictError)
+      expect { ctx.run_child_in(" ", "calculate", "tool", {}, **options.merge(budget_cost: 3)) }
+        .to raise_error(W::ConflictError)
+      expect { ctx.run_child_in(" ", "calculate", "tool", {}, **options, cancel_with_parent: true) }
+        .to raise_error(W::ConflictError)
+      ["blue", nil].each do |version|
+        expect { ctx.run_child_in(" ", "calculate", "tool", {}, **options.merge(handler_version: version)) }
+          .to raise_error(W::ConflictError)
+      end
+      child = W::ChildTaskRequest.new(name: "calculate", task_type: "tool", payload: {}, options: options)
+      expect { ctx.run_children_in(" ", [child]) }.to raise_error(W::ConflictError)
+      second = Thread.new { ctx.run_child_in(" ", "calculate", "tool", {}, **options) }
+      expect(second.join(0.05)).to be_nil
+    ensure
+      release.set
+      first.join(5)
+      second&.join(5)
+    end
+    expect([first.value, second.value]).to eq([42, 42])
+    expect(executor.statements.length).to eq(1)
+    expect(JSON.parse(executor.statements.first.last.fetch(4))).to include("handlerVersion" => "é" * 128)
+  end
+
+  %i[single set].each do |kind|
+    it "shares the default policy for overlapping named #{kind} calls without a budget" do
+      started = Concurrent::Event.new
+      release = Concurrent::Event.new
+      executor = FakeExecutor.new do
+        started.set
+        raise "child call did not finish" unless release.wait(5)
+
+        [{"status" => "completed", "result" => "42", "children" => '[{"name":"calculate","result":42}]'}]
+      end
+      ctx = context(executor)
+      join = lambda do |options = nil|
+        if kind == :single
+          ctx.run_child_in("first", "calculate", "tool", {}, **(options || {}))
+        else
+          child = W::ChildTaskRequest.new(name: "calculate", task_type: "tool", payload: {})
+          child = child.with(options: options) if options
+          ctx.run_children_all_in("first", [child]).fetch("calculate")
+        end
+      end
+      first = Thread.new { join.call }
+      begin
+        expect(started.wait(5)).to be(true)
+        expect { join.call(cancel_with_parent: true) }.to raise_error(W::ConflictError)
+        empty = Thread.new { join.call({}) }
+        independent = Thread.new { join.call(cancel_with_parent: false) }
+        expect(empty.join(0.05)).to be_nil
+        expect(independent.join(0.05)).to be_nil
+      ensure
+        release.set
+        first.join(5)
+        empty&.join(5)
+        independent&.join(5)
+      end
+      expect([first.value, empty.value, independent.value]).to eq([42, 42, 42])
+      expect(executor.statements.length).to eq(1)
+    end
+  end
+
+  it "reports the joined result limit for a single child in a named join" do
+    executor = FakeExecutor.new do
+      [{"status" => "result_too_large", "result_bytes" => "15", "result_limit_bytes" => "10"}]
+    end
+    expect { context(executor).run_child_in("é" * 200, "calculate", "tool", {}) }
+      .to raise_error(W::ChildResultLimitExceededError) { |error| expect([error.result_bytes, error.limit_bytes]).to eq([15, 10]) }
+    sql, arguments = executor.statements.last
+    expect(sql).to eq(W::SqlCatalogue::CREATE_CHILD_V3)
+    expect(arguments.first(4)).to eq([task.id, "w", task.fence_token, "calculate"])
+    expect(arguments.fetch(5)).to eq("é" * 200)
   end
 
   it "reports a child set whose results exceed the limit" do

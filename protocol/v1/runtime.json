@@ -1138,6 +1138,269 @@
     ]
   },
   {
+    "id": "durable-named-child-joins",
+    "kind": "durable-script",
+    "covers": ["child-join-replay", "child-set-join-replay", "named-child-join-replay"],
+    "taskType": "protocol.durable-script.named-joins",
+    "handlerVersion": "parent-blue",
+    "childTaskType": "protocol.durable-script.calculate",
+    "childHandlerVersion": "calculate-green",
+    "childQueue": "runtime-named-children",
+    "script": [
+      {
+        "op": "runChild",
+        "joinName": "estimate",
+        "key": "first",
+        "name": "calculate",
+        "handlerVersion": "calculate-green",
+        "budget": "named-join-budget",
+        "budgetCost": 2,
+        "payload": 1,
+        "cancelWithParent": true
+      },
+      {
+        "op": "runChildren",
+        "joinName": "confirm",
+        "key": "second",
+        "children": [
+          {
+            "name": "calculate",
+            "payload": "two",
+            "budget": "named-join-budget",
+            "budgetCost": 3,
+            "cancelWithParent": false
+          }
+        ]
+      },
+      {
+        "op": "runChildren",
+        "joinName": "finish",
+        "allSuccess": true,
+        "key": "third",
+        "children": [
+          {
+            "name": "calculate",
+            "payload": "three",
+            "handlerVersion": "calculate-green",
+            "budget": "named-join-budget",
+            "budgetCost": 4,
+            "cancelWithParent": true
+          }
+        ]
+      }
+    ],
+    "observe": "SELECT jsonb_build_object('state', COALESCE(r.state, o.state), 'result', o.result, 'joins', (SELECT jsonb_agg(jsonb_build_array(c.join_position, c.join_name, c.member_name, child.contract_version, child.budget_cost, c.request_fingerprint->'budgetCost', child.handler_version, c.request_fingerprint->'handlerVersion', jsonb_exists(c.request_fingerprint, 'handlerVersion'), c.cancel_with_parent, jsonb_exists(c.request_fingerprint, 'cancelWithParent'), c.joined_at IS NOT NULL) ORDER BY c.join_position) FROM workhorse.task_child c JOIN workhorse.task child ON child.id = c.child_task_id WHERE c.parent_task_id = t.id))::text AS observed FROM workhorse.task t LEFT JOIN workhorse.task_runtime r ON r.task_id = t.id LEFT JOIN workhorse.task_outcome o ON o.task_id = t.id WHERE t.id = $1::uuid",
+    "steps": [
+      {
+        "action": "sql",
+        "sql": "SELECT workhorse.sync_contract_definitions_v1('[{\"taskType\":\"protocol.durable-script.calculate\",\"currentVersion\":\"v1\",\"versions\":{\"v1\":{\"payloadSchema\":{\"type\":\"integer\"}}}}]'::jsonb) WHERE $1::uuid IS NOT NULL"
+      },
+      {
+        "action": "run"
+      },
+      {
+        "action": "run",
+        "worker": "child"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT workhorse.sync_contract_definitions_v1('[{\"taskType\":\"protocol.durable-script.calculate\",\"currentVersion\":\"v2\",\"versions\":{\"v2\":{\"payloadSchema\":{\"type\":\"string\"}}}}]'::jsonb) WHERE $1::uuid IS NOT NULL"
+      },
+      {
+        "action": "run"
+      },
+      {
+        "action": "expect",
+        "handlerRuns": 2,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 1,
+        "observed": {
+          "state": "blocked",
+          "result": null,
+          "joins": [
+            [
+              1,
+              "estimate",
+              "calculate",
+              "v1",
+              2,
+              2,
+              "calculate-green",
+              "calculate-green",
+              true,
+              true,
+              true,
+              true
+            ],
+            [2, "confirm", "calculate", "v2", 3, 3, null, null, false, false, false, false]
+          ]
+        }
+      },
+      {
+        "action": "handOff"
+      },
+      {
+        "action": "run",
+        "worker": "child"
+      },
+      {
+        "action": "run"
+      },
+      {
+        "action": "run",
+        "worker": "child"
+      },
+      {
+        "action": "run"
+      },
+      {
+        "action": "expect",
+        "handlerRuns": 2,
+        "completedScripts": 1,
+        "returnedSuspendingCalls": 5,
+        "observed": {
+          "state": "succeeded",
+          "result": {
+            "first": {
+              "echo": 1
+            },
+            "second": {
+              "calculate": {
+                "status": "succeeded",
+                "result": {
+                  "echo": "two"
+                }
+              }
+            },
+            "third": {
+              "calculate": {
+                "echo": "three"
+              }
+            }
+          },
+          "joins": [
+            [
+              1,
+              "estimate",
+              "calculate",
+              "v1",
+              2,
+              2,
+              "calculate-green",
+              "calculate-green",
+              true,
+              true,
+              true,
+              true
+            ],
+            [2, "confirm", "calculate", "v2", 3, 3, null, null, false, false, false, true],
+            [
+              3,
+              "finish",
+              "calculate",
+              "v2",
+              4,
+              4,
+              "calculate-green",
+              "calculate-green",
+              true,
+              true,
+              true,
+              true
+            ]
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "durable-reject-out-of-order-named-joins",
+    "kind": "durable-script",
+    "covers": ["named-child-join-replay", "terminal-replay-conflict"],
+    "taskType": "protocol.durable-script.order",
+    "handlerVersion": "parent-blue",
+    "childTaskType": "protocol.durable-script.child",
+    "childQueue": "runtime-durable-script-children",
+    "script": [
+      { "op": "runChild", "joinName": "first", "key": "first", "name": "calculate", "payload": 1 },
+      {
+        "op": "runChild",
+        "joinName": "second",
+        "key": "second",
+        "name": "calculate",
+        "payload": 2
+      },
+      { "op": "runChild", "joinName": "first", "key": "again", "name": "calculate", "payload": 1 }
+    ],
+    "observe": "SELECT jsonb_build_object('state', o.state, 'attempt', o.current_attempt, 'children', (SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = o.task_id))::text AS observed FROM workhorse.task_outcome o WHERE o.task_id = $1::uuid",
+    "steps": [
+      { "action": "run" },
+      { "action": "run", "worker": "child" },
+      { "action": "run" },
+      { "action": "run", "worker": "child" },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 3,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 3,
+        "observed": { "state": "failed", "attempt": 1, "children": 2 }
+      }
+    ]
+  },
+  {
+    "id": "durable-reject-mixed-child-joins",
+    "kind": "durable-script",
+    "covers": ["named-child-join-replay", "terminal-replay-conflict"],
+    "taskType": "protocol.durable-script.mixed",
+    "handlerVersion": "parent-blue",
+    "childTaskType": "protocol.durable-script.child",
+    "childQueue": "runtime-durable-script-children",
+    "script": [
+      { "op": "runChild", "key": "unnamed", "name": "calculate", "payload": 1 },
+      { "op": "runChild", "joinName": "second", "key": "named", "name": "calculate", "payload": 1 }
+    ],
+    "observe": "SELECT jsonb_build_object('state', o.state, 'attempt', o.current_attempt, 'children', (SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = o.task_id))::text AS observed FROM workhorse.task_outcome o WHERE o.task_id = $1::uuid",
+    "steps": [
+      { "action": "run" },
+      { "action": "run", "worker": "child" },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 2,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 1,
+        "observed": { "state": "failed", "attempt": 1, "children": 1 }
+      }
+    ]
+  },
+  {
+    "id": "durable-reject-unnamed-after-named-join",
+    "kind": "durable-script",
+    "covers": ["named-child-join-replay", "terminal-replay-conflict"],
+    "taskType": "protocol.durable-script.named-first",
+    "handlerVersion": "parent-blue",
+    "childTaskType": "protocol.durable-script.child",
+    "childQueue": "runtime-durable-script-children",
+    "script": [
+      { "op": "runChild", "joinName": "first", "key": "named", "name": "calculate", "payload": 1 },
+      { "op": "runChild", "key": "unnamed", "name": "calculate", "payload": 1 }
+    ],
+    "observe": "SELECT jsonb_build_object('state', o.state, 'attempt', o.current_attempt, 'children', (SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = o.task_id))::text AS observed FROM workhorse.task_outcome o WHERE o.task_id = $1::uuid",
+    "steps": [
+      { "action": "run" },
+      { "action": "run", "worker": "child" },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 2,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 1,
+        "observed": { "state": "failed", "attempt": 1, "children": 1 }
+      }
+    ]
+  },
+  {
     "id": "durable-run-child-joins-the-child-result",
     "kind": "durable-script",
     "covers": ["child-join-replay"],

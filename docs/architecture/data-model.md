@@ -921,10 +921,8 @@ could turn C→A into B→A without a cycle check.
 `Admin.getDependencyLineage(taskId, limit)` returns at most 1,000 edges where the identity is either
 the prerequisite or dependent. `limit` defaults to `MAX_TASK_QUERY_PAGE_SIZE`, 1,000. `truncated` is
 true when more edges exist. A task gains prerequisite edges only from its own enqueue request, at
-most 100, and from its children. One task creates at most one child through `create_child_v2`, or
-one non-empty set of at most 100 children through `create_children_v1`. An empty set records
-nothing. Once a task has a child or a non-empty set, a request for another child or another set
-creates no task. A prerequisite retains at most 100 dependent edges. One identity therefore holds at
+most 100, and from at most 100 children across all joins. A prerequisite retains at most 100
+dependent edges. One identity therefore holds at
 most 300 edges. The default read returns its complete one-hop lineage without a continuation cursor.
 A caller-selected lower limit can still set `truncated`.
 
@@ -1052,8 +1050,9 @@ One immutable row links a parent identity to each named child.
 - `created_as_set` distinguishes `runChildren` edges from the compatible single-child contract.
 - `created_at` records creation.
 - Nullable `joined_at` records the first accepted result read.
-- `last_seen_fence_token` records the parent fence that created or successfully joined an
-  individual child.
+- `last_seen_fence_token` records the parent fence that created or successfully joined a child.
+- `join_name`, `join_position` and `member_name` are null for earlier calls. A named join stores
+  both full names and its position. Its `child_name` is the child UUID as text, not the member name.
 
 The shared cases `durable-run-child-joins-the-child-result` and
 `durable-run-children-joins-every-outcome` check in every SDK that the parent is `blocked` while
@@ -1061,6 +1060,41 @@ its children are ready, and that the edge of each child has the policies of its 
 check that the replay sets `joined_at` and returns the result of each child in one attempt
 (SM-1950). The child-set case puts its second child on a queue of its own. Thus it ends the first
 child alone, and it checks that the parent stays `blocked` until the second child ends (SM-2017).
+
+#### Named child joins
+
+`create_child_v3` and `create_children_v3` take the join name as the last argument. A join name
+and a member name each have 1 through 200 characters. Whitespace is significant. Child names must
+be unique within a join. A parent can use 1 through 100 non-empty joins with at most 100 children
+in total. The earlier methods still allow one child or one set. The two families cannot mix.
+
+PostgreSQL checks the worker, fence, lease, deadline, attempt timeout and cancellation under the
+parent runtime lock. It then checks the immutable handler version and route of the full-tier parent.
+Without a version, the join returns `conflict` before it writes anything. Only a named child can
+set its own `handlerVersion`. Adding, changing or removing it changes the request fingerprint.
+The parent version is never a default. See [ADR 0142](../decisions/0142-replay-named-child-joins-in-order.md).
+
+Each member can set `cancelWithParent`. The request omits false. A change to or from true is a
+conflict. The [cancellation policy](#cancellation-and-errors) applies only to the selected edges
+that the parent has not joined. Reusing a name in a later join does not copy the policy.
+
+The first position is 1. The next position is the first join that has not
+returned its result under this fence. If none remains, the parent can append a new join. An exact
+repeat of the most recent join can return the same result. A skipped, renamed or reordered join,
+a change from one child to a set, or a change of mode, member names or normalized requests gives
+`conflict`. A different overlapping call conflicts in the SDK. Use a set to start children together.
+
+A new join writes a `task_child` row and a `task_dependency` row for each new task. It returns
+`created` and blocks the parent. Replay reads only this join, including when the SDK rebuilds the
+request with the contract version that each child accepted. It returns `completed` with the result
+of a single child or the results by name for a set. PostgreSQL measures the JSON text in bytes
+against the parent `result_max_bytes` for each join. `result_too_large` leaves the join unread.
+`limit_exceeded` creates no child. A lost lease or a cancellation request gives `stale`.
+
+The task events for creation, parent links and first reads include `join_name`. The worker log
+record `workhorse.task.child_processed` keeps its fields. `get_task` reports the minimum failure
+policy across the dependency edges. For example, a settled join and an all-success join give
+`fail`. Read the individual edges for the policy of each join.
 
 #### Renamed replay of a single child
 
@@ -1121,9 +1155,10 @@ handler that creates no child completes through the ordinary completion path.
 TypeScript `runChild`, `runChildren`, and `runChildrenAll` validate and stamp each child's current
 contract through `EnqueueContractsModule.taskAcceptance`.
 
-On `conflict`, `ChildTasksModule` reads each existing child's `contract_version` through
-`task_child` and `get_task`. It rebuilds the request under those versions and retries once if the
-rebuilt request differs.
+For a named join, the module reads the current contracts together. On `conflict`, it uses
+`task_child_in` to find children of that join only. For an unnamed call it uses `task_child`.
+It reads each child's `contract_version` through `get_task` and rebuilds the request under those
+versions. It retries once if the rebuilt request differs. The handler version stays as requested.
 
 - A stored null version keeps the child uncontracted.
 - The rebuild restores both size limits and both sensitive-key lists without changing the
@@ -1249,7 +1284,7 @@ See [ADR 0140](../decisions/0140-request-cancellation-on-selected-child-edges.md
 | `ChildConflictError`      | A changed replay                                                       |
 | `ChildLimitExceededError` | A second child, a second child set, or a set of more than 100 children |
 
-The single-child function returns `limit_exceeded` when any set-created edge exists. Callers
+The unnamed single-child function returns `limit_exceeded` for an unnamed set. Callers
 therefore cannot mix the two replay contracts.
 
 The worker fails the parent with no retry at `ChildConflictError`, `ChildLimitExceededError`, and
@@ -1266,6 +1301,10 @@ so a retry gets the same refusal
 - `readDashboardTaskDetail` reads at most 102 child rows and returns at most 101. A task can own 100
   children and be one parent's child, so that response contains its complete direct child lineage.
 - `dashboard_task_child_v1` gives the dashboard the same lineage.
+- For a named join, the dashboard and `Admin.getChildLineage` return the name as a JSON array
+  encoded as text, for example `["estimate", "calculate"]`. Older readers that select the column
+  directly see the child UUID. An unnamed edge keeps its original name, which can look like a
+  pair. Check `join_name` on the edge or in the creation event to distinguish these cases.
 
 #### Retention
 

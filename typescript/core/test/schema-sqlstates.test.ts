@@ -62,7 +62,7 @@ describe("Workhorse SQLSTATE registry", () => {
     const diagnosed = raises
       .filter((raise) => !plain.includes(raise))
       .map(([statement]) => statement);
-    expect(plain.filter(([, code]) => code === "P1004")).toHaveLength(4);
+    expect(plain.filter(([, code]) => code === "P1004")).toHaveLength(3);
     expect(plain.filter(([, code]) => code === "P1019")).toHaveLength(1);
     expect(diagnosed).toHaveLength(20);
     expect(plain.filter(([statement]) => /DETAIL|HINT/.test(statement))).toEqual([]);

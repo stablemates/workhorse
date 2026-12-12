@@ -456,8 +456,8 @@ still hides the error details.
 Other errors keep their usual rules. A transient error follows the retry policy of the task. A
 refusal at a child limit is an exception: Workhorse fails the task with the limit error and does
 not retry it. The replay makes the same child calls, so another attempt gets the same refusal. The
-rule applies to a second single child, a second child set, a set with too many children, and a
-child join with results that are too large. A checkpoint value that is too large to store is an
+rule applies to a second unnamed join, too many children across named joins, and a join with
+results that are too large. A checkpoint value that is too large to store is an
 exception too: Workhorse fails the task and does not retry it, because another attempt would run the
 operation of the checkpoint again ([checkpoint value limit](030-delivery-guarantees.md#keep-a-checkpoint-value-below-its-limit)). A lost lease keeps its usual
 rules. A signal wait that is already pending keeps its usual rules.
@@ -485,10 +485,10 @@ the current attempt. The worker settles an oversized checkpoint value in the sam
 in Rust, and `CheckpointValueSizeLimitException` in the JVM and .NET. The worker also settles each
 child limit error and each child result limit error in the same way:
 
-| Refusal                                                              | Error                                                                                                      |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| A second single child, a second child set, or more than 100 children | `ChildLimitExceededError`, `Error::LimitExceeded`, `LimitExceededError`, or `LimitExceededException`       |
-| Joined child results above the result limit of the task              | `ChildResultLimitExceededError`, `Error::ChildResultLimitExceeded`, or `ChildResultLimitExceededException` |
+| Refusal                                                           | Error                                                                                                      |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| A second unnamed child or set, or more than 100 children in total | `ChildLimitExceededError`, `Error::LimitExceeded`, `LimitExceededError`, or `LimitExceededException`       |
+| Joined child results above the result limit of the task           | `ChildResultLimitExceededError`, `Error::ChildResultLimitExceeded`, or `ChildResultLimitExceededException` |
 
 Operator reads show the conflict class. Redaction records `RedactedTaskError`.
 

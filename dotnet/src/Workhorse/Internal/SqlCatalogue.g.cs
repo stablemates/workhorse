@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 129;
-    internal const int MaximumSchemaVersion = 129;
+    internal const int MinimumSchemaVersion = 130;
+    internal const int MaximumSchemaVersion = 131;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -96,6 +96,12 @@ internal static class SqlCatalogue
         "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name FROM workhorse.create_child_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)",
         5);
 
+    /// <summary><c>create_child_v3</c> (protocol).</summary>
+    internal static readonly Statement CreateChildV3 = new(
+        "create_child_v3",
+        "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)",
+        6);
+
     /// <summary><c>create_children_v1</c> (protocol).</summary>
     internal static readonly Statement CreateChildrenV1 = new(
         "create_children_v1",
@@ -107,6 +113,12 @@ internal static class SqlCatalogue
         "create_children_v2",
         "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)",
         5);
+
+    /// <summary><c>create_children_v3</c> (protocol).</summary>
+    internal static readonly Statement CreateChildrenV3 = new(
+        "create_children_v3",
+        "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text, $6::text)",
+        6);
 
     /// <summary><c>dashboard_human_wait_v1</c> (protocol).</summary>
     internal static readonly Statement DashboardHumanWaitV1 = new(
@@ -663,7 +675,13 @@ internal static class SqlCatalogue
     /// <summary><c>task_child</c> (internal).</summary>
     internal static readonly Statement TaskChild = new(
         "task_child",
-        "SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.task_child edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT $2::integer",
+        "SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.dashboard_task_child_v1 edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT $2::integer",
+        2);
+
+    /// <summary><c>task_child_in</c> (internal).</summary>
+    internal static readonly Statement TaskChildIn = new(
+        "task_child_in",
+        "SELECT edge.parent_task_id, edge.child_task_id, edge.member_name AS child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.task_child edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = $1::uuid AND edge.join_name = $2::text\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT 100",
         2);
 
     /// <summary><c>redact_top_level_keys_v1</c> (internal).</summary>
@@ -1154,8 +1172,10 @@ internal static class SqlCatalogue
         CompleteV1,
         CreateChildV1,
         CreateChildV2,
+        CreateChildV3,
         CreateChildrenV1,
         CreateChildrenV2,
+        CreateChildrenV3,
         DashboardHumanWaitV1,
         DashboardSignalWaitV1,
         DeregisterWorkerV1,
@@ -1249,6 +1269,7 @@ internal static class SqlCatalogue
         RedriveLineageV1,
         TaskDependency,
         TaskChild,
+        TaskChildIn,
         RedactTopLevelKeysV1,
         PromoteV1QueueAdministration,
         SetQueuePausedV1,

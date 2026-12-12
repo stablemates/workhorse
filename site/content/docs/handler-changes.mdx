@@ -96,6 +96,7 @@ await queue.enqueue("order.ship", { orderId }, { queue: "orders", handlerVersion
 A retry or a resume requires the original version. So does a copy that you create with redrive.
 If no worker serves that version, the task stays in the queue. Restore a matching worker. Do
 not change the version of a stored task. A child does not inherit its parent's version.
+For a named child join, the parent needs a version. Each child can have a separate version.
 
 ## Branch on a stored version for a small change
 

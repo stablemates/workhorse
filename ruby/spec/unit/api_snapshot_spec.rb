@@ -30,7 +30,17 @@ RSpec.describe ApiSnapshot do
     expect(lines).to include(a_string_ending_with("# keywords: Stablemates::Workhorse::ActiveJob::OPTION_KEYS"))
     # SM-2039: the positional task type and payload are not keywords of these methods.
     positional = "# keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:"
-    expect(lines.count { |line| line.end_with?(positional) }).to eq(3)
+    annotated = lines.slice_before(/^(?:class|module) /).flat_map do |owner, *methods|
+      methods.filter_map { |line| [owner, line] if line.end_with?(positional) }
+    end
+    handler = "class Stablemates::Workhorse::HandlerContext"
+    enqueue = "  def enqueue(task_type, payload, **)  #{positional}"
+    expect(annotated).to contain_exactly(
+      [handler, "  def run_child(name, task_type, payload, cancel_with_parent: false, **enqueue_options)  #{positional}"],
+      [handler, "  def run_child_in(join_name, name, task_type, payload, cancel_with_parent: false, **enqueue_options)  #{positional}"],
+      ["class Stablemates::Workhorse::Queue", enqueue],
+      ["class Stablemates::Workhorse::TaskGroupBuilder", enqueue]
+    )
   end
 
   it "stops on a public ** whose keywords it cannot name" do

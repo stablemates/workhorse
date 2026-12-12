@@ -464,6 +464,9 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
             self.get_task_group,
             self.add_to_task_group,
             self.cooldown,
+            partial(self._call, self._context.run_child_in),
+            partial(self._call, self._context.run_children_in),
+            partial(self._call, self._context.run_children_all_in),
         )
 
     async def get_task_group(self) -> TaskGroupLink | None:

@@ -2,12 +2,19 @@ import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerpr
 import { checkedPermit } from "./checkpoint-permit.js";
 import { WorkhorseError } from "./errors.js";
 import { childOptionsForComparison, childSetForComparison } from "./queue/budget-cost.js";
+import {
+  ChildLimitExceededError,
+  validateChildJoin,
+  validateChildName,
+  validateChildSetOptions,
+} from "./queue/child-tasks.js";
 import type {
   CheckpointOptions,
   ChildOutcome,
   ChildOutcomes,
-  ChildTaskOptions,
   ChildTaskRequest,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   ClaimedTask,
   Json,
   TaskCheckpoint,
@@ -23,6 +30,7 @@ export type DurableKind = "checkpoint" | "wait" | "signal" | "humanWait" | "chil
 export interface DurableName {
   kind: DurableKind;
   name: string;
+  joinName?: string;
 }
 
 /**
@@ -74,6 +82,7 @@ export interface DurableState {
   signals?: Record<string, DurableStateSignal>;
   humanWaits?: Record<string, DurableStateHumanWait>;
   children?: Record<string, DurableStateChild>;
+  childJoins?: readonly { joinName: string; children: Record<string, DurableStateChild> }[];
 }
 
 export interface ReplayHandlerOptions {
@@ -204,8 +213,10 @@ class Replay {
   private readonly newCheckpoints = new Map<string, { value: Json; fingerprint: string | null }>();
   // The first request for each name in this replay. A live handler compares an overlapping call
   // with the call in flight, in the same form as these values.
-  private readonly childRequests = new Map<string, string>();
-  private childSetRequest: string | undefined;
+  private readonly childRequests = new Map<string | undefined, string>();
+  private lastRequestedJoin: string | undefined;
+  private pendingEmptySet: ChildJoinMode | undefined;
+  private childCount = 0;
   private readonly humanContexts = new Map<string, string>();
   private progress: TaskProgress | null = null;
   private problem: { problem: HandlerReplayProblem; detail: string } | undefined;
@@ -219,23 +230,31 @@ class Replay {
   private stored<TKind extends DurableKind>(
     kind: TKind,
     name: string,
+    joinName?: string,
   ): NonNullable<DurableState[(typeof STATE_FIELDS)[TKind]]>[string] | undefined {
-    const record = this.state[STATE_FIELDS[kind]] as Record<string, unknown> | undefined;
+    const record =
+      joinName === undefined
+        ? this.state[STATE_FIELDS[kind]]
+        : this.state.childJoins?.find((join) => join.joinName === joinName)?.children;
     if (record === undefined || !Object.hasOwn(record, name)) return undefined;
     return record[name] as NonNullable<DurableState[(typeof STATE_FIELDS)[TKind]]>[string];
   }
 
   private storedNames(): DurableName[] {
-    return KINDS.flatMap((kind) =>
+    const names: DurableName[] = KINDS.flatMap((kind) =>
       Object.keys(this.state[STATE_FIELDS[kind]] ?? {}).map((name) => ({ kind, name })),
     );
+    for (const { joinName, children } of this.state.childJoins ?? []) {
+      for (const name of Object.keys(children)) names.push(childName(name, joinName));
+    }
+    return names;
   }
 
   names(): HandlerReplayNames {
     return {
       replayed: [...this.replayed],
       new: [...this.added],
-      unused: this.storedNames().filter(({ kind, name }) => !this.seen.get(kind)?.has(name)),
+      unused: this.storedNames().filter((at) => !this.seen.get(at.kind)?.has(nameKey(at))),
     };
   }
 
@@ -266,13 +285,14 @@ class Replay {
   }
 
   /** Record that the handler asked for a name, and return whether the state holds it. */
-  private ask(kind: DurableKind, name: string): boolean {
+  private ask(kind: DurableKind, name: string, joinName?: string): boolean {
     this.stop();
-    const at = { kind, name };
-    const isStored = this.stored(kind, name) !== undefined;
+    const at = joinName === undefined ? { kind, name } : childName(name, joinName);
+    const isStored = this.stored(kind, name, joinName) !== undefined;
     const seen = this.seen.get(kind) as Set<string>;
-    if (seen.has(name)) return isStored;
-    seen.add(name);
+    const key = nameKey(at);
+    if (seen.has(key)) return isStored;
+    seen.add(key);
     if (isStored) {
       this.replayed.push(at);
       return true;
@@ -320,6 +340,33 @@ class Replay {
       string,
       { execution: Promise<Json>; fingerprint: string | null }
     >();
+    let pendingJoin: { request: string; execution: Promise<Record<string, Json>> } | undefined;
+    const namedJoin = async (
+      joinName: string,
+      members: readonly NamedChildTaskRequest[],
+      mode?: ChildJoinMode,
+    ): Promise<Record<string, Json>> => {
+      validateChildJoin(joinName, members);
+      const children = validateChildSetOptions(members, joinName);
+      const request = toJson({ joinName, children: childSetForComparison(children), mode });
+      if (pendingJoin) {
+        if (pendingJoin.request !== request) {
+          this.fail(
+            "conflict",
+            childName(children[0]!.name, joinName),
+            "another join is in flight",
+          );
+        }
+        return pendingJoin.execution;
+      }
+      const execution = (async () => this.childSet(children, mode, task.id, joinName))();
+      pendingJoin = { request, execution };
+      try {
+        return await execution;
+      } finally {
+        pendingJoin = undefined;
+      }
+    };
     // As in a live handler, inputs are compared only when both sides carry a fingerprint.
     const checkInput = (
       name: string,
@@ -460,28 +507,33 @@ class Replay {
         if ("pending" in stored) return this.suspend(at);
         return stored.result as TResult;
       },
-      runChild: async <TChildPayload extends Json, TResult extends Json = Json>(
+      runChild: async <TChildPayload extends Json, TResult extends Json>(
         name: string,
         type: string,
         payload: TChildPayload,
-        options?: ChildTaskOptions,
-      ): Promise<TResult> => {
-        const outcome = this.child({ name, type, payload, options });
-        const at: DurableName = { kind: "child", name };
-        if (outcome === undefined) return this.suspend(at);
-        if (outcome.status !== "succeeded") {
-          throw new TypeError(
-            `The stored child ${JSON.stringify(name)} is ${outcome.status}, so its parent task does not resume`,
-          );
-        }
-        return outcome.result as TResult;
-      },
+        options?: ChildTaskRequest["options"],
+      ) => this.childSet([{ name, type, payload, options }], undefined, task.id)[name] as TResult,
+      runChildIn: async <TChildPayload extends Json, TResult extends Json>(
+        joinName: string,
+        name: string,
+        type: string,
+        payload: TChildPayload,
+        options: NamedChildTaskOptions = {},
+      ) => (await namedJoin(joinName, [{ name, type, payload, options }]))[name] as TResult,
       runChildren: async <TJoined extends Record<string, Json>>(
         children: readonly ChildTaskRequest[],
-      ) => this.childSet(children, "settled") as ChildOutcomes<TJoined>,
+      ) => this.childSet(children, "settled", task.id) as ChildOutcomes<TJoined>,
       runChildrenAll: async <TJoined extends Record<string, Json>>(
         children: readonly ChildTaskRequest[],
-      ) => this.childSet(children, "all_success") as TJoined,
+      ) => this.childSet(children, "all_success", task.id) as TJoined,
+      runChildrenIn: async <TJoined extends Record<string, Json>>(
+        joinName: string,
+        children: readonly NamedChildTaskRequest[],
+      ) => (await namedJoin(joinName, children, "settled")) as ChildOutcomes<TJoined>,
+      runChildrenAllIn: async <TJoined extends Record<string, Json>>(
+        joinName: string,
+        children: readonly NamedChildTaskRequest[],
+      ) => (await namedJoin(joinName, children, "all_success")) as TJoined,
       taskGroup: {
         get: async () => null,
         add: () => Promise.reject(new TypeError("A handler replay does not support task groups")),
@@ -511,10 +563,14 @@ class Replay {
   }
 
   /** Compare a child request and its join call with the stored child. */
-  private checkChildRequest(request: ChildTaskRequest, set: ChildJoinMode | undefined): void {
-    const at: DurableName = { kind: "child", name: request.name };
+  private checkChildRequest(
+    request: NamedChildTaskRequest,
+    set: ChildJoinMode | undefined,
+    joinName?: string,
+  ): void {
+    const at = childName(request.name, joinName);
     const requested = childRequestJson(request);
-    const stored = this.stored("child", request.name);
+    const stored = this.stored("child", request.name, joinName);
     if (stored === undefined) return;
     if (requested !== storedChildRequestJson(stored)) {
       this.fail("conflict", at, "the child request differs from the stored request");
@@ -528,79 +584,87 @@ class Replay {
     }
   }
 
-  /** Replay one child of `runChild`. Returns its stored outcome, or undefined when it suspends. */
-  private child(request: ChildTaskRequest): ChildOutcome | undefined {
-    // An overlapping call can arrive after the first call suspends, so compare it first. A live
-    // handler joins overlapping calls with one name only for an equal request.
-    this.throwProblem();
-    const call = childRequestJson(request);
-    const first = this.childRequests.get(request.name);
-    if (first === undefined) {
-      this.childRequests.set(request.name, call);
-    } else if (first !== call) {
-      this.fail(
-        "conflict",
-        { kind: "child", name: request.name },
-        "the child request differs from an earlier request in this replay",
-      );
-    }
-    this.checkChildRequest(request, undefined);
-    const other =
-      Object.keys(this.state.children ?? {}).find((name) => name !== request.name) ??
-      [...this.childRequests.keys()].find((name) => name !== request.name);
-    if (other !== undefined) {
-      this.fail(
-        "conflict",
-        { kind: "child", name: request.name },
-        `a task creates one child through runChild, and it already has child ${JSON.stringify(other)}`,
-      );
-    }
-    if (!this.ask("child", request.name)) return undefined;
-    return (this.stored("child", request.name) as DurableStateChild).outcome;
-  }
-
-  /**
-   * Replay a child set. As in PostgreSQL, a stored set replays only when the request names the
-   * same children with the same requests and the same join mode. A task holds one child set.
-   */
   private childSet(
-    children: readonly ChildTaskRequest[],
-    mode: ChildJoinMode,
+    members: readonly NamedChildTaskRequest[],
+    mode: ChildJoinMode | undefined,
+    parentId: string,
+    joinName?: string,
   ): Record<string, Json> {
     this.throwProblem();
+    const children = joinName === undefined ? validateChildSetOptions(members) : members;
     const names = children.map(({ name }) => name);
+    if (joinName !== undefined) names.forEach(validateChildName);
     if (new Set(names).size !== names.length) throw new TypeError("Child names must be unique");
-    const requested = toJson({ children: childSetForComparison(children), mode });
-    if (this.childSetRequest === undefined) {
-      this.childSetRequest = requested;
-    } else if (this.childSetRequest !== requested) {
-      const at: DurableName = { kind: "child", name: names[0] ?? "child set" };
-      this.fail("conflict", at, "the child set differs from an earlier child set in this replay");
+    const at = childName(names[0] ?? "child set", joinName);
+    const joins = this.state.childJoins ?? [];
+    const legacyNames = Object.keys(this.state.children ?? {});
+    const legacy = joinName === undefined;
+    const hasLegacy = legacyNames.length > 0 || this.childRequests.has(undefined);
+    const hasNamed =
+      joins.length > 0 || (this.childRequests.size > 0 && !this.childRequests.has(undefined));
+    if (legacy ? hasNamed : hasLegacy) {
+      this.fail("conflict", at, "a task cannot mix named and unnamed child joins");
     }
-    const storedNames = Object.keys(this.state.children ?? {});
+    if (legacy && mode !== undefined && this.pendingEmptySet !== undefined) {
+      if (children.length > 0 || mode !== this.pendingEmptySet) {
+        this.fail("conflict", at, "another child set is in flight");
+      }
+    }
+    const requested =
+      mode === undefined
+        ? toJson({ name: names[0], request: childRequestJson(children[0]!) })
+        : toJson({ children: childSetForComparison(children), mode });
+    const first = this.childRequests.get(joinName);
+    if (first === undefined) {
+      const next = joins[this.childRequests.size];
+      if (next && next.joinName !== joinName) {
+        this.fail("conflict", at, `the next stored child join is ${JSON.stringify(next.joinName)}`);
+      }
+      if (this.childCount + children.length > 100) throw new ChildLimitExceededError(parentId);
+      if (children.length > 0) {
+        this.childRequests.set(joinName, requested);
+        this.lastRequestedJoin = joinName;
+      }
+      this.childCount += children.length;
+    } else if (!legacy && this.lastRequestedJoin !== joinName) {
+      this.fail("conflict", at, "an earlier child join cannot follow a later join");
+    } else if (first !== requested) {
+      this.fail("conflict", at, "the child join differs from an earlier request in this replay");
+    }
+    const storedNames = legacy
+      ? legacyNames
+      : Object.keys(joins.find((join) => join.joinName === joinName)?.children ?? {});
     if (storedNames.length > 0) {
-      const missing =
-        names.find((name) => this.stored("child", name) === undefined) ??
-        storedNames.find((name) => !names.includes(name));
+      const other = storedNames.find((name) => !names.includes(name));
+      if (mode === undefined && other !== undefined) {
+        this.fail("conflict", at, `the join already has child ${JSON.stringify(other)}`);
+      }
+      const missing = names.find((name) => !storedNames.includes(name)) ?? other;
       if (missing !== undefined) {
         this.fail(
           "conflict",
-          { kind: "child", name: missing },
+          childName(missing, joinName),
           "the child set names differ from the stored children",
         );
       }
     }
-    for (const request of children) this.checkChildRequest(request, mode);
+    for (const request of children) this.checkChildRequest(request, mode, joinName);
+    if (children.length === 0 && this.pendingEmptySet === undefined) {
+      this.pendingEmptySet = mode;
+      queueMicrotask(() => {
+        this.pendingEmptySet = undefined;
+      });
+    }
     const outcomes = children.map((request) =>
-      this.ask("child", request.name)
+      this.ask("child", request.name, joinName)
         ? ([
             request.name,
-            (this.stored("child", request.name) as DurableStateChild).outcome,
+            (this.stored("child", request.name, joinName) as DurableStateChild).outcome,
           ] as const)
         : ([request.name, undefined] as const),
     );
     const waiting = outcomes.find(([, outcome]) => outcome === undefined);
-    if (waiting !== undefined) this.suspend({ kind: "child", name: waiting[0] });
+    if (waiting !== undefined) this.suspend(childName(waiting[0], joinName));
     const settled = outcomes as ReadonlyArray<readonly [string, ChildOutcome]>;
     if (mode === "settled") {
       return Object.fromEntries(settled.map(([name, outcome]) => [name, outcome as Json]));
@@ -619,23 +683,29 @@ class Replay {
 
 type ChildJoinMode = "settled" | "all_success";
 
+function childName(name: string, joinName?: string): DurableName {
+  return joinName === undefined ? { kind: "child", name } : { kind: "child", name, joinName };
+}
+
+function nameKey(at: DurableName): string {
+  return at.kind === "child" ? JSON.stringify([at.joinName, at.name]) : at.name;
+}
+
 function joinCall(set: ChildJoinMode | undefined): string {
   if (set === undefined) return "runChild";
   return set === "settled" ? "runChildren" : "runChildrenAll";
 }
 
-function childRequestJson({ type, payload, options }: ChildTaskRequest): string {
+function childRequestJson({ type, payload, options }: NamedChildTaskRequest): string {
   return toJson({ type, payload, options: childOptionsForComparison(options) });
 }
 
 function storedChildRequestJson({ type, payload, options = {} }: DurableStateChild): string {
-  if (
-    options &&
-    typeof options === "object" &&
-    !Array.isArray(options) &&
-    (options.budgetCost === null || options.budgetCost === 1)
-  ) {
-    return toJson({ type, payload, options: { ...options, budgetCost: undefined } });
+  if (options && typeof options === "object" && !Array.isArray(options)) {
+    const normalized = { ...options };
+    if (normalized.budgetCost === null || normalized.budgetCost === 1) delete normalized.budgetCost;
+    if (normalized.cancelWithParent === false) delete normalized.cancelWithParent;
+    return toJson({ type, payload, options: normalized });
   }
   return toJson({ type, payload, options: options ?? {} });
 }

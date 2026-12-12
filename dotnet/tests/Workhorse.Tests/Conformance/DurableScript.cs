@@ -52,7 +52,7 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
         try
         {
             var task = new Worker(taskPool.DataSource, Options($"runtime-{id}", $"dotnet-{id}"));
-            task.Handle<JsonElement, object?>(taskType, (context, payload) => RunScriptAsync(fixture, payload, context));
+            Register(task, taskType, (string?)fixture.GetValueOrDefault("handlerVersion"), (context, payload) => RunScriptAsync(fixture, payload, context));
             workers["task"] = task;
             // A child with secondQueue goes to secondChildQueue, so one child of a set can end first.
             foreach (var (workerName, field, suffix, pool) in new[]
@@ -67,8 +67,10 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
                 }
 
                 var child = new Worker(pool.DataSource, Options(queue, $"dotnet-{id}-{suffix}"));
-                child.Handle<JsonElement, object?>(
+                Register(
+                    child,
                     Runner.Text(fixture["childTaskType"]),
+                    (string?)fixture.GetValueOrDefault("childHandlerVersion"),
                     (_, payload) => Task.FromResult<object?>(new Dictionary<string, object?> { ["echo"] = payload }));
                 workers[workerName] = child;
             }
@@ -117,10 +119,10 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
         }
     }
 
-    private static WorkerOptions Options(string queue, string workerId) => new()
+    private static WorkerOptions Options(string queue, string workerName) => new()
     {
         Queues = [queue],
-        WorkerName = workerId,
+        WorkerName = workerName,
         Concurrency = 1,
         PollingOnly = true,
         DisableRegistry = true,
@@ -173,7 +175,23 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
         }
 
         var queue = new Queue(dataSource);
-        return (await queue.EnqueueAsync(taskType, Json.Element(payload), new EnqueueOptions { Queue = $"runtime-{Runner.Text(fixture["id"])}" })).TaskId;
+        return (await queue.EnqueueAsync(taskType, Json.Element(payload), new EnqueueOptions
+        {
+            Queue = $"runtime-{Runner.Text(fixture["id"])}",
+            HandlerVersion = (string?)fixture.GetValueOrDefault("handlerVersion"),
+        })).TaskId;
+    }
+
+    private static void Register(Worker worker, string taskType, string? version, Func<HandlerContext, JsonElement, Task<object?>> handler)
+    {
+        if (version is null)
+        {
+            worker.Handle<JsonElement, object?>(taskType, handler);
+        }
+        else
+        {
+            worker.HandleVersioned<JsonElement, object?>(taskType, version, handler);
+        }
     }
 
     private static async Task DrainAsync(Worker worker, string where)
@@ -283,6 +301,7 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
     private async Task<object?> RunOperationOnceAsync(OrderedDictionary<string, object?> fixture, OrderedDictionary<string, object?> operation, JsonElement payload, HandlerContext context)
     {
         var name = operation.GetValueOrDefault("name") as string ?? string.Empty;
+        var joinName = operation.GetValueOrDefault("joinName") as string;
         var childType = fixture.GetValueOrDefault("childTaskType") as string ?? string.Empty;
         var childQueue = fixture.GetValueOrDefault("childQueue") as string;
         var secondChildQueue = fixture.GetValueOrDefault("secondChildQueue") as string;
@@ -318,13 +337,16 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
             case "waitForHuman":
                 return await context.WaitForHumanAsync<JsonElement, JsonElement>(name, Json.Element(operation["context"]), null);
             case "runChild":
-                var options = new EnqueueOptions
+                var options = ChildOptions(operation) with
                 {
                     Queue = childQueue,
                     Deadline = operation.TryGetValue("deadlineField", out var deadlineField) ? PayloadTime(payload, deadlineField) : null,
                     RunAt = operation.TryGetValue("runAtField", out var runAtField) ? PayloadTime(payload, runAtField) : null,
                 };
-                return await context.RunChildAsync<JsonElement, JsonElement>(name, childType, Json.Element(operation["payload"]), options);
+                var childPayload = Json.Element(operation["payload"]);
+                return joinName is null
+                    ? await context.RunChildAsync<JsonElement, JsonElement>(name, childType, childPayload, options)
+                    : await context.RunChildInAsync<JsonElement, JsonElement>(joinName, name, childType, childPayload, options);
             case "runChildren":
                 var requests = ((List<object?>)operation["children"]!)
                     .Select(child => Runner.Object(child, "child"))
@@ -333,13 +355,22 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
                         Name = Runner.Text(child["name"]),
                         TaskType = childType,
                         Payload = Json.Element(child["payload"]),
-                        Options = new EnqueueOptions
+                        Options = ChildOptions(child) with
                         {
                             Queue = child.GetValueOrDefault("secondQueue") is true ? secondChildQueue : childQueue,
                         },
                     })
                     .ToList();
-                var outcomes = await context.RunChildrenAsync(requests);
+                if (joinName is not null && operation.GetValueOrDefault("allSuccess") is true)
+                {
+                    var results = await context.RunChildrenAllInAsync(joinName, requests);
+                    Interlocked.Increment(ref _returnedSuspendingCalls);
+                    return results;
+                }
+
+                var outcomes = joinName is null
+                    ? await context.RunChildrenAsync(requests)
+                    : await context.RunChildrenInAsync(joinName, requests);
 
                 // The set join counts as returned before the runner reads its outcomes, so a wrong
                 // value still counts.
@@ -356,6 +387,14 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
                 throw new Failure($"unknown durable-script operation {Matcher.Render(operation["op"])}");
         }
     }
+
+    private static EnqueueOptions ChildOptions(OrderedDictionary<string, object?> request) => new()
+    {
+        HandlerVersion = (string?)request.GetValueOrDefault("handlerVersion"),
+        CancelWithParent = request.GetValueOrDefault("cancelWithParent") is true,
+        Budget = (string?)request.GetValueOrDefault("budget"),
+        BudgetCost = Runner.Int(request.GetValueOrDefault("budgetCost")),
+    };
 
     /// <summary>
     /// Starts a second call with one name while the operation of the first call runs. The operation

@@ -97,6 +97,7 @@ export function fakeWorkerDatabase(
       const name = text === RUN_MAINTENANCE_SQL ? "run_maintenance" : (names.get(text) ?? text);
       statements.push(name);
       calls.push({ name, values });
+      if (text.includes(SQL_STATEMENTS.get_contract_definition_v1)) return result<R>([]);
       switch (name) {
         case "queue_tier":
           return result<R>([{ tier }]);
@@ -171,6 +172,7 @@ export function fakeWorkerDatabase(
             },
           ]);
         case "create_child_v2":
+        case "create_child_v3":
           return result<R>([
             {
               status: "created",
@@ -183,6 +185,7 @@ export function fakeWorkerDatabase(
             },
           ]);
         case "create_children_v2":
+        case "create_children_v3":
           return result<R>([
             {
               status: "created",

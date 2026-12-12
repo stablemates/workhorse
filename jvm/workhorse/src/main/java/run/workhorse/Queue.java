@@ -760,24 +760,26 @@ public final class Queue {
   }
 
   /**
-   * The {@code create_child_v2} request for one child of {@code parent}. The counterpart of Ruby's
-   * {@code Queue#serialize_child_request}.
+   * The request for one child, with the contract stamp.
    *
-   * <p>A child inherits the trace context of {@code parent}, and takes no coalescing or dependency
-   * option. A request with no queue runs on the stored queue of the child, or else on the queue of
-   * {@code parent}. A contracted child carries the contract PostgreSQL holds now, because a child
-   * write has no stale-contract retry. A {@code stored} child stamps the version it was created
-   * under instead. {@code contracts} caches those loads across one child set.
+   * <p>A request with no queue runs on the stored queue of the child, or else on the queue of its
+   * parent. A contracted child carries the contract PostgreSQL holds now, because a child write has
+   * no stale-contract retry. A {@code stored} child stamps the version it was created under
+   * instead. {@code contracts} caches those loads across one child set.
    */
   Map<String, @Nullable Object> serializeChildRequest(
       Connection connection,
-      ClaimedTask parent,
+      Map<String, @Nullable Object> prepared,
       String taskType,
-      @Nullable Object payload,
       EnqueueOptions options,
       Map<String, @Nullable PayloadContract> contracts,
       @Nullable ChildVersion stored) {
-    Map<String, @Nullable Object> input = childInput(parent, taskType, payload, options, stored);
+    Map<String, @Nullable Object> input = new LinkedHashMap<>(prepared);
+    if ((options.queue() == null || options.queue().isEmpty())
+        && stored != null
+        && stored.queue() != null) {
+      input.put("queue", stored.queue());
+    }
     String key =
         stored == null ? "current:" + taskType : "stored:" + taskType + ":" + stored.version();
     PayloadContract contract;
@@ -808,19 +810,22 @@ public final class Queue {
    * Checks a child request with no round trip. A child set checks every child with this before its
    * first contract read.
    */
-  void checkChildRequest(ClaimedTask parent, String taskType, EnqueueOptions options) {
+  void checkChildRequest(
+      ClaimedTask parent, String taskType, EnqueueOptions options, @Nullable String joinName) {
     // The payload is left out, so the codec encodes it one time, when the request is serialized.
-    childInput(parent, taskType, UNCHECKED_PAYLOAD, options, null);
+    childInput(parent, taskType, UNCHECKED_PAYLOAD, options, joinName);
   }
 
   /** The input of a child request, without its contract stamp. */
-  private Map<String, @Nullable Object> childInput(
+  Map<String, @Nullable Object> childInput(
       ClaimedTask parent,
       String taskType,
       @Nullable Object payload,
       EnqueueOptions options,
-      @Nullable ChildVersion stored) {
-    rejectHandlerVersion(options);
+      @Nullable String joinName) {
+    if (joinName == null) {
+      rejectHandlerVersion(options);
+    }
     if (options.idempotency() != null
         || options.debounce() != null
         || options.throttle() != null
@@ -841,9 +846,11 @@ public final class Queue {
             options.maxAttempts(),
             options.retryPolicy(),
             false);
+    if (options.handlerVersion() != null) {
+      input.put("handlerVersion", options.handlerVersion());
+    }
     if (options.queue() == null || options.queue().isEmpty()) {
-      String storedQueue = stored == null ? null : stored.queue();
-      input.put("queue", storedQueue == null ? parent.queue() : storedQueue);
+      input.put("queue", parent.queue());
     }
     Instant deadline = options.deadline();
     input.put("deadline", deadline == null ? null : Values.timestamp(deadline));
@@ -867,7 +874,7 @@ public final class Queue {
 
   private static void rejectHandlerVersion(EnqueueOptions options) {
     if (options.handlerVersion() != null) {
-      throw new IllegalArgumentException("Child tasks and task groups cannot use handlerVersion");
+      throw new IllegalArgumentException("Unnamed joins and task groups cannot use handlerVersion");
     }
   }
 

@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 129. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 130. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -86,13 +86,14 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    [prepare the function grants](#function-grants-for-restricted-callers). This also applies to
    existing dashboard hosts and callers that do not set a handler version.
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0130 and leaves the schema at
-   version 129. The SDK schema floor rises from 112 to 129. SQL protocol 5 does not change.
-   The new SDKs need `enqueue_many_v2` and the versioned claims. They refuse every mutation on a schema below version 129.
+   release starts. The command applies migrations 0114 through 0132 and leaves the schema at
+   version 131. The SDK schema floor rises from 112 to 130. SQL protocol 5 does not change.
+   The SDKs need `enqueue_many_v2`, versioned claims and named child joins. They refuse every
+   mutation on a schema below version 130.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
    If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 129 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 131 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -100,12 +101,16 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 129. This also applies when a task resumes after a suspension.
+   a charge, even on schema 131. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
+8. Keep the existing child calls for live parents. For [named child joins](guides/170-child-tasks.md#run-child-joins-in-sequence),
+   set a handler version on each new parent. An unversioned parent fails on the first named call.
+   Older readers of `task_child.child_name` see the child UUID. The current dashboard shows the
+   join and member names as JSON text, for example `["estimate", "calculate"]`.
 
-8. Before you set a handler version, deploy a worker that registers it. Keep compatible workers
+9. Before you set a handler version, deploy a worker that registers it. Keep compatible workers
    for tasks without a version until those tasks finish. Check delayed and suspended tasks before
    you withdraw a version. See [Change a handler](guides/132-handler-changes.md).
 
@@ -128,10 +133,12 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0128-activate-handler-version-routing.sql`                     | 127            | Checks the indexes and enables versioned enqueue and claim calls together                                                                                                                    |
 | `0129-dashboard-task-feature-hints.sql`                         | 128            | Adds optional `featureHints` to task rows and task detail in the dashboard                                                                                                                   |
 | `0130-cancel-children-that-opt-in.sql`                          | 129            | Stores the cancellation policy of each child and delivers requests on a tick                                                                                                                 |
+| `0131-join-named-children-in-sequence.sql`                      | 130            | Adds the join position, full names and fenced calls for named child joins                                                                                                                    |
+| `0132-validate-named-child-joins.sql`                           | 131            | Validates the child join constraint                                                                                                                                                          |
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
-Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 129.
+Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 130.
 
 Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
 Upgrade the database before you start a dashboard host from the new release.
@@ -185,6 +192,7 @@ The TypeScript and .NET hosts previously answered 500.
 
 Migration 0128 creates the routing functions and changes the old entry points in the same transaction.
 Migrations 0125 and 0129 change existing dashboard functions to call new functions.
+Migration 0131 does the same for child joins and changes `dashboard_task_child_v1`.
 The functions run with the privileges of the caller. A grant on a wrapper does not give `EXECUTE`
 on the functions it calls. Table and sequence grants do not give it either. A missing grant can
 stop a 1.3.x caller with SQLSTATE `42501` as soon as the migration commits.
@@ -207,6 +215,12 @@ schema for each path the role uses:
   wrapper need only the new batch grant. This includes `enqueue_v1`, schedule fires, debounce,
   throttle and group callbacks. Include roles that can trigger a callback when they seal or cancel
   a group, such as a writable dashboard role, or when they process group outcomes.
+- **Child joins.** Grant `join_children_internal_v1(uuid, text, bigint, jsonb, text, text, integer, boolean)`
+  to workers that use child sets, including earlier callers. For named joins, also grant
+  `create_child_v3(uuid, text, bigint, text, jsonb, text)` and
+  `create_children_v3(uuid, text, bigint, jsonb, text, text)` and the enqueue grants above.
+  Grant `child_lineage_name_internal_v1(text, text, text)` to readers of `dashboard_task_child_v1`.
+  Include workers that read stored children. They also need `SELECT` on this view.
 - **All claims.** Grant `check_handler_versions_internal_v1(jsonb, text[])` even for a null version map.
   The v1 wrappers still call v2, and each v2 wrapper now calls its v3 implementation.
   For `claim_v1`, `claim_many_v1` or `claim_many_v2`, grant

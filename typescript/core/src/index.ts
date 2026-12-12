@@ -261,6 +261,8 @@ export type {
   ChildTask,
   ChildTaskOptions,
   ChildTaskRequest,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   ChildOutcome,
   ChildOutcomes,
   ChildLineage,

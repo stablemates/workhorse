@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 129
-      MAXIMUM_SCHEMA_VERSION = 129
+      MINIMUM_SCHEMA_VERSION = 130
+      MAXIMUM_SCHEMA_VERSION = 131
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -49,11 +49,17 @@ module Stablemates
       # `create_child_v2` (protocol)
       CREATE_CHILD_V2 = 'SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name FROM workhorse.create_child_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)'
 
+      # `create_child_v3` (protocol)
+      CREATE_CHILD_V3 = 'SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)'
+
       # `create_children_v1` (protocol)
       CREATE_CHILDREN_V1 = 'SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v1($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)'
 
       # `create_children_v2` (protocol)
       CREATE_CHILDREN_V2 = 'SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)'
+
+      # `create_children_v3` (protocol)
+      CREATE_CHILDREN_V3 = 'SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text, $6::text)'
 
       # `dashboard_human_wait_v1` (protocol)
       DASHBOARD_HUMAN_WAIT_V1 = 'SELECT task_id, queue_name, task_type, token_name AS wait_name, context, attempt, created_at, deadline_at, created_at::text AS cursor_created_at FROM workhorse.dashboard_human_wait_v1 WHERE ($2::timestamptz IS NULL OR (created_at, task_id, token_name) > ($2::timestamptz, $3::uuid, $4::text)) ORDER BY created_at, task_id, token_name LIMIT $1::integer'
@@ -637,12 +643,23 @@ module Stablemates
       TASK_CHILD = 'SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,
               child.task_type AS child_type, edge.created_at, edge.joined_at,
               outcome.state AS outcome_state, outcome.error AS outcome_error
-         FROM workhorse.task_child edge
+         FROM workhorse.dashboard_task_child_v1 edge
          JOIN workhorse.task child ON child.id = edge.child_task_id
          LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id
         WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid
         ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
         LIMIT $2::integer'
+
+      # `task_child_in` (internal)
+      TASK_CHILD_IN = 'SELECT edge.parent_task_id, edge.child_task_id, edge.member_name AS child_name,
+              child.task_type AS child_type, edge.created_at, edge.joined_at,
+              outcome.state AS outcome_state, outcome.error AS outcome_error
+         FROM workhorse.task_child edge
+         JOIN workhorse.task child ON child.id = edge.child_task_id
+         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id
+        WHERE edge.parent_task_id = $1::uuid AND edge.join_name = $2::text
+        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
+        LIMIT 100'
 
       # `redact_top_level_keys_v1` (internal)
       REDACT_TOP_LEVEL_KEYS_V1 = 'SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,

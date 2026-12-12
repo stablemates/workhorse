@@ -14,6 +14,8 @@ import type {
   HandlerReplayReport,
   HandlerResult,
   Json,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   TaskSnapshot,
   Queryable,
   Queue,
@@ -40,6 +42,18 @@ it("constrains claimed payloads and snapshot results to JSON", () => {
 
 it("exports the options type that child task requests name", () => {
   expectTypeOf<NonNullable<ChildTaskRequest["options"]>>().toEqualTypeOf<ChildTaskOptions>();
+  expectTypeOf<ChildTaskOptions>().not.toHaveProperty("handlerVersion");
+  expectTypeOf<
+    NonNullable<NamedChildTaskRequest["options"]>
+  >().toEqualTypeOf<NamedChildTaskOptions>();
+  expectTypeOf<NamedChildTaskOptions["handlerVersion"]>().toEqualTypeOf<string | undefined>();
+  expectTypeOf<NamedChildTaskOptions["cancelWithParent"]>().toEqualTypeOf<boolean | undefined>();
+  expectTypeOf<HandlerContext["runChild"]>()
+    .parameter(3)
+    .toEqualTypeOf<ChildTaskOptions | undefined>();
+  expectTypeOf<HandlerContext["runChildIn"]>()
+    .parameter(4)
+    .toEqualTypeOf<NamedChildTaskOptions | undefined>();
 });
 
 it("exports the default node-postgres pool as a queryable", () => {

@@ -45,8 +45,8 @@ gets the failure. If the model must see the result of each tool, also of a faile
 
 ## Run more than one round of tools
 
-A task holds one child set. Thus one `agent.loop` task can run one round of tools. Plan the rounds
-before you write the loop.
+The `runChildrenAll` call in this example allows one child set. Plan the rounds before you write
+the loop.
 
 **Example.** After the `research` result, the plan for `conv-12` needs a second round of tools.
 
@@ -58,9 +58,10 @@ before you write the loop.
 
 To run more than one round, use one of these:
 
+- For a new parent, use [named child joins](170-child-tasks.md#run-child-joins-in-sequence).
+  Call `runChildrenAllIn` with a different join name for each round. Replay the rounds in order.
 - Continue the loop in a new task. At the end of a round, enqueue the next `agent.loop` task with
   the state of the conversation in its payload. Then complete the current task.
-- Run each round in a child task. The child task runs the tools of its round as its own child set.
 
 ## Wait for a timer and an approval
 

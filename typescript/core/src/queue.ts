@@ -6,6 +6,8 @@ import type {
   ColdExportStatus,
   ChildOutcomes,
   ChildTaskRequest,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   CancellationRequest,
   CancelResult,
   BatchExecutionRecord,
@@ -117,6 +119,7 @@ import {
   ChildLeaseLostError,
   ChildLimitExceededError,
   ChildResultLimitExceededError,
+  validateChildJoin,
 } from "./queue/child-tasks.js";
 import {
   SignalIdempotencyConflictError,
@@ -1242,6 +1245,29 @@ export class Queue {
       undefined,
       parent,
       workerId,
+      undefined,
+      name,
+      type,
+      payload,
+      options,
+    );
+  }
+
+  async createChildIn<TPayload extends Json, TResult extends Json = Json>(
+    parent: ClaimedTask,
+    workerId: string,
+    joinName: string,
+    name: string,
+    type: string,
+    payload: TPayload,
+    options: NamedChildTaskOptions = {},
+  ): Promise<CreateChildResult<TResult>> {
+    validateChildJoin(joinName);
+    return this.createChildFor<TPayload, TResult>(
+      undefined,
+      parent,
+      workerId,
+      joinName,
       name,
       type,
       payload,
@@ -1253,14 +1279,15 @@ export class Queue {
     sink: WorkerLogSink | undefined,
     parent: ClaimedTask,
     workerId: string,
+    joinName: string | undefined,
     name: string,
     type: string,
     payload: TPayload,
-    options: ChildTaskOptions = {},
+    options: NamedChildTaskOptions = {},
   ): Promise<CreateChildResult<TResult>> {
-    this.modules.childTasks.validateChild(workerId, name, options);
+    const snapshot = this.modules.childTasks.validateChild(workerId, name, options, joinName);
     const encoded = encodePayload(type, payload);
-    const childOptions = checkedOptions(options, `Child options of task type ${type}`);
+    const childOptions = checkedOptions(snapshot, `Child options of task type ${type}`);
     await this.checkSchema();
     return this.modules.childTasks.createChild<TResult>(
       parent,
@@ -1270,6 +1297,7 @@ export class Queue {
       encoded,
       childOptions,
       sink,
+      joinName,
     );
   }
 
@@ -1278,18 +1306,35 @@ export class Queue {
     workerId: string,
     children: readonly ChildTaskRequest[],
   ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
-    return this.createChildrenFor<TResult>(undefined, parent, workerId, children);
+    return this.createChildrenFor<TResult>(undefined, parent, workerId, undefined, children);
+  }
+
+  async createChildrenIn<TResult extends Record<string, Json> = Record<string, Json>>(
+    parent: ClaimedTask,
+    workerId: string,
+    joinName: string,
+    children: readonly NamedChildTaskRequest[],
+  ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
+    validateChildJoin(joinName, children);
+    return this.createChildrenFor<TResult>(undefined, parent, workerId, joinName, children);
   }
 
   private async createChildrenFor<TResult extends Record<string, Json> = Record<string, Json>>(
     sink: WorkerLogSink | undefined,
     parent: ClaimedTask,
     workerId: string,
-    children: readonly ChildTaskRequest[],
+    joinName: string | undefined,
+    children: readonly NamedChildTaskRequest[],
   ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
-    const encoded = this.modules.childTasks.encodeChildren(parent, workerId, children);
+    const encoded = this.modules.childTasks.encodeChildren(parent, workerId, children, joinName);
     await this.checkSchema();
-    return this.modules.childTasks.createChildren<TResult>(parent, workerId, encoded, sink);
+    return this.modules.childTasks.createChildren<TResult>(
+      parent,
+      workerId,
+      encoded,
+      sink,
+      joinName,
+    );
   }
 
   createChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(
@@ -1297,18 +1342,35 @@ export class Queue {
     workerId: string,
     children: readonly ChildTaskRequest[],
   ): Promise<CreateChildrenResult<TResult>> {
-    return this.createChildrenAllFor<TResult>(undefined, parent, workerId, children);
+    return this.createChildrenAllFor<TResult>(undefined, parent, workerId, undefined, children);
+  }
+
+  async createChildrenAllIn<TResult extends Record<string, Json> = Record<string, Json>>(
+    parent: ClaimedTask,
+    workerId: string,
+    joinName: string,
+    children: readonly NamedChildTaskRequest[],
+  ): Promise<CreateChildrenResult<TResult>> {
+    validateChildJoin(joinName, children);
+    return this.createChildrenAllFor<TResult>(undefined, parent, workerId, joinName, children);
   }
 
   private async createChildrenAllFor<TResult extends Record<string, Json> = Record<string, Json>>(
     sink: WorkerLogSink | undefined,
     parent: ClaimedTask,
     workerId: string,
-    children: readonly ChildTaskRequest[],
+    joinName: string | undefined,
+    children: readonly NamedChildTaskRequest[],
   ): Promise<CreateChildrenResult<TResult>> {
-    const encoded = this.modules.childTasks.encodeChildren(parent, workerId, children);
+    const encoded = this.modules.childTasks.encodeChildren(parent, workerId, children, joinName);
     await this.checkSchema();
-    return this.modules.childTasks.createChildrenAll<TResult>(parent, workerId, encoded, sink);
+    return this.modules.childTasks.createChildrenAll<TResult>(
+      parent,
+      workerId,
+      encoded,
+      sink,
+      joinName,
+    );
   }
 
   complete<TResult extends Json>(
@@ -1420,12 +1482,24 @@ export class Queue {
         return this.completeFor(sink, ...(a as Parameters<Queue["complete"]>));
       case "completeAndClaim":
         return this.completeAndClaimFor(sink, ...(a as Parameters<Queue["completeAndClaim"]>));
-      case "createChild":
-        return this.createChildFor(sink, ...(a as Parameters<Queue["createChild"]>));
-      case "createChildren":
-        return this.createChildrenFor(sink, ...(a as Parameters<Queue["createChildren"]>));
-      case "createChildrenAll":
-        return this.createChildrenAllFor(sink, ...(a as Parameters<Queue["createChildrenAll"]>));
+      case "createChild": {
+        const [parent, workerId, ...request] = a as Parameters<Queue["createChild"]>;
+        return this.createChildFor(sink, parent, workerId, undefined, ...request);
+      }
+      case "createChildren": {
+        const [parent, workerId, children] = a as Parameters<Queue["createChildren"]>;
+        return this.createChildrenFor(sink, parent, workerId, undefined, children);
+      }
+      case "createChildrenAll": {
+        const [parent, workerId, children] = a as Parameters<Queue["createChildrenAll"]>;
+        return this.createChildrenAllFor(sink, parent, workerId, undefined, children);
+      }
+      case "createChildIn":
+        return this.createChildFor(sink, ...(a as Parameters<Queue["createChildIn"]>));
+      case "createChildrenIn":
+        return this.createChildrenFor(sink, ...(a as Parameters<Queue["createChildrenIn"]>));
+      case "createChildrenAllIn":
+        return this.createChildrenAllFor(sink, ...(a as Parameters<Queue["createChildrenAllIn"]>));
       case "deregisterWorker":
         return this.deregisterWorkerFor(sink, ...(a as Parameters<Queue["deregisterWorker"]>));
       case "expireOwned":

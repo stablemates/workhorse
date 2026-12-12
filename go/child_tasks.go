@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // MaxChildTasks is PostgreSQL's linked-child limit for one parent.
@@ -91,6 +93,7 @@ type childJoinMode string
 type childEnqueueInput struct {
 	Queue                string   `json:"queue"`
 	Type                 string   `json:"type"`
+	HandlerVersion       *string  `json:"handlerVersion,omitempty"`
 	Payload              any      `json:"payload"`
 	Priority             int      `json:"priority"`
 	ContractVersion      any      `json:"contractVersion"`
@@ -156,9 +159,19 @@ func (err *ChildResultLimitExceededError) Error() string {
 	return fmt.Sprintf(childResultLimitExceededErrorFormat, err.ParentTaskID)
 }
 
+type childCallKey struct {
+	named           bool
+	legacyChildName string
+}
+
+type childRequestBuilder func(childVersions, childContracts) ([]byte, error)
+
 type childCall struct {
-	done    chan struct{}
-	request string
+	done     chan struct{}
+	joinName string
+	name     string
+	mode     childJoinMode
+	request  []byte
 	// joiners counts the duplicate calls that joined this entry, for the internal tests only. The
 	// lock of the call guards it, and no production code reads it.
 	joiners int
@@ -166,14 +179,20 @@ type childCall struct {
 	err     error
 }
 
-type childrenCall struct {
-	done    chan struct{}
-	request string
-	// joiners counts the duplicate calls that joined this entry, for the internal tests only. The
-	// lock of the call guards it, and no production code reads it.
-	joiners int
-	value   any
-	err     error
+func validateChildJoin(joinName *string, count int) error {
+	if joinName == nil {
+		return nil
+	}
+	if !utf8.ValidString(*joinName) || strings.IndexByte(*joinName, 0) >= 0 {
+		return errors.New(invalidChildJoinNameMessage)
+	}
+	if err := validateDurableName(*joinName, childJoinLabelValue); err != nil {
+		return err
+	}
+	if count == 0 {
+		return errors.New(emptyChildJoinMessage)
+	}
+	return nil
 }
 
 // RunChild creates one named child or joins its retained result after parent replay.
@@ -183,7 +202,23 @@ func (handler *HandlerContext) RunChild(
 	payload any,
 	options ...EnqueueOptions,
 ) (any, error) {
+	return handler.runChild(nil, name, taskType, payload, options...)
+}
+
+// RunChildIn creates one child in a named join. Replay named joins in the same order.
+func (handler *HandlerContext) RunChildIn(
+	joinName string, name string, taskType string, payload any, options ...EnqueueOptions,
+) (any, error) {
+	return handler.runChild(&joinName, name, taskType, payload, options...)
+}
+
+func (handler *HandlerContext) runChild(
+	joinName *string, name string, taskType string, payload any, options ...EnqueueOptions,
+) (any, error) {
 	if err := handler.rejectOnFastTier(fastTierChildTasksFeature); err != nil {
+		return nil, err
+	}
+	if err := validateChildJoin(joinName, 1); err != nil {
 		return nil, err
 	}
 	if len(options) > 1 {
@@ -196,28 +231,60 @@ func (handler *HandlerContext) RunChild(
 	if len(options) == 1 {
 		childOptions = options[0]
 	}
-	build := func(versions childVersions) ([]byte, error) {
+	if err := validateChildJoinOptions(joinName, childOptions); err != nil {
+		return nil, err
+	}
+	if joinName != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		payload = json.RawMessage(encoded)
+	}
+	build := func(versions childVersions, contracts childContracts) ([]byte, error) {
 		request, err := handler.serializeChildRequest(
-			name, taskType, payload, childOptions, versions, make(childContracts),
+			name, taskType, payload, childOptions, versions, contracts,
 		)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(request)
 	}
-	encoded, err := handler.initialChildRequest(build)
+	return handler.sharedChildCall(joinName, name, emptyString, build, func(encoded []byte) (any, error) {
+		return handler.createChild(joinName, name, encoded, build)
+	})
+}
+
+func (handler *HandlerContext) sharedChildCall(
+	joinName *string, name string, mode childJoinMode, build childRequestBuilder, create func([]byte) (any, error),
+) (any, error) {
+	key := childCallKey{legacyChildName: name}
+	var join string
+	var request []byte
+	var err error
+	if joinName != nil {
+		key = childCallKey{named: true}
+		join = *joinName
+		request, err = build(nil, nil)
+	} else {
+		request, err = handler.initialChildRequest(nil, build)
+	}
 	if err != nil {
 		return nil, err
 	}
-	canonical := string(encoded)
-
 	handler.child.Lock()
 	if handler.children == nil {
-		handler.children = make(map[string]*childCall)
+		handler.children = make(map[childCallKey]*childCall)
 	}
-	if pending := handler.children[name]; pending != nil {
-		if pending.request != canonical {
+	if pending := handler.children[key]; pending != nil {
+		if pending.joinName != join || pending.name != name || pending.mode != mode || !bytes.Equal(pending.request, request) {
 			handler.child.Unlock()
+			if mode != emptyString {
+				if joinName == nil {
+					return nil, &ChildLimitExceededError{ParentTaskID: handler.Task.ID}
+				}
+				name = childSetNameValue
+			}
 			return nil, &ChildConflictError{ParentTaskID: handler.Task.ID, ChildName: name}
 		}
 		pending.joiners++
@@ -229,8 +296,8 @@ func (handler *HandlerContext) RunChild(
 			return nil, context.Cause(handler.context)
 		}
 	}
-	pending := &childCall{done: make(chan struct{}), request: canonical}
-	handler.children[name] = pending
+	pending := &childCall{done: make(chan struct{}), joinName: join, name: name, mode: mode, request: request}
+	handler.children[key] = pending
 	handler.child.Unlock()
 
 	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
@@ -238,37 +305,44 @@ func (handler *HandlerContext) RunChild(
 	completed := false
 	defer func() {
 		if !completed {
-			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, childLabelValue, name)
+			label := childLabelValue
+			if mode != emptyString {
+				label, name = childSetLabelValue, string(mode)
+			}
+			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, label, name)
 		}
 		handler.child.Lock()
-		delete(handler.children, name)
+		delete(handler.children, key)
 		close(pending.done)
 		handler.child.Unlock()
 	}()
-	pending.value, pending.err = handler.createChild(name, encoded, build)
+	if joinName != nil {
+		request, pending.err = handler.initialChildRequest(joinName, build)
+	}
+	if pending.err == nil {
+		pending.value, pending.err = create(request)
+	}
 	completed = true
 	return pending.value, pending.err
 }
 
 func (handler *HandlerContext) createChild(
+	joinName *string,
 	name string,
 	request []byte,
-	build func(childVersions) ([]byte, error),
+	build childRequestBuilder,
 ) (any, error) {
 	write := func(request []byte) (map[string]any, error) {
 		if err := context.Cause(handler.context); err != nil {
 			return nil, err
 		}
-		rows, err := queryFencedWrite(
-			handler.context,
-			handler.executor,
-			protocolStatementRegistry[createChildStatementName],
-			handler.Task.ID,
-			handler.workerID,
-			handler.Task.FenceToken,
-			name,
-			request,
-		)
+		statement := createChildStatementName
+		args := []any{handler.Task.ID, handler.workerID, handler.Task.FenceToken, name, request}
+		if joinName != nil {
+			statement = createChildInStatementName
+			args = append(args, *joinName)
+		}
+		rows, err := queryFencedWrite(handler.context, handler.executor, protocolStatementRegistry[statement], args...)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +355,7 @@ func (handler *HandlerContext) createChild(
 	if err != nil {
 		return nil, err
 	}
-	if row, err = handler.replayedChildRequest(row, request, build, write); err != nil {
+	if row, err = handler.replayedChildRequest(joinName, row, request, build, write); err != nil {
 		return nil, err
 	}
 	status, _ := row[rowStatusField].(string)
@@ -302,6 +376,8 @@ func (handler *HandlerContext) createChild(
 		return nil, &ChildConflictError{ParentTaskID: handler.Task.ID, ChildName: name, StoredChildName: storedName}
 	case durableLimitExceededValue:
 		return nil, &ChildLimitExceededError{ParentTaskID: handler.Task.ID}
+	case childResultTooLargeValue:
+		return nil, handler.childResultLimitError(row)
 	default:
 		return nil, fmt.Errorf(unknownChildStatusFormat, status)
 	}
@@ -328,7 +404,16 @@ func (handler *HandlerContext) logChildEvent(message, status string, attribute s
 // RunChildren creates one bounded child set or joins its results after parent replay.
 // Results retain request order, while Name provides stable keyed lookup to callers.
 func (handler *HandlerContext) RunChildren(children []ChildTaskRequest) ([]ChildResult, error) {
-	value, err := handler.createChildSet(children, childSettledModeValue)
+	return handler.runChildren(nil, children)
+}
+
+// RunChildrenIn returns the outcome of each child in a named join, in request order.
+func (handler *HandlerContext) RunChildrenIn(joinName string, children []ChildTaskRequest) ([]ChildResult, error) {
+	return handler.runChildren(&joinName, children)
+}
+
+func (handler *HandlerContext) runChildren(joinName *string, children []ChildTaskRequest) ([]ChildResult, error) {
+	value, err := handler.createChildSet(joinName, children, childSettledModeValue)
 	if err != nil {
 		return nil, err
 	}
@@ -337,15 +422,27 @@ func (handler *HandlerContext) RunChildren(children []ChildTaskRequest) ([]Child
 
 // RunChildrenAll preserves propagation semantics and returns only successful child results.
 func (handler *HandlerContext) RunChildrenAll(children []ChildTaskRequest) ([]ChildSuccessResult, error) {
-	value, err := handler.createChildSet(children, childAllSuccessModeValue)
+	return handler.runChildrenAll(nil, children)
+}
+
+// RunChildrenAllIn returns the results of a named join when all its children succeed.
+func (handler *HandlerContext) RunChildrenAllIn(joinName string, children []ChildTaskRequest) ([]ChildSuccessResult, error) {
+	return handler.runChildrenAll(&joinName, children)
+}
+
+func (handler *HandlerContext) runChildrenAll(joinName *string, children []ChildTaskRequest) ([]ChildSuccessResult, error) {
+	value, err := handler.createChildSet(joinName, children, childAllSuccessModeValue)
 	if err != nil {
 		return nil, err
 	}
 	return value.([]ChildSuccessResult), nil
 }
 
-func (handler *HandlerContext) createChildSet(children []ChildTaskRequest, mode childJoinMode) (any, error) {
+func (handler *HandlerContext) createChildSet(joinName *string, children []ChildTaskRequest, mode childJoinMode) (any, error) {
 	if err := handler.rejectOnFastTier(fastTierChildTasksFeature); err != nil {
+		return nil, err
+	}
+	if err := validateChildJoin(joinName, len(children)); err != nil {
 		return nil, err
 	}
 	if len(children) > MaxChildTasks {
@@ -363,13 +460,22 @@ func (handler *HandlerContext) createChildSet(children []ChildTaskRequest, mode 
 	}
 	// Every child's options are checked before the first contract read of the set.
 	for index, child := range children {
-		if err := validateChildOptions(child.Options); err != nil {
+		if err := validateChildJoinOptions(joinName, child.Options); err != nil {
 			return nil, fmt.Errorf(childRequestErrorFormat, index+1, err)
 		}
 	}
-	build := func(versions childVersions) ([]byte, error) {
+	if joinName != nil {
+		children = slices.Clone(children)
+		for index, child := range children {
+			encoded, err := json.Marshal(child.Payload)
+			if err != nil {
+				return nil, err
+			}
+			children[index].Payload = json.RawMessage(encoded)
+		}
+	}
+	build := func(versions childVersions, contracts childContracts) ([]byte, error) {
 		requests := make([]childSetInput, len(children))
-		contracts := make(childContracts)
 		for index, child := range children {
 			request, err := handler.serializeChildRequest(
 				child.Name, child.Type, child.Payload, child.Options, versions, contracts,
@@ -381,68 +487,28 @@ func (handler *HandlerContext) createChildSet(children []ChildTaskRequest, mode 
 		}
 		return json.Marshal(requests)
 	}
-	encoded, err := handler.initialChildRequest(build)
-	if err != nil {
-		return nil, err
-	}
-	canonical := string(mode) + childCallModeSeparator + string(encoded)
-
-	handler.childSet.Lock()
-	if pending := handler.childSetCall; pending != nil {
-		if pending.request != canonical {
-			handler.childSet.Unlock()
-			// A task holds one child set, so a second set in the same activation is a limit.
-			return nil, &ChildLimitExceededError{ParentTaskID: handler.Task.ID}
-		}
-		pending.joiners++
-		handler.childSet.Unlock()
-		select {
-		case <-pending.done:
-			return pending.value, pending.err
-		case <-handler.context.Done():
-			return nil, context.Cause(handler.context)
-		}
-	}
-	pending := &childrenCall{done: make(chan struct{}), request: canonical}
-	handler.childSetCall = pending
-	handler.childSet.Unlock()
-
-	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
-	// receive an error, and the panic continues to the worker.
-	completed := false
-	defer func() {
-		if !completed {
-			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, childSetLabelValue, string(mode))
-		}
-		handler.childSet.Lock()
-		handler.childSetCall = nil
-		close(pending.done)
-		handler.childSet.Unlock()
-	}()
-	pending.value, pending.err = handler.createChildren(encoded, mode, build)
-	completed = true
-	return pending.value, pending.err
+	return handler.sharedChildCall(joinName, emptyString, mode, build, func(encoded []byte) (any, error) {
+		return handler.createChildren(joinName, encoded, mode, build)
+	})
 }
 
 func (handler *HandlerContext) createChildren(
+	joinName *string,
 	requests []byte,
 	mode childJoinMode,
-	build func(childVersions) ([]byte, error),
+	build childRequestBuilder,
 ) (any, error) {
 	write := func(requests []byte) (map[string]any, error) {
 		if err := context.Cause(handler.context); err != nil {
 			return nil, err
 		}
-		rows, err := queryFencedWrite(
-			handler.context,
-			handler.executor,
-			protocolStatementRegistry[createChildrenStatementName],
-			handler.Task.ID,
-			handler.workerID,
-			handler.Task.FenceToken,
-			requests,
-			mode,
-		)
+		statement := createChildrenStatementName
+		args := []any{handler.Task.ID, handler.workerID, handler.Task.FenceToken, requests, mode}
+		if joinName != nil {
+			statement = createChildrenInStatementName
+			args = append(args, *joinName)
+		}
+		rows, err := queryFencedWrite(handler.context, handler.executor, protocolStatementRegistry[statement], args...)
 		if err != nil {
 			return nil, err
 		}
@@ -455,14 +521,13 @@ func (handler *HandlerContext) createChildren(
 	if err != nil {
 		return nil, err
 	}
-	if row, err = handler.replayedChildRequest(row, requests, build, write); err != nil {
+	if row, err = handler.replayedChildRequest(joinName, row, requests, build, write); err != nil {
 		return nil, err
 	}
-	rows := []map[string]any{row}
-	status, _ := rows[0][rowStatusField].(string)
+	status, _ := row[rowStatusField].(string)
 	if status == childCreatedValue || status == childCompletedValue {
 		count := 0
-		if children, err := decodeChildSetRows(rows[0][rowChildrenField]); err == nil {
+		if children, err := decodeChildSetRows(row[rowChildrenField]); err == nil {
 			count = len(children)
 		}
 		handler.logChildEvent(childSetProcessedLogMessage, status, slog.Int(childCountAttribute, count))
@@ -473,23 +538,25 @@ func (handler *HandlerContext) createChildren(
 		handler.cancel(errChildSuspension)
 		return nil, errChildSuspension
 	case childCompletedValue:
-		return orderedChildResults(rows[0][rowChildrenField], mode)
+		return orderedChildResults(row[rowChildrenField], mode)
 	case durableStaleValue:
 		return nil, &ChildLeaseLostError{ParentTaskID: handler.Task.ID}
 	case durableConflictValue:
 		return nil, &ChildConflictError{ParentTaskID: handler.Task.ID, ChildName: childSetNameValue}
 	case durableLimitExceededValue:
-		// The set has at most MaxChildTasks children, which the check above proves, so the limit
-		// is the second child set of this activation.
 		return nil, &ChildLimitExceededError{ParentTaskID: handler.Task.ID}
 	case childResultTooLargeValue:
-		resultBytes, _ := integer(rows[0][rowResultBytesField])
-		resultLimitBytes, _ := integer(rows[0][rowResultLimitBytesField])
-		return nil, &ChildResultLimitExceededError{
-			ParentTaskID: handler.Task.ID, ResultBytes: resultBytes, ResultLimitBytes: resultLimitBytes,
-		}
+		return nil, handler.childResultLimitError(row)
 	default:
 		return nil, fmt.Errorf(unknownChildrenStatusFormat, status)
+	}
+}
+
+func (handler *HandlerContext) childResultLimitError(row map[string]any) error {
+	resultBytes, _ := integer(row[rowResultBytesField])
+	resultLimitBytes, _ := integer(row[rowResultLimitBytesField])
+	return &ChildResultLimitExceededError{
+		ParentTaskID: handler.Task.ID, ResultBytes: resultBytes, ResultLimitBytes: resultLimitBytes,
 	}
 }
 
@@ -518,8 +585,8 @@ type childContracts map[childContractKey]*payloadContract
 // initialChildRequest builds the request under the current contracts. When those contracts reject
 // a payload, a replayed parent builds again with each existing child at the version it was created
 // under. PostgreSQL still rejects a request that differs from the accepted one.
-func (handler *HandlerContext) initialChildRequest(build func(childVersions) ([]byte, error)) ([]byte, error) {
-	encoded, err := build(nil)
+func (handler *HandlerContext) initialChildRequest(joinName *string, build childRequestBuilder) ([]byte, error) {
+	encoded, err := build(nil, make(childContracts))
 	var validation *TaskContractValidationError
 	if err == nil {
 		return encoded, nil
@@ -527,14 +594,14 @@ func (handler *HandlerContext) initialChildRequest(build func(childVersions) ([]
 	if !errors.As(err, &validation) {
 		return nil, handler.childLookupError(err)
 	}
-	versions, loadErr := handler.acceptedChildVersions()
+	versions, loadErr := handler.acceptedChildVersions(joinName)
 	if loadErr != nil {
 		return nil, handler.childLookupError(loadErr)
 	}
 	if len(versions) == 0 {
 		return nil, err
 	}
-	accepted, acceptedErr := build(versions)
+	accepted, acceptedErr := build(versions, make(childContracts))
 	if acceptedErr != nil {
 		if errors.As(acceptedErr, &validation) {
 			return nil, err
@@ -557,22 +624,23 @@ func (handler *HandlerContext) childLookupError(err error) error {
 // version it was created under. PostgreSQL compares a replayed request with the accepted one,
 // contract stamp included, so a contract change since the first activation would otherwise conflict.
 func (handler *HandlerContext) replayedChildRequest(
+	joinName *string,
 	row map[string]any,
 	request []byte,
-	build func(childVersions) ([]byte, error),
+	build childRequestBuilder,
 	write func([]byte) (map[string]any, error),
 ) (map[string]any, error) {
 	if status, _ := row[rowStatusField].(string); status != durableConflictValue {
 		return row, nil
 	}
-	versions, err := handler.acceptedChildVersions()
+	versions, err := handler.acceptedChildVersions(joinName)
 	if err != nil {
 		return nil, handler.childLookupError(err)
 	}
 	if len(versions) == 0 {
 		return row, nil
 	}
-	accepted, err := build(versions)
+	accepted, err := build(versions, make(childContracts))
 	if err != nil {
 		var validation *TaskContractValidationError
 		if errors.As(err, &validation) {
@@ -586,15 +654,14 @@ func (handler *HandlerContext) replayedChildRequest(
 	return write(accepted)
 }
 
-// acceptedChildVersions returns the contract version and the queue of each child this task created,
-// by name.
-func (handler *HandlerContext) acceptedChildVersions() (childVersions, error) {
-	edges, err := handler.executor.Query(
-		handler.context,
-		internalStatementRegistry[taskChildStatementName],
-		handler.Task.ID,
-		MaxChildTasks+1,
-	)
+// acceptedChildVersions returns the contract version and queue of each child in this join.
+func (handler *HandlerContext) acceptedChildVersions(joinName *string) (childVersions, error) {
+	statement := taskChildStatementName
+	var selector any = MaxChildTasks + 1
+	if joinName != nil {
+		statement, selector = taskChildInStatementName, *joinName
+	}
+	edges, err := handler.executor.Query(handler.context, internalStatementRegistry[statement], handler.Task.ID, selector)
 	if err != nil {
 		return nil, err
 	}
@@ -635,9 +702,6 @@ func (handler *HandlerContext) serializeChildRequest(
 	versions childVersions,
 	contracts childContracts,
 ) (childEnqueueInput, error) {
-	if err := validateChildOptions(options); err != nil {
-		return childEnqueueInput{}, err
-	}
 	queueName := options.Queue
 	if stored, ok := versions[name]; ok && queueName == emptyString {
 		queueName = stored.queue
@@ -652,6 +716,7 @@ func (handler *HandlerContext) serializeChildRequest(
 	}
 	request := childEnqueueInput{
 		Queue: queueName, Type: taskType, Payload: payload, Priority: options.Priority,
+		HandlerVersion:  options.HandlerVersion,
 		PayloadMaxBytes: defaultTaskValueMaxBytes, ResultMaxBytes: defaultTaskValueMaxBytes,
 		SensitivePayloadKeys: []string{}, SensitiveResultKeys: []string{},
 		TraceContext: handler.Task.TraceContext, ConcurrencyKey: nilIfEmpty(options.ConcurrencyKey),
@@ -668,6 +733,9 @@ func (handler *HandlerContext) serializeChildRequest(
 	if options.Deadline != nil {
 		formatted := formatTimestamp(*options.Deadline)
 		request.Deadline = &formatted
+	}
+	if contracts == nil {
+		return request, nil
 	}
 	contract, err := handler.childContract(name, taskType, versions, contracts)
 	if err != nil {
@@ -687,15 +755,29 @@ func (handler *HandlerContext) serializeChildRequest(
 	return request, nil
 }
 
-// validateChildOptions checks the queue name and the enqueue options that a child request can use.
-// It does not check the task type: the replay of a parent that an earlier release started must get
-// its stored child, and PostgreSQL refuses a new child with a longer type (ADR 0133).
+func validateChildJoinOptions(joinName *string, options EnqueueOptions) error {
+	if joinName != nil {
+		return validateNamedChildOptions(options)
+	}
+	return validateChildOptions(options)
+}
+
 func validateChildOptions(options EnqueueOptions) error {
 	if options.HandlerVersion != nil {
 		return fmt.Errorf(unsupportedHandlerVersionMessage, ErrInvalidEnqueueOptions)
 	}
+	return validateNamedChildOptions(options)
+}
+
+// validateNamedChildOptions checks the queue name and the enqueue options that a child request can use.
+// It does not check the task type: the replay of a parent that an earlier release started must get
+// its stored child, and PostgreSQL refuses a new child with a longer type (ADR 0133).
+func validateNamedChildOptions(options EnqueueOptions) error {
 	if err := checkQueueName(options.Queue); err != nil {
 		return err
+	}
+	if options.HandlerVersion != nil && !validHandlerVersion(*options.HandlerVersion) {
+		return fmt.Errorf(invalidHandlerVersionFormat, ErrInvalidEnqueueOptions)
 	}
 	if err := validateCommonEnqueueOptions(options); err != nil {
 		return err
