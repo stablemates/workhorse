@@ -221,6 +221,7 @@ export function fakeWorkerDatabase(
             },
           ]);
         case "register_worker_v1":
+        case "register_worker_v2":
           return result<R>([{ paused: false }]);
         case "deregister_worker_v1":
         case "deregister_worker_v2":

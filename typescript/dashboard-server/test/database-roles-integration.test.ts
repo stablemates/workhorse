@@ -198,7 +198,7 @@ describe.skipIf(!canCreateRoles)("documented database roles", () => {
     const queueName = `roles-${randomUUID()}`;
     const id = await queue.enqueue("roles.work", { value: 1 }, { queue: queueName });
     const worker = new Worker(queue, {
-      workerId: `roles-worker-${suffix}`,
+      workerName: `roles-worker-${suffix}`,
       queues: [queueName],
     }).handle("roles.work", async (payload: { value: number }) => ({ doubled: payload.value * 2 }));
     expect(await worker.runOnce()).toBe(true);
@@ -238,7 +238,7 @@ describe.skipIf(!canCreateRoles)("documented database roles", () => {
       { queue: queueName, maxAttempts: 1 },
     );
     const waiting = await queue.enqueue("roles.wait", {}, { queue: queueName });
-    const worker = new Worker(queue, { workerId: `roles-seed-${suffix}`, queues: [queueName] })
+    const worker = new Worker(queue, { workerName: `roles-seed-${suffix}`, queues: [queueName] })
       .handle("roles.fail", async (_payload, context) => {
         await context.checkpoint("fetch", () => ({ fetched: true }));
         throw new Error("planned failure");

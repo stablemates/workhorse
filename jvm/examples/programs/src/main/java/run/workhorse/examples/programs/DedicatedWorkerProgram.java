@@ -19,7 +19,7 @@ public final class DedicatedWorkerProgram {
     Worker worker =
         Worker.builder(Programs.dataSource("WORKHORSE_DATABASE_URL"))
             .queues("orders")
-            .workerId("orders-worker")
+            .workerName("orders-worker")
             .concurrency(8)
             .shutdownGrace(Duration.ofSeconds(20))
             .handle(

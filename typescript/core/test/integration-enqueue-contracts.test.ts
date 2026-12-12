@@ -692,7 +692,7 @@ describe("enqueue contracts", () => {
     });
     const invalidId = await contractedQueue.enqueue("invoice.total", {}, { maxAttempts: 1 });
     const oversizedId = await contractedQueue.enqueue("invoice.total", {}, { maxAttempts: 1 });
-    const worker = new Worker(contractedQueue, { workerId: "contract-result-worker" }).handle(
+    const worker = new Worker(contractedQueue, { workerName: "contract-result-worker" }).handle(
       "invoice.total",
       async (_payload, context): Promise<Json> => {
         if (context.task.id === invalidId) return { amount: 10 };
@@ -759,7 +759,7 @@ describe("enqueue contracts", () => {
     ).resolves.toMatchObject({ rows: [{ count: 0 }] });
 
     const id = await contractedQueue.enqueue("meter.read", { count: 1 }, { maxAttempts: 1 });
-    const worker = new Worker(contractedQueue, { workerId: "contract-non-finite-worker" }).handle(
+    const worker = new Worker(contractedQueue, { workerName: "contract-non-finite-worker" }).handle(
       "meter.read",
       async (): Promise<Json> => Number.POSITIVE_INFINITY,
     );

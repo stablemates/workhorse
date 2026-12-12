@@ -95,7 +95,7 @@ module WorkhorseDemoWorker
     {"source" => payload["source"], "runtime" => "ruby", "attempt" => context.task.attempt}
   end
 
-  def worker_id
+  def worker_name
     hostname = Socket.gethostname.gsub(/[^A-Za-z0-9._-]/, "-")
     hostname = "unknown-host" if hostname.empty?
     "demo-ruby-#{hostname}-#{Process.pid}-#{SecureRandom.hex(4)}"
@@ -110,10 +110,10 @@ module WorkhorseDemoWorker
   # Builds the worker that serves the Ruby queue, the fast-tier Ruby queue, and the shared queue.
   # It gives the worker no logger, so the worker writes each record to standard output as one JSON
   # line (ADR 0131).
-  def build_worker(pool, poll_interval:, worker_id: self.worker_id)
+  def build_worker(pool, poll_interval:, worker_name: self.worker_name)
     Stablemates::Workhorse::Worker.new(pool,
       queues: [RUBY_QUEUE, SHARED_QUEUE, RUBY_FAST_QUEUE],
-      worker_id: worker_id,
+      worker_name: worker_name,
       concurrency: WORKER_CONCURRENCY,
       poll_interval: poll_interval,
       schedule_namespaces: [SCHEDULE_NAMESPACE, FAST_TIER_SCHEDULE_NAMESPACE],

@@ -55,36 +55,16 @@ function MetricHeader({
   );
 }
 
-/** The longest worker name the identity cell shows whole. */
-const WORKER_NAME_LIMIT = 20;
-
-/**
- * Shortens a long worker name from the middle.
- *
- * A generated name usually ends in the part that tells two workers apart, and a configured name
- * usually starts with it, so both ends stay and the dots replace the middle.
- */
-function abbreviateWorkerName(id: string, limit = WORKER_NAME_LIMIT): string {
-  if (id.length <= limit) return id;
-  const tail = Math.floor((limit - 1) / 3);
-  const head = limit - 1 - tail;
-  return `${id.slice(0, head)}…${id.slice(-tail)}`;
-}
-
-/**
- * The row identity: a worker name shortened from the middle with the full form in its title, and
- * the schedule namespaces the worker offers behind a calendar icon.
- *
- * A worker name is a stable configured string or a generated one, and either can run long. The
- * cell shortens it so the table fits a laptop viewport, and the title shows the full name.
- * Placement is reported separately from identity, so a worker with a stable configured name still
- * says which host and process it is.
- */
 function WorkerIdentity({ worker }: { worker: DashboardWorkersPage["workers"][number] }) {
   const namespaces = worker.scheduleNamespaces;
   const placement = worker.hostname ? `${worker.hostname} · pid ${worker.pid}` : null;
   return (
     <Stack className="workers-table__identity" gap={2}>
+      {worker.workerName == null ? null : (
+        <Text fw={600} size="sm">
+          {worker.workerName}
+        </Text>
+      )}
       <Box className="workers-table__name" title={worker.id}>
         <Code
           fz="xs"
@@ -94,7 +74,7 @@ function WorkerIdentity({ worker }: { worker: DashboardWorkersPage["workers"][nu
             paddingInline: 0,
           }}
         >
-          {abbreviateWorkerName(worker.id)}
+          {worker.id}
         </Code>
       </Box>
       {/* The placement line also carries the schedule icon and the pause badge, so the name line

@@ -1127,6 +1127,7 @@ Workhorse.WorkerInfo: public required string Queue { get; init; }
 Workhorse.WorkerInfo: public required string WorkerId { get; init; }
 Workhorse.WorkerInfo: public string? PausedBy { get; init; }
 Workhorse.WorkerInfo: public string? Reason { get; init; }
+Workhorse.WorkerInfo: public string? WorkerName { get; init; }
 
 public sealed class Workhorse.WorkerOptions
 Workhorse.WorkerOptions: public Microsoft.Extensions.Logging.ILoggerFactory? LoggerFactory { get; set; }
@@ -1147,7 +1148,7 @@ Workhorse.WorkerOptions: public bool PollingOnly { get; set; }
 Workhorse.WorkerOptions: public int Cohorts { get; set; }
 Workhorse.WorkerOptions: public int Concurrency { get; set; }
 Workhorse.WorkerOptions: public int ScheduleCatchupLimit { get; set; }
-Workhorse.WorkerOptions: public string? WorkerId { get; set; }
+Workhorse.WorkerOptions: public string? WorkerName { get; set; }
 
 public sealed record Workhorse.WorkerPauseResult
 Workhorse.WorkerPauseResult: public System.DateTimeOffset? PausedAt { get; init; }
@@ -1244,4 +1245,4 @@ key Workhorse:Worker:RegistryInterval: TimeSpan = "00:00:05"
 key Workhorse:Worker:ScheduleCatchupLimit: int = 100
 key Workhorse:Worker:ScheduleNamespaces: string[] = []
 key Workhorse:Worker:ShutdownGrace: TimeSpan = "00:00:25"
-key Workhorse:Worker:WorkerId: string? = null
+key Workhorse:Worker:WorkerName: string? = null

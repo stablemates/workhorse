@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 120;
-  public static final int MAXIMUM_SCHEMA_VERSION = 120;
+  public static final int MINIMUM_SCHEMA_VERSION = 121;
+  public static final int MAXIMUM_SCHEMA_VERSION = 122;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -417,7 +417,7 @@ public final class SqlCatalogue {
   public static final Statement LIST_WORKERS =
       new Statement(
           "list_workers",
-          "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
+          "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at,worker_name FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
           0,
           new int[] {});
 
@@ -500,6 +500,14 @@ public final class SqlCatalogue {
           "SELECT workhorse.register_worker_v1(\n       ?::text, ?::uuid, ?::text, ?::integer, ?::text[], ?::text[],\n       ?::integer, ?::integer, ?::integer, ?::integer, ?::integer,\n       ?::integer, ?::integer, ?::integer, ?::boolean,\n       ?::integer, ?::text, ?::text\n     ) AS paused",
           18,
           new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18});
+
+  /** {@code register_worker_v2} (internal). */
+  public static final Statement REGISTER_WORKER_V2 =
+      new Statement(
+          "register_worker_v2",
+          "SELECT workhorse.register_worker_v2(\n       ?::text, ?::uuid, ?::text, ?::integer, ?::text[], ?::text[],\n       ?::integer, ?::integer, ?::integer, ?::integer, ?::integer,\n       ?::integer, ?::integer, ?::integer, ?::boolean,\n       ?::integer, ?::text, ?::text, ?::text\n     ) AS paused",
+          19,
+          new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19});
 
   /** {@code run_maintenance_v1} (internal, protocol). */
   public static final Statement RUN_MAINTENANCE_V1 =
@@ -1313,7 +1321,7 @@ public final class SqlCatalogue {
   public static final Statement WORKER_REGISTRY__WORKER_REGISTRY =
       new Statement(
           "worker_registry__worker_registry",
-          "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
+          "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at, worker_name\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
           0,
           new int[] {});
 
@@ -1573,6 +1581,7 @@ public final class SqlCatalogue {
           REDRIVE_MANY,
           REPAIR_DEPENDENCY_DRIFT,
           REGISTER_WORKER_V1,
+          REGISTER_WORKER_V2,
           RUN_MAINTENANCE_V1,
           SAVE_CHECKPOINT_V1,
           SAVE_CHECKPOINT_V2,

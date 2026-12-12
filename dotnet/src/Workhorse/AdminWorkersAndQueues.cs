@@ -3,6 +3,9 @@ namespace Workhorse;
 /// <summary>One registered worker. The counterpart of Ruby's <c>WorkerRegistryEntry</c>.</summary>
 public sealed record WorkerInfo
 {
+    /// <summary>The optional display label in the worker registry.</summary>
+    public string? WorkerName { get; init; }
+
     /// <summary>The worker.</summary>
     public required string WorkerId { get; init; }
 

@@ -57,7 +57,7 @@ workers = Array.new(worker_count) do |index|
   Stablemates::Workhorse::Worker.new(
     pool,
     queues: [setting("WH_BENCH_QUEUE")],
-    worker_id: "wh-bench-ruby-#{Process.pid}-#{index}",
+    worker_name: "wh-bench-ruby-#{Process.pid}-#{index}",
     concurrency: count("WH_BENCH_CONCURRENCY"),
     heartbeat: count("WH_BENCH_HEARTBEAT_MS") / 1000.0,
     lease: count("WH_BENCH_LEASE_MS") / 1000.0,

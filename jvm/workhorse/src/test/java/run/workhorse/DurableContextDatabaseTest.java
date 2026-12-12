@@ -66,7 +66,7 @@ class DurableContextDatabaseTest {
   private Worker.Builder worker(String workerId) {
     return Worker.builder(dataSource)
         .queues(queueName)
-        .workerId(workerId)
+        .workerName(workerId)
         .pollingOnly(true)
         .pollInterval(Duration.ofMillis(10))
         .disableRegistry(true);
@@ -198,7 +198,7 @@ class DurableContextDatabaseTest {
     assertEquals(1, operations.get(), "the checkpoint operation ran once");
     TaskCheckpoint checkpoint = seen.get();
     assertNotNull(checkpoint, "the second worker read the checkpoint");
-    assertEquals("jvm-durable-first", checkpoint.workerId());
+    assertEquals(first.workerId(), checkpoint.workerId());
     assertEquals(object("operation", 1L), checkpoint.value());
     assertNull(checkpoint.inputFingerprint());
   }
@@ -371,7 +371,7 @@ class DurableContextDatabaseTest {
     assertTrue(swallowed.get(0).contains("workhorse.handler.outcome=suspended"), swallowed.get(0));
     assertTrue(swallowed.get(0).contains("workhorse.task.id=" + taskId), swallowed.get(0));
     assertTrue(
-        swallowed.get(0).contains("workhorse.worker.id=jvm-durable-worker"), swallowed.get(0));
+        swallowed.get(0).contains("workhorse.worker.id=" + worker.workerId()), swallowed.get(0));
   }
 
   /** A logger that keeps each record as its level and its message. */
@@ -830,7 +830,7 @@ class DurableContextDatabaseTest {
       Worker toolWorker =
           Worker.builder(dataSource)
               .queues(tools)
-              .workerId("jvm-tool-worker")
+              .workerName("jvm-tool-worker")
               .pollingOnly(true)
               .pollInterval(Duration.ofMillis(10))
               .disableRegistry(true)

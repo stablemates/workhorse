@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 120
-      MAXIMUM_SCHEMA_VERSION = 120
+      MINIMUM_SCHEMA_VERSION = 121
+      MAXIMUM_SCHEMA_VERSION = 122
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -243,7 +243,7 @@ module Stablemates
       LIST_WAITS = 'SELECT task_id::text task_id,wait_name,mode,duration_ms::text duration_ms,requested_wake_at,wake_at,attempt,fence_token::text fence_token,worker_id,created_at FROM workhorse.task_wait WHERE task_id=$1::uuid ORDER BY created_at,wait_name'
 
       # `list_workers` (admin)
-      LIST_WORKERS = 'SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id'
+      LIST_WORKERS = 'SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at,worker_name FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id'
 
       # `promote_v1` (internal)
       PROMOTE_V1 = 'SELECT workhorse.promote_v1($1::integer) AS promoted'
@@ -278,6 +278,14 @@ module Stablemates
        $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,
        $12::integer, $13::integer, $14::integer, $15::boolean,
        $16::integer, $17::text, $18::text
+     ) AS paused'
+
+      # `register_worker_v2` (internal)
+      REGISTER_WORKER_V2 = 'SELECT workhorse.register_worker_v2(
+       $1::text, $2::uuid, $3::text, $4::integer, $5::text[], $6::text[],
+       $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,
+       $12::integer, $13::integer, $14::integer, $15::boolean,
+       $16::integer, $17::text, $18::text, $19::text
      ) AS paused'
 
       # `run_maintenance_v1` (internal, protocol)
@@ -853,7 +861,7 @@ module Stablemates
 
       # `worker_registry__worker_registry` (internal)
       WORKER_REGISTRY__WORKER_REGISTRY = 'SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,
-              paused_reason, paused_at, started_at, last_heartbeat_at
+              paused_reason, paused_at, started_at, last_heartbeat_at, worker_name
          FROM workhorse.worker_registry
         ORDER BY last_heartbeat_at DESC, worker_id'
 

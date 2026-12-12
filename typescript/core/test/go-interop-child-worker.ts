@@ -12,7 +12,7 @@ const pool = new Pool({ connectionString: databaseUrl });
 try {
   const worker = new Worker(new Queue(pool, queueName), {
     queue: queueName,
-    workerId: "typescript-child-worker",
+    workerName: "typescript-child-worker",
   });
   worker.handle<{ value: number }, { value: number }>("typescript.child", async ({ value }) => ({
     value: value * 10,

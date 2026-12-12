@@ -33,7 +33,7 @@ func main() {
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               "orders",
-		WorkerID:            "orders-worker",
+		WorkerName:          new("orders-worker"),
 		Concurrency:         8,
 		ShutdownGracePeriod: 20 * time.Second,
 	})

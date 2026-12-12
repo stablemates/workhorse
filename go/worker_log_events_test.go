@@ -77,7 +77,7 @@ func TestWorkerLogsTheEventOfAFailedExpiryRequest(t *testing.T) {
 	}
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true,
 		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	if err != nil {
@@ -109,7 +109,7 @@ func TestWorkerLogsTheEventOfAFailedExpiryRequest(t *testing.T) {
 		"level":                "WARN",
 		"workhorse.task.id":    taskID,
 		"workhorse.queue.name": queueName,
-		"workhorse.worker.id":  queueName,
+		"workhorse.worker.id":  worker.WorkerID(),
 	} {
 		if record[key] != want {
 			t.Errorf("%s is %v, want %v: %v", key, record[key], want, record)
@@ -152,7 +152,7 @@ func TestWorkerWarnsWhenAHandlerSwallowsItsSuspension(t *testing.T) {
 			}
 			var logs lockedBuffer
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName, PollingOnly: true,
+				Queue: queueName, WorkerName: new(queueName), PollingOnly: true,
 				Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			})
 			if err != nil {
@@ -194,7 +194,7 @@ func TestWorkerWarnsWhenAHandlerSwallowsItsSuspension(t *testing.T) {
 				"workhorse.handler.outcome": "suspended",
 				"workhorse.task.id":         taskID,
 				"workhorse.queue.name":      queueName,
-				"workhorse.worker.id":       queueName,
+				"workhorse.worker.id":       worker.WorkerID(),
 			} {
 				if records[0][key] != want {
 					t.Errorf("%s is %v, want %v: %v", key, records[0][key], want, records[0])
@@ -243,7 +243,7 @@ func TestWorkerLogWithoutALoggerGoesToStandardOutput(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	const queueName = "go-worker-log-standard-output"
-	const workerID = "standard-output-worker"
+	const workerName = "standard-output-worker"
 	applicationQueue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
 	taskID, err := applicationQueue.Enqueue(ctx, "outer", map[string]any{})
 	if err != nil {
@@ -251,12 +251,13 @@ func TestWorkerLogWithoutALoggerGoesToStandardOutput(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:       queueName,
-		WorkerID:    workerID,
+		WorkerName:  new(workerName),
 		PollingOnly: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerID := worker.WorkerID()
 	worker.Handle("outer", func(ctx context.Context, _ any, _ *workhorse.HandlerContext) (any, error) {
 		_, err := applicationQueue.Enqueue(ctx, "inner", map[string]any{}, workhorse.EnqueueOptions{Queue: "go-elsewhere"})
 		return nil, err

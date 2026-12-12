@@ -22,7 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut options = WorkerOptions::default();
     options.queues = vec!["orders".into()];
-    options.worker_id = Some("orders-worker".into());
+    options.worker_name = Some("orders-worker".into());
     options.concurrency = 8;
     options.shutdown_grace_period = Duration::from_secs(20);
     let worker = Worker::new(pool, options)?;

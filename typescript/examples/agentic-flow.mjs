@@ -69,7 +69,7 @@ function defaultEffects() {
 export function createAgenticWorkers(queue, effects = defaultEffects(), cooldownMs = 10) {
   const parent = new Worker(queue, {
     queue: PARENT_QUEUE,
-    workerId: "agentic-flow-parent",
+    workerName: "agentic-flow-parent",
     pollMs: 1,
   }).handle("agent.loop", async (payload, context) => {
     const plan = await context.checkpoint("plan", () =>
@@ -117,7 +117,7 @@ export function createAgenticWorkers(queue, effects = defaultEffects(), cooldown
   const toolWorker = new Worker(queue, {
     concurrency: 2,
     queue: TOOL_QUEUE,
-    workerId: "agentic-flow-tools",
+    workerName: "agentic-flow-tools",
     pollMs: 1,
   }).handle("agent.tool", async (payload, context) => {
     const result = await context.checkpoint("tool-call", () =>

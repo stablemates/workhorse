@@ -28,7 +28,7 @@ import {
   runOperatorTransaction,
   syncDemoSchedules,
 } from "../src/app.js";
-import { createDemoIntegrationSuite } from "./support/demo-integration.js";
+import { createDemoIntegrationSuite, GENERATED_WORKER_ID } from "./support/demo-integration.js";
 
 const { createTestApplication, dashboardClient, database, pool, waitForRegisteredWorker } =
   createDemoIntegrationSuite(import.meta.url);
@@ -808,7 +808,7 @@ describe("Workhorse demo", () => {
         draining: false,
       });
       // Generated identities, not names the application chose.
-      expect(defaultQueueWorker.id).toMatch(/^\S+-\d+-[\da-f]{8}$/);
+      expect(defaultQueueWorker.id).toMatch(GENERATED_WORKER_ID);
     } finally {
       await workhorse.stop();
     }

@@ -351,18 +351,18 @@ public sealed class LandingExamplesTests(ScratchDatabase scratch)
     {
         var token = TestContext.Current.CancellationToken;
         await using var db = await ExampleDatabase.CreateIsolatedAsync(scratch);
-        await using var worker = new Worker(db.DataSource, new WorkerOptions { Queues = ["billing"], WorkerId = "billing-csharp" });
+        await using var worker = new Worker(db.DataSource, new WorkerOptions { Queues = ["billing"], WorkerName = "billing-csharp" });
         await LandingSupport.RunUntilAsync(
             async stoppingToken =>
             {
                 var running = worker.RunAsync(stoppingToken);
                 await ExampleDatabase.EventuallyAsync(
-                    async () => (await db.Admin.ListWorkersAsync(token)).Any(entry => entry.WorkerId == "billing-csharp"),
+                    async () => (await db.Admin.ListWorkersAsync(token)).Any(entry => entry.WorkerId == worker.WorkerId),
                     "the billing worker registers");
                 await OperateFleetExample.PauseBillingAsync(db.DataSource);
                 await running;
             },
-            async () => (await db.Admin.ListWorkersAsync(token)).Any(entry => entry.WorkerId == "billing-csharp" && entry.Paused),
+            async () => (await db.Admin.ListWorkersAsync(token)).Any(entry => entry.WorkerId == worker.WorkerId && entry.Paused),
             "the billing worker is paused",
             token);
     }

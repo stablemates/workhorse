@@ -310,7 +310,7 @@ def execute_type_filtered_claim_fixture(
         worker = Worker(
             worker_pool,
             queue=queue_name,
-            worker_id=f"python-{fixture['id']}-{tier}",
+            worker_name=f"python-{fixture['id']}-{tier}",
             concurrency=fixture["concurrency"],
             lease_ms=fixture["leaseMs"],
             poll_ms=fixture["pollMs"],
@@ -351,7 +351,7 @@ def execute_trace_propagation_fixture(
     assert isinstance(stored, dict)
     traceparent = stored["traceparent"]
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}")
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}")
     worker.handle(fixture["taskType"], lambda _payload, _context: None)
     assert worker.run_once() is True
 
@@ -406,7 +406,7 @@ def execute_batch_fixture(connection: psycopg.Connection[Any], fixture: Mapping[
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         concurrency=fixture["concurrency"],
     ).handle_batch(
         fixture["taskType"],
@@ -465,7 +465,7 @@ def execute_suspension_replay_fixture(
         Worker(
             worker_pool,
             queue=queue_name,
-            worker_id=f"python-{fixture['id']}",
+            worker_name=f"python-{fixture['id']}",
             maintenance_interval_ms=100,
         )
         .handle(fixture["taskType"], suspension)
@@ -525,7 +525,7 @@ def execute_suspension_race_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=fixture["leaseMs"],
         heartbeat_ms=fixture["heartbeatMs"],
     ).handle(fixture["taskType"], handler)
@@ -573,7 +573,7 @@ def execute_cancellation_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=max(fixture["leaseMs"], 15_000),
         heartbeat_ms=max(fixture["heartbeatMs"], 250),
     ).handle(fixture["taskType"], handler)
@@ -700,7 +700,7 @@ def execute_expiration_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=fixture["leaseMs"],
         heartbeat_ms=fixture["heartbeatMs"],
         _executor=RowsHook(early_claim),
@@ -832,7 +832,7 @@ def execute_lease_loss_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=max(fixture["leaseMs"], 10_000),
         heartbeat_ms=fixture["heartbeatMs"],
     ).handle(fixture["taskType"], handler)
@@ -931,7 +931,7 @@ def execute_refused_completion_fixture(
         worker = Worker(
             worker_pool,
             queue=queue_name,
-            worker_id=f"python-{fixture['id']}-{cause}",
+            worker_name=f"python-{fixture['id']}-{cause}",
             lease_ms=fixture["leaseMs"],
             heartbeat_ms=fixture["heartbeatMs"],
             registry_interval_ms=0,
@@ -1037,7 +1037,7 @@ def execute_heartbeat_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=fixture["leaseMs"],
         heartbeat_ms=fixture["heartbeatMs"],
     ).handle(fixture["taskType"], handler)
@@ -1162,7 +1162,7 @@ def execute_poll_cadence_fixture(
         worker = Worker(
             worker_pool,
             queue=queue_name,
-            worker_id=f"python-{fixture['id']}",
+            worker_name=f"python-{fixture['id']}",
             poll_ms=fixture["pollMs"],
             registry_interval_ms=0,
             _executor=SyncExecutor(gate),
@@ -1360,7 +1360,7 @@ def execute_subscription_recovery_fixture(
         worker = Worker(
             pool,
             queue=queue_name,
-            worker_id=f"python-{fixture['id']}",
+            worker_name=f"python-{fixture['id']}",
             registry_interval_ms=0,
             _executor=executor,
         ).handle(
@@ -1517,7 +1517,7 @@ def execute_graceful_drain_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         concurrency=fixture["concurrency"],
         poll_ms=5_000,
     ).handle(fixture["taskType"], handler)
@@ -1637,7 +1637,7 @@ def execute_queue_fairness_fixture(
     worker = Worker(
         worker_pool,
         queues=[hot, cold],
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         concurrency=fixture["concurrency"],
         registry_interval_ms=0,
     ).handle(fixture["taskType"], handler)
@@ -1687,7 +1687,7 @@ def execute_queue_fairness_cost_fixture(
         worker = Worker(
             worker_pool,
             queues=[hot, cold],
-            worker_id=f"python-{fixture['id']}",
+            worker_name=f"python-{fixture['id']}",
             concurrency=fixture["concurrency"],
             poll_ms=fixture["pollMs"],
             registry_interval_ms=0,
@@ -1771,7 +1771,7 @@ def execute_slot_refill_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         concurrency=fixture["concurrency"],
         registry_interval_ms=0,
         _executor=executor,
@@ -1998,7 +1998,7 @@ def execute_missing_handler_fixture(
     older = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}-older",
+        worker_name=f"python-{fixture['id']}-older",
         lease_ms=fixture["leaseMs"],
         poll_ms=fixture["pollMs"],
     ).handle(fixture["registeredTaskType"], lambda _payload, _context: None)
@@ -2027,7 +2027,7 @@ def execute_missing_handler_fixture(
     newer = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}-newer",
+        worker_name=f"python-{fixture['id']}-newer",
         lease_ms=fixture["leaseMs"],
     ).handle(fixture["taskType"], handler)
     assert newer.run_once() is True
@@ -2158,7 +2158,7 @@ def execute_release_run_fixture(
     worker = Worker(
         worker_pool,
         queue=runtime_queue(fixture),
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         concurrency=fixture["concurrency"],
         lease_ms=fixture["leaseMs"],
         poll_ms=fixture["pollMs"],
@@ -2183,7 +2183,7 @@ def execute_release_wait_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         concurrency=fixture["concurrency"],
         lease_ms=fixture["leaseMs"],
         poll_ms=fixture["pollMs"],
@@ -2215,7 +2215,7 @@ def execute_json_round_trip_fixture(
         received.append(handled)
         return handled
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}").handle(
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}").handle(
         fixture["taskType"], handler
     )
     assert worker.run_once() is True
@@ -2288,7 +2288,7 @@ def execute_checkpoint_no_value_fixture(
             raise RuntimeError("fail the first attempt after the checkpoint")
         return {}
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}").handle(
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}").handle(
         fixture["taskType"], handler
     )
     admin = Admin(connection)
@@ -2339,7 +2339,7 @@ def execute_oversized_checkpoint_fixture(
         context.checkpoint(fixture["checkpointName"], operation)
         return {}
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}").handle(
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}").handle(
         fixture["taskType"], handler
     )
     admin = Admin(connection)
@@ -2383,7 +2383,7 @@ def execute_oversized_result_fixture(
             retry_policy={"type": "fixed", "delayMs": 0},
         ),
     )
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}").handle(
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}").handle(
         fixture["taskType"], lambda zeros, _context: [0] * zeros
     )
     settled = fixture["expectedSettled"]
@@ -2428,7 +2428,7 @@ def execute_result_contract_failure_fixture(
             retry_policy={"type": "fixed", "delayMs": 0},
         ),
     )
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}").handle(
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}").handle(
         fixture["taskType"], lambda payload, _context: payload
     )
     settled = fixture["expectedSettled"]
@@ -2494,7 +2494,7 @@ def execute_shutdown_cancellation_fixture(
         return {"finished": True}
 
     worker = Worker(
-        worker_pool, queue=queue_name, worker_id=f"python-{fixture['id']}", poll_ms=5_000
+        worker_pool, queue=queue_name, worker_name=f"python-{fixture['id']}", poll_ms=5_000
     ).handle(fixture["taskType"], handler)
     thread = run_in_thread(worker.run, errors)
     assert started.wait(timeout=5), f"{fixture['id']} never started its handler"
@@ -2557,7 +2557,7 @@ def execute_heartbeat_failure_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=fixture["leaseMs"],
         heartbeat_ms=fixture["heartbeatMs"],
     ).handle(fixture["taskType"], handler)
@@ -2709,7 +2709,7 @@ def execute_heartbeat_busy_fixture(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{fixture['id']}",
+        worker_name=f"python-{fixture['id']}",
         lease_ms=fixture["leaseMs"],
         heartbeat_ms=fixture["heartbeatMs"],
     ).handle(fixture["taskType"], handler)
@@ -2761,7 +2761,7 @@ def execute_maintenance_phase_error_fixture(
         worker = Worker(
             worker_pool,
             queue=queue_name,
-            worker_id=f"python-{fixture['id']}",
+            worker_name=f"python-{fixture['id']}",
             maintenance_interval_ms=100,
         ).handle(fixture["taskType"], lambda _payload, _context: None)
         # The failing phase runs on this pass, and the pass still claims and settles the task.
@@ -2834,7 +2834,7 @@ async def async_worker(
         yield AsyncWorker.from_psycopg(
             pool,
             queue=options.pop("queue", runtime_queue(fixture)),
-            worker_id=f"python-async-{fixture['id']}{suffix}",
+            worker_name=f"python-async-{fixture['id']}{suffix}",
             **options,
         )
 
@@ -3098,7 +3098,7 @@ async def held_listen_async_worker(
     """
     options: dict[str, Any] = {
         "queue": runtime_queue(fixture),
-        "worker_id": f"python-async-{driver}-{fixture['id']}",
+        "worker_name": f"python-async-{driver}-{fixture['id']}",
         "registry_interval_ms": 0,
     }
     if driver == "psycopg":
@@ -3741,7 +3741,7 @@ def execute_replay_conflict_fixture(
             raise errors[kind](task_id, "child set" if kind == "child-set" else "saved")
 
         subject = Worker(
-            worker_pool, queue=queue_name, worker_id="python-conflict", retry_delay_ms=delay
+            worker_pool, queue=queue_name, worker_name="python-conflict", retry_delay_ms=delay
         ).handle(fixture["taskType"], handler)
         assert subject.run_once() is True
         row = connection.execute(
@@ -3777,7 +3777,9 @@ def test_a_shutdown_abort_after_the_handler_returned_keeps_its_failure(
             "python.late", None, EnqueueOptions(queue=queue_name, max_attempts=1)
         )
         cancelled_at_return: list[bool] = []
-        worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-late-{phase}", poll_ms=5)
+        worker = Worker(
+            worker_pool, queue=queue_name, worker_name=f"python-late-{phase}", poll_ms=5
+        )
 
         def handler(_payload: object, context: HandlerContext) -> object:
             cancelled_at_return.append(context.cancellation.cancelled)
@@ -3822,7 +3824,9 @@ def test_a_shutdown_abort_during_the_batch_failure_evidence_keeps_the_failure(
             queue.enqueue("python.batch", None, EnqueueOptions(queue=queue_name, max_attempts=1))
             for _ in range(2)
         ]
-        worker = Worker(worker_pool, queue=queue_name, worker_id="python-late-batch", concurrency=2)
+        worker = Worker(
+            worker_pool, queue=queue_name, worker_name="python-late-batch", concurrency=2
+        )
 
         def handle_batch(_items: object) -> list[dict[str, object]]:
             raise RuntimeError("the batch failed before the shutdown")
@@ -3914,7 +3918,7 @@ def test_a_failed_expiry_request_of_one_lease_leaves_the_other_leases_of_the_rou
             Worker(
                 worker_pool,
                 queue=queue_name,
-                worker_id="python-failed-expiry-round",
+                worker_name="python-failed-expiry-round",
                 concurrency=2,
                 lease_ms=10_000,
                 heartbeat_ms=100,

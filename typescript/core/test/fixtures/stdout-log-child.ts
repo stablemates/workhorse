@@ -131,7 +131,7 @@ switch (mode) {
     recordStandardOutput(copyFile!);
     const { database } = fakeWorkerDatabase([TASK]);
     const worker = new Worker(new PlainQueue(database, "child"), {
-      workerId: "child-worker",
+      workerName: "child-worker",
       queue: "child",
       registryIntervalMs: 0,
     }).handle(TASK.type, () => null);
@@ -154,7 +154,12 @@ switch (mode) {
       }),
       workers: [
         {
-          options: { workerId: "child-worker", queue: "child", registryIntervalMs: 0, pollMs: 20 },
+          options: {
+            workerName: "child-worker",
+            queue: "child",
+            registryIntervalMs: 0,
+            pollMs: 20,
+          },
           configure: (worker) => worker.handle(TASK.type, () => null),
         },
       ],

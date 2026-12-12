@@ -588,6 +588,7 @@ type DashboardSettingsPage struct {
 	} `json:"recommendationInputs"`
 	Workers []struct {
 		ID                       string   `json:"id"`
+		WorkerName               *string  `json:"workerName,omitempty"`
 		Queue                    string   `json:"queue"`
 		Queues                   []string `json:"queues"`
 		Concurrency              float64  `json:"concurrency"`
@@ -1331,6 +1332,7 @@ type DashboardTasksPage struct {
 
 type DashboardWorkerRow struct {
 	ID                 string   `json:"id"`
+	WorkerName         *string  `json:"workerName,omitempty"`
 	Queues             []string `json:"queues"`
 	ScheduleNamespaces []string `json:"scheduleNamespaces"`
 	Hostname           *string  `json:"hostname"`

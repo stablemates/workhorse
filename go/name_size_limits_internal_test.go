@@ -198,6 +198,23 @@ func TestNewWorkerRefusesASecondaryQueueNameOf257Bytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	_, err = NewWorker(pool, WorkerOptions{WorkerID: "names", Queues: []string{"mail", namePastTheLimit}})
+	first, err := NewWorker(pool, WorkerOptions{WorkerName: &nameAtTheLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewWorker(pool, WorkerOptions{WorkerName: &nameAtTheLimit})
+	if err != nil || first.WorkerID() == second.WorkerID() || len(first.WorkerID()) > 200 || len(first.WorkerID()) < 38 {
+		t.Fatalf("expected separate worker IDs: %v", err)
+	}
+	for _, invalid := range []string{"", "\x00", "\xff", namePastTheLimit + "\x00"} {
+		_, err = NewWorker(pool, WorkerOptions{WorkerName: &invalid})
+		var limit *NameSizeLimitError
+		if err == nil || errors.As(err, &limit) {
+			t.Fatalf("expected invalid name, got %v", err)
+		}
+	}
+	_, err = NewWorker(pool, WorkerOptions{WorkerName: &namePastTheLimit})
+	requireNameSizeLimit(t, err, "worker name")
+	_, err = NewWorker(pool, WorkerOptions{WorkerName: new("names"), Queues: []string{"mail", namePastTheLimit}})
 	requireNameSizeLimit(t, err, queueNameKind)
 }

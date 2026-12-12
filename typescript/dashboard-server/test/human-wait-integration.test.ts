@@ -15,7 +15,7 @@ const { pool, queue, admin } = createIntegrationTestContext(import.meta.url);
 describe("dashboard human waits", () => {
   it("lists bounded decision context and derives completion attribution from the session", async () => {
     const id = await queue.enqueue("dashboard-human-wait", { accountId: "account-1" });
-    const worker = new Worker(queue, { workerId: "dashboard-human-wait-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "dashboard-human-wait-worker" }).handle(
       "dashboard-human-wait",
       async (_payload, context) =>
         context.waitForHuman("account-review", {

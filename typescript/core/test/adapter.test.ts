@@ -173,7 +173,7 @@ describe("createWorkhorseAdapter", () => {
       close,
     });
 
-    const worker = adapter.createWorker({ workerId: "adapter-test" });
+    const worker = adapter.createWorker({ workerName: "adapter-test" });
     expect(worker).toBeDefined();
 
     await Promise.all([adapter.close(), adapter.close()]);

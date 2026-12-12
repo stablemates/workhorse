@@ -145,7 +145,7 @@ func TestWorkerRecoversHandlerPanicAndContinues(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "panic-worker", PollInterval: 5 * time.Millisecond, PollingOnly: true,
+		Queue: queueName, WorkerName: new("panic-worker"), PollInterval: 5 * time.Millisecond, PollingOnly: true,
 	})
 	if err != nil {
 		t.Fatal(err)

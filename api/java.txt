@@ -1565,12 +1565,14 @@ run.workhorse.Worker.Builder: public run.workhorse.Worker.Builder scheduleCatchu
 run.workhorse.Worker.Builder: public run.workhorse.Worker.Builder scheduleNamespaces(java.lang.String...)
 run.workhorse.Worker.Builder: public run.workhorse.Worker.Builder shutdownGrace(java.time.Duration)
 run.workhorse.Worker.Builder: public run.workhorse.Worker.Builder telemetry(run.workhorse.WorkhorseTelemetry)
-run.workhorse.Worker.Builder: public run.workhorse.Worker.Builder workerId(java.lang.String)
+run.workhorse.Worker.Builder: public run.workhorse.Worker.Builder workerName(@Nullable java.lang.String)
 
-@NullMarked public record run.workhorse.WorkerInfo(java.lang.String workerId, boolean paused, @Nullable java.lang.String pausedBy, @Nullable java.lang.String reason, @Nullable java.time.Instant pausedAt, java.time.Instant lastHeartbeatAt, java.util.UUID instanceId, java.lang.String hostname, int pid, java.util.List<java.lang.String> queues, java.lang.String queue, int concurrency, int activeSlots, boolean draining, java.time.Instant startedAt)
+@NullMarked public record run.workhorse.WorkerInfo(java.lang.String workerId, @Nullable java.lang.String workerName, boolean paused, @Nullable java.lang.String pausedBy, @Nullable java.lang.String reason, @Nullable java.time.Instant pausedAt, java.time.Instant lastHeartbeatAt, java.util.UUID instanceId, java.lang.String hostname, int pid, java.util.List<java.lang.String> queues, java.lang.String queue, int concurrency, int activeSlots, boolean draining, java.time.Instant startedAt)
 run.workhorse.WorkerInfo: public @Nullable java.lang.String pausedBy()
 run.workhorse.WorkerInfo: public @Nullable java.lang.String reason()
+run.workhorse.WorkerInfo: public @Nullable java.lang.String workerName()
 run.workhorse.WorkerInfo: public @Nullable java.time.Instant pausedAt()
+run.workhorse.WorkerInfo: public WorkerInfo(java.lang.String, @Nullable java.lang.String, boolean, @Nullable java.lang.String, @Nullable java.lang.String, @Nullable java.time.Instant, java.time.Instant, java.util.UUID, java.lang.String, int, java.util.List<java.lang.String>, java.lang.String, int, int, boolean, java.time.Instant)
 run.workhorse.WorkerInfo: public WorkerInfo(java.lang.String, boolean, @Nullable java.lang.String, @Nullable java.lang.String, @Nullable java.time.Instant, java.time.Instant, java.util.UUID, java.lang.String, int, java.util.List<java.lang.String>, java.lang.String, int, int, boolean, java.time.Instant)
 run.workhorse.WorkerInfo: public boolean draining()
 run.workhorse.WorkerInfo: public boolean paused()
@@ -1760,7 +1762,7 @@ run.workhorse.spring.WorkhorseProperties.QueueProperties: public void setDefault
 
 @NullMarked public static class run.workhorse.spring.WorkhorseProperties.WorkerProperties
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public @Nullable java.lang.Integer getPoolMaxSize()
-run.workhorse.spring.WorkhorseProperties.WorkerProperties: public @Nullable java.lang.String getWorkerId()
+run.workhorse.spring.WorkhorseProperties.WorkerProperties: public @Nullable java.lang.String getWorkerName()
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public @Nullable java.time.Duration getHeartbeat()
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public @Nullable java.time.Duration getPollInterval()
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public WorkerProperties()
@@ -1791,7 +1793,7 @@ run.workhorse.spring.WorkhorseProperties.WorkerProperties: public void setRegist
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public void setScheduleCatchupLimit(int)
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public void setScheduleNamespaces(java.util.List<java.lang.String>)
 run.workhorse.spring.WorkhorseProperties.WorkerProperties: public void setShutdownGrace(java.time.Duration)
-run.workhorse.spring.WorkhorseProperties.WorkerProperties: public void setWorkerId(@Nullable java.lang.String)
+run.workhorse.spring.WorkhorseProperties.WorkerProperties: public void setWorkerName(@Nullable java.lang.String)
 
 properties of workhorse-spring-boot-starter
 property workhorse.dashboard.allowed-hosts: java.util.List<java.lang.String> = []
@@ -1821,4 +1823,4 @@ property workhorse.worker.registry-interval: java.time.Duration = "PT5S"
 property workhorse.worker.schedule-catchup-limit: java.lang.Integer = 100
 property workhorse.worker.schedule-namespaces: java.util.List<java.lang.String> = []
 property workhorse.worker.shutdown-grace: java.time.Duration = "PT25S"
-property workhorse.worker.worker-id: java.lang.String
+property workhorse.worker.worker-name: java.lang.String

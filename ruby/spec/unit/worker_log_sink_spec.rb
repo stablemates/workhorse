@@ -19,7 +19,7 @@ RSpec.describe "The worker log sink" do
 
   def worker(pool, **options)
     W::Worker.new(pool, queues: ["default"], polling_only: true, poll_interval: 0.01, disable_registry: true,
-      worker_id: "sink-worker", **options)
+      worker_name: "sink-worker", **options)
   end
 
   def by_event(output, event) = output.records.select { |record| record["eventName"] == event }
@@ -88,7 +88,7 @@ RSpec.describe "The worker log sink" do
       def with = raise(IOError, "registry is offline")
     end.new
     capture_stdout_records(level: "warn") do |output|
-      subject = W::Worker.new(offline, queues: ["default"], polling_only: true, worker_id: "sink-worker",
+      subject = W::Worker.new(offline, queues: ["default"], polling_only: true, worker_name: "sink-worker",
         on_registration_error: ->(_error) { raise "alert client is offline" })
       subject.send(:refresh_registration, force: true)
 
@@ -96,7 +96,7 @@ RSpec.describe "The worker log sink" do
         {"severityText" => "WARN", "severityNumber" => 13, "eventName" => "workhorse.worker.reporter_failed",
          "body" => "Workhorse worker registration_error reporter failed"}
       ])
-      expect(output.records.first["attributes"]).to eq("workhorse.worker.id" => "sink-worker",
+      expect(output.records.first["attributes"]).to eq("workhorse.worker.id" => subject.worker_id,
         "workhorse.worker.reporter" => "registration_error", "error.type" => "RuntimeError")
     end
   end
@@ -135,7 +135,7 @@ RSpec.describe "The worker log sink" do
       registered.define_singleton_method(:paused=) { |value| @paused = value }
       answer = registered.method(:answer)
       registered.define_singleton_method(:answer) do |sql, params|
-        next answer.call(sql, params) unless sql == W::SqlCatalogue::REGISTER_WORKER_V1
+        next answer.call(sql, params) unless sql == W::SqlCatalogue::REGISTER_WORKER_V2
 
         [{"paused" => paused ? "t" : "f"}]
       end

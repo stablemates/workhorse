@@ -49,7 +49,7 @@ public class WorkerScope internal constructor(private val builder: Worker.Builde
   private val scope = CoroutineScope(SupervisorJob() + VirtualThreads + CoroutineName("workhorse"))
 
   public var queues: List<String>? = null
-  public var workerId: String? = null
+  public var workerName: String? = null
   public var concurrency: Int? = null
   public var executor: ExecutorService? = null
   public var lease: Duration? = null
@@ -135,7 +135,7 @@ public class WorkerScope internal constructor(private val builder: Worker.Builde
 
   internal fun build(): Worker {
     queues?.let { builder.queues(*it.toTypedArray()) }
-    workerId?.let(builder::workerId)
+    workerName?.let(builder::workerName)
     concurrency?.let(builder::concurrency)
     executor?.let(builder::executor)
     lease?.let(builder::lease)

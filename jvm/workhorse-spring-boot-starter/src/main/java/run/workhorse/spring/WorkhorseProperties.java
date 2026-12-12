@@ -77,10 +77,8 @@ public class WorkhorseProperties {
     /** The queues the worker claims from, in claim order. */
     private List<String> queues = new ArrayList<>(List.of("default"));
 
-    /**
-     * The worker's ID in the fleet registry. The default is the host, the PID, and 8 hex digits.
-     */
-    private @Nullable String workerId;
+    /** The optional display label in the worker registry. */
+    private @Nullable String workerName;
 
     /** The most tasks the worker runs at once, from 1 to 100. */
     private int concurrency = 1;
@@ -158,14 +156,14 @@ public class WorkhorseProperties {
       this.queues = queues;
     }
 
-    /** The worker ID, or {@code null} for the generated one. */
-    public @Nullable String getWorkerId() {
-      return workerId;
+    /** The worker name, or {@code null} for no label. */
+    public @Nullable String getWorkerName() {
+      return workerName;
     }
 
-    /** Sets the worker ID. */
-    public void setWorkerId(@Nullable String workerId) {
-      this.workerId = workerId;
+    /** Sets the worker name. */
+    public void setWorkerName(@Nullable String workerName) {
+      this.workerName = workerName;
     }
 
     /** The concurrency. */

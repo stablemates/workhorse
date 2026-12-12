@@ -67,7 +67,7 @@ describe("worker log sink on a pool", () => {
     const queue = new CountingQueue(pool);
     const taskId = await queue.enqueue("sink-heartbeat", null, { queue: "sink-heartbeat" });
     const worker = new Worker(queue, {
-      workerId: "sink-heartbeat-worker",
+      workerName: "sink-heartbeat-worker",
       queue: "sink-heartbeat",
       leaseMs: 1_500,
       heartbeatMs: 100,
@@ -85,7 +85,7 @@ describe("worker log sink on a pool", () => {
       expect.objectContaining({
         "workhorse.task.id": taskId,
         "workhorse.queue.name": "sink-heartbeat",
-        "workhorse.worker.id": "sink-heartbeat-worker",
+        "workhorse.worker.id": worker.id,
       }),
     );
   });

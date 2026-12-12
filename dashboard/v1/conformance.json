@@ -78,7 +78,7 @@
         },
         {
           "id": "register-worker",
-          "sql": "SELECT workhorse.register_worker_v1($1::text, $2::uuid, $3::text, $4::integer, ARRAY[$5::text], ARRAY[$6::text], $7::integer, $8::integer, $9::integer, $10::integer, $11::integer, $12::integer, $13::integer, $14::integer, $15::boolean, $16::integer, $17::text, $18::text) AS paused",
+          "sql": "SELECT workhorse.register_worker_v2($1::text, $2::uuid, $3::text, $4::integer, ARRAY[$5::text], ARRAY[$6::text], $7::integer, $8::integer, $9::integer, $10::integer, $11::integer, $12::integer, $13::integer, $14::integer, $15::boolean, $16::integer, $17::text, $18::text, $19::text) AS paused",
           "parameters": [
             "conformance-worker",
             "11111111-1111-4111-8111-111111111111",
@@ -97,7 +97,8 @@
             false,
             1,
             "conformance-sdk",
-            "1.2.3"
+            "1.2.3",
+            "Mail delivery"
           ],
           "expect": {
             "rows": [
@@ -7910,6 +7911,7 @@
                     },
                     "registered": true,
                     "sdkVersion": "1.2.3",
+                    "workerName": "Mail delivery",
                     "activeSlots": 0,
                     "activeTasks": 0,
                     "concurrency": 2,
@@ -7955,6 +7957,7 @@
                     "lastSeenAt": {
                       "$type": "timestamp"
                     },
+                    "workerName": "Mail delivery",
                     "concurrency": 2,
                     "heartbeatMs": 10000,
                     "registryIntervalMs": 5000,
@@ -13482,6 +13485,7 @@
                     },
                     "registered": true,
                     "sdkVersion": "1.2.3",
+                    "workerName": "Mail delivery",
                     "activeSlots": 0,
                     "activeTasks": 0,
                     "concurrency": 2,
@@ -13704,6 +13708,7 @@
                     "lastSeenAt": {
                       "$type": "timestamp"
                     },
+                    "workerName": "Mail delivery",
                     "concurrency": 2,
                     "heartbeatMs": 10000,
                     "registryIntervalMs": 5000,
@@ -16750,6 +16755,7 @@
                     "lastSeenAt": {
                       "$type": "timestamp"
                     },
+                    "workerName": "Mail delivery",
                     "concurrency": 2,
                     "heartbeatMs": 10000,
                     "registryIntervalMs": 5000,
@@ -17028,6 +17034,7 @@
                     "lastSeenAt": {
                       "$type": "timestamp"
                     },
+                    "workerName": "Mail delivery",
                     "concurrency": 2,
                     "heartbeatMs": 10000,
                     "registryIntervalMs": 5000,
@@ -22170,7 +22177,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           },
@@ -24697,7 +24704,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           },
@@ -24786,7 +24793,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           },
@@ -24871,7 +24878,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           },
@@ -24956,7 +24963,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           },
@@ -25041,7 +25048,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           },
@@ -25139,7 +25146,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           }
@@ -25220,7 +25227,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           }
@@ -25296,7 +25303,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           }
@@ -25372,7 +25379,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 120
+                "schemaVersion": 122
               }
             }
           }

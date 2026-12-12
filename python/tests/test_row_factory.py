@@ -71,7 +71,7 @@ def test_sync_sdk_ignores_the_callers_row_factory(
             kwargs={"autocommit": True, "row_factory": factory},
             open=True,
         ) as pool:
-            worker = Worker(pool, worker_id="python-row-factory").handle(
+            worker = Worker(pool, worker_name="python-row-factory").handle(
                 "row.factory", lambda payload, _context: {"doubled": payload["value"] * 2}
             )
             assert worker.run_once() is True
@@ -115,7 +115,7 @@ async def test_async_sdk_ignores_the_callers_row_factory(
             async def handler(payload: Any, _context: Any) -> dict[str, int]:
                 return {"doubled": payload["value"] * 2}
 
-            worker = AsyncWorker.from_psycopg(pool, worker_id="python-row-factory").handle(
+            worker = AsyncWorker.from_psycopg(pool, worker_name="python-row-factory").handle(
                 "row.factory", handler
             )
             assert await worker.run_once() is True

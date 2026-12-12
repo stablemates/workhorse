@@ -39,7 +39,7 @@ class NonNullTypeDatabaseTest {
   private fun worker(configure: WorkerScope.() -> Unit): Worker =
     workhorseWorker(dataSource) {
       queues = listOf(queueName)
-      workerId = "kotlin-non-null"
+      workerName = "kotlin-non-null"
       pollingOnly = true
       pollInterval = Duration.ofMillis(10)
       disableRegistry = true

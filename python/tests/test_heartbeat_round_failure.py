@@ -167,14 +167,16 @@ def _claimed_task(index: int) -> ClaimedTask:
     )
 
 
-def _failed_rounds(monkeypatch: pytest.MonkeyPatch, error: BaseException, leases: int) -> list[int]:
+def _failed_rounds(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException, leases: int
+) -> tuple[list[int], str]:
     """Register ``leases`` leases on one worker, fail each round with ``error``, and return the
     number of batches of each round."""
     monkeypatch.setattr(workhorse.worker, "_record_heartbeat_round_failure", lambda _error: None)
     worker = Worker(
         _Pool(),  # type: ignore[arg-type]
         queue="heartbeat-log",
-        worker_id="python-heartbeat-log",
+        worker_name="python-heartbeat-log",
         lease_ms=3_000,
         heartbeat_ms=100,
         _executor=object(),  # type: ignore[arg-type]
@@ -206,7 +208,7 @@ def _failed_rounds(monkeypatch: pytest.MonkeyPatch, error: BaseException, leases
         remove()
     thread.join(10)
     assert not thread.is_alive()
-    return rounds
+    return rounds, worker.worker_id
 
 
 def _round_records(output: RecordingOutput) -> list[dict[str, Any]]:
@@ -249,7 +251,7 @@ def test_heartbeat_round_failed_record(
 ) -> None:
     """[heartbeat round failed record] One warn record for each failed round, with the metric
     off. A round that reached its deadline has error.type timeout."""
-    rounds = _failed_rounds(monkeypatch, error, 1)
+    rounds, worker_id = _failed_rounds(monkeypatch, error, 1)
 
     records = _round_records(stdout_records)
     assert len(records) == len(rounds) >= 1
@@ -259,14 +261,14 @@ def test_heartbeat_round_failed_record(
         assert record["attributes"] == {
             "error.type": error_type,
             "workhorse.heartbeat.failure_reason": reason,
-            "workhorse.worker.id": "python-heartbeat-log",
+            "workhorse.worker.id": worker_id,
         }
 
 
 def test_split_batches(monkeypatch: pytest.MonkeyPatch, stdout_records: RecordingOutput) -> None:
     """[split batches] One worker with 101 leases sends two batches. A failed round gives one
     record, not one for each batch."""
-    rounds = _failed_rounds(monkeypatch, psycopg.OperationalError("lost"), 101)
+    rounds, _ = _failed_rounds(monkeypatch, psycopg.OperationalError("lost"), 101)
 
     assert rounds and all(batches == 2 for batches in rounds)
     assert len(_round_records(stdout_records)) == len(rounds)
@@ -316,7 +318,7 @@ def test_a_shared_failed_transaction_gives_one_record_to_each_worker(
         Worker(
             _Pool(),  # type: ignore[arg-type]
             queue="heartbeat-log",
-            worker_id=f"python-heartbeat-shared-{index}",
+            worker_name=f"python-heartbeat-shared-{index}",
             lease_ms=5_000,
             heartbeat_ms=1_000,
             _executor=object(),  # type: ignore[arg-type]
@@ -352,15 +354,13 @@ def test_a_shared_failed_transaction_gives_one_record_to_each_worker(
     subscription.close()
 
     [payload] = transaction[0].payloads
-    assert sorted(batch["workerId"] for batch in payload) == [
-        "python-heartbeat-shared-0",
-        "python-heartbeat-shared-1",
-    ]
+    assert sorted(batch["workerId"] for batch in payload) == sorted(
+        worker.worker_id for worker in workers
+    )
     records = _round_records(stdout_records)
-    assert sorted(record["attributes"]["workhorse.worker.id"] for record in records) == [
-        "python-heartbeat-shared-0",
-        "python-heartbeat-shared-1",
-    ]
+    assert sorted(record["attributes"]["workhorse.worker.id"] for record in records) == sorted(
+        worker.worker_id for worker in workers
+    )
     for record in records:
         assert record["attributes"]["workhorse.heartbeat.failure_reason"] == "connection"
         assert record["attributes"]["error.type"] == "OperationalError"

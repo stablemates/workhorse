@@ -51,7 +51,7 @@ internal fun kotlinParentWorker(
 ): Worker =
   workhorseWorker(dataSource) {
     queues = listOf(AgenticFlowProgram.PARENT_QUEUE)
-    workerId = "agentic-flow-parent"
+    workerName = "agentic-flow-parent"
     pollInterval = Duration.ofMillis(1)
     handle<Map<String, Any?>>("agent.loop") { context, payload ->
       val prompt = payload["prompt"].toString()
@@ -107,7 +107,7 @@ internal fun kotlinParentWorker(
 internal fun kotlinToolWorker(dataSource: DataSource, effects: AgenticFlowProgram.Effects): Worker =
   workhorseWorker(dataSource) {
     queues = listOf(AgenticFlowProgram.TOOL_QUEUE)
-    workerId = "agentic-flow-tools"
+    workerName = "agentic-flow-tools"
     concurrency = 2
     pollInterval = Duration.ofMillis(1)
     handle<Map<String, Any?>>("agent.tool") { context, payload ->

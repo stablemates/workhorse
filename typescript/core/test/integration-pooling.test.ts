@@ -253,7 +253,7 @@ for (const lane of lanes) {
         const type = `pooling.${lane.name}.dispatch`;
         const handled: string[] = [];
         const worker = new Worker(queue, {
-          workerId: `pooling-${lane.name}-dispatch`,
+          workerName: `pooling-${lane.name}-dispatch`,
           pollMs: 250,
           registryIntervalMs: 0,
         }).handle<{ token: string }>(type, ({ token }) => {
@@ -358,7 +358,7 @@ describe("notification capability", () => {
     const handled: string[] = [];
     // A query-only database cannot lend a heartbeat connection either.
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: "pooling-query-only-dispatch",
+      workerName: "pooling-query-only-dispatch",
       registryIntervalMs: 0,
     }).handle<{ token: string }>("pooling.query-only", ({ token }) => {
       handled.push(token);

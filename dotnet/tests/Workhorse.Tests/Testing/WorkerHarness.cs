@@ -89,7 +89,7 @@ internal static class WorkerHarness
         var options = new WorkerOptions
         {
             Queues = [queue],
-            WorkerId = $"dotnet-test-{Guid.NewGuid():N}",
+            WorkerName = $"dotnet-test-{Guid.NewGuid():N}",
             PollInterval = TimeSpan.FromMilliseconds(50),
             ShutdownGrace = TimeSpan.FromSeconds(5),
             LoggerFactory = TestLog.Instance,

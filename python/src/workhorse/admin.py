@@ -407,6 +407,7 @@ class WorkerRegistryEntry(WorkerPauseResult):
     active_slots: int
     draining: bool
     started_at: datetime
+    worker_name: str | None = None
 
 
 class _AdminOperations:
@@ -1660,6 +1661,7 @@ def _worker(row: _Row) -> WorkerRegistryEntry:
     base = _worker_pause(row)
     return WorkerRegistryEntry(
         **base.__dict__,
+        worker_name=cast(str | None, row["worker_name"]),
         instance_id=str(row["instance_id"]),
         hostname=cast(str, row["hostname"]),
         pid=int(cast(int, row["pid"])),

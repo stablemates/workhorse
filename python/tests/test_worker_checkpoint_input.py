@@ -77,7 +77,7 @@ def _worker(pool: ConnectionPool, type: str, handler: Any) -> Worker:
     # A worker ticks on its first sweep and, with this interval, never again, so the retry of the
     # first attempt comes due only for the second run_once.
     return Worker(
-        pool, worker_id="python-checkpoint-input", maintenance_interval_ms=3_600_000
+        pool, worker_name="python-checkpoint-input", maintenance_interval_ms=3_600_000
     ).handle(type, handler)
 
 
@@ -245,7 +245,7 @@ def test_a_save_that_finds_a_different_input_raises_the_input_conflict(
                 "SELECT status FROM workhorse.save_checkpoint_v2(%s, %s, %s, %s, %s, %s)",
                 (
                     task_id,
-                    "python-checkpoint-input",
+                    worker.worker_id,
                     context.task.fence_token,
                     "charge-card",
                     '{"charged":1000}',
@@ -261,7 +261,8 @@ def test_a_save_that_finds_a_different_input_raises_the_input_conflict(
                 conflicts.append(error)
             return {"conflict": True}
 
-        assert _worker(worker_pool, "checkpoint.input.save", handle).run_once() is True
+        worker = _worker(worker_pool, "checkpoint.input.save", handle)
+        assert worker.run_once() is True
         assert len(conflicts) == 1
         assert conflicts[0].stored_fingerprint == stored
         assert conflicts[0].requested_fingerprint == checkpoint_input_fingerprint(
@@ -325,7 +326,7 @@ async def test_an_async_replay_with_a_different_input_fails_the_task_at_once(
 
         def worker() -> AsyncWorker:
             return AsyncWorker.from_psycopg(
-                pool, worker_id="python-async-checkpoint-input", maintenance_interval_ms=3_600_000
+                pool, worker_name="python-async-checkpoint-input", maintenance_interval_ms=3_600_000
             ).handle("checkpoint.input.async", handle)
 
         def retry_due() -> None:

@@ -2314,10 +2314,10 @@ class WorkerDatabaseTest {
 
   @Test
   void reportsItsConfiguration() {
-    Worker worker = worker().queues("b", "a", "b").concurrency(7).workerId("named").build();
+    Worker worker = worker().queues("b", "a", "b").concurrency(7).workerName("named").build();
     assertEquals(List.of("b", "a"), worker.queues());
     assertEquals(7, worker.concurrency());
-    assertEquals("named", worker.workerId());
+    assertFalse("named".equals(worker.workerId()));
     assertFalse(worker.isPaused());
   }
 

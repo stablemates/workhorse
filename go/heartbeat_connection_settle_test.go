@@ -369,7 +369,7 @@ func TestAStopKeepsTheHeartbeatReservationUntilAClaimInItsSQLSettles(t *testing.
 	signal := &stopWaitSignal{claims: make(chan int64, 1)}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               "go-stop-claim",
-		WorkerID:            "stop-claim-worker",
+		WorkerName:          new("stop-claim-worker"),
 		Concurrency:         1,
 		ShutdownGracePeriod: 50 * time.Millisecond,
 		Logger:              slog.New(signal),

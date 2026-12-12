@@ -67,7 +67,7 @@ function reporterQueue(behavior: ReporterQueueOptions = {}) {
 const workerId = "reporter-worker";
 
 const options: WorkerOptions = {
-  workerId,
+  workerName: workerId,
   queue: "reporter",
   pollMs: 5,
   maintenanceIntervalMs: 100,
@@ -187,7 +187,7 @@ describe("worker reporter failures", () => {
           eventName: "workhorse.worker.reporter_failed",
           body: "Workhorse worker registration_error reporter failed",
           attributes: {
-            "workhorse.worker.id": workerId,
+            "workhorse.worker.id": worker.id,
             "workhorse.worker.reporter": "registration_error",
             "error.type": "Error",
           },
@@ -197,7 +197,7 @@ describe("worker reporter failures", () => {
           eventName: "workhorse.worker.reporter_failed",
           body: "Workhorse worker maintenance reporter failed",
           attributes: {
-            "workhorse.worker.id": workerId,
+            "workhorse.worker.id": worker.id,
             "workhorse.worker.reporter": "maintenance",
             "error.type": "Error",
           },
@@ -240,7 +240,7 @@ describe("worker reporter failures", () => {
     ]);
     expect(telemetry.records.map((record) => record.attributes)).toEqual([
       {
-        "workhorse.worker.id": workerId,
+        "workhorse.worker.id": worker.id,
         "workhorse.worker.reporter": "notification_error",
         "error.type": "Error",
       },

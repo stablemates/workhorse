@@ -68,7 +68,7 @@ assert.ok(translated.cause);
 
 const humanWaitTask = await adapter.queue.enqueue("packed.human-wait", {}, { queue: "human-wait" });
 const humanWaitWorker = new Worker(adapter.queue, {
-  workerId: "packed-human-wait",
+  workerName: "packed-human-wait",
   queue: "human-wait",
 }).handle("packed.human-wait", async (_payload, context) =>
   context.waitForHuman("review", { prompt: "Approve the packed contract?" }),
@@ -98,7 +98,7 @@ const running = await startWorkerProcess({
   adapter: () => adapter,
   workers: [
     {
-      options: { pollMs: 10, queue: "shutdown", workerId: "packed-consumer" },
+      options: { pollMs: 10, queue: "shutdown", workerName: "packed-consumer" },
       configure(worker) {
         worker.handle("packed.shutdown", async () => {
           handlerStartedResolve();

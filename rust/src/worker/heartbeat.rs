@@ -2044,12 +2044,12 @@ mod tests {
     /// A worker on `pool` with the sink `log`, whose rounds use the reserved connection.
     async fn pool_worker(
         pool: &deadpool_postgres::Pool,
-        worker_id: &str,
+        worker_name: &str,
         log: crate::stdout_log::WorkerLog,
     ) -> Worker {
         let options = WorkerOptions {
             queues: vec!["unused".into()],
-            worker_id: Some(worker_id.into()),
+            worker_name: Some(worker_name.into()),
             polling_only: true,
             heartbeat_interval: Some(Duration::from_secs(1)),
             ..WorkerOptions::default()

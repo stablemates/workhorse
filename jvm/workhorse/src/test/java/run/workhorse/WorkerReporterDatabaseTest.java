@@ -67,7 +67,7 @@ class WorkerReporterDatabaseTest {
             new Class<?>[] {Connection.class},
             (proxy, method, arguments) -> {
               if (method.getName().equals("prepareStatement")
-                  && String.valueOf(arguments[0]).contains("workhorse.register_worker_v1(")) {
+                  && String.valueOf(arguments[0]).contains("workhorse.register_worker_v2(")) {
                 throw new SQLException("registry is offline");
               }
               Object result = invoke(method, connection, arguments);

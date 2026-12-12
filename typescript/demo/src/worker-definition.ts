@@ -18,7 +18,7 @@ export interface DemoWorkerDefinitionOptions extends Omit<
   "database" | "queue" | "batchMaxSize"
 > {
   concurrency: number;
-  workerId?: string;
+  workerName?: string;
   queue?: string;
   queues?: readonly string[];
   scheduleNamespaces?: readonly string[];
@@ -43,7 +43,7 @@ export function createDemoWorkerDefinition(
       leaseMs: DEMO_WORKER_LEASE_MS,
       heartbeatMs: DEMO_WORKER_HEARTBEAT_MS,
       concurrency: options.concurrency,
-      workerId: options.workerId,
+      workerName: options.workerName,
       maintenanceIntervalMs: options.maintenanceIntervalMs ?? DEMO_MAINTENANCE_INTERVAL_MS,
       maintenanceRoutinePollMs:
         options.maintenanceRoutinePollMs ?? DEMO_MAINTENANCE_ROUTINE_POLL_MS,

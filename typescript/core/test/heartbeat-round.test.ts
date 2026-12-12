@@ -130,7 +130,7 @@ describe("failed heartbeat round record", () => {
         },
       } as unknown as WorkerQueueApi;
       const worker = new Worker(queue, {
-        workerId: "round-worker",
+        workerName: "round-worker",
         leaseMs: 1_000,
         heartbeatMs: 10,
         registryIntervalMs: 0,
@@ -144,7 +144,7 @@ describe("failed heartbeat round record", () => {
           attributes: {
             "error.type": errorType,
             "workhorse.heartbeat.failure_reason": reason,
-            "workhorse.worker.id": "round-worker",
+            "workhorse.worker.id": worker.id,
           },
         }),
       );
@@ -175,7 +175,7 @@ describe("failed heartbeat round record", () => {
       }
     }
     const worker = new Worker(new PlainQueue(database, "rounds"), {
-      workerId: "split-worker",
+      workerName: "split-worker",
       leaseMs: 5_000,
       heartbeatMs: 1_000,
       registryIntervalMs: 0,
@@ -188,7 +188,7 @@ describe("failed heartbeat round record", () => {
         attributes: {
           "error.type": "Error",
           "workhorse.heartbeat.failure_reason": "connection",
-          "workhorse.worker.id": "split-worker",
+          "workhorse.worker.id": worker.id,
         },
       }),
     ]);

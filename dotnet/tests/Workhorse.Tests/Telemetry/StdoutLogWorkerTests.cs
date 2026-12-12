@@ -128,7 +128,7 @@ public sealed class StdoutLogWorkerTests(ScratchDatabase database) : IClassFixtu
             await TaskInStateAsync(DataSource, task.TaskId, "succeeded");
             await host.StopAsync(Token);
 
-            var workerId = host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkerOptions>>().Value.WorkerId!;
+            var workerId = host.Services.GetRequiredService<Workhorse.Hosting.Internal.WorkerState>().Worker!.WorkerId;
             Assert.Empty(capture.OfWorker(workerId));
             Assert.True(testing.Log.Count("workhorse.task.execution_finished") > 0, "the container logger got no worker record");
         }

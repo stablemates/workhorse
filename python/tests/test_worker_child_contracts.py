@@ -185,7 +185,7 @@ def test_sync_child_apis_stamp_the_current_child_contract(
 ) -> None:
     parent_ids = setup_contracted_child(database_url)
     parent = (
-        Worker(worker_pool, queue="contract-parents", worker_id="python-contract-parent")
+        Worker(worker_pool, queue="contract-parents", worker_name="python-contract-parent")
         .handle(
             "python.single-parent",
             lambda _payload, context: context.run_child(
@@ -202,7 +202,7 @@ def test_sync_child_apis_stamp_the_current_child_contract(
         )
     )
     child = Worker(
-        worker_pool, queue="contract-children", worker_id="python-contract-child"
+        worker_pool, queue="contract-children", worker_name="python-contract-child"
     ).handle("python.contracted-child", echo)
 
     for worker in (parent, child, parent):
@@ -231,7 +231,7 @@ def test_sync_child_apis_reject_an_invalid_payload_before_writing(
         raise errors[-1]
 
     parent = Worker(
-        worker_pool, queue="contract-parents", worker_id="python-contract-parent"
+        worker_pool, queue="contract-parents", worker_name="python-contract-parent"
     ).handle("python.invalid-contract-parent", handle)
 
     assert parent.run_once() is True
@@ -244,12 +244,12 @@ def test_sync_parent_replays_contracted_children_after_the_contract_moves(
 ) -> None:
     parent_ids = setup_replayed_children(database_url)
     parent = Worker(
-        worker_pool, queue="contract-parents", worker_id="python-contract-parent"
+        worker_pool, queue="contract-parents", worker_name="python-contract-parent"
     ).handle(
         "python.replay-contract-parent",
         lambda payload, context: context.run_children_all(replay_request(payload)),
     )
-    child = Worker(worker_pool, queue="contract-children", worker_id="python-contract-child")
+    child = Worker(worker_pool, queue="contract-children", worker_name="python-contract-child")
     for child_type in parent_ids:
         child.handle(child_type, echo)
 
@@ -265,9 +265,9 @@ def async_worker(
 ) -> AsyncWorker:
     if driver == "psycopg":
         return AsyncWorker.from_psycopg(
-            async_psycopg_pool, queue=queue, worker_id=f"{queue}-worker"
+            async_psycopg_pool, queue=queue, worker_name=f"{queue}-worker"
         )
-    return AsyncWorker.from_asyncpg(asyncpg_pool, queue=queue, worker_id=f"{queue}-worker")
+    return AsyncWorker.from_asyncpg(asyncpg_pool, queue=queue, worker_name=f"{queue}-worker")
 
 
 async def async_echo(payload: object, _context: AsyncHandlerContext) -> object:

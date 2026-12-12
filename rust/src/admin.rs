@@ -574,6 +574,7 @@ pub struct WorkerPauseResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WorkerRegistryEntry {
+    pub worker_name: Option<String>,
     pub worker_id: String,
     pub instance_id: Uuid,
     pub hostname: String,
@@ -927,6 +928,7 @@ impl<E: Executor> Admin<E> {
                 let pause = worker_pause(row)?;
                 Ok(WorkerRegistryEntry {
                     worker_id: pause.worker_id,
+                    worker_name: row.try_get("worker_name")?,
                     instance_id: row.try_get("instance_id")?,
                     hostname: row.try_get("hostname")?,
                     pid: row.try_get("pid")?,

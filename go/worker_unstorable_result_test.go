@@ -90,7 +90,7 @@ func TestWorkerFailsAnUnstorableResultUnderItsRetryPolicyAndKeepsRunning(t *test
 			validID := taskIDs[len(unstorableResults)]
 
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName, Concurrency: len(requests),
+				Queue: queueName, WorkerName: new(queueName), Concurrency: len(requests),
 				LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 			})
 			if err != nil {
@@ -188,7 +188,7 @@ func TestWorkerSettlesAnUnstorableHandlerErrorByItsRetryPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName,
+				Queue: queueName, WorkerName: new(queueName),
 				LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 			})
 			if err != nil {

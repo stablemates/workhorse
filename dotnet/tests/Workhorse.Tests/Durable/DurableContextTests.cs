@@ -71,7 +71,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         Assert.Equal(1, done.Json("result")!.Value.GetProperty("prepared").GetProperty("operation").GetInt32());
         Assert.Equal(1, operations);
         Assert.NotNull(seen);
-        Assert.Equal("dotnet-durable-first", seen.WorkerId);
+        Assert.Equal(first.WorkerId, seen.WorkerId);
         Assert.Equal(1, seen.Value!.Value.GetProperty("operation").GetInt32());
         Assert.Null(seen.InputFingerprint);
     }
@@ -141,7 +141,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
 
         var first = new Worker(crashing, Options(_queue, options =>
         {
-            options.WorkerId = "dotnet-durable-crashed";
+            options.WorkerName = "dotnet-durable-crashed";
             options.Lease = TimeSpan.FromSeconds(1);
             options.Heartbeat = TimeSpan.FromMilliseconds(250);
             options.PollingOnly = true;
@@ -172,7 +172,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             // The second worker did not run the operation.
             Assert.Equal(crashedCharge.Operation, Volatile.Read(ref operations));
             var checkpoint = await ScalarAsync(DataSource, "SELECT worker_id || ':' || attempt FROM workhorse.task_checkpoint WHERE task_id = $1", taskId);
-            Assert.Equal($"dotnet-durable-crashed:{crashedAttempt}", checkpoint);
+            Assert.Equal($"{first.WorkerId}:{crashedAttempt}", checkpoint);
         }
         finally
         {
@@ -282,7 +282,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         Assert.Equal(LogLevel.Warning, swallowed.Level);
         Assert.Equal("suspended", swallowed.Values["workhorse.handler.outcome"]);
         Assert.Equal(taskId, swallowed.Values["workhorse.task.id"]);
-        Assert.Equal("dotnet-durable-worker", swallowed.Values["workhorse.worker.id"]);
+        Assert.Equal(worker.WorkerId, swallowed.Values["workhorse.worker.id"]);
     }
 
     /// <summary>
@@ -333,7 +333,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             var failed = Assert.Single(logs.Records, record => record.Event == "workhorse.worker.expiration_request_failed");
             Assert.Equal(LogLevel.Warning, failed.Level);
             Assert.Equal(taskId, failed.Values["workhorse.task.id"]);
-            Assert.Equal("dotnet-durable-worker", failed.Values["workhorse.worker.id"]);
+            Assert.Equal(worker.WorkerId, failed.Values["workhorse.worker.id"]);
             Assert.Equal("Workhorse.DatabaseException", failed.Values["error.type"]);
             // SM-2065: the record holds no part of the error text.
             Assert.Null(failed.Exception);
@@ -776,7 +776,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
         await using var toolWorker = new Worker(DataSource, Options(tools, configure =>
         {
-            configure.WorkerId = "dotnet-tool-worker";
+            configure.WorkerName = "dotnet-tool-worker";
             configure.PollingOnly = true;
             configure.PollInterval = TimeSpan.FromMilliseconds(10);
             configure.DisableRegistry = true;
@@ -1115,7 +1115,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
     private Worker Worker(string workerId = "dotnet-durable-worker", Action<WorkerOptions>? configure = null) =>
         new(DataSource, Options(_queue, options =>
         {
-            options.WorkerId = workerId;
+            options.WorkerName = workerId;
             options.PollingOnly = true;
             options.PollInterval = TimeSpan.FromMilliseconds(10);
             options.DisableRegistry = true;

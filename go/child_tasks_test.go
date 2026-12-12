@@ -32,7 +32,7 @@ func TestGoParentJoinsTypeScriptChildrenInCreationOrderWithoutDuplicatingThem(t 
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-child-parent-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-child-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestGoParentReceivesMixedSettledOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-settled-parents", WorkerID: "go-settled-parent-worker", LeaseDuration: time.Second,
+		Queue: "go-settled-parents", WorkerName: new("go-settled-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -115,14 +115,14 @@ func TestGoParentReceivesMixedSettledOutcomes(t *testing.T) {
 		t.Fatalf("create children: processed=%t err=%v", processed, err)
 	}
 
-	success, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-settled-success", WorkerID: "go-settled-success-worker"})
+	success, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-settled-success", WorkerName: new("go-settled-success-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	success.Handle("go.settled-success", func(context.Context, any, *workhorse.HandlerContext) (any, error) {
 		return map[string]any{"value": 1}, nil
 	})
-	failure, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-settled-failure", WorkerID: "go-settled-failure-worker"})
+	failure, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-settled-failure", WorkerName: new("go-settled-failure-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,14 +175,14 @@ func TestGoRunChildrenAllPropagatesFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-all-success-parent", WorkerID: "go-all-success-parent-worker"})
+	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-all-success-parent", WorkerName: new("go-all-success-parent-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	parent.Handle("go.all-success-parent", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
 		return handler.RunChildrenAll([]workhorse.ChildTaskRequest{{Name: "rejected", Type: "go.all-success-child", Options: workhorse.EnqueueOptions{Queue: "go-all-success-child", MaxAttempts: 1}}})
 	})
-	child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-all-success-child", WorkerID: "go-all-success-child-worker"})
+	child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-all-success-child", WorkerName: new("go-all-success-child-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestGoChildRequestWithoutAQueueGoesToTheQueueOfTheParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-default-child-parents", WorkerID: "go-default-child-parent-worker"})
+	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-default-child-parents", WorkerName: new("go-default-child-parent-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestGoChildReplayWithoutAQueueKeepsTheQueueOfTheStoredChild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-legacy-child-parents", WorkerID: "go-legacy-parent-worker"})
+			parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-legacy-child-parents", WorkerName: new("go-legacy-parent-worker")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -285,7 +285,7 @@ func TestGoChildReplayWithoutAQueueKeepsTheQueueOfTheStoredChild(t *testing.T) {
 				}
 				return handler.RunChild("charge", "go.legacy-child", nil, options)
 			})
-			child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerID: "go-legacy-child-worker"})
+			child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerName: new("go-legacy-child-worker")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +323,7 @@ func TestGoParentCreatesAndJoinsOneChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-single-parent", WorkerID: "go-single-parent-worker", LeaseDuration: time.Second,
+		Queue: "go-single-parent", WorkerName: new("go-single-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +335,7 @@ func TestGoParentCreatesAndJoinsOneChild(t *testing.T) {
 		)
 	})
 	child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-single-child", WorkerID: "go-single-child-worker", LeaseDuration: time.Second,
+		Queue: "go-single-child", WorkerName: new("go-single-child-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -387,7 +387,7 @@ func TestRunChildrenReturnsTypedJoinedResultLimitError(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-child-result-limit", WorkerID: "go-child-result-limit-worker", LeaseDuration: time.Second,
+		Queue: "go-child-result-limit", WorkerName: new("go-child-result-limit-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,11 +448,11 @@ func TestSingleChildRenameAndSecondChild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "rename-parents", WorkerID: "rename-parent-worker"})
+			parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "rename-parents", WorkerName: new("rename-parent-worker")})
 			if err != nil {
 				t.Fatal(err)
 			}
-			child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "rename-children", WorkerID: "rename-child-worker"})
+			child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "rename-children", WorkerName: new("rename-child-worker")})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -16,7 +16,7 @@ const { queue, admin } = createIntegrationTestContext(import.meta.url);
 describe("human waits", () => {
   it("lists actionable human waits through the public read API", async () => {
     const id = await queue.enqueue("human-list", {});
-    const worker = new Worker(queue, { workerId: "human-list-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-list-worker" }).handle(
       "human-list",
       async (_payload, context) =>
         context.waitForHuman("approval", { prompt: "Approve this account?" }),
@@ -131,7 +131,7 @@ describe("human waits", () => {
 
   it("releases the lease, retains the operator result, and replays it once", async () => {
     const id = await queue.enqueue("human-approval", { orderId: "order-1" });
-    const worker = new Worker(queue, { workerId: "human-approval-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-approval-worker" }).handle(
       "human-approval",
       async (_payload, context) => {
         const decision = await context.waitForHuman<
@@ -165,7 +165,7 @@ describe("human waits", () => {
 
   it("serializes competing completions and preserves accepted audit evidence", async () => {
     const id = await queue.enqueue("human-race", {});
-    const worker = new Worker(queue, { workerId: "human-race-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-race-worker" }).handle(
       "human-race",
       async (_payload, context) => context.waitForHuman("review", { prompt: "Choose" }),
     );
@@ -215,7 +215,7 @@ describe("human waits", () => {
 
   it("rejects a changed retry for the retained idempotency key", async () => {
     const id = await queue.enqueue("human-conflict", {});
-    const worker = new Worker(queue, { workerId: "human-conflict-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-conflict-worker" }).handle(
       "human-conflict",
       async (_payload, context) => context.waitForHuman("approval", { prompt: "Approve?" }),
     );
@@ -234,7 +234,7 @@ describe("human waits", () => {
       queue.completeHumanWait(id, "review", { approved: true }, request),
     ).resolves.toMatchObject({ status: "not_waiting", payload: null });
 
-    const worker = new Worker(queue, { workerId: "human-early-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-early-worker" }).handle(
       "human-early",
       async (_payload, context) =>
         context.waitForHuman("review", { prompt: "Review this account?" }),
@@ -283,7 +283,7 @@ describe("human waits", () => {
   it("replays a completed decision after a later handler failure retries the attempt", async () => {
     const id = await queue.enqueue("human-retry", {}, { maxAttempts: 2 });
     const worker = new Worker(queue, {
-      workerId: "human-retry-worker",
+      workerName: "human-retry-worker",
       retryDelayMs: 0,
     }).handle("human-retry", async (_payload, context) => {
       const decision = await context.waitForHuman<{ prompt: string }, { approved: boolean }>(
@@ -311,7 +311,7 @@ describe("human waits", () => {
 
   it("cancellation closes a pending decision and fences a late operator", async () => {
     const id = await queue.enqueue("human-canceled", {});
-    const worker = new Worker(queue, { workerId: "human-canceled-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-canceled-worker" }).handle(
       "human-canceled",
       async (_payload, context) => context.waitForHuman("review", { prompt: "Review?" }),
     );
@@ -353,7 +353,7 @@ describe("human waits", () => {
 
   it("uses the PostgreSQL task deadline as the decision timeout", async () => {
     const id = await queue.enqueue("human-timeout", {}, { deadline: new Date(Date.now() + 1_000) });
-    const worker = new Worker(queue, { workerId: "human-timeout-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-timeout-worker" }).handle(
       "human-timeout",
       async (_payload, context) => context.waitForHuman("review", { prompt: "Review?" }),
     );
@@ -377,7 +377,7 @@ describe("human waits", () => {
 
   it("fails an unanswered decision at the caller's shorter timeout", async () => {
     const id = await queue.enqueue("human-custom-timeout", {});
-    const worker = new Worker(queue, { workerId: "human-custom-timeout-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-custom-timeout-worker" }).handle(
       "human-custom-timeout",
       async (_payload, context) =>
         context.waitForHuman("review", { prompt: "Review?" }, { timeoutMs: 100 }),
@@ -394,7 +394,7 @@ describe("human waits", () => {
 
   it("serializes cancellation against human completion", async () => {
     const id = await queue.enqueue("human-cancel-race", {});
-    const worker = new Worker(queue, { workerId: "human-cancel-race-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "human-cancel-race-worker" }).handle(
       "human-cancel-race",
       async (_payload, context) => context.waitForHuman("review", { prompt: "Review?" }),
     );

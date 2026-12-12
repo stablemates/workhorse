@@ -509,7 +509,7 @@ RSpec.describe "Worker runtime against PostgreSQL" do
     release = Concurrent::Event.new
     allow(subject.instance_variable_get(:@executor)).to receive(:rows).and_wrap_original do |original, sql, *arguments|
       # The first write is the startup registration. The second write is the first periodic refresh.
-      if sql == W::SqlCatalogue::REGISTER_WORKER_V1 && writes.increment == 2
+      if sql == W::SqlCatalogue::REGISTER_WORKER_V2 && writes.increment == 2
         stalled.set
         release.wait(10)
       end
@@ -541,7 +541,7 @@ RSpec.describe "Worker runtime against PostgreSQL" do
     release = Concurrent::Event.new
     allow(subject.instance_variable_get(:@executor)).to receive(:rows).and_wrap_original do |original, sql, *arguments|
       # The stop registration is the only registration write that reports draining (argument 15).
-      if sql == W::SqlCatalogue::REGISTER_WORKER_V1 && arguments.first[14] == "true"
+      if sql == W::SqlCatalogue::REGISTER_WORKER_V2 && arguments.first[14] == "true"
         held.set
         release.wait(10)
       end
@@ -571,7 +571,7 @@ RSpec.describe "Worker runtime against PostgreSQL" do
     subject = worker(registry_interval: 0.1, disable_registry: false, shutdown_grace: 0.1)
     writes = Concurrent::AtomicFixnum.new
     allow(subject.instance_variable_get(:@executor)).to receive(:rows).and_wrap_original do |original, sql, *arguments|
-      if sql == W::SqlCatalogue::REGISTER_WORKER_V1 && writes.increment == 2
+      if sql == W::SqlCatalogue::REGISTER_WORKER_V2 && writes.increment == 2
         raise NotImplementedError, "registry driver"
       end
 
@@ -605,7 +605,7 @@ RSpec.describe "Worker runtime against PostgreSQL" do
     stalled = Concurrent::AtomicReference.new
     release = Concurrent::Event.new
     allow(subject.instance_variable_get(:@executor)).to receive(:rows).and_wrap_original do |original, sql, *arguments|
-      if sql == W::SqlCatalogue::REGISTER_WORKER_V1 && writes.increment == 2
+      if sql == W::SqlCatalogue::REGISTER_WORKER_V2 && writes.increment == 2
         stalled.set(Thread.current)
         release.wait(10)
         raise NotImplementedError, "registry driver"

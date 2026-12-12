@@ -38,7 +38,7 @@ const workerPollMs = process.env.WORKHORSE_WORKER_POLL_MS
   ? Number(process.env.WORKHORSE_WORKER_POLL_MS)
   : DEMO_WORKER_POLL_MS;
 const staging = process.env.WORKHORSE_DEMO_WORKSPACE === "staging";
-const workerId = `demo-${staging ? "staging" : "typescript"}-${hostname().replaceAll(/[^\w.-]/g, "-")}-${process.pid}-${randomUUID().slice(0, 8)}`;
+const workerName = `demo-${staging ? "staging" : "typescript"}-${hostname().replaceAll(/[^\w.-]/g, "-")}-${process.pid}-${randomUUID().slice(0, 8)}`;
 const concurrency = staging ? 2 : DEMO_WORKER_CONCURRENCY[0];
 // The pool holds a connection for each handler slot, the heartbeat, the notification listener, the
 // dispatch loop, and the registry refresh.
@@ -62,7 +62,7 @@ export default defineWorkerProcess({
         ...(staging ? [] : [DEMO_REPORT_EXPORT_QUEUE, DEMO_FAST_QUEUE]),
       ],
       concurrency,
-      workerId,
+      workerName,
       scheduleNamespaces: staging
         ? [DEMO_SCHEDULE_NAMESPACE]
         : [DEMO_SCHEDULE_NAMESPACE, DEMO_FAST_TIER_SCHEDULE_NAMESPACE],

@@ -340,7 +340,7 @@ final class RuntimeFixtures {
       Worker subject =
           Worker.builder(pool)
               .queues(name)
-              .workerId("jvm-" + name)
+              .workerName("jvm-" + name)
               .pollingOnly(true)
               .disableRegistry(true)
               .handle(
@@ -1115,7 +1115,7 @@ final class RuntimeFixtures {
       Worker subject =
           Worker.builder(pool)
               .queues(hot, cold)
-              .workerId("jvm-" + fixture.get("id"))
+              .workerName("jvm-" + fixture.get("id"))
               .pollingOnly(true)
               .disableRegistry(true)
               .concurrency(Math.toIntExact((Long) fixture.get("concurrency")))
@@ -1196,7 +1196,7 @@ final class RuntimeFixtures {
       Worker subject =
           Worker.builder(pool)
               .queues(hot, cold)
-              .workerId("jvm-" + fixture.get("id"))
+              .workerName("jvm-" + fixture.get("id"))
               .pollingOnly(true)
               .disableRegistry(true)
               .concurrency(Math.toIntExact((Long) fixture.get("concurrency")))
@@ -1534,7 +1534,7 @@ final class RuntimeFixtures {
       Worker subject =
           worker(pool, fixture)
               .queues(queueName)
-              .workerId("jvm-" + queueName)
+              .workerName("jvm-" + queueName)
               .lease(millis(fixture, "leaseMs"))
               .heartbeat(millis(fixture, "heartbeatMs"))
               .maintenanceInterval(Duration.ofHours(1))
@@ -1641,7 +1641,7 @@ final class RuntimeFixtures {
         Worker subject =
             Worker.builder(pool)
                 .queues(name)
-                .workerId("jvm-" + name)
+                .workerName("jvm-" + name)
                 .pollingOnly(true)
                 .disableRegistry(true)
                 .retryDelay(
@@ -1876,7 +1876,7 @@ final class RuntimeFixtures {
       Worker older =
           Worker.builder(pool)
               .queues(name)
-              .workerId("jvm-" + fixture.get("id") + "-older")
+              .workerName("jvm-" + fixture.get("id") + "-older")
               .pollingOnly(true)
               .disableRegistry(true)
               .lease(millis(fixture, "leaseMs"))
@@ -1909,7 +1909,7 @@ final class RuntimeFixtures {
       Worker newer =
           Worker.builder(pool)
               .queues(name)
-              .workerId("jvm-" + fixture.get("id") + "-newer")
+              .workerName("jvm-" + fixture.get("id") + "-newer")
               .pollingOnly(true)
               .disableRegistry(true)
               .lease(millis(fixture, "leaseMs"))
@@ -1993,7 +1993,7 @@ final class RuntimeFixtures {
       Intercept pool, String name, Map<String, @Nullable Object> fixture) {
     return Worker.builder(pool)
         .queues(name)
-        .workerId("jvm-" + fixture.get("id"))
+        .workerName("jvm-" + fixture.get("id"))
         .disableRegistry(true)
         .concurrency(Math.toIntExact((Long) fixture.get("concurrency")))
         .lease(millis(fixture, "leaseMs"))
@@ -2220,7 +2220,7 @@ final class RuntimeFixtures {
       Worker subject =
           Worker.builder(holdingListen(pool, listenGate, listenerPid))
               .queues(name)
-              .workerId("jvm-" + fixture.get("id"))
+              .workerName("jvm-" + fixture.get("id"))
               .disableRegistry(true)
               .shutdownGrace(JOIN_GRACE)
               .handle(
@@ -3159,7 +3159,7 @@ final class RuntimeFixtures {
   private static Worker.Builder worker(Intercept pool, Map<String, @Nullable Object> fixture) {
     return Worker.builder(pool)
         .queues(queueName(fixture))
-        .workerId("jvm-" + fixture.get("id"))
+        .workerName("jvm-" + fixture.get("id"))
         .pollingOnly(true)
         .disableRegistry(true)
         .pollInterval(Duration.ofMillis(5));

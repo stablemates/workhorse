@@ -36,7 +36,7 @@ describe.runIf(fixture)("leftover worker fixture", () => {
     );
     const handled = deferred();
     const worker = new Worker(queue, {
-      workerId: "leftover-worker",
+      workerName: "leftover-worker",
       concurrency: 8,
       pollMs: 1,
       registryIntervalMs: 100,

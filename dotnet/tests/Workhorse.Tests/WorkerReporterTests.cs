@@ -19,7 +19,7 @@ public sealed class WorkerReporterTests
         return new Worker(dataSource, new WorkerOptions
         {
             Queues = ["reporters"],
-            WorkerId = "reporter-worker",
+            WorkerName = "reporter-worker",
             LoggerFactory = loggerFactory,
         });
     }
@@ -53,7 +53,7 @@ public sealed class WorkerReporterTests
         Assert.Equal(3, calls);
         var record = Assert.Single(log.Records);
         Assert.Equal(LogLevel.Error, record.Level);
-        Assert.Equal("reporter-worker", record.Values["workhorse.worker.id"]);
+        Assert.Equal(worker.WorkerId, record.Values["workhorse.worker.id"]);
         Assert.Equal(reporter, record.Values["workhorse.worker.reporter"]);
         Assert.Equal(typeof(InvalidOperationException).FullName, record.Values["error.type"]);
         // As in the TypeScript body, only the message states the count of unreported failures.

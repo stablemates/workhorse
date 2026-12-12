@@ -326,7 +326,7 @@ async fn admin_reads_checkpoints_waits_and_human_waits() {
     assert_eq!(admin.get_checkpoint(task_id, "missing").await.unwrap(), None);
     let progress = admin.get_progress(task_id).await.unwrap().expect("progress");
     assert_eq!(progress.value, json!({"done": 1}));
-    assert!(progress.worker_id.starts_with("rust-test-"), "{}", progress.worker_id);
+    assert_eq!(progress.worker_id, worker.worker_id());
     let wait = admin.get_wait(task_id, "cool-down").await.unwrap().expect("wait");
     assert_eq!(wait.mode, WaitMode::Relative);
     assert_eq!(wait.duration_ms, Some(60_000));

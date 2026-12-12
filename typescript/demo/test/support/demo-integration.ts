@@ -68,7 +68,8 @@ const TEST_REGISTRY_INTERVAL_MS = 100;
  * The demo names no workers, so tests assert the shape of a generated identity rather than a
  * literal an application chose.
  */
-export const GENERATED_WORKER_ID = /^\S+-\d+-[\da-f]{8}$/;
+export const GENERATED_WORKER_ID =
+  /^[\w.-]+-\d+-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/;
 
 /**
  * Duration for tasks whose *transient* in-flight state a test asserts on.

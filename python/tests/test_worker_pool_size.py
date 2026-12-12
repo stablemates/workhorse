@@ -165,8 +165,9 @@ def test_a_misspelled_keyword_names_itself_and_not_the_removed_option(
     [
         {"capacty": 3, "shared_heartbeats": True},
         {"shared_heartbeats": True, "capacty": 3},
+        {"worker_id": None, "capacty": 3},
     ],
-    ids=["typo-first", "removed-first"],
+    ids=["typo-first", "removed-first", "worker-id-first"],
 )
 @pytest.mark.parametrize(("owner", "construct", "pool_type"), OWNED_CONSTRUCTORS)
 def test_a_misspelled_keyword_wins_over_the_removed_option(

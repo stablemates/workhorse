@@ -99,7 +99,7 @@ class SuspendCancellationDatabaseTest {
   private fun worker(source: DataSource, configure: WorkerScope.() -> Unit): Worker =
     workhorseWorker(source) {
       queues = listOf(queueName)
-      workerId = "kotlin-cancellation"
+      workerName = "kotlin-cancellation"
       pollingOnly = true
       pollInterval = Duration.ofMillis(10)
       disableRegistry = true

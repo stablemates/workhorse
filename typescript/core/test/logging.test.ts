@@ -174,7 +174,7 @@ describe("structured logging", () => {
     let registrations = 0;
     const database = {
       async query(sql: string) {
-        if (sql.includes("register_worker_v1")) {
+        if (sql.includes("register_worker_v2")) {
           registrations += 1;
           return { rows: [{ paused: false }] };
         }
@@ -190,7 +190,7 @@ describe("structured logging", () => {
     } as unknown as Queryable;
     // The fake database has no pool to lend a heartbeat connection from.
     const worker = new Worker(unreservedQueue(new Queue(answerSchemaCheck(database), "mail")), {
-      workerId: "worker-registration-log",
+      workerName: "worker-registration-log",
       queues: ["mail", "billing"],
       pollMs: 1_000,
       registryIntervalMs: 100,
@@ -206,7 +206,7 @@ describe("structured logging", () => {
       ).toEqual([
         expect.objectContaining({
           attributes: expect.objectContaining({
-            "workhorse.worker.id": "worker-registration-log",
+            "workhorse.worker.id": worker.id,
             "workhorse.worker.active_slots": 0,
             "workhorse.worker.queues": ["mail", "billing"],
           }),
@@ -222,7 +222,7 @@ describe("structured logging", () => {
     records.length = 0;
     const database = {
       async query(sql: string) {
-        if (sql.includes("register_worker_v1")) throw new TypeError("never-log-this");
+        if (sql.includes("register_worker_v2")) throw new TypeError("never-log-this");
         if (sql.includes("tick_v1") || sql.includes("run_maintenance_v1")) return { rows: [] };
         const tier = fullTierRead(sql);
         if (tier) return tier as never;
@@ -232,7 +232,7 @@ describe("structured logging", () => {
       },
     } as unknown as Queryable;
     const worker = new Worker(unreservedQueue(new Queue(answerSchemaCheck(database), "mail")), {
-      workerId: "worker-registration-failure-log",
+      workerName: "worker-registration-failure-log",
       queues: ["mail", "billing"],
       pollMs: 1_000,
       registryIntervalMs: 100,
@@ -256,7 +256,7 @@ describe("structured logging", () => {
           body: "Worker registration failed",
           attributes: {
             "workhorse.worker.queues": ["mail", "billing"],
-            "workhorse.worker.id": "worker-registration-failure-log",
+            "workhorse.worker.id": worker.id,
             "error.type": "TypeError",
           },
         }),
@@ -428,7 +428,7 @@ function sinkWorker(
   options: ConstructorParameters<typeof Worker>[1] = {},
 ) {
   return new Worker(queue, {
-    workerId: "sink-worker",
+    workerName: "sink-worker",
     queue: "sink",
     registryIntervalMs: 0,
     ...options,
@@ -461,7 +461,7 @@ function failingRegistration(): PlainQueue {
   const { database } = fakeWorkerDatabase([]);
   const query = database.query.bind(database);
   database.query = ((text: string, values?: readonly unknown[]) =>
-    text === SQL_STATEMENTS.register_worker_v1
+    text === SQL_STATEMENTS.register_worker_v2
       ? Promise.reject(new TypeError("registration failed"))
       : query(text, values)) as Queryable["query"];
   return new PlainQueue(database, "sink");
@@ -722,10 +722,11 @@ describe("worker log sink", () => {
 
   it("[reporter one route] writes a failed reporter to one destination and never to the console", async () => {
     const consoleError = vi.spyOn(console, "error");
-    await sinkWorker(failingRegistration(), {
+    const worker = sinkWorker(failingRegistration(), {
       registryIntervalMs: 5_000,
       onRegistrationError: failingReporter,
-    }).runOnce();
+    });
+    await worker.runOnce();
     expect(
       output.lines.filter((line) => line.eventName === "workhorse.worker.reporter_failed"),
     ).toEqual([
@@ -734,7 +735,7 @@ describe("worker log sink", () => {
         body: "Workhorse worker registration_error reporter failed",
         attributes: {
           "error.type": "Error",
-          "workhorse.worker.id": "sink-worker",
+          "workhorse.worker.id": worker.id,
           "workhorse.worker.reporter": "registration_error",
         },
       }),
@@ -1010,7 +1011,7 @@ describe("worker log sink", () => {
           .runOnce(),
       ).resolves.toBe(true);
       const complete = calls.find((call) => call.name === "complete_v1");
-      stored.push(JSON.stringify(complete?.values));
+      stored.push(JSON.stringify(complete?.values?.[3]));
     }
     expect(stored[1]).toBe(stored[0]);
     expect(stored[0]).toContain('{\\"label\\":\\"x\\",\\"2\\":\\"two\\",\\"1\\":\\"one\\"}');
@@ -1339,7 +1340,7 @@ describe("worker log sink", () => {
     const { database } = fakeWorkerDatabase([]);
     const query = database.query.bind(database);
     database.query = ((text: string, values?: readonly unknown[]) =>
-      text === SQL_STATEMENTS.register_worker_v1
+      text === SQL_STATEMENTS.register_worker_v2
         ? Promise.resolve({ rows: [{ paused }] })
         : query(text, values)) as Queryable["query"];
     const remote = sinkWorker(new PlainQueue(database, "sink"), { registryIntervalMs: 100 });

@@ -135,7 +135,7 @@ class WorkerLogsDatabaseTest {
     Worker subject =
         worker()
             .disableRegistry(false)
-            .workerId("logs-worker")
+            .workerName("logs-worker")
             .concurrency(5)
             .handle("email.send", Object.class, (context, payload) -> null)
             .handleBatch(
@@ -158,7 +158,7 @@ class WorkerLogsDatabaseTest {
     assertEquals("digest", value(batch, Names.TASK_TYPE));
     assertEquals(5L, value(batch, Names.HANDLER_BATCH_MAX_SIZE));
     assertEquals(50L, value(batch, Names.HANDLER_BATCH_LINGER_MS));
-    assertEquals("logs-worker", value(batch, Names.WORKER_ID));
+    assertEquals(subject.workerId(), value(batch, Names.WORKER_ID));
     assertEquals(Severity.DEBUG, batch.getSeverity());
     assertEquals("DEBUG", batch.getSeverityText());
     assertEquals("Batch task handler registered", batch.getBodyValue().asString());
@@ -454,7 +454,7 @@ class WorkerLogsDatabaseTest {
   void writesTheStartTheStopAndThePollingWarningOnlyForARun() throws InterruptedException {
     Worker subject =
         worker()
-            .workerId("lifecycle-worker")
+            .workerName("lifecycle-worker")
             .concurrency(3)
             .handle("email.send", Object.class, (context, payload) -> null)
             .build();
@@ -496,7 +496,7 @@ class WorkerLogsDatabaseTest {
     Worker subject =
         worker()
             .disableRegistry(false)
-            .workerId("registration-runs-worker")
+            .workerName("registration-runs-worker")
             .handle("email.send", Object.class, (context, payload) -> null)
             .build();
     java.lang.reflect.Field saved = Worker.class.getDeclaredField("loggedRegistration");
@@ -613,7 +613,7 @@ class WorkerLogsDatabaseTest {
     Worker subject =
         worker()
             .disableRegistry(false)
-            .workerId("start-order-worker")
+            .workerName("start-order-worker")
             .handle("email.send", Object.class, (context, payload) -> null)
             .build();
     subject.start();
@@ -1202,7 +1202,7 @@ class WorkerLogsDatabaseTest {
     UUID taskId = enqueue("beating", EnqueueOptions.builder());
     Worker subject =
         worker()
-            .workerId("heartbeat-worker")
+            .workerName("heartbeat-worker")
             .lease(Duration.ofSeconds(5))
             .heartbeat(Duration.ofMillis(50))
             .handle(
@@ -1220,7 +1220,7 @@ class WorkerLogsDatabaseTest {
     assertEquals(taskId.toString(), value(log, Names.TASK_ID));
     assertEquals("beating", value(log, Names.TASK_TYPE));
     assertEquals(1L, value(log, Names.TASK_ATTEMPT));
-    assertEquals("heartbeat-worker", value(log, Names.WORKER_ID));
+    assertEquals(subject.workerId(), value(log, Names.WORKER_ID));
   }
 
   @Test
@@ -1269,7 +1269,7 @@ class WorkerLogsDatabaseTest {
     CountDownLatch started = new CountDownLatch(1);
     Worker subject =
         worker()
-            .workerId("settlement-worker")
+            .workerName("settlement-worker")
             .shutdownGrace(Duration.ofMillis(100))
             .handle(
                 "stopped",
@@ -1301,7 +1301,7 @@ class WorkerLogsDatabaseTest {
     assertEquals("stopped", value(log, Names.TASK_TYPE));
     assertEquals(1L, value(log, Names.TASK_ATTEMPT));
     assertEquals(queueName, value(log, Names.QUEUE_NAME));
-    assertEquals("settlement-worker", value(log, Names.WORKER_ID));
+    assertEquals(subject.workerId(), value(log, Names.WORKER_ID));
     assertTrue(value(log, "error.type") instanceof String, "error type");
   }
 
@@ -1653,7 +1653,7 @@ class WorkerLogsDatabaseTest {
         worker()
             .disableRegistry(false)
             .registryInterval(Duration.ofMillis(100))
-            .workerId("remote-pause-worker")
+            .workerName("remote-pause-worker")
             .handle("email.send", Object.class, (context, payload) -> null)
             .build();
     Admin admin = new Admin(ConnectionSource.of(dataSource));
@@ -1663,13 +1663,13 @@ class WorkerLogsDatabaseTest {
       assertTrue(
           admin
               .setWorkerPaused(
-                  "remote-pause-worker",
+                  subject.workerId(),
                   true,
                   new AdminAudit("operator", "pause", UUID.randomUUID().toString()))
               .isPresent());
       waitUntil(() -> !recording.logs("workhorse.worker.paused").isEmpty());
       admin.setWorkerPaused(
-          "remote-pause-worker",
+          subject.workerId(),
           false,
           new AdminAudit("operator", "resume", UUID.randomUUID().toString()));
       waitUntil(() -> !recording.logs("workhorse.worker.resumed").isEmpty());

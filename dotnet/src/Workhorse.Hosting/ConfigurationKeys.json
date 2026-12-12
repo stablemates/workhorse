@@ -21,6 +21,6 @@
     { "key": "Workhorse:Worker:ScheduleCatchupLimit", "type": "int", "default": 100 },
     { "key": "Workhorse:Worker:ScheduleNamespaces", "type": "string[]", "default": [] },
     { "key": "Workhorse:Worker:ShutdownGrace", "type": "TimeSpan", "default": "00:00:25" },
-    { "key": "Workhorse:Worker:WorkerId", "type": "string?", "default": null }
+    { "key": "Workhorse:Worker:WorkerName", "type": "string?", "default": null }
   ]
 }

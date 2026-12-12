@@ -188,7 +188,7 @@ def test_worker_runs_fast_tasks_within_its_concurrency(
         return {"square": payload["n"] ** 2}
 
     worker = Worker(
-        worker_pool, worker_id="python-fast-runner", queue="fast-run", concurrency=4, poll_ms=5
+        worker_pool, worker_name="python-fast-runner", queue="fast-run", concurrency=4, poll_ms=5
     ).handle("square", square)
     _run_until(worker, lambda: len(_outcomes(database_url, task_ids)) == len(task_ids))
 
@@ -235,7 +235,7 @@ def test_fast_task_context_rejects_durable_features(
             raise
         raise AssertionError("the fast-tier context should reject the operation")
 
-    worker = Worker(worker_pool, worker_id="python-fast-guard", queue="fast-guard").handle(
+    worker = Worker(worker_pool, worker_name="python-fast-guard", queue="fast-guard").handle(
         "guarded", guarded
     )
     assert worker.run_once() is True
@@ -279,7 +279,7 @@ def test_worker_reads_the_tier_and_sends_no_fast_claim_to_a_full_tier_queue(
 ) -> None:
     executor = _RecordingExecutor(worker_pool)
     worker = Worker(
-        worker_pool, worker_id="python-prober", queue="full-queue", _executor=executor
+        worker_pool, worker_name="python-prober", queue="full-queue", _executor=executor
     ).handle("full-work", lambda _payload, _context: {"ok": True})
     task_ids: list[str] = []
     for _ in range(2):
@@ -328,7 +328,7 @@ def test_worker_starts_the_lease_of_a_claimed_task_at_its_claim_not_at_a_slow_ti
 
     worker = Worker(
         worker_pool,
-        worker_id="python-slow-probe",
+        worker_name="python-slow-probe",
         queue="full-queue",
         lease_ms=500,
         heartbeat_ms=100,
@@ -374,7 +374,7 @@ def test_expired_fast_claim_reruns_once_and_rejects_the_stale_completion(
         return {"ok": True}
 
     worker = Worker(
-        worker_pool, worker_id="python-survivor", queue="fast-crash", concurrency=3, poll_ms=5
+        worker_pool, worker_name="python-survivor", queue="fast-crash", concurrency=3, poll_ms=5
     ).handle("effect", effect)
     _run_until(worker, lambda: len(_outcomes(database_url, task_ids)) == len(task_ids))
 
@@ -530,7 +530,7 @@ def test_killed_fast_worker_loses_no_buffered_completion(
         return {"ok": True}
 
     worker = Worker(
-        worker_pool, worker_id="python-fast-survivor", queue=queue_name, concurrency=3, poll_ms=5
+        worker_pool, worker_name="python-fast-survivor", queue=queue_name, concurrency=3, poll_ms=5
     ).handle("effect", effect)
     _run_until(worker, lambda: len(_outcomes(database_url, task_ids)) == len(task_ids))
 
@@ -601,7 +601,7 @@ def test_crash_mid_batch_loses_no_task_and_records_one_outcome_each(
         executor = _CrashAfterCompletions(pool, total // 3)
         crashing = Worker(
             pool,
-            worker_id=f"python-crashing-{concurrency}",
+            worker_name=f"python-crashing-{concurrency}",
             queue=queue_name,
             concurrency=concurrency,
             # A lease long enough that no host stall lets one lapse before the crash.
@@ -627,7 +627,7 @@ def test_crash_mid_batch_loses_no_task_and_records_one_outcome_each(
             connection.execute("SELECT * FROM workhorse.recover_expired_telemetry_v1(100, 0)")
         survivor = Worker(
             pool,
-            worker_id=f"python-survivor-{concurrency}",
+            worker_name=f"python-survivor-{concurrency}",
             queue=queue_name,
             concurrency=concurrency,
             poll_ms=5,

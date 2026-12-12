@@ -80,6 +80,7 @@ from ._pool_hub import (
 )
 from ._protocol import (
     MAX_NAME_BYTES as _MAX_NAME_BYTES,
+    _check_name_size,
     check_queue_name as _check_queue_name,
     serialize_child_request as _serialize_child_request,
 )
@@ -497,13 +498,17 @@ def _reject_unknown_options(owner: str, options: Mapping[str, object]) -> None:
     """Refuse the keywords a worker constructor collected in its ``Never``-typed variadic.
 
     The variadic keeps a static checker refusing every unknown keyword. At run time the removed
-    ``shared_heartbeats`` option gets an error that names the removal, and any other keyword gets
-    the error that Python raises for an unexpected keyword argument.
+    ``shared_heartbeats`` and ``worker_id`` options each get an error that names the removal.
+    Any other keyword gets the error that Python raises for an unexpected keyword argument.
     """
-    # A misspelled keyword comes first, so the removal error never hides a typo.
     for name in options:
-        if name != "shared_heartbeats":
+        if name not in ("shared_heartbeats", "worker_id"):
             raise TypeError(f"{owner}() got an unexpected keyword argument '{name}'")
+    if "worker_id" in options:
+        raise TypeError(
+            "The SDK generates the worker ID. Remove worker_id. "
+            "Use worker_name for a display label."
+        )
     if options:
         raise TypeError(_SHARED_HEARTBEATS_REMOVED)
 
@@ -1608,7 +1613,7 @@ class _HandlerDurability:
 # so the worker refuses it first (ADR 0111).
 _MAX_RETRY_DELAY_MS = 2_147_483_647
 
-# register_worker_v1 takes each maintenance, routine, and registry interval as a PostgreSQL
+# register_worker_v2 takes each maintenance, routine, and registry interval as a PostgreSQL
 # integer. A larger value would fail each registration, so every SDK refuses it first (ADR 0112).
 _MAX_INTERVAL_MS = 2_147_483_647
 
@@ -1658,7 +1663,7 @@ class Worker:
         *,
         queue: str | None = None,
         queues: Sequence[str] | None = None,
-        worker_id: str | None = None,
+        worker_name: str | None = None,
         concurrency: int = 1,
         cohorts: int | None = None,
         poll_ms: int | None = None,
@@ -1732,7 +1737,21 @@ class Worker:
         self._handlers: dict[str, Handler] = {}
         self.queues = unique_queues
         self.queue = unique_queues[0]
-        self.worker_id = worker_id or _default_worker_id()
+        if worker_name is not None:
+            invalid_name = "worker_name must be non-empty Unicode text without U+0000"
+            if not isinstance(worker_name, str) or not worker_name or "\x00" in worker_name:
+                raise ValueError(invalid_name)
+            try:
+                worker_name.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError(invalid_name) from None
+            _check_name_size("worker name", worker_name)
+        self._worker_name = worker_name
+        self._hostname = socket.gethostname() or "python-worker"
+        self._pid = os.getpid()
+        suffix = f"-{self._pid}-{uuid4()}"
+        host = re.sub(r"[^A-Za-z0-9_.-]", "-", self._hostname)
+        self._worker_id = host[: 200 - len(suffix)] + suffix
         self.concurrency = concurrency
         # Slot cohorts for fast-tier dispatch (ADR 0076). One cohort keeps every slot in one group.
         self.cohorts = cohorts
@@ -1796,7 +1815,6 @@ class Worker:
         self._last_maintenance_at = float("-inf")
         self._last_registry_refresh_at = float("-inf")
         self._instance_id = ""
-        self._hostname = socket.gethostname() or "python-worker"
         self._registered = False
         # The active slots, the draining state, and the pause state that the last
         # `workhorse.worker.registered` record wrote. None until the first registration of a run.
@@ -2484,6 +2502,14 @@ class Worker:
         )
         return self
 
+    @property
+    def worker_id(self) -> str:
+        return self._worker_id
+
+    def _check_pid(self) -> None:
+        if os.getpid() != self._pid:
+            raise RuntimeError("Construct the worker in the child process after the fork.")
+
     def run_once(self) -> bool:
         """Fill available slots until one empty queue sweep, then drain the claimed tasks."""
         requested_stop_version = self._stop_version_snapshot()
@@ -2598,6 +2624,7 @@ class Worker:
             observer(error)
 
     def _stop_version_snapshot(self) -> int:
+        self._check_pid()
         with self._state_lock:
             return self._stop_version
 
@@ -3860,6 +3887,7 @@ class Worker:
             _PROTOCOL_VERSION,
             _SDK_LANGUAGE,
             _WORKHORSE_VERSION,
+            self._worker_name,
         )
 
         def send() -> list[_Row]:
@@ -5420,10 +5448,6 @@ def _storable_text(text: str) -> str:
         lambda pair: chr(0x10000 + ((ord(pair[1]) - 0xD800) << 10) + ord(pair[2]) - 0xDC00), text
     )
     return _UNSTORABLE_TEXT.sub("\ufffd", joined)
-
-
-def _default_worker_id() -> str:
-    return f"{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
 
 
 __all__ = ["BatchHandler", "Handler", "Worker"]

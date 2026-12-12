@@ -18,6 +18,9 @@ class HeldCore:
         self.exited = threading.Event()
         self.stops = 0
 
+    def _check_pid(self) -> None:
+        pass
+
     def _hold(self) -> None:
         # The real core subscribes the async listener once its startup succeeded.
         on_connections_ready = getattr(self, "_on_connections_ready", None)

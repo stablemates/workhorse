@@ -16,7 +16,7 @@ const { pool, queue, admin } = createIntegrationTestContext(import.meta.url);
 describe("dashboard signal integration", () => {
   it("rejects an unauthorized delivery before it mutates the waiting execution", async () => {
     const id = await queue.enqueue("signal-unauthorized", {});
-    const worker = new Worker(queue, { workerId: "signal-unauthorized-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-unauthorized-worker" }).handle(
       "signal-unauthorized",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -85,7 +85,7 @@ describe("dashboard batch execution detail", () => {
       );
     }
     const worker = new Worker(queue, {
-      workerId: "dashboard-batch-worker",
+      workerName: "dashboard-batch-worker",
       queue: queueName,
       concurrency: 2,
     }).handleBatch("dashboard-batch", { maxSize: 2, lingerMs: 100 }, () => {

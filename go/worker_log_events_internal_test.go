@@ -94,7 +94,7 @@ func registrationRows(paused bool) executorAnswer {
 // slots, the draining state, or the pause state, and not on each refresh.
 func TestRefreshRegistrationLogsOnlyAChangedRegistration(t *testing.T) {
 	var logs internalLogBuffer
-	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "registration-logs", WorkerID: "registration-worker", Concurrency: 2})
+	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "registration-logs", WorkerName: new("registration-worker"), Concurrency: 2})
 	executor := &answeringExecutor{answers: []executorAnswer{
 		registrationRows(false), registrationRows(false), registrationRows(false),
 		registrationRows(false),
@@ -123,7 +123,7 @@ func TestRefreshRegistrationLogsOnlyAChangedRegistration(t *testing.T) {
 		t.Fatalf("got %d registration records, want 5: %v", len(registered), registered)
 	}
 	base := map[string]any{
-		"level": "DEBUG", "msg": "Worker registration changed", workerIDAttribute: "registration-worker",
+		"level": "DEBUG", "msg": "Worker registration changed", workerIDAttribute: worker.WorkerID(),
 		"workhorse.worker.queues": []string{"registration-logs"}, "workhorse.worker.concurrency": 2,
 	}
 	for index, state := range []map[string]any{
@@ -141,7 +141,7 @@ func TestRefreshRegistrationLogsOnlyAChangedRegistration(t *testing.T) {
 	if len(paused) != 1 || len(resumed) != 1 {
 		t.Fatalf("got %d paused and %d resumed records, want 1 and 1", len(paused), len(resumed))
 	}
-	remote := map[string]any{"level": "INFO", workerIDAttribute: "registration-worker", "workhorse.worker.queues": []string{"registration-logs"}}
+	remote := map[string]any{"level": "INFO", workerIDAttribute: worker.WorkerID(), "workhorse.worker.queues": []string{"registration-logs"}}
 	assertLogValues(t, paused[0], remote)
 	assertLogValues(t, paused[0], map[string]any{"msg": "Worker paused remotely"})
 	assertLogValues(t, resumed[0], remote)
@@ -153,7 +153,7 @@ func TestRefreshRegistrationLogsOnlyAChangedRegistration(t *testing.T) {
 		t.Fatalf("got %d registration failure records, want 1", len(failed))
 	}
 	assertLogValues(t, failed[0], map[string]any{
-		"level": "INFO", "msg": "Worker registration failed", workerIDAttribute: "registration-worker",
+		"level": "INFO", "msg": "Worker registration failed", workerIDAttribute: worker.WorkerID(),
 		"workhorse.worker.queues": []string{"registration-logs"}, errorTypeAttribute: "*errors.errorString",
 	})
 	if _, ok := failed[0][errorLogField]; ok {
@@ -163,7 +163,7 @@ func TestRefreshRegistrationLogsOnlyAChangedRegistration(t *testing.T) {
 
 func TestDeregisterLogsTheResultOfTheDelete(t *testing.T) {
 	var logs internalLogBuffer
-	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "deregistration-logs", WorkerID: "deregistration-worker"})
+	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "deregistration-logs", WorkerName: new("deregistration-worker")})
 	worker.registered.Store(true)
 	worker.deregister(context.Background(), &answeringExecutor{answers: []executorAnswer{
 		{rows: []Row{{"deregistered": false}}},
@@ -173,7 +173,7 @@ func TestDeregisterLogsTheResultOfTheDelete(t *testing.T) {
 		t.Fatalf("got %d deregistration records, want 1", len(records))
 	}
 	assertLogValues(t, records[0], map[string]any{
-		"level": "DEBUG", "msg": "Worker deregistered", workerIDAttribute: "deregistration-worker",
+		"level": "DEBUG", "msg": "Worker deregistered", workerIDAttribute: worker.WorkerID(),
 		"workhorse.worker.deregistered": false,
 	})
 }
@@ -181,7 +181,7 @@ func TestDeregisterLogsTheResultOfTheDelete(t *testing.T) {
 func TestFireDueSchedulesLogsEachOccurrence(t *testing.T) {
 	var logs internalLogBuffer
 	worker := loggingWorker(t, &logs, WorkerOptions{
-		Queue: "schedule-logs", WorkerID: "schedule-worker", ScheduleNamespaces: []string{"billing"},
+		Queue: "schedule-logs", WorkerName: new("schedule-worker"), ScheduleNamespaces: []string{"billing"},
 	})
 	taskID := "00000000-0000-4000-8000-000000000002"
 	err := worker.fireDueSchedules(context.Background(), &answeringExecutor{answers: []executorAnswer{{rows: []Row{
@@ -214,7 +214,7 @@ func TestFireDueSchedulesLogsEachOccurrence(t *testing.T) {
 // second of two runs with the same state wrote no first-registration record.
 func TestANewRunOrADeregistrationLogsTheNextRegistration(t *testing.T) {
 	var logs internalLogBuffer
-	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "registration-reset", WorkerID: "registration-reset-worker"})
+	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "registration-reset", WorkerName: new("registration-reset-worker")})
 	ctx := context.Background()
 	executor := &answeringExecutor{answers: []executorAnswer{
 		registrationRows(false),
@@ -244,7 +244,7 @@ func TestListenerAndHeartbeatRoundFailuresLogOnlyTheErrorType(t *testing.T) {
 	hub := &taskNotificationHub{subscribers: map[*taskNotificationSubscription]struct{}{}, lastLogger: logger}
 	hub.report(errors.New(secret))
 
-	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "round-failure", WorkerID: "round-failure-worker"})
+	worker := loggingWorker(t, &logs, WorkerOptions{Queue: "round-failure", WorkerName: new("round-failure-worker")})
 	worker.heartbeatRound = func([]*heartbeatMember, time.Time) ([]ownershipStatus, error) {
 		return nil, errors.New(secret)
 	}
@@ -286,11 +286,11 @@ func TestMaintenancePhaseErrorOmitsMessage(t *testing.T) {
 	}
 	want := map[string]any{
 		maintenancePhaseAttribute:     "promote",
-		workerIDAttribute:             "maintenance-worker",
 		dbResponseStatusCodeAttribute: "55P03",
 	}
 
-	worker, output := stdoutCaptureWorker(t, "debug", WorkerOptions{WorkerID: "maintenance-worker"})
+	worker, output := stdoutCaptureWorker(t, "debug", WorkerOptions{WorkerName: new("maintenance-worker")})
+	want[workerIDAttribute] = worker.WorkerID()
 	if err := worker.runMaintenanceOn(context.Background(), tick()); err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,8 @@ func TestMaintenancePhaseErrorOmitsMessage(t *testing.T) {
 	}
 
 	var logs internalLogBuffer
-	worker = loggingWorker(t, &logs, WorkerOptions{WorkerID: "maintenance-worker"})
+	worker = loggingWorker(t, &logs, WorkerOptions{WorkerName: new("maintenance-worker")})
+	want[workerIDAttribute] = worker.WorkerID()
 	if err := worker.runMaintenanceOn(context.Background(), tick()); err != nil {
 		t.Fatal(err)
 	}

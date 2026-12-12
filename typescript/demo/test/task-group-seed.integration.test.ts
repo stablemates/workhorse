@@ -236,7 +236,7 @@ describe("Workhorse demo task group seed", () => {
     );
     const definition = createDemoWorkerDefinition(database, workhorse.queue, {
       concurrency: 1,
-      workerId: "test-task-group-driver",
+      workerName: "test-task-group-driver",
       pollMs: 20,
       registryIntervalMs: 100,
       maintenanceIntervalMs: 100,

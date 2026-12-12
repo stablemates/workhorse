@@ -125,7 +125,7 @@ def scripted_worker(executor: Settlements, results: dict[int, object]) -> Worker
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="dispatch",
-        worker_id="python-result-limit",
+        worker_name="python-result-limit",
         concurrency=1,
         registry_interval_ms=0,
         _executor=Compatible(executor),
@@ -430,7 +430,7 @@ def test_unstorable_result_fails_under_its_retry_policy_and_the_worker_keeps_run
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-unstorable-result-{'fast' if fast else 'full'}",
+        worker_name=f"python-unstorable-result-{'fast' if fast else 'full'}",
         concurrency=2,
         registry_interval_ms=0,
     ).handle(TASK, handle)

@@ -108,7 +108,7 @@ public final class AgenticFlowProgram {
   static Worker parentWorker(DataSource dataSource, Effects effects, Duration cooldown) {
     return Worker.builder(dataSource)
         .queues(PARENT_QUEUE)
-        .workerId("agentic-flow-parent")
+        .workerName("agentic-flow-parent")
         .pollInterval(Duration.ofMillis(1))
         .handle(
             "agent.loop",
@@ -171,7 +171,7 @@ public final class AgenticFlowProgram {
   static Worker toolWorker(DataSource dataSource, Effects effects) {
     return Worker.builder(dataSource)
         .queues(TOOL_QUEUE)
-        .workerId("agentic-flow-tools")
+        .workerName("agentic-flow-tools")
         .concurrency(2)
         .pollInterval(Duration.ofMillis(1))
         .handle(

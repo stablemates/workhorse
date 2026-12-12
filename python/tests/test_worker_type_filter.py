@@ -88,7 +88,7 @@ def test_type_filter_worker_reaches_a_task_behind_a_higher_priority_task_without
         ran.append(context.task.id)
 
     worker = Worker(
-        worker_pool, queue=queue_name, worker_id=f"python-type-filter-{tier}", concurrency=1
+        worker_pool, queue=queue_name, worker_name=f"python-type-filter-{tier}", concurrency=1
     ).handle(HANDLED, ship)
 
     assert worker.run_once() is True
@@ -112,7 +112,7 @@ def test_type_filter_batch_handler_type_takes_part_in_the_claim(
         return [{"status": "succeeded", "result": None} for _ in items]
 
     worker = Worker(
-        worker_pool, queue=queue_name, worker_id="python-type-filter-batch", concurrency=2
+        worker_pool, queue=queue_name, worker_name="python-type-filter-batch", concurrency=2
     ).handle_batch(HANDLED, ship, max_size=2, linger_ms=0)
 
     assert worker.run_once() is True
@@ -126,7 +126,7 @@ def test_type_filter_handler_registered_later_joins_the_next_claim(
     queue_name = _queue(database_url, "full")
     later = _enqueue(database_url, queue_name, UNHANDLED, priority=5)
     worker = Worker(
-        worker_pool, queue=queue_name, worker_id="python-type-filter-later", concurrency=1
+        worker_pool, queue=queue_name, worker_name="python-type-filter-later", concurrency=1
     ).handle(HANDLED, lambda _payload, _context: None)
 
     assert worker.run_once() is False
@@ -157,7 +157,7 @@ def test_type_filter_claims_send_the_handler_types_as_a_text_array(
 
     monkeypatch.setattr(_drivers.PooledSyncExecutor, "rows", recording)
     worker = (
-        Worker(worker_pool, queue=queue_name, worker_id=f"python-type-filter-sql-{tier}")
+        Worker(worker_pool, queue=queue_name, worker_name=f"python-type-filter-sql-{tier}")
         .handle(HANDLED, lambda _payload, _context: None)
         .handle("order.refund", lambda _payload, _context: None)
     )
@@ -185,7 +185,7 @@ async def test_type_filter_async_worker_reaches_a_task_behind_a_higher_priority_
     worker = AsyncWorker.from_psycopg(
         async_psycopg_pool,
         queue=queue_name,
-        worker_id=f"python-async-type-filter-{tier}",
+        worker_name=f"python-async-type-filter-{tier}",
         concurrency=1,
     ).handle(HANDLED, ship)
 

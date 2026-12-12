@@ -469,7 +469,7 @@ async fn the_operate_fleet_snippet_pauses_only_billing_workers() {
         let worker = Worker::new(landing.pool.clone(), {
             let mut worker_options = WorkerOptions::default();
             worker_options.queues = vec![queue.into()];
-            worker_options.worker_id = Some(format!("{queue}-worker"));
+            worker_options.worker_name = Some(format!("{queue}-worker"));
             worker_options.polling_only = true;
             worker_options
         })
@@ -500,7 +500,7 @@ async fn the_operate_fleet_snippet_pauses_only_billing_workers() {
         .await
         .unwrap()
         .into_iter()
-        .map(|entry| (entry.worker_id, entry.paused))
+        .map(|entry| (entry.worker_name.unwrap(), entry.paused))
         .collect();
     paused.sort();
     assert_eq!(paused, vec![("billing-worker".into(), true), ("email-worker".into(), false)]);

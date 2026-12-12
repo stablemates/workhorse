@@ -79,7 +79,7 @@ async function stopAtGrace(
       ({
         createWorker: () =>
           new Worker(workerQueue, {
-            workerId: `shutdown-${randomUUID()}`,
+            workerName: `shutdown-${randomUUID()}`,
             queue: queueName,
             leaseMs: 2_000,
             pollMs: 5,
@@ -257,7 +257,7 @@ describe("a shutdown abort after the handler returned", () => {
     const taskId = await queue.enqueue("late", null, { queue: queueName, maxAttempts: 1 });
     let abortedAtReturn: boolean | undefined;
     const worker: Worker = new Worker(queue, {
-      workerId: `shutdown-late-${randomUUID()}`,
+      workerName: `shutdown-late-${randomUUID()}`,
       queue: queueName,
       registryIntervalMs: 0,
       failpoint: (point) => {

@@ -277,13 +277,13 @@ export class FastTierUnsupportedError extends WorkhorseError {
 }
 
 /**
- * A task type or a queue name has more UTF-8 bytes than Workhorse accepts (ADR 0133). Workhorse
+ * A task type, queue name or worker name has more UTF-8 bytes than Workhorse accepts (ADR 0133). Workhorse
  * reports `sourceTaskId` for a refused redrive. `kind` identifies the name, and `actualBytes` and
  * `maxBytes` give the UTF-8 size and the limit.
  */
 export class NameSizeLimitError extends WorkhorseError {
   constructor(
-    readonly kind: "task type" | "queue name",
+    readonly kind: "task type" | "queue name" | "worker name",
     readonly actualBytes: number,
     readonly maxBytes: number,
     readonly sourceTaskId?: string,

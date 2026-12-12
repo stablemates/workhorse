@@ -136,7 +136,7 @@ func runRetriedAttempt(
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             testCase.name,
-		WorkerID:          testCase.name,
+		WorkerName:        new(testCase.name),
 		LeaseDuration:     10 * time.Second,
 		HeartbeatInterval: 5 * time.Second,
 		DisableRegistry:   true,

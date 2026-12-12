@@ -172,7 +172,7 @@ func runClosedPipeWorker() error {
 	defer pool.Close()
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:         stdoutLogQueue,
-		WorkerID:      "closed-pipe-worker",
+		WorkerName:    new("closed-pipe-worker"),
 		LeaseDuration: 2 * time.Second,
 		PollingOnly:   true,
 	})
@@ -211,7 +211,7 @@ func runOneShotWorker(longRun bool) error {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:        stdoutLogQueue,
-		WorkerID:     "one-shot-worker",
+		WorkerName:   new("one-shot-worker"),
 		PollingOnly:  true,
 		PollInterval: 10 * time.Millisecond,
 	})

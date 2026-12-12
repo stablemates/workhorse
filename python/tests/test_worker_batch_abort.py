@@ -92,7 +92,7 @@ def _adapter(
     pool: ConnectionPool, recorder: _Recorder, linger_ms: int, max_size: int = 4
 ) -> Callable[[Any, Any], Any]:
     # The fake tasks have no rows, so the evidence write only logs. The coordinator is the subject.
-    worker = Worker(pool, worker_id="python-batch-abort", concurrency=4).handle_batch(
+    worker = Worker(pool, worker_name="python-batch-abort", concurrency=4).handle_batch(
         "batch", recorder.handler, max_size=max_size, linger_ms=linger_ms
     )
     return worker._handlers["batch"]

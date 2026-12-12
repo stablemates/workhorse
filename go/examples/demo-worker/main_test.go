@@ -63,11 +63,11 @@ func TestLanguageTaskRefusesAnotherRuntime(t *testing.T) {
 }
 
 func TestWorkerIDExposesRuntimeAndStaysProcessUnique(t *testing.T) {
-	first, err := workerID()
+	first, err := workerName()
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := workerID()
+	second, err := workerName()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,8 +3,6 @@
 //
 // Documentation: https://workhorse.run/docs/dashboard
 
-import { randomUUID } from "node:crypto";
-import { hostname } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
@@ -24,7 +22,6 @@ const TYPESCRIPT_QUEUE = "demo-typescript";
 const SHARED_QUEUE = "demo-shared";
 
 export function createDemoWorker(databaseUrl) {
-  const workerId = `demo-typescript-${hostname().replaceAll(/[^\w.-]/g, "-")}-${process.pid}-${randomUUID().slice(0, 8)}`;
   return defineWorkerProcess({
     adapter() {
       const pool = new Pool({ connectionString: databaseUrl, max: 6 });
@@ -38,7 +35,7 @@ export function createDemoWorker(databaseUrl) {
       {
         options: {
           queues: [TYPESCRIPT_QUEUE, SHARED_QUEUE],
-          workerId,
+          workerName: "demo-typescript",
           concurrency: 3,
           pollMs: Number(process.env.WORKHORSE_WORKER_POLL_MS ?? 15_000),
           scheduleNamespaces: ["workhorse-demo"],

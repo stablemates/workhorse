@@ -156,6 +156,11 @@ export interface WorkerHeartbeatReservation {
  * the worker through an untyped object gets no type error, so the constructor checks at run time.
  */
 export function rejectRemovedWorkerOptions(options: object | undefined): void {
+  if (options && "workerId" in options) {
+    throw new Error(
+      "The SDK generates the worker ID. Remove workerId. Use workerName for a display label.",
+    );
+  }
   // The key alone counts: a caller that passes sharedHeartbeats: undefined still names the option.
   if (options === undefined || !("sharedHeartbeats" in options)) return;
   throw new Error(

@@ -401,14 +401,14 @@ process uses too much memory, or a deploy reached one host first.
 
 **Example.** The worker `billing-worker-1` times out on each call to a slow payment provider.
 
-1. The engineer finds the worker ID in `admin workers` and runs
-   `admin pause-worker billing-worker-1` with a reason.
+1. The engineer finds the current ID of the worker named `billing-worker-1` in `admin workers`
+   and runs `admin pause-worker <worker-id>` with that ID and a reason.
 2. Workhorse records the pause in the worker registry. `admin workers` shows the pause at once, and
    who paused the worker.
 3. `billing-worker-1` stops claiming when it next registers. The command does not send a message to
    the process.
-4. After the provider is fast again, `admin resume-worker billing-worker-1` lets the worker claim
-   again.
+4. After the provider is fast again, the engineer checks that the same ID is still registered
+   and runs `admin resume-worker <worker-id>` with that ID and a reason.
 
 The pause is in the worker registry. The command does not connect to a running process. A worker
 reads the pause when it next registers. [Workers](310-workers.md) tells what an operator pause
@@ -422,7 +422,7 @@ survives and what it does not survive.
 - `--json` emits `WorkerPauseResult`: `workerId`, `paused`, `pausedBy`, `reason`, `pausedAt`, and
   `lastHeartbeatAt`.
 - An unregistered worker id exits 1 with `is not registered`.
-- A worker reads the pause on its next `register_worker_v1` call. That call clears the pause when a
+- A worker reads the pause on its next `register_worker_v2` call. That call clears the pause when a
   different `instance_id` claims the worker id.
 
 More detail: [Operations and CLI: Worker pause](../architecture/operations.md#worker-pause).

@@ -83,7 +83,7 @@ fn options() -> WorkerOptions {
     {
         let mut worker_options = WorkerOptions::default();
         worker_options.queues = vec![QUEUE.into()];
-        worker_options.worker_id = Some(format!("rust-worker-{}", Uuid::new_v4()));
+        worker_options.worker_name = Some(format!("rust-worker-{}", Uuid::new_v4()));
         worker_options.polling_only = true;
         worker_options.poll_interval = Some(Duration::from_millis(20));
         worker_options
@@ -230,8 +230,8 @@ async fn an_operator_pause_stops_claims_until_it_is_cleared() {
     let Some(harness) = harness("worker_paused").await else { return };
     let mut options = options();
     options.registry_interval = Duration::from_millis(100);
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker(options);
+    let worker_id = worker.worker_id().to_owned();
     worker.handle("rust.echo", |payload: Value, _| async move { Ok(payload) });
     let (stop, running) = run(&worker);
     tokio::time::timeout(WAIT, async {
@@ -305,8 +305,8 @@ async fn an_operator_pause_stops_claims_until_it_is_cleared() {
 async fn the_registry_row_names_the_worker_process() {
     let Some(harness) = harness("worker_registry").await else { return };
     let options = options();
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker(options);
+    let worker_id = worker.worker_id().to_owned();
     let url = harness.database.url().to_owned();
     worker.handle("rust.pid", move |_: Value, _| {
         let (url, worker_id) = (url.clone(), worker_id.clone());
@@ -510,10 +510,10 @@ async fn a_dropped_run_stops_renewing_its_leases_and_releases_the_worker() {
     let Some(harness) = harness("worker_dropped_run").await else { return };
     let observer = harness.database.connect().await;
     let options = lapsing_options();
-    let worker_id = options.worker_id.clone().unwrap();
     let manager = deadpool_postgres::Manager::new(harness.database.url().parse().unwrap(), NoTls);
     let pool = deadpool_postgres::Pool::builder(manager).max_size(6).build().unwrap();
     let worker = Worker::new(pool.clone(), options).unwrap();
+    let worker_id = worker.worker_id().to_owned();
     let mut running_handlers = handle_forever(&worker);
     let task = harness
         .enqueue("rust.forever", json!({}), {
@@ -772,8 +772,8 @@ where
     let Some(harness) = harness(name).await else { return };
     let (locker, observer) = (harness.database.connect().await, harness.database.connect().await);
     let options = options();
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker(options);
+    let worker_id = worker.worker_id().to_owned();
     locker
         .batch_execute("BEGIN; LOCK TABLE workhorse.worker_registry IN ACCESS EXCLUSIVE MODE")
         .await
@@ -781,7 +781,7 @@ where
     let running = tokio::spawn(start(worker.clone()));
 
     let registering = "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
-         AND state = 'active' AND query LIKE '%workhorse.register_worker_v1%'";
+         AND state = 'active' AND query LIKE '%workhorse.register_worker_v2%'";
     let blocked = format!("{registering} AND wait_event_type = 'Lock'");
     let pid: i32 = tokio::time::timeout(WAIT, async {
         loop {
@@ -891,9 +891,9 @@ async fn shutdown_with_a_locked_registry_row(harness: &Harness) -> bool {
     let grace = Duration::from_secs(2);
     let mut options = options();
     options.shutdown_grace_period = grace;
-    let worker_id = options.worker_id.clone().unwrap();
     let pool = harness.pool();
     let worker = Worker::new(pool.clone(), options).unwrap();
+    let worker_id = worker.worker_id().to_owned();
     let (started, mut running_handlers) = mpsc::unbounded_channel();
     let (cancelled, mut cancellation) = oneshot::channel::<tokio::time::Instant>();
     let cancelled = Arc::new(Mutex::new(Some(cancelled)));
@@ -1424,8 +1424,8 @@ async fn a_heartbeat_round_reports_a_locked_row_as_busy() {
     let mut options = options();
     options.lease_duration = lease;
     options.heartbeat_interval = Some(Duration::from_millis(200));
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker(options);
+    let worker_id = worker.worker_id().to_owned();
     let (started, mut running_handlers) = mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = release.clone();
@@ -2762,7 +2762,7 @@ async fn fast_crash_child_process() {
     let worker = Worker::new(pool.clone(), {
         let mut worker_options = WorkerOptions::default();
         worker_options.queues = vec![FAST_CRASH_QUEUE.into()];
-        worker_options.worker_id = Some("rust-fast-crashed".into());
+        worker_options.worker_name = Some("rust-fast-crashed".into());
         worker_options.concurrency = FAST_CRASH_CONCURRENCY;
         worker_options.polling_only = true;
         worker_options.poll_interval = Some(Duration::from_millis(5));
@@ -3680,12 +3680,12 @@ async fn a_shutdown_during_the_first_registration_ends_and_the_next_run_waits_fo
         .await
         .unwrap();
     let options = full_pool_options();
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker({
         let mut worker_options = options;
         worker_options.shutdown_grace_period = Duration::from_millis(200);
         worker_options
     });
+    let worker_id = worker.worker_id().to_owned();
     worker.handle("rust.quick", |_: Value, _| async { Ok(Value::Null) });
     let (stop, running) = run(&worker);
     let waiting = tokio::time::timeout(WAIT, async {
@@ -3767,7 +3767,6 @@ async fn a_run_dropped_during_its_draining_refresh_keeps_that_refresh_from_the_n
     let observer = harness.database.connect().await;
     hold_draining_refreshes(&observer).await;
     let options = full_pool_options();
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker({
         let mut worker_options = options;
         // No periodic refresh runs, so the only held statement is the draining refresh.
@@ -3775,6 +3774,7 @@ async fn a_run_dropped_during_its_draining_refresh_keeps_that_refresh_from_the_n
         worker_options.shutdown_grace_period = Duration::from_secs(60);
         worker_options
     });
+    let worker_id = worker.worker_id().to_owned();
     worker.handle("rust.quick", |_: Value, _| async { Ok(Value::Null) });
     let (stop, running) = run_until_a_task_succeeds(&harness, &worker).await;
     let holder = harness.database.connect().await;
@@ -4131,7 +4131,7 @@ async fn a_failed_maintenance_pass_drains_the_tasks_in_flight_and_ends_the_run()
     let worker_id = format!("rust-worker-{}", Uuid::new_v4());
     let worker = harness.worker({
         let mut worker_options = options();
-        worker_options.worker_id = Some(worker_id.clone());
+        worker_options.worker_name = Some(worker_id.clone());
         worker_options.maintenance_interval = Duration::from_millis(100);
         worker_options.shutdown_grace_period = WAIT;
         worker_options
@@ -4154,7 +4154,7 @@ async fn a_failed_maintenance_pass_drains_the_tasks_in_flight_and_ends_the_run()
     fail_each_tick(&observer, "pass refused during work").await;
     // The run drains when its registry row reports `draining`. The handler still holds its task.
     tokio::time::timeout(WAIT, async {
-        while registry_draining(&observer, &worker_id).await != [true] {
+        while registry_draining(&observer, worker.worker_id()).await != [true] {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

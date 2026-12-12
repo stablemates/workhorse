@@ -246,7 +246,7 @@ async def domain_core(
     heartbeats = Heartbeats()
     options: dict[str, Any] = {
         "queue": "gate",
-        "worker_id": f"gate-{domain}",
+        "worker_name": f"gate-{domain}",
         "concurrency": 4,
         "heartbeat_ms": 200,
         "lease_ms": 5_000,

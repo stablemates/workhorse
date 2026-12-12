@@ -39,7 +39,7 @@ describe("batch handlers", () => {
     }
     const seen: string[][] = [];
     const worker = new Worker(queue, {
-      workerId: "batch-multi-queue-worker",
+      workerName: "batch-multi-queue-worker",
       queues: [firstQueue, secondQueue],
       concurrency: 4,
     }).handleBatch("batch-multi-queue", { maxSize: 2, lingerMs: 100 }, (items) => {
@@ -81,7 +81,7 @@ describe("batch handlers", () => {
       queue.enqueue("batch-full", { value: 3 }, { queue: queueName, priority: 50 }),
     ]);
     const worker = new Worker(queue, {
-      workerId: "batch-full-worker",
+      workerName: "batch-full-worker",
       queue: queueName,
       concurrency: 3,
     }).handleBatch<{ value: number }, { value: number }>(
@@ -121,7 +121,7 @@ describe("batch handlers", () => {
       { queue: queueName, maxAttempts: 1 },
     );
     const worker = new Worker(queue, {
-      workerId: "batch-mixed-worker",
+      workerName: "batch-mixed-worker",
       queue: queueName,
       concurrency: 3,
       retryDelayMs: 0,
@@ -191,7 +191,7 @@ describe("batch handlers", () => {
       ),
     );
     const worker = new Worker(queue, {
-      workerId: "batch-handler-failure-worker",
+      workerName: "batch-handler-failure-worker",
       queue: queueName,
       concurrency: 2,
     }).handleBatch("batch-handler-failure", { maxSize: 2, lingerMs: 100 }, () => {
@@ -266,7 +266,7 @@ describe("batch handlers", () => {
       (items: readonly BatchHandlerItem[]) => Array<{ status: "succeeded"; result: null }>
     >((items) => items.map(() => ({ status: "succeeded", result: null })));
     const worker = new Worker(queue, {
-      workerId: "batch-evidence-failure-worker",
+      workerName: "batch-evidence-failure-worker",
       queue: queueName,
       concurrency: 2,
     }).handleBatch("batch-evidence-failure", { maxSize: 2, lingerMs: 100 }, handler);
@@ -362,7 +362,7 @@ describe("batch handlers", () => {
       ),
     );
     const worker = new Worker(queue, {
-      workerId: "batch-invalid-outcome-worker",
+      workerName: "batch-invalid-outcome-worker",
       queue: queueName,
       concurrency: 2,
     }).handleBatch(
@@ -410,7 +410,7 @@ describe("batch handlers", () => {
         return statuses;
       });
     const worker = new Worker(unreservedQueue(queue), {
-      workerId,
+      workerName: workerId,
       queue: queueName,
       concurrency: 2,
       // 100 ms is the smallest supported heartbeat interval.
@@ -477,7 +477,7 @@ describe("batch handlers", () => {
     // it before the task states.
     let signalFailure: unknown;
     const worker = new Worker(queue, {
-      workerId: "batch-cancel-worker",
+      workerName: "batch-cancel-worker",
       queue: queueName,
       concurrency: 2,
       // The worker stops renewing a canceled member's lease, and acknowledge_cancel_v1 needs a live
@@ -522,7 +522,7 @@ describe("batch handlers", () => {
       { queue: queueName, executionTimeoutMs: 60_000 },
     );
     const worker = new Worker(queue, {
-      workerId: "batch-timeout-worker",
+      workerName: "batch-timeout-worker",
       queue: queueName,
       concurrency: 2,
     }).handleBatch<{ duration: string }, null>(
@@ -558,7 +558,7 @@ describe("batch handlers", () => {
     // it before the task states.
     let signalFailure: unknown;
     const worker = new Worker(queue, {
-      workerId: "batch-deadline-worker",
+      workerName: "batch-deadline-worker",
       queue: queueName,
       concurrency: 2,
       // The worker sees the passed deadline only in a heartbeat status. Below the smallest supported
@@ -630,7 +630,7 @@ describe("batch handlers", () => {
     }
     const batches: number[][] = [];
     const worker = new Worker(queue, {
-      workerId: "batch-policy-worker",
+      workerName: "batch-policy-worker",
       queue: queueName,
       concurrency: 4,
       pollMs: 10,
@@ -665,7 +665,7 @@ describe("batch handlers", () => {
     const entered = deferred();
     const release = deferred();
     const worker = new Worker(queue, {
-      workerId: "batch-drain-worker",
+      workerName: "batch-drain-worker",
       queue: queueName,
       concurrency: 2,
       pollMs: 10,
@@ -700,7 +700,7 @@ describe("batch handlers", () => {
     await queue.enqueue("batch-partial", { value: 1 }, { queue: queueName });
     await queue.enqueue("batch-partial", { value: 2 }, { queue: queueName });
     const worker = new Worker(queue, {
-      workerId: "batch-partial-worker",
+      workerName: "batch-partial-worker",
       queue: queueName,
       concurrency: 3,
     }).handleBatch<{ value: number }, null>(
@@ -730,7 +730,7 @@ describe("batch handlers", () => {
       await queue.enqueue(type, { value }, { queue: queueName });
     }
     const worker = new Worker(queue, {
-      workerId: "batch-types-worker",
+      workerName: "batch-types-worker",
       queue: queueName,
       concurrency: 4,
     })
@@ -759,7 +759,7 @@ describe("batch handlers", () => {
       ),
     );
     const createWorker = (workerId: string) =>
-      new Worker(queue, { workerId, queue: queueName, concurrency: 4 }).handleBatch<
+      new Worker(queue, { workerName: workerId, queue: queueName, concurrency: 4 }).handleBatch<
         { value: number },
         null
       >("batch-competing", { maxSize: 4, lingerMs: 20 }, (items) => {
@@ -804,7 +804,7 @@ describe("batch handlers", () => {
     const options = { maxSize: 2, lingerMs: 100 };
     const batches: number[][] = [];
     const worker = new Worker(queue, {
-      workerId: "batch-options-worker",
+      workerName: "batch-options-worker",
       queue: queueName,
       concurrency: 2,
     }).handleBatch<{ value: number }, null>("batch-options", options, (items) => {

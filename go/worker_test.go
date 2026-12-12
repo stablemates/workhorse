@@ -234,7 +234,7 @@ func executeWorkerSuspensionRaceFixture(t *testing.T, fixture workerRuntimeFixtu
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-suspension-race", Concurrency: 1,
+		Queue: queueName, WorkerName: new("go-suspension-race"), Concurrency: 1,
 		LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 		PollInterval:      5 * time.Millisecond,
@@ -338,7 +338,7 @@ func executeWorkerSuspensionReplayFixture(t *testing.T, fixture workerRuntimeFix
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-suspension-replay", Concurrency: 1,
+		Queue: queueName, WorkerName: new("go-suspension-replay"), Concurrency: 1,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -455,7 +455,7 @@ func TestHandlerContextReturnsTypedFenceErrorsForCheckpointAndWait(t *testing.T)
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-durability-stale", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-durability-stale"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +473,7 @@ func TestHandlerContextReturnsTypedFenceErrorsForCheckpointAndWait(t *testing.T)
 			ctx,
 			"SELECT workhorse.complete_v1($1::uuid, $2::text, $3::bigint, '{}'::jsonb)",
 			taskID,
-			"go-durability-stale",
+			worker.WorkerID(),
 			handlerContext.Task.FenceToken,
 		).Scan(&accepted); err != nil {
 			return nil, err
@@ -522,7 +522,7 @@ func TestHandlerContextCooldownForAnUnrelatedBudget(t *testing.T) {
 	if _, err := queue.Enqueue(ctx, "report", nil); err != nil {
 		t.Fatal(err)
 	}
-	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerID: "go-cooldown"})
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerName: new("go-cooldown")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestHandlerContextReportsAndReadsLatestProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-progress-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-progress-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -642,7 +642,7 @@ func TestHandlerContextReturnsTypedProgressFenceAndRateLimitErrors(t *testing.T)
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-progress-errors", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-progress-errors"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -673,7 +673,7 @@ func TestHandlerContextReturnsTypedProgressFenceAndRateLimitErrors(t *testing.T)
 			ctx,
 			"SELECT workhorse.complete_v1($1::uuid, $2::text, $3::bigint, '{}'::jsonb)",
 			taskID,
-			"go-progress-errors",
+			worker.WorkerID(),
 			handlerContext.Task.FenceToken,
 		).Scan(&accepted); err != nil {
 			return nil, err
@@ -742,7 +742,7 @@ func TestHandlerContextCoalescesWaitsAndCancelsOnSuspension(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-wait-coalescing", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-wait-coalescing"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1056,7 +1056,7 @@ func TestWorkerClaimsHandlesAndCompletesATask(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:         "go-worker",
-		WorkerID:      "go-worker-complete",
+		WorkerName:    new("go-worker-complete"),
 		LeaseDuration: time.Second,
 	})
 	if err != nil {
@@ -1151,7 +1151,7 @@ func TestContractSyncValidatesPayloadAndWorkerResult(t *testing.T) {
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-contract", WorkerID: "go-contract-worker", LeaseDuration: time.Second,
+		Queue: "go-contract", WorkerName: new("go-contract-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1212,7 +1212,7 @@ func TestWorkerRecordsFailureAndLetsPostgreSQLScheduleTheRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-worker-retry", WorkerID: "go-worker-retry", LeaseDuration: time.Second,
+		Queue: "go-worker-retry", WorkerName: new("go-worker-retry"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1282,13 +1282,13 @@ func TestWorkersCannotClaimTheSameTaskConcurrently(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-worker-exclusive", WorkerID: "go-worker-first", LeaseDuration: time.Second,
+		Queue: "go-worker-exclusive", WorkerName: new("go-worker-first"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	second, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-worker-exclusive", WorkerID: "go-worker-second", LeaseDuration: time.Second,
+		Queue: "go-worker-exclusive", WorkerName: new("go-worker-second"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1340,7 +1340,7 @@ func TestWorkerRunBoundsConcurrencyAndRefillsSlots(t *testing.T) {
 		}
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "bounded-worker", Concurrency: 2,
+		Queue: queueName, WorkerName: new("bounded-worker"), Concurrency: 2,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -1422,7 +1422,7 @@ func TestWorkerRunRotatesClaimsAcrossQueues(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queues: []string{"busy", "quiet"}, WorkerID: "rotation-worker", Concurrency: 1,
+		Queues: []string{"busy", "quiet"}, WorkerName: new("rotation-worker"), Concurrency: 1,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -1473,7 +1473,7 @@ func TestWorkerRunStopsClaimsAndDrainsWithinTheGracePeriod(t *testing.T) {
 		}
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "drain-worker", Concurrency: 2,
+		Queue: queueName, WorkerName: new("drain-worker"), Concurrency: 2,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 100 * time.Millisecond,
 	})
@@ -1551,7 +1551,7 @@ func TestWorkerRecordsARejectedSettlementAsALeaseLoss(t *testing.T) {
 	}
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-worker-stale", WorkerID: "go-worker-stale", LeaseDuration: time.Second,
+		Queue: "go-worker-stale", WorkerName: new("go-worker-stale"), LeaseDuration: time.Second,
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	if err != nil {
@@ -1584,7 +1584,7 @@ func TestWorkerRecordsARejectedSettlementAsALeaseLoss(t *testing.T) {
 		ctx,
 		"SELECT workhorse.complete_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)",
 		taskID,
-		"go-worker-stale",
+		worker.WorkerID(),
 		fence,
 		[]byte(`{"source":"competing-settlement"}`),
 	).Scan(&accepted); err != nil {
@@ -1640,7 +1640,7 @@ func executeWorkerHeartbeatFixture(t *testing.T, fixture workerRuntimeFixture) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             "go-worker-heartbeat",
-		WorkerID:          "go-worker-heartbeat",
+		WorkerName:        new("go-worker-heartbeat"),
 		LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 	})
@@ -1736,7 +1736,7 @@ func executeWorkerCancellationFixture(t *testing.T, fixture workerRuntimeFixture
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             "go-worker-cancel",
-		WorkerID:          "go-worker-cancel",
+		WorkerName:        new("go-worker-cancel"),
 		LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 	})
@@ -1888,7 +1888,7 @@ func executeWorkerExpirationFixture(t *testing.T, fixture workerRuntimeFixture) 
 	// only the worker's own request settles it here.
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            queueName,
+		WorkerName:          new(queueName),
 		LeaseDuration:       time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval:   time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 		MaintenanceInterval: time.Hour,
@@ -2121,7 +2121,7 @@ func executeWorkerLeaseLossFixture(t *testing.T, fixture workerRuntimeFixture) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             queueName,
-		WorkerID:          "lease-loss-worker",
+		WorkerName:        new("lease-loss-worker"),
 		LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 	})
@@ -2296,7 +2296,7 @@ func executeWorkerRefusedCompletionFixture(t *testing.T, fixture workerRuntimeFi
 		}
 		worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 			Queue:             queueName,
-			WorkerID:          queueName,
+			WorkerName:        new(queueName),
 			LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 			HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 			DisableRegistry:   true,
@@ -2401,7 +2401,7 @@ func TestWorkerMaintenanceRecoversAnExpiredPeerLease(t *testing.T) {
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             queueName,
-		WorkerID:          "recovery-worker",
+		WorkerName:        new("recovery-worker"),
 		LeaseDuration:     time.Second,
 		HeartbeatInterval: 100 * time.Millisecond,
 	})
@@ -2448,10 +2448,10 @@ func TestWorkerRegistryDeliversRemotePauseAndDeregisters(t *testing.T) {
 	})
 
 	queueName := "go-registry"
-	workerID := "go-registry-worker"
+	workerName := "go-registry-worker"
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:              queueName,
-		WorkerID:           workerID,
+		WorkerName:         &workerName,
 		PollInterval:       10 * time.Millisecond,
 		RegistryInterval:   100 * time.Millisecond,
 		ScheduleNamespaces: []string{"go-schedules"},
@@ -2460,6 +2460,7 @@ func TestWorkerRegistryDeliversRemotePauseAndDeregisters(t *testing.T) {
 		t.Fatal(err)
 	}
 	handled := make(chan struct{}, 1)
+	workerID := worker.WorkerID()
 	worker.Handle("registered", func(_ context.Context, _ any, _ *workhorse.HandlerContext) (any, error) {
 		handled <- struct{}{}
 		return nil, nil
@@ -2670,7 +2671,7 @@ func TestWorkerMaintenanceCadenceDoesNotWaitForAHandler(t *testing.T) {
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "maintenance-worker",
+		WorkerName:          new("maintenance-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        5 * time.Millisecond,
@@ -2741,7 +2742,7 @@ func TestWorkerParticipatesInSlowMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-slow-maintenance", WorkerID: "go-slow-maintenance-worker",
+		Queue: "go-slow-maintenance", WorkerName: new("go-slow-maintenance-worker"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2806,7 +2807,7 @@ func TestWorkerBindsTheDatabaseClockToMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-maintenance-time", WorkerID: "go-maintenance-time-worker",
+		Queue: "go-maintenance-time", WorkerName: new("go-maintenance-time-worker"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -2850,7 +2851,7 @@ func TestWorkerNotificationsWakeClaimsAndReconnectAfterListenerLoss(t *testing.T
 	queueName := "go-worker-notifications"
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "notification-worker",
+		WorkerName:          new("notification-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        5 * time.Second,
@@ -2926,7 +2927,7 @@ func TestWorkerPollingOnlyFallbackLogsAndClaimsOnThePollInterval(t *testing.T) {
 	queueName := "go-worker-polling-only"
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "polling-only-worker",
+		WorkerName:          new("polling-only-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        50 * time.Millisecond,
@@ -2983,7 +2984,7 @@ func TestWorkerPollingContinuesDuringNotificationReconnectBackoff(t *testing.T) 
 	queueName := "go-worker-notification-backoff"
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "notification-backoff-worker",
+		WorkerName:          new("notification-backoff-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        5 * time.Millisecond,
@@ -3165,7 +3166,7 @@ func TestWorkerClaimPathLeavesPromotionToTheMaintenanceTick(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queues: []string{"go-claim-statements", "go-claim-statements-secondary"}, WorkerID: "go-claim-statements",
+		Queues: []string{"go-claim-statements", "go-claim-statements-secondary"}, WorkerName: new("go-claim-statements"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3220,7 +3221,7 @@ func TestWorkerReleasesATaskOfAnUnregisteredTypeWithItsAttemptIntact(t *testing.
 	}
 
 	oldRelease, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-worker-release", WorkerID: "go-worker-release-old", LeaseDuration: time.Second,
+		Queue: "go-worker-release", WorkerName: new("go-worker-release-old"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3265,7 +3266,7 @@ func TestWorkerReleasesATaskOfAnUnregisteredTypeWithItsAttemptIntact(t *testing.
 	}
 
 	newRelease, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-worker-release", WorkerID: "go-worker-release-new", LeaseDuration: time.Second,
+		Queue: "go-worker-release", WorkerName: new("go-worker-release-new"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -3364,7 +3365,7 @@ func TestWorkerRunDeliversJSONStringValuesUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-string-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-string-worker"), LeaseDuration: time.Second,
 		PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {

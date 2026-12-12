@@ -47,7 +47,7 @@ class _RecordingExecutor:
 
 
 def _worker(executor: _RecordingExecutor) -> Worker:
-    return Worker(_Pool(), queue="clock", worker_id="clock-worker", _executor=executor)
+    return Worker(_Pool(), queue="clock", worker_name="clock-worker", _executor=executor)
 
 
 def test_psycopg_binds_the_text_now_and_not_a_local_time() -> None:
@@ -110,7 +110,7 @@ def test_a_fast_worker_clock_keeps_due_state_and_retention_on_the_database_clock
 ) -> None:
     with psycopg.connect(database_url, autocommit=True) as connection:
         _prepare(connection, "clock-skew-psycopg")
-        worker = Worker(worker_pool, worker_id="python-fast-clock-worker")  # noqa: F821
+        worker = Worker(worker_pool, worker_name="python-fast-clock-worker")  # noqa: F821
         monkeypatch.setattr(worker_module, "datetime", _FastDatetime)
 
         worker.run_once()
@@ -134,7 +134,7 @@ async def _run_fast_async_worker(
 async def test_a_fast_async_psycopg_worker_clock_keeps_maintenance_on_the_database_clock(
     database_url: str, async_psycopg_pool: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    worker = AsyncWorker.from_psycopg(async_psycopg_pool, worker_id="python-fast-clock-psycopg")
+    worker = AsyncWorker.from_psycopg(async_psycopg_pool, worker_name="python-fast-clock-psycopg")
     await _run_fast_async_worker(database_url, worker, "clock-skew-async-psycopg", monkeypatch)
 
 
@@ -142,5 +142,5 @@ async def test_a_fast_async_psycopg_worker_clock_keeps_maintenance_on_the_databa
 async def test_a_fast_asyncpg_worker_clock_keeps_maintenance_on_the_database_clock(
     database_url: str, asyncpg_pool: asyncpg.Pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    worker = AsyncWorker.from_asyncpg(asyncpg_pool, worker_id="python-fast-clock-asyncpg")
+    worker = AsyncWorker.from_asyncpg(asyncpg_pool, worker_name="python-fast-clock-asyncpg")
     await _run_fast_async_worker(database_url, worker, "clock-skew-asyncpg", monkeypatch)

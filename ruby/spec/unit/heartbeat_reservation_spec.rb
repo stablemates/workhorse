@@ -171,7 +171,7 @@ RSpec.describe "Worker heartbeat reservation" do
     end
     worker(disable_registry: false).run_once
     expect(first_checkout).to eq([])
-    expect(pool.statements.map(&:first)).to include(W::SqlCatalogue::REGISTER_WORKER_V1)
+    expect(pool.statements.map(&:first)).to include(W::SqlCatalogue::REGISTER_WORKER_V2)
     # The heartbeat connection and the readiness query.
     expect(pool.checkouts.value).to eq(2)
     wait_until { pool.held.empty? }
@@ -427,7 +427,7 @@ RSpec.describe "Worker heartbeat reservation" do
       done = deleted
       FakeLendingPool.new do |sql, params|
         case sql
-        when W::SqlCatalogue::REGISTER_WORKER_V1 then rows[params[0]] = params[1]
+        when W::SqlCatalogue::REGISTER_WORKER_V2 then rows[params[0]] = params[1]
         when W::SqlCatalogue::DEREGISTER_WORKER_V2
           stalled = first.make_false
           gate.wait(10) if stalled
@@ -440,7 +440,7 @@ RSpec.describe "Worker heartbeat reservation" do
 
     def registry_worker
       W::Worker.new(registry_pool, queues: ["default"], polling_only: true, poll_interval: 0.01, heartbeat: 0.1,
-        shutdown_grace: 0.1, registry_interval: 60, worker_id: "registered")
+        shutdown_grace: 0.1, registry_interval: 60, worker_name: "registered")
     end
 
     after { stall.set }
@@ -449,15 +449,15 @@ RSpec.describe "Worker heartbeat reservation" do
       stub_const("Stablemates::Workhorse::Worker::STARTUP_BUDGET_FLOOR", 0.3)
       subject = registry_worker
       subject.run_once
-      registrations = registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V1 }
+      registrations = registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V2 }
       expect { subject.run_once }.to raise_error(W::WorkerStartupError, /previous run did not end.*0\.3 s/)
-      expect(registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V1 }).to eq(registrations)
+      expect(registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V2 }).to eq(registrations)
     end
 
     it "ends a restart at a stop while the restart waits for a stop statement of the previous run" do
       subject = registry_worker
       subject.run_once
-      registrations = registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V1 }
+      registrations = registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V2 }
       runner = start(subject)
       wait_until { runner.backtrace&.any? { |line| line.include?("await_previous_stop") } }
 
@@ -466,7 +466,7 @@ RSpec.describe "Worker heartbeat reservation" do
       expect(runner.join(1)).not_to be_nil
       # The grace is 0.1 s and the unwind window 0.25 s. The old deregistration still waits.
       expect(monotonic - stopped).to be < 0.35
-      expect(registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V1 }).to eq(registrations)
+      expect(registry_pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V2 }).to eq(registrations)
       expect(subject.instance_variable_get(:@stop_statements)).not_to be_empty
     end
 
@@ -507,10 +507,10 @@ RSpec.describe "Worker heartbeat reservation" do
     it "lets no stop statement of the previous run delete the registry row of a new run" do
       subject = registry_worker
       subject.run_once
-      first_instance = registry["registered"]
+      first_instance = registry[subject.worker_id]
       runner = start(subject)
       wait_until do
-        registry["registered"] != first_instance ||
+        registry[subject.worker_id] != first_instance ||
           runner.backtrace&.any? { |line| line.include?("await_previous_stop") }
       end
 
@@ -518,7 +518,7 @@ RSpec.describe "Worker heartbeat reservation" do
       expect(deleted.wait(5)).to be(true)
       wait_until(2) do
         instance = subject.instance_variable_get(:@instance_id)
-        instance != first_instance && registry["registered"] == instance
+        instance != first_instance && registry[subject.worker_id] == instance
       end
     end
   end
@@ -589,7 +589,7 @@ RSpec.describe "Worker heartbeat reservation" do
     subject = W::Worker.new(hanging, queues: ["default"], polling_only: true, poll_interval: 0.01, heartbeat: 0.1,
       shutdown_grace: 0.2, registry_interval: 0.1)
     runner = Thread.new { subject.run }
-    wait_until { hanging.statements.any? { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V1 } }
+    wait_until { hanging.statements.any? { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V2 } }
     stopped = monotonic
     subject.stop
     expect(runner.join(5)).not_to be_nil

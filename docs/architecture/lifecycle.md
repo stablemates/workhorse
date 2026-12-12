@@ -1360,6 +1360,11 @@ heartbeat interval](#supported-heartbeat-interval)).
 - If the caller supplies both options, the worker throws.
 - If the caller omits both options, the worker uses `WorkerQueueApi.defaultQueue`.
 
+The SDK generates one opaque ID from the host name, process ID and a fresh UUID v4 before the
+worker can claim. It keeps the ID for the life of the object, including runs without registration.
+Only a later run of the same object can reuse that ID. In Python and Ruby, construct the worker
+in the child after a fork. See [restart behavior](../parity.md#restart-of-one-worker).
+
 One worker identity, pause state, and `concurrency` budget cover the complete configured queue set.
 
 #### Dispatch loop
@@ -2627,7 +2632,7 @@ code 0 if the drain completed in that window after a signal, and with code 1 oth
 
 **Deregistration order.** A registration write can wait for a pooled connection or for the
 `workhorse:worker-registry:<id>` advisory lock, and then commit after the stop deadline. If the
-delete ran first, `register_worker_v1` would write the row of the stopped run again, with
+delete ran first, `register_worker_v2` would write the row of the stopped run again, with
 `draining = false`. The row would then stay until `prune_worker_registry_v1` removes it. Thus the
 TypeScript and Python workers send `deregister_worker_v2` only after each registration write of the
 run has settled:

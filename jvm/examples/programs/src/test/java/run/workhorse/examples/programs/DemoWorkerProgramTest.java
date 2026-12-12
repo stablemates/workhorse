@@ -105,12 +105,14 @@ class DemoWorkerProgramTest {
         StdoutLogWriter.replaceProcess(
             new StdoutLogWriter(
                 line -> stdout.add(new String(line, StandardCharsets.UTF_8)), message -> {}));
+    String workerId;
     try {
       Worker worker =
           DemoWorkerProgram.buildWorker(
               DemoWorkerProgram.dataSource("postgres://demo@localhost:5432/demo"),
               Optional.empty(),
               "demo-jvm-stdout");
+      workerId = worker.workerId();
       worker.pause();
     } finally {
       StdoutLogWriter.replaceProcess(previous);
@@ -122,7 +124,7 @@ class DemoWorkerProgramTest {
     assertEquals(1, paused.size(), stdout.toString());
     String line = paused.get(0);
     assertTrue(line.endsWith("}\n"), line);
-    assertTrue(line.contains("\"workhorse.worker.id\":\"demo-jvm-stdout\""), line);
+    assertTrue(line.contains("\"workhorse.worker.id\":\"" + workerId + "\""), line);
     assertTrue(line.contains("\"scope\":{\"name\":\"workhorse\"}"), line);
   }
 
@@ -336,8 +338,8 @@ class DemoWorkerProgramTest {
 
   @Test
   void itNamesEachWorkerAfterItsRuntimeAndKeepsTheNameProcessUnique() {
-    String first = DemoWorkerProgram.workerId();
-    String second = DemoWorkerProgram.workerId();
+    String first = DemoWorkerProgram.workerName();
+    String second = DemoWorkerProgram.workerName();
     assertTrue(first.startsWith("demo-jvm-"), first);
     assertTrue(second.startsWith("demo-jvm-"), second);
     assertNotEquals(first, second);

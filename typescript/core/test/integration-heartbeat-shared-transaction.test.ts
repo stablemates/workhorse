@@ -51,7 +51,7 @@ describe("heartbeat transaction shared by the workers of a pool", () => {
     const handled = new Map<string, number>();
     const workers = Array.from({ length: WORKERS }, (_, index) =>
       new Worker(slowQueue, {
-        workerId: `shared-transaction-worker-${index}`,
+        workerName: `shared-transaction-worker-${index}`,
         queue: "heartbeat-shared-transaction",
         concurrency: CONCURRENCY,
         leaseMs: 3_000,

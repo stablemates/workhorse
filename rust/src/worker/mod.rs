@@ -68,7 +68,7 @@ const MAX_EMPTY_POLL: Duration = Duration::from_secs(5);
 const LISTENER_STARTUP_GRACE: Duration = Duration::from_secs(5);
 const MAX_NOTIFICATION_DELAY_MS: u128 = 50;
 const MAX_CONCURRENCY: usize = 100;
-// register_worker_v1 takes each maintenance, routine, and registry interval as a PostgreSQL
+// register_worker_v2 takes each maintenance, routine, and registry interval as a PostgreSQL
 // integer, and its check refuses a value below 100 ms. Every SDK accepts this range (ADR 0112).
 const MIN_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_INTERVAL: Duration = Duration::from_millis(i32::MAX as u64);
@@ -155,8 +155,7 @@ pub type RetryDelay = Arc<dyn Fn(i32, &ClaimedTask) -> Option<Duration> + Send +
 pub struct WorkerOptions {
     /// The queues claimed round-robin. Empty names and duplicates are dropped.
     pub queues: Vec<String>,
-    /// Defaults to `{host}-{pid}-{random}`.
-    pub worker_id: Option<String>,
+    pub worker_name: Option<String>,
     /// Concurrent handler executions, between 1 and 100.
     pub concurrency: usize,
     /// Slot cohorts for fast-tier dispatch, between 1 and `concurrency` (ADR 0076, rules 10 to
@@ -208,7 +207,7 @@ impl Default for WorkerOptions {
     fn default() -> Self {
         Self {
             queues: vec!["default".into()],
-            worker_id: None,
+            worker_name: None,
             concurrency: 1,
             cohorts: None,
             lease_duration: DEFAULT_LEASE,
@@ -235,7 +234,6 @@ impl std::fmt::Debug for WorkerOptions {
         formatter
             .debug_struct("WorkerOptions")
             .field("queues", &self.queues)
-            .field("worker_id", &self.worker_id)
             .field("concurrency", &self.concurrency)
             .field("cohorts", &self.cohorts)
             .field("lease_duration", &self.lease_duration)
@@ -279,6 +277,14 @@ fn jitter(delay: Duration) -> Duration {
     delay.mul_f64(0.9 + 0.2 * random_fraction()).max(Duration::from_millis(1))
 }
 
+fn worker_uuid(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<Uuid, Error> {
+    let mut bytes = [0; 16];
+    fill(&mut bytes).map_err(|_| Error::invalid("worker ID could not be generated"))?;
+    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
+}
+
 fn hostname() -> String {
     #[cfg(unix)]
     {
@@ -301,6 +307,12 @@ fn validate(
     pool: &deadpool_postgres::Pool,
 ) -> Result<Duration, Error> {
     let invalid = |message: &str| Err(Error::invalid(message));
+    if let Some(name) = &options.worker_name {
+        if name.is_empty() || name.contains('\0') {
+            return invalid("worker name must be non-empty Unicode text without U+0000");
+        }
+        crate::names::check("worker name", name)?;
+    }
     options.queues = unique_names(&options.queues);
     if options.queues.is_empty() {
         return invalid("worker queues must contain at least one non-empty queue name");
@@ -771,11 +783,19 @@ impl Worker {
         let log = log?;
         let heartbeat_interval = validate(&mut options, &pool)?;
         let hostname = hostname();
-        let worker_id =
-            options.worker_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| {
-                let suffix = format!("{:016x}", Uuid::new_v4().as_u128() as u64);
-                format!("{hostname}-{}-{suffix}", std::process::id())
-            });
+        let suffix = format!("-{}-{}", std::process::id(), worker_uuid(getrandom::fill)?);
+        let mut worker_id: String = hostname
+            .chars()
+            .take(200 - suffix.len())
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || "_.-".contains(character) {
+                    character
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        worker_id.push_str(&suffix);
         let listener_expected = !options.polling_only && options.listen_config.is_some();
         let poll_interval = options.poll_interval.unwrap_or(if listener_expected {
             LISTENING_POLL
@@ -1922,7 +1942,7 @@ impl Inner {
         let rows = self
             .statements()
             .rows(
-                sql::REGISTER_WORKER_V1,
+                sql::REGISTER_WORKER_V2,
                 &[
                     &self.worker_id,
                     &instance,
@@ -1942,6 +1962,7 @@ impl Inner {
                     &sql::CLIENT_PROTOCOL_VERSION,
                     &"rust",
                     &env!("CARGO_PKG_VERSION"),
+                    &options.worker_name,
                 ],
             )
             .await?;
@@ -2547,6 +2568,14 @@ fn recovery_retries(retried: i32, dimensions: &Value) -> Vec<(String, String, u6
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_unavailable_random_source_refuses_the_worker_id() {
+        let error = worker_uuid(|_| Err(getrandom::Error::UNSUPPORTED)).unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidArgument(message) if message == "worker ID could not be generated")
+        );
+    }
+
     /// `docs/architecture/schema-and-protocol.md` and `tests/worker_postgres.rs` state these two
     /// values. A change to a window must change them in the same commit.
     #[test]
@@ -2991,7 +3020,7 @@ mod tests {
         assert!(recovery_retries(0, &Value::Null).is_empty());
     }
 
-    // SM-1668 PAR-09 (ADR 0112): register_worker_v1 takes each interval as a PostgreSQL integer,
+    // SM-1668 PAR-09 (ADR 0112): register_worker_v2 takes each interval as a PostgreSQL integer,
     // and its check refuses a value below 100 ms. Every SDK accepts 100 through 2147483647 ms.
     #[tokio::test]
     async fn intervals_accept_100_ms_through_the_sql_integer_limit() {

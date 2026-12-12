@@ -22,7 +22,7 @@ class _Pool:
 
 
 def _worker(**options: Any) -> Worker:
-    return Worker(_Pool(), queue="defaults", worker_id="defaults-worker", **options)
+    return Worker(_Pool(), queue="defaults", worker_name="defaults-worker", **options)
 
 
 def _task(attempt: int = 2) -> ClaimedTask:

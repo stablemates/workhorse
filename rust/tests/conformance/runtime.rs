@@ -180,7 +180,7 @@ pub(crate) fn options(fixture: &Value) -> WorkerOptions {
     {
         let mut worker_options = WorkerOptions::default();
         worker_options.queues = vec![queue_name(fixture)];
-        worker_options.worker_id = Some(format!("rust-{}", text(fixture, "id")));
+        worker_options.worker_name = Some(format!("rust-{}", text(fixture, "id")));
         worker_options.polling_only = true;
         worker_options.disable_registry = true;
         worker_options.poll_interval = Some(Duration::from_millis(5));
@@ -419,7 +419,7 @@ fn fixture_message(message: &Value) -> Checked<String> {
 fn options_without_queue() -> WorkerOptions {
     {
         let mut worker_options = WorkerOptions::default();
-        worker_options.worker_id = Some(format!("rust-failure-{}", Uuid::new_v4()));
+        worker_options.worker_name = Some(format!("rust-failure-{}", Uuid::new_v4()));
         worker_options.polling_only = true;
         worker_options.disable_registry = true;
         worker_options.poll_interval = Some(Duration::from_millis(5));
@@ -1820,7 +1820,7 @@ async fn type_filtered_claim(database: &ScratchDatabase, fixture: &Value) -> Che
         let worker = worker(database, 4, {
             let mut worker_options = options(fixture);
             worker_options.queues = vec![name.clone()];
-            worker_options.worker_id = Some(format!("rust-{}-{tier}", text(fixture, "id")));
+            worker_options.worker_name = Some(format!("rust-{}-{tier}", text(fixture, "id")));
             worker_options.concurrency =
                 usize::try_from(number(fixture, "concurrency")).expect("a positive concurrency");
             worker_options.lease_duration = millis(fixture, "leaseMs");
@@ -3038,7 +3038,7 @@ async fn refused_completion_case(
     let worker = worker(database, 4, {
         let mut worker_options = lease_options(fixture);
         worker_options.queues = vec![queue_name.clone()];
-        worker_options.worker_id = Some(format!("rust-{}-{cause}", text(fixture, "id")));
+        worker_options.worker_name = Some(format!("rust-{}-{cause}", text(fixture, "id")));
         // With an interval of one hour, only the tick before the claim runs. A later tick
         // could settle the changed boundary before the completion write.
         worker_options.maintenance_interval = Duration::from_secs(3600);

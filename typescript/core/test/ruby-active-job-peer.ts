@@ -25,7 +25,10 @@ try {
     process.stdout.write(await queue.enqueue(taskType, JSON.parse(payload ?? "{}") as Json));
   } else {
     let received: Json | undefined;
-    const worker = new Worker(queue, { queue: queueName, workerId: "typescript-active-job-peer" });
+    const worker = new Worker(queue, {
+      queue: queueName,
+      workerName: "typescript-active-job-peer",
+    });
     worker.handle(taskType, async (input) => {
       received = input;
       return {};

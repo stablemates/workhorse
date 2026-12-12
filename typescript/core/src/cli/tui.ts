@@ -85,7 +85,24 @@ export function createTuiState(
   };
 }
 
-function viewBody(state: TuiState): string[] {
+function wrapWorkerLine(text: string, columns: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  let used = 0;
+  for (const character of text) {
+    const maxWidth = character.charCodeAt(0) < 128 ? 1 : 2;
+    if (used + maxWidth > columns) {
+      lines.push(line);
+      line = "";
+      used = 0;
+    }
+    line += character;
+    used += maxWidth;
+  }
+  return [...lines, line];
+}
+
+function viewBody(state: TuiState, columns: number): string[] {
   switch (state.view) {
     case "tasks":
       return formatTable(TASKS_TABLE_HEADERS, tasksTableRows(state.tasks)).split("\n");
@@ -99,8 +116,18 @@ function viewBody(state: TuiState): string[] {
       return formatTable(SCHEDULES_TABLE_HEADERS, schedulesTableRows(state.schedules)).split("\n");
     case "failures":
       return formatTable(FAILURES_TABLE_HEADERS, failuresTableRows(state.failures)).split("\n");
-    case "workers":
-      return formatTable(WORKERS_TABLE_HEADERS, workersTableRows(state.workers)).split("\n");
+    case "workers": {
+      const rows = workersTableRows(state.workers);
+      const table = formatTable(WORKERS_TABLE_HEADERS, rows).split("\n");
+      if (!rows.length || table.every((line) => wrapWorkerLine(line, columns).length === 1))
+        return table;
+      return rows.flatMap((row) => {
+        const fields = row.map((cell, index) => `${WORKERS_TABLE_HEADERS[index]} ${cell}`);
+        return [fields.slice(0, 2), fields.slice(2, 5), fields.slice(5)].flatMap((group) =>
+          wrapWorkerLine(group.join("  "), columns),
+        );
+      });
+    }
     case "health":
       return state.health === null ? ["Loading health…"] : healthLines(state.health);
   }
@@ -129,7 +156,11 @@ export function renderTuiFrame(state: TuiState, columns = 120, rows = 40): strin
     `workhorse tui — ${state.database}` +
     `${state.environment === null ? " (read-only)" : ""} — ${state.view}` +
     `${state.refreshedAt === null ? "" : ` — refreshed ${state.refreshedAt.toISOString().slice(11, 19)}Z`}`;
-  const lines = [title, "".padEnd(Math.min(title.length, columns), "─"), ...viewBody(state)];
+  const lines = [
+    title,
+    "".padEnd(Math.min(title.length, columns), "─"),
+    ...viewBody(state, columns),
+  ];
   if (state.message !== null) lines.push("", state.message);
   const clipped = lines.slice(0, Math.max(rows - 2, 3)).map((line) => line.slice(0, columns));
   clipped.push("", footer(state).slice(0, columns));

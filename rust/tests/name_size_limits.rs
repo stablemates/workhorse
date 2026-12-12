@@ -180,9 +180,27 @@ async fn a_schedule_refuses_a_task_type_or_a_queue_name_of_257_bytes() {
 }
 
 #[tokio::test]
+async fn worker_identity() {
+    let make = |name: String| {
+        let mut options = WorkerOptions::default();
+        options.worker_name = Some(name);
+        Worker::new(unused_pool(), options)
+    };
+    let first = make(at_the_limit()).unwrap();
+    assert_ne!(first.worker_id(), make(at_the_limit()).unwrap().worker_id());
+    let id = first.worker_id();
+    assert!(id.len() <= 200);
+    assert_eq!(Uuid::parse_str(&id[id.len() - 36..]).unwrap().get_version_num(), 4);
+    for invalid in [String::new(), "\0".into(), format!("{}\0", past_the_limit())] {
+        assert!(make(invalid).is_err());
+    }
+    assert_name_size_limit(make(past_the_limit()).err().unwrap(), "worker name");
+}
+
+#[tokio::test]
 async fn a_worker_refuses_a_secondary_queue_name_of_257_bytes() {
     let mut options = WorkerOptions::default();
-    options.worker_id = Some("names".into());
+    options.worker_name = Some("names".into());
     options.queues = vec!["mail".into(), past_the_limit()];
     let Err(error) = Worker::new(unused_pool(), options) else {
         panic!("the worker must refuse the name");

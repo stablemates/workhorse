@@ -25,9 +25,10 @@ class OperationsKotlinExamplesTest {
             dataSource,
             OperationsActor("dana@example.com"),
             "kotlin-${UUID.randomUUID()}",
+            worker.workerId(),
           )
         }
-      assertTrue(workers.any { it.workerId() == "billing-worker-1" })
+      assertTrue(workers.any { it.workerId() == worker.workerId() })
       val pause = checkNotNull(result)
       assertTrue(pause.paused())
       assertEquals("dana@example.com", pause.pausedBy())

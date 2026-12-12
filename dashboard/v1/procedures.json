@@ -5415,6 +5415,16 @@
               "id": {
                 "type": "string"
               },
+              "workerName": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
               "queue": {
                 "type": "string"
               },
@@ -9380,6 +9390,16 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "workerName": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "queues": {
           "type": "array",

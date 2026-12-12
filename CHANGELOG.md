@@ -16,13 +16,43 @@ The supported Node.js and PostgreSQL versions and the schema compatibility guara
 [`docs/compatibility.md`](docs/compatibility.md). The release process is in
 [`docs/releasing.md`](docs/releasing.md).
 
-Workhorse is stable from 1.0.0 and follows Semantic Versioning: a 1.x minor or patch release does
+Except for the worker ID change below, Workhorse follows Semantic Versioning from 1.0.0: a 1.x minor or patch release does
 not break a [governed surface](docs/versioning.md#governed-surfaces). The 0.x releases were a
 public beta, and any 0.x minor release could change behaviour. From `0.1.0` the schema upgrades in
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
+
+### Breaking change: the SDK generates the worker ID (SM-2138)
+
+The next minor release makes an exception to SemVer. There is no deprecation period.
+Each worker gets a read-only ID at construction, even without registration. Do not parse its suffix.
+
+- Remove the worker ID option or change it to a display name. Rebuild applications that use the
+  removed members. Use `workerName` in TypeScript, Java and Kotlin, `worker_name` in Python, Ruby
+  and Rust, and `WorkerName` in Go and .NET. Use `workhorse.worker.worker-name` in Spring Boot and
+  `Workhorse:Worker:WorkerName` in .NET configuration. Shorten labels to 1 through 256 UTF-8 bytes.
+- In Go, use keyed `WorkerRegistryEntry` literals to allow for the new `WorkerName` field.
+  Read the generated ID with `worker.WorkerID()`.
+- In Java, add `workerName` after `workerId` in `WorkerInfo` record patterns before you recompile.
+  The earlier constructor still works.
+- In Python, pass `worker_name` instead of assigning to `Worker.worker_id`. In Python and Ruby,
+  construct a worker in the child after a fork. In TypeScript, add `worker name` to exhaustive
+  checks of `NameSizeLimitError.kind`.
+- Before each pause or resume, read the exact ID from the worker or registry. Do not save a
+  replacement ID in deployment configuration. Names can repeat. Stop a script that needs one
+  live match if it finds none or more than one. Pause the queue to stop claims across deployments.
+- Remove old IDs from `configuredWorkers` as workers leave. Supply a generated ID to show a
+  worker before registration. For dashboards and alerts, find current IDs by name or filter by
+  queue. Keep historical ID and name pairs outside Workhorse. After a crash, allow for a temporary
+  `offline` count in `workhorse.worker.count`.
+
+Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
+and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
+starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
+require schema 121. Migration 0123 validates the constraint at schema 122.
+Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Warn about an empty task table estimate (SM-2139)
 
@@ -47,7 +77,7 @@ Queue and key rates still count starts. Concurrency limits still count tasks.
   `waitingForTokens` and `aboveBurst`. See [rate limits](docs/guides/250-rate-limits.md#charge-a-different-cost-for-each-start).
 
 Migration 0120 adds the cost and `budget_status_v2`. Migration 0121 validates the new checks.
-The SDK requires schema version 120 and SQL protocol 5. Run `workhorse schema migrate` before
+The SDK requires schema version 121 and SQL protocol 5. Run `workhorse schema migrate` before
 you roll out this release.
 
 ### Identify a failed task that blocks redrive (SM-2135)

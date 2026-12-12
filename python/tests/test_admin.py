@@ -80,7 +80,7 @@ def _prepare_admin_fixture(database_url: str) -> AdminFixture:
     worker_id = "python-admin-worker"
     with psycopg.connect(database_url, autocommit=True) as connection:
         assert (
-            Worker(worker_pool, queue="admin-failure", worker_id=worker_id)
+            Worker(worker_pool, queue="admin-failure", worker_name=worker_id)
             .handle("admin.failure", _raise_failure)
             .run_once()
             is True
@@ -110,13 +110,13 @@ def _prepare_admin_fixture(database_url: str) -> AdminFixture:
             ),
         )
         assert (
-            Worker(worker_pool, queue="admin-durable", worker_id="python-admin-durable")
+            Worker(worker_pool, queue="admin-durable", worker_name="python-admin-durable")
             .handle("admin.durable", _durable_wait)
             .run_once()
             is True
         )
         assert (
-            Worker(worker_pool, queue="admin-human", worker_id="python-admin-human")
+            Worker(worker_pool, queue="admin-human", worker_name="python-admin-human")
             .handle("admin.human", _human_wait)
             .run_once()
             is True

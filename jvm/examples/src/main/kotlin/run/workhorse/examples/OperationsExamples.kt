@@ -13,18 +13,19 @@ import run.workhorse.kotlin.setWorkerPausedSuspend
 
 /** The Kotlin snippet of the site page about operations. */
 object OperationsKotlinExamples {
-  /** Lists the fleet and pauses `billing-worker-1`. Returns the fleet and the pause. */
+  /** Lists the fleet and pauses one worker. Returns the fleet and the pause. */
   suspend fun pauseWorker(
     dataSource: DataSource,
     actor: OperationsActor,
     incidentId: String,
+    workerId: String,
   ): Pair<List<WorkerInfo>, WorkerPauseResult?> {
     // docs:start kotlin-operations-pause-worker
     val admin = Admin(ConnectionSource.of(dataSource))
     val workers = admin.listWorkersSuspend()
     val result =
       admin.setWorkerPausedSuspend(
-        "billing-worker-1",
+        workerId,
         true,
         AdminAudit(actor.email, "investigating slow provider", incidentId),
       )

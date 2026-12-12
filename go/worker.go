@@ -2,8 +2,6 @@ package workhorse
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -293,7 +291,7 @@ func (err *PayloadDecodeError) Unwrap() error { return err.Err }
 type WorkerOptions struct {
 	Queue         string
 	Queues        []string
-	WorkerID      string
+	WorkerName    *string
 	Concurrency   int
 	LeaseDuration time.Duration
 	// HeartbeatInterval defaults to the larger of 100 ms and a third of LeaseDuration, and it must
@@ -363,6 +361,7 @@ type Worker struct {
 	// fastTierQueues holds the queues whose last claim PostgreSQL answered on the fast tier.
 	fastTierQueues    map[string]struct{}
 	workerID          string
+	workerName        *string
 	concurrency       int
 	cohorts           int
 	leaseDuration     time.Duration
@@ -556,9 +555,21 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 	if len(uniqueQueues) == 0 {
 		return nil, errors.New(workerQueuesMessage)
 	}
-	workerID := options.WorkerID
-	if workerID == emptyString {
-		workerID = defaultWorkerID()
+	var workerName *string
+	if options.WorkerName != nil {
+		name := *options.WorkerName
+		if name == emptyString || !utf8.ValidString(name) || strings.ContainsRune(name, 0) {
+			return nil, errors.New(workerNameMessage)
+		}
+		if err := checkNameSize(workerNameKind, name); err != nil {
+			return nil, err
+		}
+		workerName = &name
+	}
+	hostname := workerHostname()
+	workerID, err := generateWorkerID(hostname)
+	if err != nil {
+		return nil, err
 	}
 	leaseDuration := options.LeaseDuration
 	if leaseDuration == 0 {
@@ -670,6 +681,7 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 		queues:                     uniqueQueues,
 		queueAskedAt:               make(map[string]time.Time, len(uniqueQueues)),
 		workerID:                   workerID,
+		workerName:                 workerName,
 		concurrency:                concurrency,
 		cohorts:                    cohorts,
 		leaseDuration:              leaseDuration,
@@ -683,7 +695,7 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 		routineClock:               sinceMonotonicEpoch,
 		registryInterval:           registryInterval,
 		registryEnabled:            !options.DisableRegistry,
-		hostname:                   workerHostname(),
+		hostname:                   hostname,
 		scheduleNamespaces:         scheduleNamespaces,
 		scheduleCatchupLimit:       scheduleCatchupLimit,
 		shutdownGracePeriod:        shutdownGracePeriod,
@@ -1793,6 +1805,7 @@ func (worker *Worker) refreshRegistration(ctx context.Context, executor Executor
 		ProtocolVersion,
 		sdkLanguage,
 		Version,
+		worker.workerName,
 	)
 	if err == nil && len(rows) != 1 {
 		err = errors.New(invalidWorkerRegistrationResultMessage)
@@ -4606,7 +4619,7 @@ func (worker *Worker) releaseOwned(
 }
 
 // validWorkerInterval reports whether a maintenance, routine, or registry interval is a whole number
-// of milliseconds from 100 through 2147483647. register_worker_v1 takes each one as a PostgreSQL
+// of milliseconds from 100 through 2147483647. register_worker_v2 takes each one as a PostgreSQL
 // integer, and its check refuses a value below 100, so every SDK accepts this range (ADR 0112).
 func validWorkerInterval(interval time.Duration) bool {
 	return interval >= 100*time.Millisecond && interval <= 2147483647*time.Millisecond &&
@@ -5113,16 +5126,26 @@ func utf8Prefix(text string, maxBytes int) string {
 func workerHostname() string {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == emptyString {
-		return defaultWorkerName
+		return fallbackWorkerHostname
 	}
 	return hostname
 }
 
-func defaultWorkerID() string {
-	hostname := workerHostname()
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return fmt.Sprintf(workerIDFallbackFormat, hostname, os.Getpid())
+func generateWorkerID(hostname string) (string, error) {
+	random, ok := newUUID()
+	if !ok {
+		return emptyString, errors.New(workerIDMessage)
 	}
-	return fmt.Sprintf(workerIDFormat, hostname, os.Getpid(), hex.EncodeToString(suffix[:]))
+	suffix := fmt.Sprintf(workerIDSuffixFormat, os.Getpid(), random)
+	host := strings.Map(func(char rune) rune {
+		if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune(workerHostPunctuation, char) {
+			return char
+		}
+		return '-'
+	}, hostname)
+	return host[:min(len(host), 200-len(suffix))] + suffix, nil
+}
+
+func (worker *Worker) WorkerID() string {
+	return worker.workerID
 }

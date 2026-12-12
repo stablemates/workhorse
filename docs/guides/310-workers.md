@@ -586,7 +586,7 @@ More detail: [Schema and SQL protocol: Shutdown grace period](../architecture/sc
 <summary>Reference: Rust shutdown</summary>
 
 - The deadline is fixed when the dispatcher observes `shutdown`. Claims in flight, the draining
-  `register_worker_v1` refresh, and running handlers all spend from it.
+  `register_worker_v2` refresh, and running handlers all spend from it.
 - A claim that is still pending at the deadline is dropped. Any task it claimed stays leased until
   recovery.
 - Handlers that still run when grace ends see `CancelReason::Shutdown` and get 250 ms to unwind.
@@ -698,6 +698,12 @@ A pause is cooperative, as [cancellation](120-cancellation.md) is. Tasks that al
 to completion. If work must stop durably and stay stopped after worker restarts, pause the queue
 with `Admin.pauseQueue`, not the worker.
 
+The SDK generates the worker ID. A worker name is an optional display label, not a selector.
+`workhorse admin workers` shows the full ID and name. Read the current ID before each pause or
+resume. If a script needs one live worker with a name, stop on zero or multiple matches. Never
+use the name in place of the ID. A replacement does not inherit a pause. Pause the queue to stop
+claims across deployments.
+
 <details>
 <summary>Reference: operator pause</summary>
 
@@ -705,7 +711,7 @@ with `Admin.pauseQueue`, not the worker.
   `Admin.setWorkerPaused`. An unregistered worker ID exits 1 with `is not registered`.
 - `set_worker_paused_v1` validates `paused_by` (1 to 200 characters), `paused_reason` (1 to 2,000
   characters), and the request ID (1 to 512 UTF-8 bytes).
-- Each worker start announces a new `instance_id`. `register_worker_v1` keeps the pause only while
+- Each worker start announces a new `instance_id`. `register_worker_v2` keeps the pause only while
   that instance continues to refresh. A new instance of the same worker ID clears the pause.
 - `prune_worker_registry_v1` keeps a row for at least three of its `registry_interval_ms`. When it
   removes a paused row, `worker_pause_tombstone` keeps the pause of that `instance_id` for one day
@@ -762,12 +768,12 @@ operator stopped.
 <details>
 <summary>Reference: registration</summary>
 
-`register_worker_v1` publishes these values in one round trip and returns the `paused` flag:
+`register_worker_v2` publishes these values in one round trip and returns the `paused` flag:
 
 - `queue_names`, `schedule_namespaces`, `concurrency`, and `lease_ms`;
 - `heartbeat_ms`, `poll_ms`, `maintenance_interval_ms`, and `maintenance_routine_poll_ms`;
 - `registry_interval_ms`, `active_slots`, and `draining`;
-- `client_protocol_version`, `sdk_language`, and `sdk_version`.
+- `client_protocol_version`, `sdk_language`, `sdk_version`, and `worker_name`.
 
 | SDK        | Refresh interval                   | Default | Opt-out                           |
 | ---------- | ---------------------------------- | ------- | --------------------------------- |

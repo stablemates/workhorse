@@ -34,7 +34,7 @@ export function createDedicatedWorker(databaseUrl) {
     },
     workers: [
       {
-        options: { concurrency: 8, workerId: "orders-worker" },
+        options: { concurrency: 8, workerName: "orders-worker" },
         configure(worker) {
           worker.handle("order.accepted", async (payload, context) =>
             context.checkpoint("prepare", async () => ({ payload, prepared: true })),

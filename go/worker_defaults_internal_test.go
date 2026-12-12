@@ -31,7 +31,7 @@ func unconnectedPool(t *testing.T) *pgxpool.Pool {
 func newDefaultWorker(t *testing.T, options WorkerOptions) *Worker {
 	t.Helper()
 	options.Queue = "defaults"
-	options.WorkerID = "defaults-worker"
+	options.WorkerName = new("defaults-worker")
 	worker, err := NewWorker(unconnectedPool(t), options)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestWorkerRoutineClockIsMonotonic(t *testing.T) {
 func TestWorkerRejectsAnUnusableMaintenanceRoutineInterval(t *testing.T) {
 	if _, err := NewWorker(unconnectedPool(t), WorkerOptions{
 		Queue:                      "defaults",
-		WorkerID:                   "defaults-worker",
+		WorkerName:                 new("defaults-worker"),
 		MaintenanceRoutineInterval: 500 * time.Microsecond,
 	}); err == nil {
 		t.Fatal("expected a sub-millisecond routine interval to be rejected")
@@ -279,7 +279,7 @@ func TestWorkerRefusesANegativeFractionalOrOverlongShutdownGrace(t *testing.T) {
 		24*time.Hour + time.Millisecond, time.Duration(math.MaxInt64 / int64(time.Millisecond) * int64(time.Millisecond)),
 	} {
 		_, err := NewWorker(unconnectedPool(t), WorkerOptions{
-			Queue: "defaults", WorkerID: "defaults-worker", ShutdownGracePeriod: grace,
+			Queue: "defaults", WorkerName: new("defaults-worker"), ShutdownGracePeriod: grace,
 		})
 		if err == nil || err.Error() != workerShutdownGraceRangeMessage {
 			t.Fatalf("grace %s: got %v, want %q", grace, err, workerShutdownGraceRangeMessage)
@@ -328,7 +328,7 @@ func TestWorkerRefusesAMaintenanceOrRegistryIntervalOutsideTheRange(t *testing.T
 			func(options *WorkerOptions, value time.Duration) { options.RegistryInterval = value }},
 	} {
 		for _, value := range refused {
-			options := WorkerOptions{Queue: "defaults", WorkerID: "defaults-worker"}
+			options := WorkerOptions{Queue: "defaults", WorkerName: new("defaults-worker")}
 			testCase.set(&options, value)
 			if _, err := NewWorker(unconnectedPool(t), options); err == nil || err.Error() != testCase.message {
 				t.Errorf("%s %s: got %v, want %q", testCase.option, value, err, testCase.message)
@@ -361,7 +361,7 @@ func TestWorkerRefusesAPollIntervalOutsideTheRange(t *testing.T) {
 		2147483648 * time.Millisecond, time.Duration(math.MaxInt64),
 	} {
 		_, err := NewWorker(unconnectedPool(t), WorkerOptions{
-			Queue: "defaults", WorkerID: "defaults-worker", PollInterval: poll,
+			Queue: "defaults", WorkerName: new("defaults-worker"), PollInterval: poll,
 		})
 		if err == nil || err.Error() != workerPollRangeMessage {
 			t.Fatalf("poll %s: got %v, want %q", poll, err, workerPollRangeMessage)

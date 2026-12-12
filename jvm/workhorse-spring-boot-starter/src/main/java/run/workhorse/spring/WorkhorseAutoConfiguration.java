@@ -35,6 +35,8 @@ import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -212,6 +214,26 @@ public final class WorkhorseAutoConfiguration {
   static SmartInitializingSingleton workhorseRemovedPropertyCheck(Environment environment) {
     return () -> {
       if (Binder.get(environment)
+              .bind("workhorse.worker.worker-id", Bindable.of(String.class))
+              .isBound()
+          || (environment instanceof ConfigurableEnvironment configurable
+              && configurable.getPropertySources().stream()
+                  .filter(source -> source instanceof EnumerablePropertySource<?>)
+                  .flatMap(
+                      source ->
+                          java.util.Arrays.stream(
+                              ((EnumerablePropertySource<?>) source).getPropertyNames()))
+                  .anyMatch(key -> key.matches("(?i)workhorse[._]worker[._]worker[-_]?id")))) {
+        throw new IllegalStateException(
+            "The SDK generates the worker ID. Remove workhorse.worker.worker-id. Use workhorse.worker.worker-name for a display label.");
+      }
+      if (Binder.get(environment)
+          .bind("workhorse.worker.worker-name", Bindable.of(String.class))
+          .map(String::isEmpty)
+          .orElse(false)) {
+        throw new IllegalStateException("workhorse.worker.worker-name must not be empty.");
+      }
+      if (Binder.get(environment)
           .bind(REMOVED_SHARED_HEARTBEATS, Bindable.of(String.class))
           .isBound()) {
         throw new IllegalStateException(
@@ -376,9 +398,9 @@ public final class WorkhorseAutoConfiguration {
               .scheduleCatchupLimit(options.getScheduleCatchupLimit())
               .shutdownGrace(options.getShutdownGrace())
               .codec(codec.getIfAvailable(JsonCodec::standard));
-      String workerId = options.getWorkerId();
-      if (workerId != null) {
-        builder.workerId(workerId);
+      String workerName = options.getWorkerName();
+      if (workerName != null) {
+        builder.workerName(workerName);
       }
       var heartbeat = options.getHeartbeat();
       if (heartbeat != null) {

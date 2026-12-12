@@ -11,7 +11,7 @@ url = ENV.fetch("WORKHORSE_DATABASE_URL")
 pool = ConnectionPool.new(size: 11) { PG.connect(url) }
 
 worker = Stablemates::Workhorse::Worker.new(pool,
-  queues: ["orders"], worker_id: "orders-worker", concurrency: 8, shutdown_grace: 20)
+  queues: ["orders"], worker_name: "orders-worker", concurrency: 8, shutdown_grace: 20)
 worker.handle("order.accepted") do |payload, context|
   context.cancellation.check!
   {"payload" => payload, "prepared" => true}

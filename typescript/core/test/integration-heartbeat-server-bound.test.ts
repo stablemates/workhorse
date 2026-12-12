@@ -175,7 +175,7 @@ describe("heartbeat server bound", () => {
       finish = resolve;
     });
     const worker = new Worker(queue, {
-      workerId: "bound-worker",
+      workerName: "bound-worker",
       queue: "heartbeat-bound-worker",
       leaseMs: 30_000,
       heartbeatMs: HEARTBEAT_MS,

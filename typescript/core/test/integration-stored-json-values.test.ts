@@ -28,7 +28,7 @@ describe("non-finite numbers in stored values", () => {
       { queue: "ts-infinity", maxAttempts: 2, retryPolicy: { type: "fixed", delayMs: 60_000 } },
     );
     const worker = new Worker(queue, {
-      workerId: "ts-infinity",
+      workerName: "ts-infinity",
       queue: "ts-infinity",
       registryIntervalMs: 0,
     }).handle("invoice.ratio", () => ({ ratio: Infinity }) as Json);

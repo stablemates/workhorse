@@ -21,7 +21,7 @@ import (
 
 const (
 	probeQueue      = "log-probe"
-	probeWorkerID   = "log-probe-worker"
+	probeWorkerName = "log-probe-worker"
 	settleTimeout   = 30 * time.Second
 	settlePollDelay = 50 * time.Millisecond
 	// The worker reports this maximum as workhorse.worker.pool_max_size.
@@ -67,7 +67,7 @@ func run() error {
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:       probeQueue,
 		Concurrency: 1,
-		WorkerID:    probeWorkerID,
+		WorkerName:  new(probeWorkerName),
 		PollingOnly: true,
 	})
 	if err != nil {

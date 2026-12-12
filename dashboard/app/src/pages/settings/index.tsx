@@ -618,7 +618,14 @@ export function SettingsPage({
                 <Table.Tbody>
                   {data.workers.map((worker) => (
                     <Table.Tr key={worker.id}>
-                      <Table.Td>{worker.id}</Table.Td>
+                      <Table.Td style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}>
+                        {worker.workerName == null ? null : (
+                          <div>
+                            <strong>{worker.workerName}</strong>
+                          </div>
+                        )}
+                        <code>{worker.id}</code>
+                      </Table.Td>
                       <Table.Td>{worker.queues.join(", ")}</Table.Td>
                       <Table.Td>{formatCount(worker.concurrency)}</Table.Td>
                       <Table.Td>{formatDuration(worker.leaseMs)} lease</Table.Td>

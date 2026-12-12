@@ -51,7 +51,7 @@ try {
   const payload = { runtime: runtime.name, sentinel: "runtime-smoke" };
   const worker = new Worker(queue, {
     queue: "runtime-smoke",
-    workerId: `runtime-smoke-${runtime.name}`,
+    workerName: `runtime-smoke-${runtime.name}`,
     pollMs: 10,
   }).handle("smoke.echo", async (received) => ({ echoed: received }));
 

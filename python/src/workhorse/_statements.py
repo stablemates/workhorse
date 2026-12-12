@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 120
-MAXIMUM_SCHEMA_VERSION = 120
+MINIMUM_SCHEMA_VERSION = 121
+MAXIMUM_SCHEMA_VERSION = 122
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -196,8 +196,8 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
         "SELECT task_id::text task_id,wait_name,mode,duration_ms::text duration_ms,requested_wake_at,wake_at,attempt,fence_token::text fence_token,worker_id,created_at FROM workhorse.task_wait WHERE task_id=$1::uuid ORDER BY created_at,wait_name",
     ),
     "list_workers": (
-        "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
-        "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
+        "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at,worker_name FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
+        "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at,worker_name FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
     ),
     "promote_v1": (
         "SELECT workhorse.promote_v1(%s::integer) AS promoted",
@@ -238,6 +238,10 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "register_worker_v1": (
         "SELECT workhorse.register_worker_v1(\n       %s::text, %s::uuid, %s::text, %s::integer, %s::text[], %s::text[],\n       %s::integer, %s::integer, %s::integer, %s::integer, %s::integer,\n       %s::integer, %s::integer, %s::integer, %s::boolean,\n       %s::integer, %s::text, %s::text\n     ) AS paused",
         "SELECT workhorse.register_worker_v1(\n       $1::text, $2::uuid, $3::text, $4::integer, $5::text[], $6::text[],\n       $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,\n       $12::integer, $13::integer, $14::integer, $15::boolean,\n       $16::integer, $17::text, $18::text\n     ) AS paused",
+    ),
+    "register_worker_v2": (
+        "SELECT workhorse.register_worker_v2(\n       %s::text, %s::uuid, %s::text, %s::integer, %s::text[], %s::text[],\n       %s::integer, %s::integer, %s::integer, %s::integer, %s::integer,\n       %s::integer, %s::integer, %s::integer, %s::boolean,\n       %s::integer, %s::text, %s::text, %s::text\n     ) AS paused",
+        "SELECT workhorse.register_worker_v2(\n       $1::text, $2::uuid, $3::text, $4::integer, $5::text[], $6::text[],\n       $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,\n       $12::integer, $13::integer, $14::integer, $15::boolean,\n       $16::integer, $17::text, $18::text, $19::text\n     ) AS paused",
     ),
     "run_maintenance_v1": (
         "SELECT * FROM workhorse.run_maintenance_v1(%s::timestamptz)",
@@ -644,8 +648,8 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
         "SELECT * FROM workhorse.set_worker_paused_v1($1::text, $2::boolean, $3::text, $4::text, $5::text)",
     ),
     "worker_registry__worker_registry": (
-        "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
-        "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
+        "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at, worker_name\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
+        "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at, worker_name\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
     ),
     "prune_worker_registry_v1": (
         "SELECT workhorse.prune_worker_registry_v1(make_interval(secs => %s::double precision)) AS count",
@@ -827,7 +831,7 @@ STATEMENTS = StatementRegistry(
     health=_statement("queue_health_v1"),
     record_batch_dispatch=_statement("record_batch_dispatch_v1"),
     record_batch_failure=_statement("record_batch_failure_v1"),
-    register_worker=_statement("register_worker_v1"),
+    register_worker=_statement("register_worker_v2"),
     run_maintenance=_statement("run_maintenance_v1"),
     save_checkpoint=_statement("save_checkpoint_v3"),
     schedule_wait=_statement("schedule_wait_v2"),

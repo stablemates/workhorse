@@ -1112,7 +1112,7 @@ func TestDispatchGivesAnotherQueueAClaimWhileAFastQueueKeepsABacklog(t *testing.
 	const backlog = 400
 	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{
 		Queues:       []string{"a", "b"},
-		WorkerID:     "fairness-worker",
+		WorkerName:   new("fairness-worker"),
 		Concurrency:  1,
 		PollInterval: 250 * time.Millisecond,
 	})
@@ -1233,7 +1233,7 @@ func TestDispatchGivesAnotherQueueAClaimWhileAFastQueueKeepsABacklog(t *testing.
 func TestDispatchKeepsTheSlotOfAFairnessSkipFreeForAPlainClaim(t *testing.T) {
 	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{
 		Queues:       []string{"a", "b"},
-		WorkerID:     "fairness-worker",
+		WorkerName:   new("fairness-worker"),
 		Concurrency:  4,
 		Cohorts:      2,
 		PollInterval: 250 * time.Millisecond,

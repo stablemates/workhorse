@@ -193,7 +193,7 @@ func TestManyWorkersOnASmallPoolKeepEveryLeaseWhenEachRoundTripTakes80Ms(t *test
 	for index := range workers {
 		worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 			Queue:             queueName,
-			WorkerID:          fmt.Sprintf("heartbeat-pool-delay-worker-%d", index),
+			WorkerName:        new(fmt.Sprintf("heartbeat-pool-delay-worker-%d", index)),
 			Concurrency:       concurrency,
 			LeaseDuration:     3 * time.Second,
 			HeartbeatInterval: time.Second,
@@ -303,7 +303,7 @@ func TestAWorkerWithTheSmallestIntervalStartsWhenEachRoundTripTakes60Ms(t *testi
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             queueName,
-		WorkerID:          "prepare-delay-worker",
+		WorkerName:        new("prepare-delay-worker"),
 		LeaseDuration:     3 * time.Second,
 		HeartbeatInterval: 100 * time.Millisecond,
 		PollInterval:      50 * time.Millisecond,

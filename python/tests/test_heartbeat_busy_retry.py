@@ -251,7 +251,7 @@ def _worker() -> Worker:
     return Worker(
         _Pool(),
         queue="busy-retry",
-        worker_id="busy-retry-worker",
+        worker_name="busy-retry-worker",
         lease_ms=60_000,
         heartbeat_ms=HEARTBEAT_MS,
     )
@@ -539,7 +539,7 @@ class BoundedWorker:
         self.worker = Worker(
             _Pool(),
             queue="busy-retry",
-            worker_id="busy-retry-worker",
+            worker_name="busy-retry-worker",
             lease_ms=60_000,
             heartbeat_ms=HEARTBEAT_MS,
             _heartbeat_executor_factory=self.open,

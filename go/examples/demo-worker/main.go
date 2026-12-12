@@ -38,7 +38,7 @@ const (
 	schemaRetryInterval = 500 * time.Millisecond
 )
 
-func workerID() (string, error) {
+func workerName() (string, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		return "", err
@@ -150,7 +150,7 @@ func newWorker(
 ) (*workhorse.Worker, error) {
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queues:              []string{goQueue, sharedQueue, goFastQueue},
-		WorkerID:            id,
+		WorkerName:          new(id),
 		Concurrency:         workerConcurrency,
 		PollInterval:        poll,
 		ScheduleNamespaces:  []string{scheduleNamespace, fastTierScheduleNamespace},
@@ -185,7 +185,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	id, err := workerID()
+	id, err := workerName()
 	if err != nil {
 		panic(err)
 	}

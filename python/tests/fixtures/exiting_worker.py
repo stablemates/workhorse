@@ -16,7 +16,7 @@ def exit_process(_payload: object, _context: object) -> None:
 with ConnectionPool(database_url, min_size=3, max_size=3, kwargs={"autocommit": True}) as pool:
     Worker(
         pool,
-        worker_id="python-exiting-worker",
+        worker_name="python-exiting-worker",
         # The test waits for this lease to lapse. 100 ms is the smallest supported interval, and
         # 2 * 100 ms + a 75 ms round bound is less than the lease.
         lease_ms=400,

@@ -81,7 +81,7 @@ class WorkerRegistryRunDatabaseTest {
                 // The deregistration calls deregister_worker_v2, which this text does not match.
                 boolean registration =
                     method.getName().equals("prepareStatement")
-                        && String.valueOf(arguments[0]).contains("workhorse.register_worker_v1(");
+                        && String.valueOf(arguments[0]).contains("workhorse.register_worker_v2(");
                 return registration ? registration((PreparedStatement) result) : result;
               });
     }
@@ -161,7 +161,7 @@ class WorkerRegistryRunDatabaseTest {
     Worker worker =
         Worker.builder(registry.dataSource())
             .queues("jvm-registry-runs")
-            .workerId(workerId)
+            .workerName(workerId)
             .pollingOnly(true)
             .registryInterval(Duration.ofHours(1))
             .shutdownGrace(Duration.ZERO)
@@ -176,7 +176,7 @@ class WorkerRegistryRunDatabaseTest {
     worker.start();
     try {
       waitUntil("run A registered", () -> registry.registered.get() == 1);
-      pauseRemotely(workerId);
+      pauseRemotely(worker.workerId());
       registry.holdNext.set(true);
       worker.close();
       assertTrue(
@@ -212,7 +212,7 @@ class WorkerRegistryRunDatabaseTest {
     Worker worker =
         Worker.builder(registry.dataSource())
             .queues("jvm-registry-chain")
-            .workerId("jvm-registry-chain-" + UUID.randomUUID())
+            .workerName("jvm-registry-chain-" + UUID.randomUUID())
             .pollingOnly(true)
             .registryInterval(Duration.ofMillis(100))
             .shutdownGrace(Duration.ZERO)

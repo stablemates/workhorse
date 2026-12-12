@@ -11,6 +11,32 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Breaking change: the SDK generates the worker ID (SM-2138)
+
+The next minor release makes an exception to SemVer. There is no deprecation period.
+Each worker gets a read-only ID at construction, even without registration. Do not parse its suffix.
+
+- Remove the worker ID option or change it to a display name. Rebuild applications that use the
+  removed members. Use `workerName` in TypeScript, Java and Kotlin, `worker_name` in Python, Ruby
+  and Rust, and `WorkerName` in Go and .NET. Use `workhorse.worker.worker-name` in Spring Boot and
+  `Workhorse:Worker:WorkerName` in .NET configuration. Shorten labels to 1 through 256 UTF-8 bytes.
+- In Python, pass `worker_name` instead of assigning to `Worker.worker_id`. In Python and Ruby,
+  construct a worker in the child after a fork. In TypeScript, add `worker name` to exhaustive
+  checks of `NameSizeLimitError.kind`.
+- Before each pause or resume, read the exact ID from the worker or registry. Do not save a
+  replacement ID in deployment configuration. Names can repeat. Stop a script that needs one
+  live match if it finds none or more than one. Pause the queue to stop claims across deployments.
+- Remove old IDs from `configuredWorkers` as workers leave. Supply a generated ID to show a
+  worker before registration. For dashboards and alerts, find current IDs by name or filter by
+  queue. Keep historical ID and name pairs outside Workhorse. After a crash, allow for a temporary
+  `offline` count in `workhorse.worker.count`.
+
+Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
+and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
+starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
+require schema 121. Migration 0123 validates the constraint at schema 122.
+Old callers can still use `register_worker_v1`, which writes a null name.
+
 ### Breaking: stricter dashboard requests
 
 The dashboard now refuses a number token longer than 1,000 characters after an optional minus sign.
@@ -45,7 +71,7 @@ Use 1 through 86,400,000 integer milliseconds. The call returns the `datetime` w
 again, or `None` if the budget does not exist or has no rate limit. Async handlers await the call.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 120.
+The SDK requires schema version 121.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error

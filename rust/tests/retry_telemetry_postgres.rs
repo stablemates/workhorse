@@ -76,7 +76,7 @@ async fn each_retry_records_one_retry_span_and_one_retried_count() {
         let worker = Worker::new(pool, {
             let mut worker_options = WorkerOptions::default();
             worker_options.queues = vec![case.name.into()];
-            worker_options.worker_id = Some(case.name.into());
+            worker_options.worker_name = Some(case.name.into());
             worker_options.polling_only = true;
             worker_options.disable_registry = true;
             worker_options.lease_duration = Duration::from_secs(10);

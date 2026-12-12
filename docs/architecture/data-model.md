@@ -3969,8 +3969,11 @@ attribution that the last pause, resume, or tier change wrote. The other writers
 
 ### `worker_registry`
 
-This table stores one row per live worker process. Its key is the durable `worker_id` that leases
-and attempt history use.
+This table stores one row per registered worker. Its key is the generated `worker_id` that leases
+and attempt history use. Migration 0122 adds `worker_name`, an optional display label of 1 through
+256 UTF-8 bytes. It adds no index. `register_worker_v2` checks the label before it locks the ID.
+`register_worker_v1` calls it with a null name, also on update. The name never enters a pause
+tombstone. The SDKs do not support overlapping use of one worker ID.
 
 #### Purpose
 
@@ -3992,7 +3995,7 @@ cost. Producers never register, so it is worker evidence and not a process inven
 
 #### Registration
 
-`register_worker_v1` is a single round trip. It publishes these values, then returns the
+`register_worker_v2` is a single round trip. It publishes these values, then returns the
 PostgreSQL-owned `paused` flag:
 
 - `queue_names`, `schedule_namespaces`, `concurrency`, and `lease_ms`
@@ -4058,7 +4061,7 @@ no rows for an unregistered worker.
 #### Pause scope
 
 The flag is scoped to a process incarnation. Each worker lifecycle start announces a fresh
-`instance_id`. `register_worker_v1` keeps the pause and request evidence only while that instance
+`instance_id`. `register_worker_v2` keeps the pause and request evidence only while that instance
 keeps refreshing. A refresh after maintenance pruned the row of the instance also keeps them
 ([Pause after a prune](#pause-after-a-prune)). A new instance of the same worker id clears them. A TypeScript `Worker` announces a
 new instance at each `run()`, and `runOnce()` keeps the instance of the last run. The other SDKs
@@ -4120,7 +4123,7 @@ one kept pause for each `worker_id`:
 
 These events end a kept pause:
 
-1. `register_worker_v1` removes the kept pause of its `worker_id` after its upsert. If the kept
+1. `register_worker_v2` removes the kept pause of its `worker_id` after its upsert. If the kept
    pause names the same `instance_id` and has not expired, the function restores `paused = true`
    and the attribution, and returns `true`. A different instance starts running.
 2. `set_worker_paused_internal_v1` with `p_paused = false` removes the kept pause. It still returns
@@ -4131,7 +4134,7 @@ These events end a kept pause:
    through `worker_pause_tombstone_expires_idx`. Before migration 0089, a `CASE` condition hid the
    expiry comparison from the planner, so each prune read the whole table (SM-1866).
 
-`register_worker_v1`, `set_worker_paused_internal_v1`, and both deregistration functions take the
+`register_worker_v2`, `set_worker_paused_internal_v1`, and both deregistration functions take the
 transaction advisory lock `hashtextextended('workhorse:worker-registry:' || worker_id, 0)` before
 they write. Thus a resume waits for a registration that restores a kept pause, and then ends it.
 `prune_worker_registry_v1` only tries that lock for each stale row and each expired kept pause. It

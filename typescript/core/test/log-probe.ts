@@ -28,7 +28,7 @@ if (!existsSync(built)) {
 const { Admin, Queue, Worker } = await import("@stablemates/workhorse");
 
 const QUEUE = "log-probe";
-const WORKER_ID = "log-probe-worker";
+const WORKER_NAME = "log-probe-worker";
 const FINAL_STATES = new Set(["succeeded", "failed", "canceled"]);
 const SETTLE_TIMEOUT_MS = 30_000;
 
@@ -50,7 +50,7 @@ try {
     supportsTaskNotifications: { value: () => false, configurable: true, writable: true },
     subscribeToTaskNotifications: { value: undefined, configurable: true, writable: true },
   });
-  const worker = new Worker(queue, { queue: QUEUE, concurrency: 1, workerId: WORKER_ID })
+  const worker = new Worker(queue, { queue: QUEUE, concurrency: 1, workerName: WORKER_NAME })
     .handle("log-probe.succeed", () => ({}))
     .handle("log-probe.fail", () => {
       throw new Error("log probe failure");

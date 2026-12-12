@@ -104,7 +104,7 @@ def shared_task(payload: Any, context: HandlerContext) -> dict[str, Json]:
     return {"source": payload["source"], "runtime": "python", "attempt": context.task.attempt}
 
 
-def worker_id() -> str:
+def worker_name() -> str:
     hostname = "".join(
         character if character.isalnum() or character in ".-_" else "-"
         for character in socket.gethostname()
@@ -117,7 +117,7 @@ def build_worker(pool: ConnectionPool, poll_ms: int) -> Worker:
         Worker(
             pool,
             queues=(PYTHON_QUEUE, SHARED_QUEUE, PYTHON_FAST_QUEUE),
-            worker_id=worker_id(),
+            worker_name=worker_name(),
             concurrency=WORKER_CONCURRENCY,
             poll_ms=poll_ms,
             schedule_namespaces=(SCHEDULE_NAMESPACE, FAST_TIER_SCHEDULE_NAMESPACE),

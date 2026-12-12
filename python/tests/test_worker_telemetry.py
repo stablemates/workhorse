@@ -146,7 +146,7 @@ def test_worker_telemetry_matches_the_typescript_contract(database_url: str) -> 
             observed_contexts.append(context)
             return {"sent": True}
 
-        worker = Worker(worker_pool, queue="mail", worker_id="python-telemetry-worker")
+        worker = Worker(worker_pool, queue="mail", worker_name="python-telemetry-worker")
         worker.handle("mail.send", handle)
         assert worker.run_once() is True
 
@@ -267,7 +267,7 @@ def test_a_handler_span_descends_only_from_the_task_trace_context(
         )
         connection.commit()
 
-    worker = Worker(worker_pool, queue="trace-parent", worker_id="python-trace-parent")
+    worker = Worker(worker_pool, queue="trace-parent", worker_name="python-trace-parent")
     worker.handle("trace.parent", lambda _payload, _context: None)
     with trace.get_tracer("unrelated").start_as_current_span("unrelated") as unrelated:
         assert worker.run_once() is True
@@ -305,7 +305,7 @@ async def test_an_async_checkpoint_operation_traces_inside_the_handler_span(
     async def handle(_payload: Json, context: AsyncHandlerContext) -> Json:
         return await context.checkpoint("traced", operation)
 
-    worker = AsyncWorker.from_asyncpg(asyncpg_pool, queue="async-traced", worker_id="py-traced")
+    worker = AsyncWorker.from_asyncpg(asyncpg_pool, queue="async-traced", worker_name="py-traced")
     worker.handle("async.traced", handle)
     assert await worker.run_once() is True
 
@@ -335,7 +335,7 @@ def test_worker_telemetry_never_exports_payloads_or_error_values(database_url: s
         def fail(_payload: object, _context: HandlerContext) -> dict[str, bool]:
             raise RuntimeError(f"provider rejected {secret}")
 
-        worker = Worker(worker_pool, queue="mail", worker_id="python-telemetry-redaction")
+        worker = Worker(worker_pool, queue="mail", worker_name="python-telemetry-redaction")
         worker.handle("mail.fail", fail)
         assert worker.run_once() is True
 
@@ -391,7 +391,7 @@ def test_worker_warns_when_a_handler_swallows_a_suspension_signal(database_url: 
                 context.wait_for_signal("approval")
             return {"incorrectlyCompleted": True}
 
-        worker = Worker(worker_pool, worker_id="python-swallowed-signal")
+        worker = Worker(worker_pool, worker_name="python-swallowed-signal")
         worker.handle("approval", swallow)
         assert worker.run_once() is True
         assert worker_connection.execute(
@@ -431,7 +431,7 @@ def test_worker_warns_when_a_handler_raises_after_it_swallows_a_suspension(
             except BaseException as error:
                 raise RuntimeError("replacement handler error") from error
 
-        worker = Worker(worker_pool, worker_id="python-swallowed-signal-raises")
+        worker = Worker(worker_pool, worker_name="python-swallowed-signal-raises")
         worker.handle("approval-raises", swallow_and_raise)
         assert worker.run_once() is True
         assert worker_connection.execute(
@@ -448,7 +448,7 @@ def test_worker_warns_when_a_handler_raises_after_it_swallows_a_suspension(
         "workhorse.task.type": "approval-raises",
         "workhorse.task.attempt": 1,
         "workhorse.queue.name": "default",
-        "workhorse.worker.id": "python-swallowed-signal-raises",
+        "workhorse.worker.id": worker.worker_id,
         "workhorse.handler.outcome": "suspended",
     }
     assert "replacement handler error" not in str(LOG_EXPORTER.get_finished_logs())
@@ -515,7 +515,7 @@ def test_a_failed_heartbeat_round_counts_by_reason_and_the_task_completes(
     worker = Worker(
         worker_pool,
         queue="round-failure",
-        worker_id="python-round-failure",
+        worker_name="python-round-failure",
         lease_ms=3_000,
         heartbeat_ms=100,
     )
@@ -675,7 +675,7 @@ def _cancel_running_task(database_url: str, queue: str, task_type: str) -> tuple
     worker = Worker(
         worker_pool,
         queue=queue,
-        worker_id=f"python-{queue}",
+        worker_name=f"python-{queue}",
         lease_ms=30_000,
         heartbeat_ms=200,
     ).handle(task_type, wait_for_cancellation)
@@ -741,14 +741,15 @@ def test_a_failing_round_failure_count_does_not_stop_the_heartbeat(
             "round.failure.metric", {}, EnqueueOptions(max_attempts=1)
         )
         connection.commit()
-    worker_id = f"python-round-failure-metric-{uuid4().hex[:8]}"
+    worker_name = f"python-round-failure-metric-{uuid4().hex[:8]}"
     worker = Worker(
         worker_pool,
         queue="round-failure-metric",
-        worker_id=worker_id,
+        worker_name=worker_name,
         lease_ms=3_000,
         heartbeat_ms=100,
     )
+    worker_id = worker.worker_id
     send_round = worker._heartbeat_rows
     rounds: list[threading.Thread] = []
 
@@ -811,14 +812,15 @@ def test_a_late_accepted_renewal_warns_once_for_its_round(database_url: str) -> 
         Queue(connection, "late-renewal").enqueue("late.renewal", {})
         connection.commit()
     late_before = _counter_values("workhorse.worker.heartbeat.late_renewal")
-    worker_id = f"python-late-renewal-{uuid4().hex[:8]}"
+    worker_name = f"python-late-renewal-{uuid4().hex[:8]}"
     worker = Worker(
         worker_pool,
         queue="late-renewal",
-        worker_id=worker_id,
+        worker_name=worker_name,
         lease_ms=3_000,
         heartbeat_ms=1_000,
     )
+    worker_id = worker.worker_id
     send_round = worker._heartbeat_rows
     rounds: list[str] = []
 
@@ -863,14 +865,15 @@ def test_a_timely_renewal_writes_no_late_warning(database_url: str) -> None:
         Queue(connection, "timely-renewal").enqueue("timely.renewal", {})
         connection.commit()
     late_before = _counter_values("workhorse.worker.heartbeat.late_renewal")
-    worker_id = f"python-timely-renewal-{uuid4().hex[:8]}"
+    worker_name = f"python-timely-renewal-{uuid4().hex[:8]}"
     worker = Worker(
         worker_pool,
         queue="timely-renewal",
-        worker_id=worker_id,
+        worker_name=worker_name,
         lease_ms=3_000,
         heartbeat_ms=200,
     )
+    worker_id = worker.worker_id
     send_round = worker._heartbeat_rows
     rounds: list[str] = []
 
@@ -944,7 +947,7 @@ def test_a_stale_settlement_reports_a_lost_lease_as_the_handler_outcome(
         connection.commit()
     executions_before = _counter_values("workhorse.handler.executions")
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-stale-{settlement}")
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-stale-{settlement}")
     if settlement == "fail":
 
         def fail(_payload: object, _context: HandlerContext) -> None:
@@ -966,7 +969,7 @@ def test_a_stale_settlement_reports_a_lost_lease_as_the_handler_outcome(
         worker = Worker(
             worker_pool,
             queue=queue_name,
-            worker_id=f"python-stale-{settlement}",
+            worker_name=f"python-stale-{settlement}",
             lease_ms=3_000,
             heartbeat_ms=100,
         )
@@ -1058,7 +1061,7 @@ def test_a_failed_failure_write_records_the_handler_error_first(
     def fail(_payload: object, _context: HandlerContext) -> None:
         raise RuntimeError("the handler failed")
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-failed-failure-write")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-failed-failure-write")
     worker.handle("failure.write", fail)
     with suppress(psycopg.OperationalError):
         worker.run_once()
@@ -1099,7 +1102,7 @@ def test_a_failed_completion_write_marks_the_complete_span(
         return send(executor, statement, parameters)
 
     monkeypatch.setattr(workhorse.worker, "_fenced_write_rows", fenced_write_rows)
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-failed-completion-write")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-failed-completion-write")
     worker.handle("completion.write", lambda _payload, _context: None)
     with suppress(psycopg.OperationalError):
         worker.run_once()
@@ -1175,7 +1178,7 @@ def test_a_stale_settlement_after_a_lapsed_lease_reports_the_settled_cause(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-{queue_name}",
+        worker_name=f"python-{queue_name}",
         lease_ms=60_000,
         heartbeat_ms=30_000,
         maintenance_interval_ms=3_600_000,
@@ -1969,14 +1972,15 @@ def test_admin_logs_each_queue_and_redrive_operation(database_url: str) -> None:
 
 
 def test_admin_logs_a_remote_worker_pause_and_resume(database_url: str) -> None:
-    worker_id = f"python-admin-pause-{uuid4().hex[:8]}"
+    worker_name = f"python-admin-pause-{uuid4().hex[:8]}"
     errors: list[BaseException] = []
     worker = Worker(
         worker_pool,
         queue=_queue_name("pause"),
-        worker_id=worker_id,
+        worker_name=worker_name,
         on_registration_error=errors.append,
     )
+    worker_id = worker.worker_id
     # A run gives each registration its instance ID. This test registers outside a run.
     worker._instance_id = str(uuid4())
     worker._refresh_registration(force=True)
@@ -2053,7 +2057,7 @@ def _registry_worker(executor: _RegistryExecutor) -> Worker:
     return Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queues=["mail", "billing"],
-        worker_id="python-registration-log",
+        worker_name="python-registration-log",
         concurrency=3,
         registry_interval_ms=100,
         _executor=executor,  # type: ignore[arg-type]
@@ -2075,7 +2079,7 @@ def test_an_unchanged_worker_registration_does_not_log_at_every_refresh() -> Non
 
     base = {
         "workhorse.worker.queues": ("mail", "billing"),
-        "workhorse.worker.id": "python-registration-log",
+        "workhorse.worker.id": worker.worker_id,
         "workhorse.worker.concurrency": 3,
         "workhorse.worker.active_slots": 0,
     }
@@ -2114,7 +2118,7 @@ def test_a_failed_worker_registration_logs_the_queues_and_the_error_type() -> No
         "Worker registration failed",
         {
             "workhorse.worker.queues": ("mail", "billing"),
-            "workhorse.worker.id": "python-registration-log",
+            "workhorse.worker.id": worker.worker_id,
             "error.type": "RuntimeError",
         },
     )
@@ -2133,7 +2137,7 @@ def test_a_remote_pause_and_resume_log_the_worker_queues() -> None:
     worker._refresh_registration(force=True)
 
     attributes = {
-        "workhorse.worker.id": "python-registration-log",
+        "workhorse.worker.id": worker.worker_id,
         "workhorse.worker.queues": ("mail", "billing"),
     }
     assert _log_record("workhorse.worker.paused") == ("INFO", "Worker paused remotely", attributes)
@@ -2252,7 +2256,7 @@ def _maintenance_worker(executor: _MaintenanceExecutor) -> Worker:
     return Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queues=["mail"],
-        worker_id="python-maintenance-metrics",
+        worker_name="python-maintenance-metrics",
         registry_interval_ms=0,
         schedule_namespaces=["reports"],
         _executor=executor,  # type: ignore[arg-type]
@@ -2728,7 +2732,7 @@ def test_a_worker_logs_its_deregistration() -> None:
     assert _log_record("workhorse.worker.deregistered") == (
         "DEBUG",
         "Worker deregistered",
-        {"workhorse.worker.id": "python-registration-log", "workhorse.worker.deregistered": True},
+        {"workhorse.worker.id": worker.worker_id, "workhorse.worker.deregistered": True},
     )
 
 
@@ -2737,7 +2741,7 @@ def test_a_worker_without_a_notification_listener_warns_that_it_polls(database_u
     worker = Worker(
         worker_pool,
         queue=_queue_name("polling"),
-        worker_id="python-polling-only",
+        worker_name="python-polling-only",
         poll_ms=10,
         _heartbeat_executor_factory=ScriptedHeartbeats().open,
     )
@@ -2759,7 +2763,7 @@ def test_a_worker_without_a_notification_listener_warns_that_it_polls(database_u
         "Worker has no notification listener and dispatches by polling",
         {
             "workhorse.worker.queues": (worker.queues[0],),
-            "workhorse.worker.id": "python-polling-only",
+            "workhorse.worker.id": worker.worker_id,
             "workhorse.worker.pool_max_size": 3,
         },
     )
@@ -2768,7 +2772,9 @@ def test_a_worker_without_a_notification_listener_warns_that_it_polls(database_u
 @pytest.mark.asyncio
 async def test_an_async_worker_without_a_listener_subscription_warns_that_it_polls() -> None:
     LOG_EXPORTER.clear()
-    worker = AsyncWorker.from_psycopg(ScriptedPool(), queue="async-polling", worker_id="async-poll")  # type: ignore[arg-type]
+    worker = AsyncWorker.from_psycopg(
+        ScriptedPool(), queue="async-polling", worker_name="async-poll"
+    )  # type: ignore[arg-type]
     worker._start_run()
     try:
         worker._wants_listener = True
@@ -2783,7 +2789,7 @@ async def test_an_async_worker_without_a_listener_subscription_warns_that_it_pol
         "Worker has no notification listener and dispatches by polling",
         {
             "workhorse.worker.queues": ("async-polling",),
-            "workhorse.worker.id": "async-poll",
+            "workhorse.worker.id": worker.worker_id,
             "workhorse.worker.pool_max_size": 10,
         },
     )
@@ -2794,7 +2800,7 @@ def test_polling_only_not_logged_when_listener_connects_within_grace_period() ->
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="grace-connect",
-        worker_id="python-grace-connect",
+        worker_name="python-grace-connect",
         poll_ms=10,
     )
     worker._listener_startup_grace_seconds = 0.15
@@ -2816,7 +2822,7 @@ def test_polling_only_logged_once_when_listener_misses_startup_grace_period() ->
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="grace-miss",
-        worker_id="python-grace-miss",
+        worker_name="python-grace-miss",
         poll_ms=10,
     )
     worker._listener_startup_grace_seconds = 0.06
@@ -2838,7 +2844,7 @@ def test_polling_only_logged_immediately_when_listener_drops_after_connecting() 
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="grace-drop",
-        worker_id="python-grace-drop",
+        worker_name="python-grace-drop",
         poll_ms=5000,
     )
     worker._listener_startup_grace_seconds = 5.0
@@ -2859,7 +2865,7 @@ def test_stale_polling_grace_timer_callback_does_not_affect_new_run() -> None:
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="grace-stale",
-        worker_id="python-grace-stale",
+        worker_name="python-grace-stale",
         poll_ms=5000,
     )
     worker._listener_startup_grace_seconds = 5.0
@@ -2883,7 +2889,7 @@ def test_a_failed_run_writes_no_stop_record(database_url: str) -> None:
     worker = Worker(
         worker_pool,
         queue=_queue_name("failed-run"),
-        worker_id="python-failed-run",
+        worker_name="python-failed-run",
         poll_ms=10,
         _heartbeat_executor_factory=ScriptedHeartbeats().open,
     )
@@ -2904,7 +2910,7 @@ def test_only_a_run_writes_the_start_and_stop_records(database_url: str) -> None
     worker = Worker(
         worker_pool,
         queue=_queue_name("lifecycle"),
-        worker_id="python-lifecycle",
+        worker_name="python-lifecycle",
         poll_ms=10,
         _heartbeat_executor_factory=ScriptedHeartbeats().open,
     )
@@ -2929,7 +2935,7 @@ def test_only_a_run_writes_the_start_and_stop_records(database_url: str) -> None
         "INFO",
         "Worker started",
         {
-            "workhorse.worker.id": "python-lifecycle",
+            "workhorse.worker.id": worker.worker_id,
             "workhorse.worker.concurrency": worker.concurrency,
             "workhorse.worker.queues": (worker.queues[0],),
         },
@@ -2938,7 +2944,7 @@ def test_only_a_run_writes_the_start_and_stop_records(database_url: str) -> None
         "INFO",
         "Worker stopped",
         {
-            "workhorse.worker.id": "python-lifecycle",
+            "workhorse.worker.id": worker.worker_id,
             "workhorse.worker.active_slots": 0,
             "workhorse.worker.queues": (worker.queues[0],),
         },
@@ -2972,7 +2978,7 @@ def test_a_failed_settlement_writes_no_execution_record(
     def fail(_payload: object, _context: HandlerContext) -> None:
         raise RuntimeError("the handler failed")
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-failed-settlement")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-failed-settlement")
     worker.handle("settlement.fails", fail)
     with suppress(Exception):
         worker.run_once()
@@ -3039,7 +3045,7 @@ def test_an_unacknowledged_cancellation_writes_no_execution_record(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id=f"python-cancel-{acknowledgement}",
+        worker_name=f"python-cancel-{acknowledgement}",
         lease_ms=3_000,
         heartbeat_ms=100,
     )
@@ -3088,7 +3094,7 @@ def test_the_execution_record_comes_before_the_handler_record(database_url: str)
     def fail(_payload: object, _context: HandlerContext) -> None:
         raise RuntimeError("the handler failed")
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-record-order")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-record-order")
     worker.handle("order.succeeds", lambda _payload, _context: None)
     worker.handle("order.fails", fail)
     # One pass can claim both tasks.
@@ -3119,7 +3125,7 @@ def test_a_run_writes_its_start_record_before_readiness_and_registration(
     failing = Worker(
         worker_pool,
         queue=_queue_name("readiness"),
-        worker_id="python-readiness-fails",
+        worker_name="python-readiness-fails",
         poll_ms=10,
         _heartbeat_executor_factory=ScriptedHeartbeats().open,
     )
@@ -3133,14 +3139,14 @@ def test_a_run_writes_its_start_record_before_readiness_and_registration(
     assert [
         record.attributes["workhorse.worker.id"]
         for record in _log_records("workhorse.worker.started")
-    ] == ["python-readiness-fails"]
+    ] == [failing.worker_id]
     assert not _log_records("workhorse.worker.stopped")
 
     LOG_EXPORTER.clear()
     worker = Worker(
         worker_pool,
         queue=_queue_name("start-order"),
-        worker_id="python-start-order",
+        worker_name="python-start-order",
         poll_ms=10,
         _heartbeat_executor_factory=ScriptedHeartbeats().open,
     )
@@ -3213,7 +3219,7 @@ def test_a_failing_logger_does_not_change_a_queue_or_worker_result(
         connection.commit()
 
     ran: list[str] = []
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-failing-logger")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-failing-logger")
     worker.handle("logger.fails", lambda _payload, context: ran.append(context.task.id))
     assert worker.run_once() is True
 
@@ -3280,7 +3286,7 @@ def _shutdown_settlement_worker(answers: dict[object, Any]) -> Worker:
     return Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queues=["billing"],
-        worker_id="python-shutdown-settlement",
+        worker_name="python-shutdown-settlement",
         _executor=_ScriptedSettlementExecutor(answers),  # type: ignore[arg-type]
     )
 
@@ -3335,7 +3341,7 @@ def test_a_failed_release_after_the_shutdown_abort_logs_once() -> None:
 
     severity, body, attributes = _log_record("workhorse.worker.shutdown_settlement_failed")
     assert (severity, body) == ("WARN", "Worker could not settle a task after the shutdown abort")
-    assert attributes["workhorse.worker.id"] == "python-shutdown-settlement"
+    assert attributes["workhorse.worker.id"] == worker.worker_id
     assert attributes["error.type"] == "RuntimeError"
     assert "never-log-this" not in str(LOG_EXPORTER.get_finished_logs())
 
@@ -3385,7 +3391,7 @@ def test_a_failed_reconciliation_after_the_shutdown_abort_logs_once() -> None:
     severity, body, attributes = _log_record("workhorse.worker.shutdown_settlement_failed")
     assert (severity, body) == ("WARN", "Worker could not settle a task after the shutdown abort")
     assert attributes["workhorse.task.id"] == _SHUTDOWN_TASK.id
-    assert attributes["workhorse.worker.id"] == "python-shutdown-settlement"
+    assert attributes["workhorse.worker.id"] == worker.worker_id
     assert attributes["error.type"] == "RuntimeError"
     assert "never-log-this" not in str(LOG_EXPORTER.get_finished_logs())
 
@@ -3438,7 +3444,7 @@ def test_no_logger_sends_each_worker_record_to_standard_output_only(
             connection.commit()
         return {"done": True}
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-no-logger")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-no-logger")
     worker.handle("stdout.task", handle)
     assert worker.run_once() is True
 
@@ -3463,7 +3469,7 @@ def test_a_successful_task_gives_one_info_record_at_the_default_level(
     with psycopg.connect(database_url) as connection:
         task_id = Queue(connection, queue_name).enqueue("stdout.task", {})
         connection.commit()
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-default-level")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-default-level")
     worker.handle("stdout.task", lambda _payload, _context: {})
     assert worker.run_once() is True
 
@@ -3487,7 +3493,7 @@ def test_a_logger_provider_wins_over_standard_output(
     with psycopg.connect(database_url) as connection:
         Queue(connection, queue_name).enqueue("stdout.task", {})
         connection.commit()
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-logger-wins")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-logger-wins")
     worker.handle("stdout.task", lambda _payload, _context: {})
     assert worker.run_once() is True
 
@@ -3577,7 +3583,7 @@ def test_each_task_record_carries_the_queue_name(
     worker = Worker(
         worker_pool,
         queue=queue_name,
-        worker_id="python-queue-name",
+        worker_name="python-queue-name",
         lease_ms=3_000,
         heartbeat_ms=100,
     )
@@ -3638,7 +3644,7 @@ def _member_add_worker(database_url: str, label: str) -> tuple[Worker, str, str]
             [result] = context.task_group.add([added])
             assert result.outcome == "accepted"
 
-    worker = Worker(worker_pool, queue=queue_name, worker_id=f"python-{label}")
+    worker = Worker(worker_pool, queue=queue_name, worker_name=f"python-{label}")
     worker.handle("group.member", handle)
     worker.handle("group.added", lambda _payload, _context: None)
     return worker, queue_name, group_id

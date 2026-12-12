@@ -76,7 +76,7 @@ fn worker_on(url: &str, queue: &str) -> Worker {
     Worker::new(pool, {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue.into()];
-        options.worker_id = Some(queue.into());
+        options.worker_name = Some(queue.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.lease_duration = Duration::from_secs(15);
@@ -152,7 +152,7 @@ async fn a_failed_expiry_request_logs_its_event() {
         " WARN ".to_owned(),
         format!("workhorse.task.id={task_id}"),
         format!("workhorse.queue.name={queue_name}"),
-        format!("workhorse.worker.id={queue_name}"),
+        format!("workhorse.worker.id={}", worker.worker_id()),
         "error.type=Postgres".to_owned(),
     ] {
         assert!(record.contains(&field), "{field} in {record}");
@@ -238,6 +238,7 @@ async fn a_failed_expiry_request_after_the_handler_returned_logs_its_event() {
     let log = CapturedLog::default();
     let _subscriber = log.install();
 
+    let worker_id = worker.worker_id().to_owned();
     let run = tokio::spawn(async move { worker.run_once().await });
     tokio::time::timeout(Duration::from_secs(30), handler_returned.recv())
         .await
@@ -269,7 +270,7 @@ async fn a_failed_expiry_request_after_the_handler_returned_logs_its_event() {
         "Worker settles a task without the answer of its expiry request".to_owned(),
         format!("workhorse.task.id={task_id}"),
         format!("workhorse.queue.name={queue_name}"),
-        format!("workhorse.worker.id={queue_name}"),
+        format!("workhorse.worker.id={}", worker_id),
         "error.type=Postgres".to_owned(),
     ] {
         assert!(record.contains(&field), "{field} in {record}");
@@ -325,7 +326,7 @@ async fn a_swallowed_suspension_logs_one_warning() {
             "workhorse.handler.outcome=\"suspended\"".to_owned(),
             format!("workhorse.task.id={task_id}"),
             format!("workhorse.queue.name={queue_name}"),
-            format!("workhorse.worker.id={queue_name}"),
+            format!("workhorse.worker.id={}", worker.worker_id()),
         ] {
             assert!(record.contains(&field), "{field} in {record}");
         }
@@ -632,7 +633,7 @@ async fn a_worker_run_logs_its_life_cycle() {
     let worker = Worker::new(pool_on(database.url()), {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue_name.into()];
-        options.worker_id = Some(worker_id.into());
+        options.worker_name = Some(worker_id.into());
         options.registry_interval = Duration::from_millis(100);
         options.maintenance_interval = Duration::from_secs(3600);
         options.schedule_namespaces = vec![namespace.into()];
@@ -648,6 +649,7 @@ async fn a_worker_run_logs_its_life_cycle() {
             items.iter().map(|_| BatchResult::Succeeded(json!(null))).collect::<Vec<_>>()
         },
     );
+    let worker_id = worker.worker_id();
     let worker_fields = || vec![("workhorse.worker.id", text(worker_id))];
     events.one_with("workhorse.handler.registered", "workhorse.task.type", "single").expect(
         Level::DEBUG,
@@ -787,7 +789,7 @@ async fn a_handler_logs_its_durable_calls() {
     let worker = Worker::new(pool_on(database.url()), {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue_name.into()];
-        options.worker_id = Some(queue_name.into());
+        options.worker_name = Some(queue_name.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.lease_duration = Duration::from_secs(15);
@@ -829,7 +831,7 @@ async fn a_handler_logs_its_durable_calls() {
             ("workhorse.task.type", text(task_type)),
             ("workhorse.task.attempt", text(1)),
             ("workhorse.queue.name", text(queue_name)),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
         ]
     };
     let with = |mut fields: Vec<(&'static str, String)>, more: &[(&'static str, &str)]| {
@@ -857,7 +859,7 @@ async fn a_handler_logs_its_durable_calls() {
             ("workhorse.child.name", text("kid")),
             ("workhorse.child.status", text("created")),
             ("workhorse.queue.name", text(queue_name)),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
         ],
     );
     events.one("workhorse.task.wait_processed").expect(
@@ -913,7 +915,7 @@ async fn a_settlement_logs_its_ownership_events() {
             ("workhorse.task.type", text(task_type)),
             ("workhorse.task.attempt", text(1)),
             ("workhorse.queue.name", text(queue_name)),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
             (key, text(value)),
         ]
     };
@@ -946,13 +948,13 @@ async fn failed_worker_statements_log_their_events() {
               p_batch_id uuid, p_task_ids uuid[], p_attempts integer[], p_fence_tokens bigint[],
               p_worker_id text) RETURNS integer LANGUAGE plpgsql AS $body$
               BEGIN RAISE EXCEPTION 'injected batch evidence failure'; END $body$;
-            CREATE OR REPLACE FUNCTION workhorse.register_worker_v1(
+            CREATE OR REPLACE FUNCTION workhorse.register_worker_v2(
               p_worker_id text, p_instance_id uuid, p_hostname text, p_pid integer,
               p_queue_names text[], p_schedule_namespaces text[], p_concurrency integer,
               p_lease_ms integer, p_heartbeat_ms integer, p_poll_ms integer,
               p_maintenance_interval_ms integer, p_maintenance_routine_poll_ms integer,
               p_registry_interval_ms integer, p_active_slots integer, p_draining boolean,
-              p_client_protocol_version integer, p_sdk_language text, p_sdk_version text)
+              p_client_protocol_version integer, p_sdk_language text, p_sdk_version text, p_worker_name text)
               RETURNS boolean LANGUAGE plpgsql AS $body$
               BEGIN RAISE EXCEPTION 'injected registration failure'; END $body$;
             CREATE OR REPLACE FUNCTION workhorse.tick_v1(
@@ -981,7 +983,7 @@ async fn failed_worker_statements_log_their_events() {
     let worker = Worker::new(pool_on(database.url()), {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue_name.into(), "rust-log-other".into()];
-        options.worker_id = Some(queue_name.into());
+        options.worker_name = Some(queue_name.into());
         options.polling_only = true;
         options.maintenance_interval = Duration::from_secs(3600);
         options.schedule_namespaces = vec!["rust-log-replay".into()];
@@ -1008,7 +1010,7 @@ async fn failed_worker_statements_log_their_events() {
             ("workhorse.handler.batch.full", text(true)),
             ("workhorse.handler.batch.size", text(1)),
             ("workhorse.handler.batch.evidence_phase", text("dispatch")),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
             ("error.type", text("Postgres")),
         ],
     );
@@ -1016,7 +1018,7 @@ async fn failed_worker_statements_log_their_events() {
     registration.expect(
         Level::INFO,
         &[
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
             ("workhorse.worker.queues", text(r#"["rust-log-failures","rust-log-other"]"#)),
             ("error.type", text("Postgres")),
         ],
@@ -1069,7 +1071,7 @@ async fn a_failed_settlement_after_shutdown_logs_its_event() {
     let worker = Worker::new(pool_on(database.url()), {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue_name.into()];
-        options.worker_id = Some(queue_name.into());
+        options.worker_name = Some(queue_name.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.maintenance_interval = Duration::from_secs(3600);
@@ -1104,7 +1106,7 @@ async fn a_failed_settlement_after_shutdown_logs_its_event() {
             ("workhorse.task.type", text("drains")),
             ("workhorse.task.attempt", text(1)),
             ("workhorse.queue.name", text(queue_name)),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
             ("error.type", text("Postgres")),
         ],
     );
@@ -1150,7 +1152,7 @@ async fn a_lost_lease_after_shutdown_logs_no_settlement_failure() {
     let worker = Worker::new(pool_on(database.url()), {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue_name.into()];
-        options.worker_id = Some(queue_name.into());
+        options.worker_name = Some(queue_name.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.maintenance_interval = Duration::from_secs(3600);
@@ -1216,7 +1218,7 @@ async fn a_refused_cancellation_acknowledgement_logs_no_execution_record() {
     let worker = Worker::new(pool_on(database.url()), {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue_name.into()];
-        options.worker_id = Some(queue_name.into());
+        options.worker_name = Some(queue_name.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.maintenance_interval = Duration::from_secs(3600);
@@ -1467,7 +1469,7 @@ async fn an_attempt_logs_its_execution_records_with_the_task_identity() {
             ("workhorse.task.type", text(task_type)),
             ("workhorse.task.attempt", text(1)),
             ("workhorse.queue.name", text(queue_name)),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
         ]
     };
     let attempt = task;
@@ -1682,7 +1684,7 @@ async fn a_failure_that_meets_a_cancellation_logs_its_failure_record() {
             ("workhorse.task.id", text(task_id)),
             ("workhorse.task.type", text("cancels")),
             ("workhorse.attempt.outcome", text("cancel_requested")),
-            ("workhorse.worker.id", text(queue_name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
         ],
     );
     events.one("workhorse.task.execution_finished").expect(
@@ -1705,6 +1707,9 @@ async fn a_polling_only_run_logs_its_warning() {
 
     events.one("workhorse.worker.polling_only").expect(
         Level::WARN,
-        &[("workhorse.worker.id", text(queue_name)), ("workhorse.worker.pool_max_size", text(4))],
+        &[
+            ("workhorse.worker.id", text(worker.worker_id())),
+            ("workhorse.worker.pool_max_size", text(4)),
+        ],
     );
 }

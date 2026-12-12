@@ -196,7 +196,7 @@ func runRefusedSettlement(
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             queueName,
-		WorkerID:          queueName,
+		WorkerName:        new(queueName),
 		LeaseDuration:     10 * time.Second,
 		HeartbeatInterval: 5 * time.Second,
 		DisableRegistry:   true,

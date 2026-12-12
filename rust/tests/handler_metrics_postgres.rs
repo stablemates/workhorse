@@ -139,7 +139,7 @@ fn worker_on(url: &str, queue: &str) -> Worker {
     Worker::new(pool, {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue.into()];
-        options.worker_id = Some(queue.into());
+        options.worker_name = Some(queue.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.maintenance_interval = Duration::from_secs(3600);
@@ -156,7 +156,7 @@ fn heartbeating_worker_on(url: &str, queue: &str) -> Worker {
     Worker::new(pool, {
         let mut options = WorkerOptions::default();
         options.queues = vec![queue.into()];
-        options.worker_id = Some(queue.into());
+        options.worker_name = Some(queue.into());
         options.polling_only = true;
         options.disable_registry = true;
         options.maintenance_interval = Duration::from_secs(3600);

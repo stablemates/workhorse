@@ -69,7 +69,7 @@ public final class NameSizeLimitException extends WorkhorseException {
     return check("queue name", queue);
   }
 
-  private static @Nullable String check(String kind, @Nullable String name) {
+  static @Nullable String check(String kind, @Nullable String name) {
     if (name != null) {
       int bytes = name.getBytes(StandardCharsets.UTF_8).length;
       if (bytes > MAX_BYTES) {

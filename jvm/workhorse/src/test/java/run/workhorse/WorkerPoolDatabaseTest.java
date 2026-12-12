@@ -75,7 +75,7 @@ class WorkerPoolDatabaseTest {
   private Worker.Builder worker(DataSource pool, String workerId) {
     return Worker.builder(pool)
         .queues(queueName)
-        .workerId(workerId)
+        .workerName(workerId)
         .disableRegistry(true)
         .lease(Duration.ofSeconds(3))
         .heartbeat(Duration.ofSeconds(1));
@@ -251,7 +251,7 @@ class WorkerPoolDatabaseTest {
         "every task ran once");
     Set<String> expected = new HashSet<>();
     for (int index = 0; index < workers; index++) {
-      expected.add("jvm-pool-" + index);
+      expected.add(started.get(index).workerId());
     }
     assertEquals(expected, completedBy(), "every worker completed tasks");
   }
@@ -511,7 +511,7 @@ class WorkerPoolDatabaseTest {
       Worker worker =
           Worker.builder(pool)
               .queues(queueName)
-              .workerId("jvm-pool-warming")
+              .workerName("jvm-pool-warming")
               .disableRegistry(true)
               .lease(Duration.ofSeconds(1))
               .heartbeat(Duration.ofMillis(100))
@@ -536,7 +536,7 @@ class WorkerPoolDatabaseTest {
     Worker worker =
         Worker.builder(slowConnections(new ScratchDataSource(true), 3_000))
             .queues(queueName)
-            .workerId("jvm-pool-cumulative")
+            .workerName("jvm-pool-cumulative")
             .pollingOnly(true)
             .disableRegistry(true)
             .lease(Duration.ofSeconds(3))

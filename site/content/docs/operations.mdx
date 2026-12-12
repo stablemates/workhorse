@@ -1194,10 +1194,17 @@ can see and control a fleet that you do not host. A worker that does not use the
 show here, and an operator cannot pause it. [Workers](/docs/workers#read-fleet-state-carefully)
 explains how this choice also delays the recovery of expired leases.
 
+The SDK generates the worker ID. A worker name is an optional display label, not a selector.
+`workhorse admin workers` shows the full ID and name. Read the current ID before each pause or
+resume. If a script needs one live worker with a name, stop on zero or multiple matches. Never
+use the name in place of the ID. A replacement does not inherit a pause. Pause the queue to stop
+claims across deployments.
+
 **Example.** The worker `billing-worker-1` times out on each call to a slow payment provider. An
 operator wants the worker to stop claiming tasks during the investigation.
 
-1. The operator lists the fleet and finds `billing-worker-1` in the registry.
+1. The operator lists the fleet and reads the current ID of the worker named `billing-worker-1`.
+   The examples use that ID as `workerId`, `worker_id` or `workerID`.
 2. The operator pauses it with an identity, a reason, and the request ID of the incident. Workhorse
    records the pause in the registry.
 3. At its next registry refresh, the worker reads the pause and stops claiming. Its running handler
@@ -1210,7 +1217,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     ```ts
     const admin = new Admin(pool);
     const workers = await admin.listWorkers();
-    await admin.setWorkerPaused("billing-worker-1", true, {
+    await admin.setWorkerPaused(workerId, true, {
       actor: actor.email, reason: "investigating slow provider", requestId: incidentId,
     });
     ```
@@ -1220,7 +1227,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     admin = Admin(connection)
     workers = admin.list_workers()
     admin.set_worker_paused(
-        "billing-worker-1",
+        worker_id,
         True,
         AdminAudit(actor.email, "investigating slow provider", incident_id),
     )
@@ -1230,7 +1237,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     ```go
     admin := workhorse.NewAdmin(workhorse.NewPGXExecutor(pool))
     workers, err := admin.ListWorkers(ctx)
-    result, err := admin.SetWorkerPaused(ctx, "billing-worker-1", true, workhorse.AdminAudit{
+    result, err := admin.SetWorkerPaused(ctx, workerID, true, workhorse.AdminAudit{
     	Actor: actor.Email, Reason: "investigating slow provider", RequestID: incidentID,
     })
     ```
@@ -1244,7 +1251,7 @@ operator wants the worker to stop claiming tasks during the investigation.
         reason: "investigating slow provider".into(),
         request_id: incident_id.into(),
     };
-    let result = admin.set_worker_paused("billing-worker-1", true, &audit).await?;
+    let result = admin.set_worker_paused(worker_id, true, &audit).await?;
     ```
   </Tab>
   <Tab value="Ruby">
@@ -1253,7 +1260,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     workers = admin.list_workers
     audit = Stablemates::Workhorse::AdminAudit.new(actor: actor.email, reason: "investigating slow provider",
       request_id: incident_id)
-    result = admin.set_worker_paused("billing-worker-1", true, audit: audit)
+    result = admin.set_worker_paused(worker_id, true, audit: audit)
     ```
   </Tab>
   <Tab value="Java">
@@ -1262,7 +1269,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     List<WorkerInfo> workers = admin.listWorkers();
     Optional<WorkerPauseResult> result =
         admin.setWorkerPaused(
-            "billing-worker-1",
+            workerId,
             true,
             new AdminAudit(actor.email(), "investigating slow provider", incidentId));
     ```
@@ -1273,7 +1280,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     val workers = admin.listWorkersSuspend()
     val result =
       admin.setWorkerPausedSuspend(
-        "billing-worker-1",
+        workerId,
         true,
         AdminAudit(actor.email, "investigating slow provider", incidentId),
       )
@@ -1284,7 +1291,7 @@ operator wants the worker to stop claiming tasks during the investigation.
     var admin = new Admin(dataSource);
     var workers = await admin.ListWorkersAsync();
     var result = await admin.SetWorkerPausedAsync(
-        "billing-worker-1",
+        workerId,
         paused: true,
         new AdminAudit { Actor = actor.Email, Reason = "investigating slow provider", RequestId = incidentId });
     ```
@@ -1303,7 +1310,7 @@ If the operator process is async, use `AsyncAdmin.from_psycopg` or `AsyncAdmin.f
 - `Admin.setWorkerPaused` writes `workhorse.worker_registry.paused`.
 - The result is `WorkerPauseResult`: `workerId`, `paused`, `pausedBy`, `reason`, `pausedAt`, and
   `lastHeartbeatAt`.
-- A worker reads the pause on its next `register_worker_v1` call. That call clears the pause when a
+- A worker reads the pause on its next `register_worker_v2` call. That call clears the pause when a
   different `instance_id` claims the worker id.
 
 More detail: [Operations and CLI: Worker pause](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#worker-pause).
@@ -1714,14 +1721,14 @@ process uses too much memory, or a deploy reached one host first.
 
 **Example.** The worker `billing-worker-1` times out on each call to a slow payment provider.
 
-1. The engineer finds the worker ID in `admin workers` and runs
-   `admin pause-worker billing-worker-1` with a reason.
+1. The engineer finds the current ID of the worker named `billing-worker-1` in `admin workers`
+   and runs `admin pause-worker <worker-id>` with that ID and a reason.
 2. Workhorse records the pause in the worker registry. `admin workers` shows the pause at once, and
    who paused the worker.
 3. `billing-worker-1` stops claiming when it next registers. The command does not send a message to
    the process.
-4. After the provider is fast again, `admin resume-worker billing-worker-1` lets the worker claim
-   again.
+4. After the provider is fast again, the engineer checks that the same ID is still registered
+   and runs `admin resume-worker <worker-id>` with that ID and a reason.
 
 The pause is in the worker registry. The command does not connect to a running process. A worker
 reads the pause when it next registers. [Workers](/docs/workers) tells what an operator pause
@@ -1735,7 +1742,7 @@ survives and what it does not survive.
 - `--json` emits `WorkerPauseResult`: `workerId`, `paused`, `pausedBy`, `reason`, `pausedAt`, and
   `lastHeartbeatAt`.
 - An unregistered worker id exits 1 with `is not registered`.
-- A worker reads the pause on its next `register_worker_v1` call. That call clears the pause when a
+- A worker reads the pause on its next `register_worker_v2` call. That call clears the pause when a
   different `instance_id` claims the worker id.
 
 More detail: [Operations and CLI: Worker pause](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#worker-pause).

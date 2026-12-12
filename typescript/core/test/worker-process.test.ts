@@ -1,6 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
-import type { ClaimedTask, WorkhorseAdapter, WorkerProcessSignal } from "../src/index.js";
+import type {
+  ClaimedTask,
+  WorkhorseAdapter,
+  WorkerProcessDefinition,
+  WorkerProcessSignal,
+} from "../src/index.js";
 import { Worker, defineWorkerProcess, runWorkerProcess, startWorkerProcess } from "../src/index.js";
 import type { WorkerQueueApi } from "../src/worker.js";
 import {
@@ -94,6 +99,23 @@ function fixture(workers: FakeWorker[], close = vi.fn<() => Promise<void>>(async
 }
 
 describe("dedicated worker process runtime", () => {
+  it("constructs the TypeScript demo worker with a label, not a configured ID", async () => {
+    const exampleUrl = new URL("../../examples/demo-worker.mjs", import.meta.url).href;
+    const { createDemoWorker } = (await import(exampleUrl)) as {
+      createDemoWorker(databaseUrl: string): WorkerProcessDefinition;
+    };
+    const definition = createDemoWorker("");
+    const adapter = await definition.adapter();
+    try {
+      const options = definition.workers[0]!.options;
+      const worker = adapter.createWorker(options);
+      expect(options?.workerName).toBe("demo-typescript");
+      expect(worker.id).not.toBe(options?.workerName);
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it("starts configured workers and closes resources after an idempotent graceful shutdown", async () => {
     const workers = [new FakeWorker(), new FakeWorker()];
     const { adapter, close, definition } = fixture(workers);

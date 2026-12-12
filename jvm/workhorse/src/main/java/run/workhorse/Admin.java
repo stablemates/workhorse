@@ -527,6 +527,7 @@ public final class Admin {
         row ->
             new WorkerInfo(
                 row.requiredText("worker_id"),
+                row.text("worker_name"),
                 bool(row, "paused"),
                 row.text("paused_by"),
                 row.text("paused_reason"),

@@ -263,14 +263,14 @@ func TestWorkerWritesItsTaskLogEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	queueName := "go-task-log-events"
-	workerID := "go-task-log-events-worker"
+	workerName := "go-task-log-events-worker"
 	var logs lockedBuffer
 	logger := debugJSONLogger(&logs)
 	executor := workhorse.NewPGXExecutor(pool)
 	queue := workhorse.NewQueue(executor, queueName)
 	admin := workhorse.NewAdmin(executor).WithLogger(logger)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: workerID, Concurrency: 2, PollingOnly: true,
+		Queue: queueName, WorkerName: new(workerName), Concurrency: 2, PollingOnly: true,
 		PollInterval: 20 * time.Millisecond, HeartbeatInterval: 100 * time.Millisecond,
 		MaintenanceInterval: 100 * time.Millisecond, RegistryInterval: 100 * time.Millisecond,
 		Logger: logger,
@@ -278,6 +278,7 @@ func TestWorkerWritesItsTaskLogEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerID := worker.WorkerID()
 	worker.Handle("durable", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
 		if _, err := handler.Checkpoint("load", func() (any, error) { return map[string]any{"rows": 3}, nil }); err != nil {
 			return nil, err
@@ -575,14 +576,15 @@ func TestWorkerWritesTheStartRecordBeforeTheReadinessCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	queueName := "go-started-before-readiness"
-	workerID := "go-started-before-readiness-worker"
+	workerName := "go-started-before-readiness-worker"
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: workerID, PollingOnly: true, Logger: debugJSONLogger(&logs),
+		Queue: queueName, WorkerName: new(workerName), PollingOnly: true, Logger: debugJSONLogger(&logs),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerID := worker.WorkerID()
 	var refusal *workhorse.CompatibilityError
 	if err := worker.Run(ctx); !errors.As(err, &refusal) {
 		t.Fatalf("Run returned %v, want a compatibility refusal", err)
@@ -702,18 +704,19 @@ func TestWorkerWritesExecutionRecordsOnlyForASettledAttempt(t *testing.T) {
 	// stands in for a worker of an earlier release, whose claims name no types.
 	withoutTaskTypeFilter(t, pool)
 	queueName := "go-execution-records"
-	workerID := "go-execution-records-worker"
+	workerName := "go-execution-records-worker"
 	var logs lockedBuffer
 	executor := workhorse.NewPGXExecutor(pool)
 	queue := workhorse.NewQueue(executor, queueName)
 	reader := installMetricReader(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: workerID, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(workerName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour, Logger: debugJSONLogger(&logs),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerID := worker.WorkerID()
 	worker.Handle("completes", func(context.Context, any, *workhorse.HandlerContext) (any, error) {
 		return map[string]any{"done": true}, nil
 	})
@@ -855,7 +858,7 @@ func TestAFailedCancellationAcknowledgementCountsNoExecution(t *testing.T) {
 	}
 	reader := installMetricReader(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-failed-cancel-ack-worker", PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new("go-failed-cancel-ack-worker"), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour, LeaseDuration: 3 * time.Second, HeartbeatInterval: 100 * time.Millisecond,
 	})
 	if err != nil {
@@ -899,7 +902,7 @@ func TestASettledPanicOutsideTheHandlerKeepsItsOutcome(t *testing.T) {
 	}
 	reader := installMetricReader(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-settled-panic-worker", PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new("go-settled-panic-worker"), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour,
 	})
 	if err != nil {
@@ -950,7 +953,7 @@ func TestAFailedReconciliationOfARefusedCompletionCountsNoExecution(t *testing.T
 	}
 	reader := installMetricReader(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-failed-reconcile-worker", PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new("go-failed-reconcile-worker"), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour,
 	})
 	if err != nil {

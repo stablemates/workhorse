@@ -15,7 +15,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -164,6 +163,7 @@ public final class Worker implements AutoCloseable {
   private final Queue queue;
   private final List<String> queueNames;
   private final String workerId;
+  private final @Nullable String workerName;
   private final int concurrency;
   private final int refillBatch;
   private final int cohorts;
@@ -417,14 +417,19 @@ public final class Worker implements AutoCloseable {
     this.connections = ConnectionSource.of(dataSource);
     this.queueNames = builder.queues;
     this.queueAskedAt = new AtomicLongArray(queueNames.size());
-    this.workerId =
-        builder.workerId != null
-            ? builder.workerId
-            : localHostname()
-                + "-"
-                + ProcessHandle.current().pid()
-                + "-"
-                + HexFormat.of().formatHex(randomBytes(4));
+    this.hostname = localHostname();
+    String host = hostname.replaceAll("[^A-Za-z0-9_.-]", "-");
+    String suffix = "-" + ProcessHandle.current().pid() + "-" + UUID.randomUUID();
+    this.workerId = host.substring(0, Math.min(host.length(), 200 - suffix.length())) + suffix;
+    String name = builder.workerName;
+    if (name != null
+        && (name.isEmpty()
+            || name.indexOf(0) >= 0
+            || !StandardCharsets.UTF_8.newEncoder().canEncode(name))) {
+      throw new IllegalArgumentException(
+          "workerName must be non-empty Unicode text without U+0000");
+    }
+    this.workerName = NameSizeLimitException.check("worker name", name);
     this.concurrency = builder.concurrency;
     // A claim waits for a quarter of the slots, so at most four claims are in flight.
     this.refillBatch = (concurrency + 3) / 4;
@@ -495,7 +500,6 @@ public final class Worker implements AutoCloseable {
             logSink);
     this.heartbeat = Heartbeat.dedicated(dataSource);
     this.sdkVersion = SdkVersion.current();
-    this.hostname = localHostname();
   }
 
   /**
@@ -2703,7 +2707,7 @@ public final class Worker implements AutoCloseable {
                       ? null
                       : Sql.rows(
                           connection,
-                          SqlCatalogue.REGISTER_WORKER_V1,
+                          SqlCatalogue.REGISTER_WORKER_V2,
                           workerId,
                           instanceId.toString(),
                           hostname,
@@ -2721,7 +2725,8 @@ public final class Worker implements AutoCloseable {
                           Boolean.toString(stopping),
                           Integer.toString(SqlCatalogue.CLIENT_PROTOCOL_VERSION),
                           LANGUAGE,
-                          sdkVersion));
+                          sdkVersion,
+                          workerName));
     } catch (RuntimeException error) {
       log(
           System.Logger.Level.INFO,
@@ -5263,12 +5268,6 @@ public final class Worker implements AutoCloseable {
     }
   }
 
-  private static byte[] randomBytes(int count) {
-    byte[] bytes = new byte[count];
-    ThreadLocalRandom.current().nextBytes(bytes);
-    return bytes;
-  }
-
   /**
    * The run loop's wakeup. {@link #signal} wakes a wait; {@link #bump} also counts a state change,
    * so an empty-claim wait ends when one arrives during its claim.
@@ -5332,7 +5331,7 @@ public final class Worker implements AutoCloseable {
   public static final class Builder {
     private final DataSource dataSource;
     private List<String> queues = List.of("default");
-    private @Nullable String workerId;
+    private @Nullable String workerName;
     private int concurrency = 1;
     private @Nullable ExecutorService executor;
     private long leaseMs = 30_000;
@@ -5378,14 +5377,8 @@ public final class Worker implements AutoCloseable {
       return this;
     }
 
-    /**
-     * The worker's ID in the fleet registry. The default is the host, the PID, and 8 hex digits.
-     */
-    public Builder workerId(String workerId) {
-      if (workerId.isEmpty()) {
-        throw new IllegalArgumentException("workerId must be a non-empty String");
-      }
-      this.workerId = workerId;
+    public Builder workerName(@Nullable String workerName) {
+      this.workerName = workerName;
       return this;
     }
 

@@ -136,7 +136,7 @@ final class DurableScript {
   private static Worker.Builder worker(Intercept pool, String queue, String workerId) {
     return Worker.builder(pool)
         .queues(queue)
-        .workerId(workerId)
+        .workerName(workerId)
         .concurrency(1)
         .pollingOnly(true)
         .disableRegistry(true)

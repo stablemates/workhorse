@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let worker = Worker::new(pool, {
             let mut worker_options = WorkerOptions::default();
             worker_options.queues = vec![QUEUE.into()];
-            worker_options.worker_id = Some(format!("benchmark-fast-claim-deadlock-{index}"));
+            worker_options.worker_name = Some(format!("benchmark-fast-claim-deadlock-{index}"));
             worker_options.concurrency = concurrency;
             worker_options.heartbeat_interval = Some(Duration::from_millis(heartbeat));
             worker_options

@@ -34,7 +34,7 @@ func TestWorkerRunKeepsRunningAfterALeaseLoss(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "run-lease-loss-worker",
+		WorkerName:          new("run-lease-loss-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        10 * time.Millisecond,
@@ -126,7 +126,7 @@ func TestWorkerLogsAFailingMaintenancePhaseAndKeepsRunning(t *testing.T) {
 	queueName := "go-worker-maintenance-phase"
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "maintenance-phase-worker",
+		WorkerName:          new("maintenance-phase-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        10 * time.Millisecond,
@@ -263,7 +263,7 @@ func TestSlowExpirationDoesNotStallHeartbeatsForOtherTasks(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "slow-expiry-worker",
+		WorkerName:          new("slow-expiry-worker"),
 		Concurrency:         2,
 		LeaseDuration:       10 * time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,

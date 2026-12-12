@@ -100,7 +100,7 @@ module Conformance
     end
 
     def task_worker(pool)
-      W::Worker.new(pool, queues: [queue_name], worker_id: "ruby-#{@fixture["id"]}", concurrency: 1,
+      W::Worker.new(pool, queues: [queue_name], worker_name: "ruby-#{@fixture["id"]}", concurrency: 1,
         polling_only: true, disable_registry: true, poll_interval: 0.005).handle(@fixture["taskType"]) do |payload, context|
         run_script(payload, context)
       end
@@ -108,7 +108,7 @@ module Conformance
 
     # A child with secondQueue goes to secondChildQueue, so one child of a set can end before the other.
     def child_worker(pool, field, suffix)
-      W::Worker.new(pool, queues: [@fixture[field]], worker_id: "ruby-#{@fixture["id"]}-#{suffix}",
+      W::Worker.new(pool, queues: [@fixture[field]], worker_name: "ruby-#{@fixture["id"]}-#{suffix}",
         concurrency: 1, polling_only: true, disable_registry: true, poll_interval: 0.005)
         .handle(@fixture["childTaskType"]) { |payload| {"echo" => payload} }
     end

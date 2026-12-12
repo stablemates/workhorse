@@ -174,7 +174,7 @@ func TestWorkerHeartbeatsRenewWhileHandlersHoldEveryOtherPooledConnection(t *tes
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "reserved-heartbeat-worker",
+		WorkerName:          new("reserved-heartbeat-worker"),
 		LeaseDuration:       5 * time.Second,
 		HeartbeatInterval:   reservedHeartbeatInterval,
 		PollInterval:        5 * time.Millisecond,
@@ -400,7 +400,7 @@ func assertDelayedFinalization(t *testing.T, attempt int, cancel bool, wantState
 	logs := newWorkerLogRecorder()
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:             queueName,
-		WorkerID:          "finalization-lease-worker",
+		WorkerName:        new("finalization-lease-worker"),
 		LeaseDuration:     lease,
 		HeartbeatInterval: 200 * time.Millisecond,
 		PollInterval:      5 * time.Millisecond,
@@ -810,7 +810,7 @@ func TestWorkerRetriesAFailedHeartbeatRoundAndKeepsTasksRunning(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "heartbeat-retry-worker",
+		WorkerName:          new("heartbeat-retry-worker"),
 		LeaseDuration:       retryLeaseDuration,
 		HeartbeatInterval:   reservedHeartbeatInterval,
 		PollInterval:        5 * time.Millisecond,
@@ -954,7 +954,7 @@ func TestWorkerWatchdogCancelsAHandlerAfterALeaseWithoutAnAcceptedHeartbeat(t *t
 	leaseDuration := 300 * time.Millisecond
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "lease-watchdog-worker",
+		WorkerName:          new("lease-watchdog-worker"),
 		LeaseDuration:       leaseDuration,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        5 * time.Millisecond,
@@ -1073,7 +1073,7 @@ func TestWorkerRunSurvivesTheTerminationOfItsIdleHeartbeatConnection(t *testing.
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "idle-heartbeat-termination-worker",
+		WorkerName:          new("idle-heartbeat-termination-worker"),
 		LeaseDuration:       10 * time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        5 * time.Millisecond,
@@ -1266,7 +1266,7 @@ func TestWorkerEndsATimedOutHeartbeatStatementOnTheServer(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "heartbeat-bound-worker-" + name,
+		WorkerName:          new("heartbeat-bound-worker-" + name),
 		LeaseDuration:       30 * time.Second,
 		HeartbeatInterval:   interval,
 		PollInterval:        5 * time.Millisecond,
@@ -1381,7 +1381,7 @@ func TestAHeartbeatRoundReportsALockedRowAsBusy(t *testing.T) {
 	// The worker's own rounds fall due long after the test ends, so only the test's rounds run.
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "heartbeat-busy-worker",
+		WorkerName:          new("heartbeat-busy-worker"),
 		LeaseDuration:       time.Minute,
 		HeartbeatInterval:   30 * time.Second,
 		PollInterval:        5 * time.Millisecond,
@@ -1530,7 +1530,7 @@ func TestWorkerKeepsARenewalMarginAfterOneTimedOutHeartbeatRound(t *testing.T) {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "heartbeat-margin-worker",
+		WorkerName:          new("heartbeat-margin-worker"),
 		LeaseDuration:       9200 * time.Millisecond,
 		HeartbeatInterval:   interval,
 		PollInterval:        5 * time.Millisecond,
@@ -1828,7 +1828,7 @@ func TestAHeartbeatRoundAnswersEachLeaseItSent(t *testing.T) {
 	// The worker's own rounds fall due long after the test ends, so only the test's rounds run.
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "heartbeat-ordinal-worker",
+		WorkerName:          new("heartbeat-ordinal-worker"),
 		LeaseDuration:       time.Minute,
 		HeartbeatInterval:   30 * time.Second,
 		PollInterval:        5 * time.Millisecond,
@@ -1936,7 +1936,7 @@ func TestTheLeaseWatchdogCancelsTheHandlerBeforeItsLogRecord(t *testing.T) {
 	}
 	writer := &blockingLateWarningWriter{started: make(chan struct{}), release: make(chan struct{})}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "watchdog-before-log",
+		Queue: queueName, WorkerName: new("watchdog-before-log"),
 		LeaseDuration: 900 * time.Millisecond, HeartbeatInterval: 600 * time.Millisecond,
 		MaintenanceInterval: time.Minute,
 		Logger:              slog.New(slog.NewTextHandler(writer, nil)),

@@ -2501,6 +2501,7 @@ interface DashboardSettingsPage {
   };
   workers: Array<{
     id: string;
+    workerName?: string | null;
     /** First configured queue, retained for dashboard v1 compatibility. */
     queue: string;
     queues: string[];
@@ -3346,6 +3347,7 @@ interface DashboardWorkerController {
 
 interface DashboardWorkerRow {
   id: string;
+  workerName?: string | null;
   /** Queues this worker can claim from, or an empty list before it registers. */
   queues: string[];
   /** Schedule namespaces this worker offers, or an empty list before it registers. */
@@ -3353,7 +3355,7 @@ interface DashboardWorkerRow {
   /**
   * Where the worker runs, reported independently of its name.
   *
-  * A deployment that configures a stable `workerId` still needs to answer "which host is that",
+  * A deployment that configures a worker name still needs to answer "which host is that",
   * so placement is not inferred from the identity string. Null when the worker has never
   * registered.
   */
@@ -4015,7 +4017,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 120;
+const MAXIMUM_SCHEMA_VERSION = 122;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4097,7 +4099,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 120;
+const MINIMUM_SCHEMA_VERSION = 121;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4174,11 +4176,11 @@ class MissingRowError extends WorkhorseError {
 }
 
 class NameSizeLimitError extends WorkhorseError {
-  readonly kind: "task type" | "queue name";
+  readonly kind: "task type" | "queue name" | "worker name";
   readonly actualBytes: number;
   readonly maxBytes: number;
   readonly sourceTaskId?: string | undefined;
-  constructor(kind: "task type" | "queue name", actualBytes: number, maxBytes: number, sourceTaskId?: string | undefined);
+  constructor(kind: "task type" | "queue name" | "worker name", actualBytes: number, maxBytes: number, sourceTaskId?: string | undefined);
 }
 
 type OptionalDashboardProcedure = "statsExport" | "runTaskNow" | "setQueueTier" | "setQueueHistory" | "enqueueTest" | "redriveTask" | "redriveDeadLetters" | "previewRedriveDeadLetters";
@@ -6031,7 +6033,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 120;
+const WORKHORSE_SCHEMA_VERSION = 122;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6068,6 +6070,7 @@ class WaitLimitExceededError extends WorkhorseError {
 }
 
 class Worker {
+  #private;
   readonly concurrency: number;
   /** Slot cohorts for fast-tier dispatch. One cohort keeps every slot in one group. */
   readonly cohorts: number;
@@ -6185,14 +6188,7 @@ interface WorkerOptions {
   queue?: string;
   /** Queue names used for claims. The worker rotates across them under one concurrency budget. */
   queues?: readonly string[];
-  /**
-  * Durable lease owner identity. It must be unique among simultaneously running workers.
-  *
-  * Defaults to `<hostname>-<pid>-<random>`. Set a stable value when you want a recognizable name
-  * in operator views; nothing about correctness depends on stability, because operator pause is
-  * scoped to a running process rather than to this name.
-  */
-  workerId?: string;
+  workerName?: string | null;
   /** Maximum number of tasks this worker may execute concurrently. */
   concurrency?: number;
   /**
@@ -6398,6 +6394,7 @@ type WorkerReadinessFailure = {
 };
 
 interface WorkerRegistration {
+  workerName?: string | null;
   workerId: string;
   /**
   * Identifies this process incarnation of `workerId`.
@@ -6428,6 +6425,7 @@ interface WorkerRegistration {
 }
 
 interface WorkerRegistryEntry extends WorkerPauseResult {
+  workerName: string | null;
   /** The process incarnation currently holding this worker id. */
   instanceId: string;
   hostname: string;

@@ -297,7 +297,7 @@ def test_a_held_checkpoint_does_not_delay_heartbeats(database_url: str) -> None:
             worker = Worker(
                 worker_pool,
                 queue="heartbeat-connection",
-                worker_id="python-heartbeat-connection",
+                worker_name="python-heartbeat-connection",
                 lease_ms=HELD_LEASE_MS,
                 heartbeat_ms=HEARTBEAT_MS,
                 _executor=SyncExecutor(worker_connection),
@@ -377,7 +377,7 @@ async def test_a_held_async_checkpoint_does_not_delay_heartbeats(
     worker = AsyncWorker.from_asyncpg(
         logged_pool,
         queue="heartbeat-connection-async",
-        worker_id="python-async-heartbeat-connection",
+        worker_name="python-async-heartbeat-connection",
         lease_ms=HELD_LEASE_MS,
         heartbeat_ms=HEARTBEAT_MS,
     ).handle("checkpoint.held.async", handler)
@@ -407,7 +407,7 @@ def test_a_dispatch_pass_leaves_promotion_and_recovery_to_the_tick(
         worker = Worker(
             worker_pool,
             queue="dispatch-pass",
-            worker_id="python-dispatch-pass",
+            worker_name="python-dispatch-pass",
             maintenance_interval_ms=3_600_000,
             registry_interval_ms=0,
             _executor=SyncExecutor(worker_connection),
@@ -518,7 +518,7 @@ def test_a_failed_heartbeat_round_leaves_tasks_running_and_the_next_round_renews
     worker = Worker(
         worker_pool,
         queue="heartbeat-retry",
-        worker_id="python-heartbeat-retry",
+        worker_name="python-heartbeat-retry",
         lease_ms=RETRY_LEASE_MS,
         heartbeat_ms=RETRY_HEARTBEAT_MS,
         _heartbeat_executor_factory=heartbeat_executor_factory(failing, failed),
@@ -568,7 +568,7 @@ def test_a_handler_is_aborted_when_no_heartbeat_is_accepted_within_the_lease(
         worker = Worker(
             worker_pool,
             queue="heartbeat-watchdog",
-            worker_id="python-heartbeat-watchdog",
+            worker_name="python-heartbeat-watchdog",
             lease_ms=WATCHDOG_LEASE_MS,
             heartbeat_ms=WATCHDOG_HEARTBEAT_MS,
             _executor=SyncExecutor(worker_connection),
@@ -634,7 +634,7 @@ def test_an_accepted_answer_after_the_lease_window_ended_does_not_renew_it(
     worker = Worker(
         worker_pool,
         queue="heartbeat-late-answer",
-        worker_id="python-heartbeat-late-answer",
+        worker_name="python-heartbeat-late-answer",
         lease_ms=LATE_ANSWER_LEASE_MS,
         heartbeat_ms=LATE_ANSWER_HEARTBEAT_MS,
     ).handle("heartbeat.late-answer", handler)
@@ -898,7 +898,7 @@ def test_a_terminated_idle_heartbeat_connection_is_replaced_on_the_next_round(
         Worker(
             worker_pool,
             queue=queue,
-            worker_id="python-heartbeat-terminated",
+            worker_name="python-heartbeat-terminated",
             lease_ms=TERMINATION_LEASE_MS,
             heartbeat_ms=TERMINATION_HEARTBEAT_MS,
             poll_ms=50,
@@ -942,7 +942,7 @@ async def test_a_terminated_idle_async_heartbeat_connection_is_replaced_on_the_n
     after = BlockingTask()
     options: dict[str, Any] = {
         "queue": queue,
-        "worker_id": f"python-async-heartbeat-terminated-{driver}",
+        "worker_name": f"python-async-heartbeat-terminated-{driver}",
         "lease_ms": TERMINATION_LEASE_MS,
         "heartbeat_ms": TERMINATION_HEARTBEAT_MS,
         "poll_ms": 50,
@@ -1033,7 +1033,7 @@ def test_a_heartbeat_round_that_waits_on_a_lock_ends_on_the_server_by_its_deadli
     worker = Worker(
         worker_pool,
         queue="heartbeat-bound",
-        worker_id="python-heartbeat-bound",
+        worker_name="python-heartbeat-bound",
         lease_ms=30_000,
         heartbeat_ms=BOUND_HEARTBEAT_MS,
     ).handle("heartbeat.bound", task.handler)
@@ -1063,7 +1063,7 @@ async def test_an_async_heartbeat_round_that_waits_on_a_lock_ends_on_the_server_
     task = BlockingTask()
     options: dict[str, Any] = {
         "queue": queue,
-        "worker_id": f"python-async-heartbeat-bound-{driver}",
+        "worker_name": f"python-async-heartbeat-bound-{driver}",
         "lease_ms": 30_000,
         "heartbeat_ms": BOUND_HEARTBEAT_MS,
     }
@@ -1213,7 +1213,7 @@ def test_one_timed_out_heartbeat_round_leaves_a_renewal_margin(database_url: str
     worker = Worker(
         worker_pool,
         queue="heartbeat-margin",
-        worker_id="python-heartbeat-margin",
+        worker_name="python-heartbeat-margin",
         lease_ms=MARGIN_LEASE_MS,
         heartbeat_ms=MARGIN_HEARTBEAT_MS,
     ).handle("heartbeat.margin", task.handler)
@@ -1242,7 +1242,7 @@ async def test_one_timed_out_async_heartbeat_round_leaves_a_renewal_margin(
     task = BlockingTask()
     options: dict[str, Any] = {
         "queue": queue,
-        "worker_id": f"python-async-heartbeat-margin-{driver}",
+        "worker_name": f"python-async-heartbeat-margin-{driver}",
         "lease_ms": MARGIN_LEASE_MS,
         "heartbeat_ms": MARGIN_HEARTBEAT_MS,
     }
@@ -1293,7 +1293,7 @@ def test_a_failed_heartbeat_round_opens_its_replacement_before_the_next_round(
     worker = Worker(
         worker_pool,
         queue="heartbeat-replacement",
-        worker_id="python-heartbeat-replacement",
+        worker_name="python-heartbeat-replacement",
         lease_ms=30_000,
         heartbeat_ms=heartbeat_ms,
         _heartbeat_executor_factory=counted,
@@ -1397,7 +1397,7 @@ def test_a_heartbeat_round_reports_a_locked_row_busy_without_waiting(database_ur
     worker = Worker(
         worker_pool,
         queue="heartbeat-busy",
-        worker_id="python-heartbeat-busy",
+        worker_name="python-heartbeat-busy",
         lease_ms=30_000,
         heartbeat_ms=BUSY_HEARTBEAT_MS,
     ).handle("heartbeat.busy", task.handler)
@@ -1426,7 +1426,7 @@ async def test_an_async_heartbeat_round_reports_a_locked_row_busy_without_waitin
     task = BlockingTask()
     options: dict[str, Any] = {
         "queue": queue,
-        "worker_id": f"python-async-heartbeat-busy-{driver}",
+        "worker_name": f"python-async-heartbeat-busy-{driver}",
         "lease_ms": 30_000,
         "heartbeat_ms": BUSY_HEARTBEAT_MS,
     }
@@ -1474,7 +1474,7 @@ def test_a_lease_that_stays_busy_is_lost_when_the_watchdog_ends_it(database_url:
     worker = Worker(
         worker_pool,
         queue="heartbeat-always-busy",
-        worker_id="python-heartbeat-always-busy",
+        worker_name="python-heartbeat-always-busy",
         lease_ms=CONTINUOUS_BUSY_LEASE_MS,
         heartbeat_ms=CONTINUOUS_BUSY_HEARTBEAT_MS,
     ).handle("heartbeat.always-busy", handler)

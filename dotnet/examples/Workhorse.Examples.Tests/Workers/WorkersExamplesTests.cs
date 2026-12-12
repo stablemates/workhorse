@@ -45,7 +45,7 @@ public sealed class WorkersExamplesTests(ScratchDatabase scratch)
     {
         var db = ExampleDatabase.Shared(scratch);
         await using var worker = Examples(db).WithOptions();
-        Assert.Equal("email-worker-1", worker.WorkerId);
+        Assert.NotEqual("email-worker-1", worker.WorkerId);
         Assert.Equal(4, worker.Concurrency);
         Assert.Equal(["email", "billing"], worker.Queues);
     }

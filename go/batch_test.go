@@ -62,7 +62,7 @@ func executeWorkerBatchFixture(t *testing.T, fixture batchRuntimeFixture) {
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-batch-fixture", Concurrency: fixture.Concurrency,
+		Queue: queueName, WorkerName: new("go-batch-fixture"), Concurrency: fixture.Concurrency,
 		LeaseDuration: batchTestLease, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -124,7 +124,7 @@ func TestWorkerRecoversBatchHandlerPanicForEveryMember(t *testing.T) {
 	}
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-batch-panic", Concurrency: 2,
+		Queue: queueName, WorkerName: new("go-batch-panic"), Concurrency: 2,
 		LeaseDuration: batchTestLease, PollInterval: 5 * time.Millisecond,
 		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})

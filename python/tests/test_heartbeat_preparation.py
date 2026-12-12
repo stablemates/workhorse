@@ -441,7 +441,7 @@ def bounded_worker(connections: Connections) -> worker_module.Worker:
     worker = worker_module.Worker(
         _Pool(),
         queue="heartbeat-expiry",
-        worker_id="heartbeat-expiry-worker",
+        worker_name="heartbeat-expiry-worker",
         _heartbeat_executor_factory=connections.open,
     )
     reserve(worker)

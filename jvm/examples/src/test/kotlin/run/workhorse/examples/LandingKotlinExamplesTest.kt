@@ -330,12 +330,12 @@ class LandingKotlinExamplesTest {
   @Test
   fun theBillingWorkerIsPaused() {
     val admin = db.admin()
-    Worker.builder(db.dataSource()).queues("billing").workerId("billing-kotlin").build().use {
+    Worker.builder(db.dataSource()).queues("billing").workerName("billing-kotlin").build().use {
       worker ->
       worker.start()
-      LandingDatabase.await { isPaused(admin, "billing-kotlin") != null }
+      LandingDatabase.await { isPaused(admin, worker.workerId()) != null }
       runBlocking { LandingKotlin.OperateFleetExample.pauseBilling(db.dataSource()) }
-      LandingDatabase.await { isPaused(admin, "billing-kotlin") == true }
+      LandingDatabase.await { isPaused(admin, worker.workerId()) == true }
     }
   }
 

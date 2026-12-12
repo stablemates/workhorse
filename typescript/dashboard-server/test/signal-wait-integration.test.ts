@@ -13,7 +13,7 @@ const { pool, queue, admin } = createIntegrationTestContext(import.meta.url);
 describe("dashboard signal waits", () => {
   it("lists actionable signals, marks their tasks, and delivers an operator payload", async () => {
     const id = await queue.enqueue("dashboard-signal-wait", { accountId: "account-1" });
-    const worker = new Worker(queue, { workerId: "dashboard-signal-wait-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "dashboard-signal-wait-worker" }).handle(
       "dashboard-signal-wait",
       async (_payload, context) => ({
         approval: await context.waitForSignal("account-approval"),

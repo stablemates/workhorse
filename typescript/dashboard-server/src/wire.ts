@@ -71,6 +71,7 @@ export interface DashboardSettingsPage {
   };
   workers: Array<{
     id: string;
+    workerName?: string | null;
     /** First configured queue, retained for dashboard v1 compatibility. */
     queue: string;
     queues: string[];
@@ -543,6 +544,7 @@ export type MaintenanceLoopCadences = DashboardMaintenanceLoopCadences;
 
 export interface DashboardWorkerRow {
   id: string;
+  workerName?: string | null;
   /** Queues this worker can claim from, or an empty list before it registers. */
   queues: string[];
   /** Schedule namespaces this worker offers, or an empty list before it registers. */
@@ -550,7 +552,7 @@ export interface DashboardWorkerRow {
   /**
    * Where the worker runs, reported independently of its name.
    *
-   * A deployment that configures a stable `workerId` still needs to answer "which host is that",
+   * A deployment that configures a worker name still needs to answer "which host is that",
    * so placement is not inferred from the identity string. Null when the worker has never
    * registered.
    */

@@ -98,12 +98,12 @@ def run(database_url: str) -> None:
         parent_worker = Worker(
             parent_pool,
             queue=parent_queue,
-            worker_id=f"python-example-parent-{suffix}",
+            worker_name=f"python-example-parent-{suffix}",
         ).handle(task_type, process_order)
         child_worker = Worker(
             child_pool,
             queue=child_queue,
-            worker_id=f"python-example-child-{suffix}",
+            worker_name=f"python-example-child-{suffix}",
             concurrency=2,
         ).handle(
             child_type,

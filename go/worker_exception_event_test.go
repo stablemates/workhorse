@@ -69,7 +69,7 @@ func TestTheExceptionEventsHoldOnlyTheErrorType(t *testing.T) {
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+				Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 				MaintenanceInterval: time.Hour, LeaseDuration: 10 * time.Second, HeartbeatInterval: 5 * time.Second,
 			})
 			if err != nil {

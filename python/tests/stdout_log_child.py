@@ -34,7 +34,7 @@ class _Pool:
 
 
 def _worker() -> Worker:
-    return Worker(_Pool(), queue="child", worker_id="child-worker")  # type: ignore[arg-type]
+    return Worker(_Pool(), queue="child", worker_name="child-worker")  # type: ignore[arg-type]
 
 
 def _noop(_payload: object, _context: object) -> None:
@@ -583,7 +583,7 @@ def one_shot(path: str, queue: str) -> None:
     ) as pool:
         with pool.connection() as connection:
             Queue(connection, queue).enqueue("one-shot.succeed", {}, EnqueueOptions(queue=queue))
-        worker = Worker(pool, queue=queue, worker_id="one-shot-worker", poll_ms=20)
+        worker = Worker(pool, queue=queue, worker_name="one-shot-worker", poll_ms=20)
         worker.handle("one-shot.succeed", lambda _payload, _context: {})
         if path == "run-once":
             if not worker.run_once():

@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 120;
-    internal const int MaximumSchemaVersion = 120;
+    internal const int MinimumSchemaVersion = 121;
+    internal const int MaximumSchemaVersion = 122;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -285,7 +285,7 @@ internal static class SqlCatalogue
     /// <summary><c>list_workers</c> (admin).</summary>
     internal static readonly Statement ListWorkers = new(
         "list_workers",
-        "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
+        "SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at,worker_name FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id",
         0);
 
     /// <summary><c>promote_v1</c> (internal).</summary>
@@ -347,6 +347,12 @@ internal static class SqlCatalogue
         "register_worker_v1",
         "SELECT workhorse.register_worker_v1(\n       $1::text, $2::uuid, $3::text, $4::integer, $5::text[], $6::text[],\n       $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,\n       $12::integer, $13::integer, $14::integer, $15::boolean,\n       $16::integer, $17::text, $18::text\n     ) AS paused",
         18);
+
+    /// <summary><c>register_worker_v2</c> (internal).</summary>
+    internal static readonly Statement RegisterWorkerV2 = new(
+        "register_worker_v2",
+        "SELECT workhorse.register_worker_v2(\n       $1::text, $2::uuid, $3::text, $4::integer, $5::text[], $6::text[],\n       $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,\n       $12::integer, $13::integer, $14::integer, $15::boolean,\n       $16::integer, $17::text, $18::text, $19::text\n     ) AS paused",
+        19);
 
     /// <summary><c>run_maintenance_v1</c> (internal, protocol).</summary>
     internal static readonly Statement RunMaintenanceV1 = new(
@@ -957,7 +963,7 @@ internal static class SqlCatalogue
     /// <summary><c>worker_registry__worker_registry</c> (internal).</summary>
     internal static readonly Statement WorkerRegistryWorkerRegistry = new(
         "worker_registry__worker_registry",
-        "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
+        "SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,\n              paused_reason, paused_at, started_at, last_heartbeat_at, worker_name\n         FROM workhorse.worker_registry\n        ORDER BY last_heartbeat_at DESC, worker_id",
         0);
 
     /// <summary><c>prune_worker_registry_v1</c> (internal).</summary>
@@ -1166,6 +1172,7 @@ internal static class SqlCatalogue
         RedriveMany,
         RepairDependencyDrift,
         RegisterWorkerV1,
+        RegisterWorkerV2,
         RunMaintenanceV1,
         SaveCheckpointV1,
         SaveCheckpointV2,

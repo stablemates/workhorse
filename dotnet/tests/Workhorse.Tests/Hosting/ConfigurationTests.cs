@@ -67,7 +67,7 @@ public sealed class ConfigurationTests(ScratchDatabase database) : IClassFixture
             ["Workhorse:Worker:ScheduleCatchupLimit"] = "50",
             ["Workhorse:Worker:ScheduleNamespaces:0"] = "billing",
             ["Workhorse:Worker:ShutdownGrace"] = "00:00:10",
-            ["Workhorse:Worker:WorkerId"] = "worker-a",
+            ["Workhorse:Worker:WorkerName"] = "worker-a",
         };
         using var provider = Provider(settings);
         var worker = provider.GetRequiredService<IOptions<WorkerOptions>>().Value;
@@ -89,7 +89,7 @@ public sealed class ConfigurationTests(ScratchDatabase database) : IClassFixture
         Assert.Equal(50, worker.ScheduleCatchupLimit);
         Assert.Equal(["billing"], worker.ScheduleNamespaces);
         Assert.Equal(TimeSpan.FromSeconds(10), worker.ShutdownGrace);
-        Assert.Equal("worker-a", worker.WorkerId);
+        Assert.Equal("worker-a", worker.WorkerName);
         Assert.NotNull(worker.LoggerFactory);
 
         // The test sets every key of the file except the data source key, which the next test covers.
@@ -106,6 +106,21 @@ public sealed class ConfigurationTests(ScratchDatabase database) : IClassFixture
         Assert.Equal(["default"], worker.Queues);
         Assert.Equal(TimeSpan.FromSeconds(25), worker.ShutdownGrace);
         Assert.Equal("default", provider.GetRequiredService<IOptions<QueueOptions>>().Value.DefaultQueue);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("old")]
+    public void RefusesAWorkerIdEvenWithAName(string? value)
+    {
+        var configuration = Configuration(new Dictionary<string, string?>
+        {
+            ["Workhorse:Worker:WorkerId"] = value,
+            ["Workhorse:Worker:WorkerName"] = "mail",
+        });
+        var refusal = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddWorkhorse(configuration));
+        Assert.Equal("The SDK generates the worker ID. Remove Workhorse:Worker:WorkerId. Use Workhorse:Worker:WorkerName for a display label.", refusal.Message);
     }
 
     /// <summary>
@@ -328,7 +343,7 @@ public sealed class ConfigurationTests(ScratchDatabase database) : IClassFixture
         { "heartbeat-zero", new() { ["Workhorse:Worker:Heartbeat"] = "00:00:00" } },
         { "heartbeat-child", new() { ["Workhorse:Worker:Heartbeat:Sub"] = "x" } },
         { "lease", new() { ["Workhorse:Worker:Lease"] = "00:00:09" } },
-        { "workerid-empty", new() { ["Workhorse:Worker:WorkerId"] = "" } },
+        { "workername-empty", new() { ["Workhorse:Worker:WorkerName"] = "" } },
         { "concurrency-empty", new() { ["Workhorse:Worker:Concurrency"] = "" } },
         { "concurrency-padded", new() { ["Workhorse:Worker:Concurrency"] = " 8 " } },
         { "concurrency-child", new() { ["Workhorse:Worker:Concurrency:Sub"] = "8" } },

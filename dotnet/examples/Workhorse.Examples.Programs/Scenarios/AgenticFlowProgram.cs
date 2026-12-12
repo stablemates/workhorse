@@ -116,7 +116,7 @@ public static class AgenticFlowProgram
         var worker = new Worker(dataSource, new WorkerOptions
         {
             Queues = [ParentQueue],
-            WorkerId = "agentic-flow-parent",
+            WorkerName = "agentic-flow-parent",
             PollInterval = TimeSpan.FromMilliseconds(1),
         });
         worker.Handle("agent.loop", async (HandlerContext context, AgentRequest payload) =>
@@ -170,7 +170,7 @@ public static class AgenticFlowProgram
         var worker = new Worker(dataSource, new WorkerOptions
         {
             Queues = [ToolQueue],
-            WorkerId = "agentic-flow-tools",
+            WorkerName = "agentic-flow-tools",
             Concurrency = 2,
             PollInterval = TimeSpan.FromMilliseconds(1),
         });

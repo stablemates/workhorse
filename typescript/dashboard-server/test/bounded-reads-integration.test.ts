@@ -107,7 +107,7 @@ describe("bounded dashboard task values", () => {
   it("withholds a result past the inline bound and serves it whole on demand", async () => {
     const result = largeValue("result-marker");
     const id = await queue.enqueue("bounded-result", {});
-    const worker = new Worker(queue, { workerId: "bounded-result-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "bounded-result-worker" }).handle(
       "bounded-result",
       async () => result,
     );
@@ -132,7 +132,7 @@ describe("bounded dashboard task values", () => {
 
   it("carries a small payload and result inline and reports both sizes", async () => {
     const id = await queue.enqueue("bounded-small", { step: 1 });
-    const worker = new Worker(queue, { workerId: "bounded-small-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "bounded-small-worker" }).handle(
       "bounded-small",
       async () => ({ ok: true }),
     );

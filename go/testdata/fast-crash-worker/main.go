@@ -28,7 +28,7 @@ func main() {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:        queueName,
-		WorkerID:     "go-fast-crashed",
+		WorkerName:   new("go-fast-crashed"),
 		Concurrency:  concurrency,
 		PollInterval: 5 * time.Millisecond,
 		PollingOnly:  true,

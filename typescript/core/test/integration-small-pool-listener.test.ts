@@ -135,7 +135,7 @@ async function completeThreeTasks(max: number, hidden: boolean): Promise<Result>
     const seen: number[] = [];
     const worker = new Worker(unreservedQueue(queue), {
       queue: name,
-      workerId: name,
+      workerName: name,
       pollMs: 50,
       heartbeatMs: 200,
       leaseMs: 5_000,

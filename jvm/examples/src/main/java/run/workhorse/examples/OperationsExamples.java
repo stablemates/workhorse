@@ -18,14 +18,14 @@ public final class OperationsExamples {
     this.dataSource = dataSource;
   }
 
-  /** Lists the fleet and pauses {@code billing-worker-1}. Returns the fleet and the pause. */
-  Pause pauseWorker(OperationsActor actor, String incidentId) {
+  /** Lists the fleet and pauses one worker. Returns the fleet and the pause. */
+  Pause pauseWorker(OperationsActor actor, String incidentId, String workerId) {
     // docs:start java-operations-pause-worker
     Admin admin = new Admin(ConnectionSource.of(dataSource));
     List<WorkerInfo> workers = admin.listWorkers();
     Optional<WorkerPauseResult> result =
         admin.setWorkerPaused(
-            "billing-worker-1",
+            workerId,
             true,
             new AdminAudit(actor.email(), "investigating slow provider", incidentId));
     // docs:end

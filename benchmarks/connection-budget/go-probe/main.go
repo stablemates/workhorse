@@ -139,7 +139,7 @@ func main() {
 	for index := range workers {
 		worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 			Queue:             queue,
-			WorkerID:          fmt.Sprintf("wh-bench-go-%d-%d", os.Getpid(), index),
+			WorkerName:        new(fmt.Sprintf("wh-bench-go-%d-%d", os.Getpid(), index)),
 			Concurrency:       count("WH_BENCH_CONCURRENCY"),
 			HeartbeatInterval: time.Duration(count("WH_BENCH_HEARTBEAT_MS")) * time.Millisecond,
 			LeaseDuration:     time.Duration(count("WH_BENCH_LEASE_MS")) * time.Millisecond,

@@ -172,8 +172,16 @@ RSpec.describe "Documentation examples against PostgreSQL" do
     it "reads health, workers, and the dashboard" do
       expect(DocsExamples.queue_health(queue)).to include("level")
       expect { LandingExamples::OperateHealth.inspect(@pool) }.to output(/\d+\n\z/).to_stdout
-      workers, pause = DocsExamples.operations(@pool, actor, id("incident"))
-      expect([workers, pause]).to match([be_an(Array), be_nil.or(be_a(W::WorkerPauseResult))])
+      billing = worker(disable_registry: false, worker_name: "Café mail".b.freeze)
+      workers = pause = nil
+      queue.enqueue("billing.inspect", {})
+      billing.handle("billing.inspect") do
+        workers, pause = DocsExamples.operations(@pool, actor, id("incident"), billing.worker_id)
+        {}
+      end
+      billing.run_once
+      expect(workers).to include(have_attributes(worker_id: billing.worker_id, worker_name: "Café mail"))
+      expect(pause).to have_attributes(worker_id: billing.worker_id, paused: true)
       LandingExamples::OperateFleet.pause_billing(@pool)
       DocsExamples.enqueue_pause(@admin, actor.email, "maintenance", id("pause"), id("resume"))
       control = @connection.exec("SELECT paused FROM workhorse.queue_control WHERE queue_name = 'billing'")

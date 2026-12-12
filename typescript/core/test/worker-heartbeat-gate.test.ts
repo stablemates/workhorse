@@ -292,7 +292,7 @@ describe("worker stop path across runs", () => {
 
   it("does not let the late deregistration of an ended run delete the row of the next run", async () => {
     const registry = registryQueue();
-    const worker = new Worker(registry.queue, { ...registryOptions, workerId: "same-worker" });
+    const worker = new Worker(registry.queue, { ...registryOptions, workerName: "same-worker" });
     let second: Promise<void> | undefined;
     try {
       const first = worker.run();
@@ -315,7 +315,7 @@ describe("worker stop path across runs", () => {
       expect(registry.events.lastIndexOf("register")).toBeGreaterThan(
         registry.events.indexOf("deregister done"),
       );
-      expect(registry.rows.has("same-worker")).toBe(true);
+      expect(registry.rows.has(worker.id)).toBe(true);
     } finally {
       worker.stop();
       for (const release of registry.held.splice(0)) release();
@@ -326,7 +326,7 @@ describe("worker stop path across runs", () => {
 
   it("refuses to start while a stop-path statement of the previous run has not settled", async () => {
     const registry = registryQueue();
-    const worker = new Worker(registry.queue, { ...registryOptions, workerId: "same-worker" });
+    const worker = new Worker(registry.queue, { ...registryOptions, workerName: "same-worker" });
     let second: Promise<void> | undefined;
     try {
       const first = worker.run();
@@ -352,7 +352,7 @@ describe("worker stop path across runs", () => {
 
   it("does not let the late registration of an ended run change the next run", async () => {
     const registry = registryQueue({ holdFirstRegistration: true });
-    const worker = new Worker(registry.queue, { ...registryOptions, workerId: "same-worker" });
+    const worker = new Worker(registry.queue, { ...registryOptions, workerName: "same-worker" });
     let second: Promise<void> | undefined;
     try {
       // 1. The first registration of the first run waits, and stop() ends that run.
@@ -370,7 +370,7 @@ describe("worker stop path across runs", () => {
         registry.events.indexOf("first register done"),
       );
       expect(worker.isPaused()).toBe(false);
-      expect(registry.rows.has("same-worker")).toBe(true);
+      expect(registry.rows.has(worker.id)).toBe(true);
     } finally {
       worker.stop();
       for (const release of registry.heldRegistrations.splice(0)) release();

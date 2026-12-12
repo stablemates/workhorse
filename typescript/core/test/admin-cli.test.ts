@@ -9,6 +9,8 @@ import {
   TASK_GROUPS_TABLE_HEADERS,
   taskGroupDetailLines,
   taskGroupsTableRows,
+  WORKERS_TABLE_HEADERS,
+  workersTableRows,
 } from "../src/cli/admin-format.js";
 import { createTuiState, handleTuiKey, renderTuiFrame, TUI_VIEW_ORDER } from "../src/cli/tui.js";
 
@@ -72,6 +74,89 @@ describe("admin formatting", () => {
     expect(formatDurationMs(950)).toBe("950ms");
     expect(formatDurationMs(90_000)).toBe("2m");
     expect(formatDurationMs(3 * 24 * 60 * 60 * 1_000)).toBe("3d");
+  });
+
+  const worker = {
+    workerId: "host-1-00000000-0000-4000-8000-000000000001",
+    workerName: "mail\n\u001b[31mred",
+    hostname: "host",
+    instanceId: "instance",
+    pid: 1,
+    queue: "mail",
+    queues: ["mail"],
+    scheduleNamespaces: [],
+    concurrency: 1,
+    activeSlots: 0,
+    draining: false,
+    paused: false,
+    pausedBy: null,
+    reason: null,
+    pausedAt: null,
+    startedAt: new Date(0),
+    lastHeartbeatAt: new Date(0),
+  };
+
+  it("keeps worker status visible in a 120-column terminal with a long name", () => {
+    const state = createTuiState("test", null);
+    state.view = "workers";
+    const name = "a".repeat(111) + "🚀" + "b".repeat(141);
+    state.workers = [{ ...worker, workerName: name, paused: true, draining: true }, worker];
+    const frame = renderTuiFrame(state, 120, 40);
+    expect(frame).toContain(worker.workerId);
+    expect(frame.replaceAll("\n", "")).toContain(name);
+    expect(frame).toContain("mail\\n\\u001b[31mred");
+    expect(frame).toContain("SLOTS");
+    expect(frame).toContain("PAUSED");
+    expect(frame).toContain("DRAINING");
+    expect(frame).toContain("HEARTBEAT");
+    expect(frame.match(/1970-01-01T00:00:00.000Z/g)).toHaveLength(2);
+    expect(frame.split("\n").every((line) => line.length <= 120)).toBe(true);
+  });
+
+  it("escapes worker names in terminal rows but keeps the full ID and raw JSON name", () => {
+    const table = formatTable(WORKERS_TABLE_HEADERS, workersTableRows([worker]));
+    expect(table.split("\n")).toHaveLength(2);
+    expect(table).toContain(`${worker.workerId}  mail\\n\\u001b[31mred`);
+    expect(workersTableRows([{ ...worker, workerName: null }])[0]?.[1]).toBe("");
+    expect(JSON.parse(JSON.stringify(worker, adminJsonReplacer)).workerName).toBe(
+      worker.workerName,
+    );
+  });
+
+  it("escapes legacy worker fields and bidirectional controls in the terminal", () => {
+    const legacy = {
+      ...worker,
+      workerId: "old\u001b]0;title\u0007",
+      workerName: "mail\u202eabc",
+      hostname: "host\nrow",
+      queues: ["mail\rqueue"],
+      paused: true,
+      pausedBy: "actor\tname",
+    };
+    expect(workersTableRows([legacy])[0]).toEqual([
+      "old\\u001b]0;title\\u0007",
+      "mail\\u202eabc",
+      "host\\nrow",
+      "1",
+      "mail\\rqueue",
+      "0/1",
+      "yes (actor\\tname)",
+      "no",
+      "1970-01-01T00:00:00.000Z",
+    ]);
+  });
+
+  it.each([10, 85])("wraps a name with %i double-width characters", (count) => {
+    const state = createTuiState("test", null);
+    state.view = "workers";
+    const name = "日".repeat(count);
+    state.workers = [{ ...worker, workerName: name }];
+    const frame = renderTuiFrame(state, 120, 40);
+    expect(frame.replaceAll("\n", "")).toContain(name);
+    expect(frame).toContain("1970-01-01T00:00:00.000Z");
+    for (const line of frame.split("\n")) {
+      expect(line.replaceAll("日", "xx").length).toBeLessThanOrEqual(120);
+    }
   });
 
   it("escapes line breaks and terminal controls in a task group name, but not in JSON", () => {

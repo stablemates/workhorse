@@ -83,7 +83,7 @@ export function createApprovalWorker(pool: Pool, scope: SlackScope): Worker {
   validateScope(scope);
   return new Worker(new Queue(pool, approvalQueue), {
     queue: approvalQueue,
-    workerId: `slack-handler-${randomUUID()}`,
+    workerName: `slack-handler-${randomUUID()}`,
   }).handle(approvalTaskType, async (_payload, context) => {
     const registeredScope = await context.checkpoint("slack-scope", async () => ({ ...scope }));
     const outcome = await context.waitForHuman(

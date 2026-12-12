@@ -105,7 +105,7 @@ func TestWorkerAnswersEachCompletionEntryWhenTheQueryTracerPanics(t *testing.T) 
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, Concurrency: 3, PollingOnly: true,
+		Queue: queueName, WorkerName: new(queueName), Concurrency: 3, PollingOnly: true,
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 2 * workerRunDeadline,
 	})
@@ -154,7 +154,7 @@ func TestWorkerAsksAgainWhenTheQueryTracerPanicsInAnExpiryRequest(t *testing.T) 
 	}
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, PollInterval: 5 * time.Millisecond,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, PollInterval: 5 * time.Millisecond,
 		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	})
 	if err != nil {
@@ -197,13 +197,13 @@ func TestWorkerGoroutinesSurviveAQueryTracerPanic(t *testing.T) {
 	}{
 		// The Run goroutine sends these statements itself.
 		{name: "compatibility check", statement: "FROM workhorse.protocol_version", startup: true},
-		{name: "first registration", statement: "workhorse.register_worker_v1("},
+		{name: "first registration", statement: "workhorse.register_worker_v2("},
 		{name: "deregistration", statement: "workhorse.deregister_worker_v2(", atStop: true},
 		// The handler waits for the panic, so a heartbeat round runs while the task is active.
 		{name: "heartbeat", statement: "workhorse.heartbeat_many_v2("},
 		{name: "maintenance", statement: "workhorse.tick_v1("},
 		// Run registers once on its own goroutine before the registry goroutine starts.
-		{name: "registry", statement: "workhorse.register_worker_v1(", skip: 1},
+		{name: "registry", statement: "workhorse.register_worker_v2(", skip: 1},
 		{name: "claim", statement: "workhorse.claim_many_v2("},
 		{name: "listener", statement: "LISTEN workhorse_tasks"},
 	} {
@@ -218,7 +218,7 @@ func TestWorkerGoroutinesSurviveAQueryTracerPanic(t *testing.T) {
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName, PollingOnly: test.name != "listener",
+				Queue: queueName, WorkerName: new(queueName), PollingOnly: test.name != "listener",
 				PollInterval: 5 * time.Millisecond, LeaseDuration: 3 * time.Second,
 				HeartbeatInterval: 100 * time.Millisecond, MaintenanceInterval: 100 * time.Millisecond,
 				RegistryInterval: 100 * time.Millisecond, ShutdownGracePeriod: time.Second,

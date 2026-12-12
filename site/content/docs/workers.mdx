@@ -547,7 +547,7 @@ retry delay, and the schedules of one worker.
     ```ts
     const worker = new Worker(queue, {
       queues: ["email", "billing"], concurrency: workerConcurrency, leaseMs: workerLeaseMs,
-      workerId: "email-worker-1",
+      workerName: "email-worker-1",
     });
     ```
   </Tab>
@@ -558,7 +558,7 @@ retry delay, and the schedules of one worker.
         queues=["email", "billing"],
         concurrency=worker_concurrency,
         lease_ms=worker_lease_ms,
-        worker_id="email-worker-1",
+        worker_name="email-worker-1",
     )
     ```
   </Tab>
@@ -566,7 +566,7 @@ retry delay, and the schedules of one worker.
     ```go
     worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
     	Queues: []string{"email", "billing"}, Concurrency: workerConcurrency,
-    	LeaseDuration: workerLeaseDuration, WorkerID: "email-worker-1",
+    	LeaseDuration: workerLeaseDuration, WorkerName: new("email-worker-1"),
     })
     ```
   </Tab>
@@ -576,7 +576,7 @@ retry delay, and the schedules of one worker.
     options.queues = vec!["email".into(), "billing".into()];
     options.concurrency = worker_concurrency;
     options.lease_duration = worker_lease_duration;
-    options.worker_id = Some("email-worker-1".into());
+    options.worker_name = Some("email-worker-1".into());
     let worker = Worker::new(pool, options)?;
     ```
   </Tab>
@@ -586,7 +586,7 @@ retry delay, and the schedules of one worker.
       queues: ["email", "billing"],
       concurrency: worker_concurrency,
       lease: worker_lease,
-      worker_id: "email-worker-1")
+      worker_name: "email-worker-1")
     ```
   </Tab>
   <Tab value="Java">
@@ -596,7 +596,7 @@ retry delay, and the schedules of one worker.
             .queues("email", "billing")
             .concurrency(workerConcurrency)
             .lease(workerLease)
-            .workerId("email-worker-1")
+            .workerName("email-worker-1")
             .build();
     ```
   </Tab>
@@ -607,7 +607,7 @@ retry delay, and the schedules of one worker.
         queues = listOf("email", "billing")
         concurrency = workerConcurrency
         lease = workerLease
-        workerId = "email-worker-1"
+        workerName = "email-worker-1"
       }
     ```
   </Tab>
@@ -618,7 +618,7 @@ retry delay, and the schedules of one worker.
         Queues = ["email", "billing"],
         Concurrency = workerConcurrency,
         Lease = workerLease,
-        WorkerId = "email-worker-1",
+        WorkerName = "email-worker-1",
     });
     ```
   </Tab>
@@ -628,10 +628,9 @@ retry delay, and the schedules of one worker.
   [Fill the worker slots](#fill-the-worker-slots) shows how claims fill the slots.
 - **`leaseMs`** sets how long a claim owns a task before recovery can take the task. One timer
   renews all active leases of the worker in one batch, at the configured heartbeat interval.
-- **`workerId`** identifies the lease owner. It must be unique among the running workers. Two live
-  workers with one identity conflict over ownership. The default contains the host name, the
-  process ID, and a random suffix, so fleet views stay readable. Set your own value only if your
-  process manager makes it unique.
+- **`workerName`** sets an optional display label of 1 through 256 UTF-8 bytes. Names can repeat.
+  The SDK generates a read-only ID when it constructs the worker. Use that ID for leases and
+  operator actions. After a fork, construct a new worker in the child.
 - **`retryDelayMs`** overrides the stored retry policy. It takes a number, or
   `(attempt, task) => number | undefined`. If the function returns `undefined`, the database policy
   applies.
@@ -1080,7 +1079,7 @@ More detail: [Schema and SQL protocol: Shutdown grace period](https://github.com
 <summary>Reference: Rust shutdown</summary>
 
 - The deadline is fixed when the dispatcher observes `shutdown`. Claims in flight, the draining
-  `register_worker_v1` refresh, and running handlers all spend from it.
+  `register_worker_v2` refresh, and running handlers all spend from it.
 - A claim that is still pending at the deadline is dropped. Any task it claimed stays leased until
   recovery.
 - Handlers that still run when grace ends see `CancelReason::Shutdown` and get 250 ms to unwind.
@@ -1201,7 +1200,7 @@ with `Admin.pauseQueue`, not the worker.
   `Admin.setWorkerPaused`. An unregistered worker ID exits 1 with `is not registered`.
 - `set_worker_paused_v1` validates `paused_by` (1 to 200 characters), `paused_reason` (1 to 2,000
   characters), and the request ID (1 to 512 UTF-8 bytes).
-- Each worker start announces a new `instance_id`. `register_worker_v1` keeps the pause only while
+- Each worker start announces a new `instance_id`. `register_worker_v2` keeps the pause only while
   that instance continues to refresh. A new instance of the same worker ID clears the pause.
 - A worker cannot write `paused`, and an operator cannot write the runtime columns.
 
@@ -1254,12 +1253,12 @@ operator stopped.
 <details>
 <summary>Reference: registration</summary>
 
-`register_worker_v1` publishes these values in one round trip and returns the `paused` flag:
+`register_worker_v2` publishes these values in one round trip and returns the `paused` flag:
 
 - `queue_names`, `schedule_namespaces`, `concurrency`, and `lease_ms`;
 - `heartbeat_ms`, `poll_ms`, `maintenance_interval_ms`, and `maintenance_routine_poll_ms`;
 - `registry_interval_ms`, `active_slots`, and `draining`;
-- `client_protocol_version`, `sdk_language`, and `sdk_version`.
+- `client_protocol_version`, `sdk_language`, `sdk_version`, and `worker_name`.
 
 | SDK        | Refresh interval                   | Default | Opt-out                           |
 | ---------- | ---------------------------------- | ------- | --------------------------------- |

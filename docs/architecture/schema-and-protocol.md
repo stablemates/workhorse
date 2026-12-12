@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 120 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 122 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 120 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 122 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0121`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0123`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 120.
+- An installed version below the baseline 6 or above the current 122.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -140,8 +140,9 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 120 and newer inside the major line, and client protocol 5 only. Version 120 is
-the installed version and the floor. Version 119 adds the [cost of a named budget](data-model.md#naming-a-budget-on-a-task)
+schema versions 121 and newer inside the major line, and client protocol 5 only. Version 122
+validates the worker name constraint. The floor is 121, which adds `register_worker_v2` for
+worker names. Version 119 adds the [cost of a named budget](data-model.md#naming-a-budget-on-a-task)
 and `budget_status_v2`. Version 120 validates the checks on `task` and `task_runtime`.
 The floor prevents an older database from ignoring the cost that an SDK sends.
 Version 118 identifies the source of a redrive refusal and checks the task type in a dry run.
@@ -333,7 +334,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 120, includes it.
+Thus workers require schema version 54 or newer. The current floor, 121, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -1071,7 +1072,7 @@ statement.
 The smallest supported `heartbeat_ms` is 100. The worker accepts a shorter value
 ([Supported heartbeat interval](lifecycle.md#supported-heartbeat-interval)).
 
-`register_worker_v1` takes the three interval options as PostgreSQL `integer` values, so `Worker`
+`register_worker_v2` takes the three interval options as PostgreSQL `integer` values, so `Worker`
 raises `ValueError` at construction for a value outside the range
 ([ADR 0112](../decisions/0112-define-the-poll-wait-order-and-the-worker-interval-range.md)).
 `Worker` also raises `ValueError` for a `poll_ms` outside its range. `None` keeps the default.
@@ -1277,7 +1278,7 @@ call. A loop that ends without a stop fixes it when it ends. These waits end at 
 - The wait for claims in flight. A claim that has not returned is left behind. A task that it
   claims later stays leased until recovery takes it.
 - The join of the maintenance thread. Its current pass can continue, but no other pass starts.
-- The draining `register_worker_v1` refresh, also its statement. With no time left, the worker skips
+- The draining `register_worker_v2` refresh, also its statement. With no time left, the worker skips
   it.
 
 The handler drain has no bound in the worker. `run_worker_process` bounds it with
@@ -1590,7 +1591,7 @@ the `children` array that `create_children_v2` returns. Thus both drivers join a
 
 #### Factory options
 
-Both factories accept `queue`, `queues`, `worker_id`, `concurrency`, `poll_ms`, `lease_ms`,
+Both factories accept `queue`, `queues`, `worker_name`, `concurrency`, `poll_ms`, `lease_ms`,
 `heartbeat_ms`, `maintenance_interval_ms`, `maintenance_routine_poll_ms`, `registry_interval_ms`,
 `retry_delay_ms`, `schedule_namespaces`, and `schedule_catchup_limit`. These options have the same
 validation and limits as in `Worker`.
@@ -1986,7 +1987,7 @@ other. Thus they cannot multiply the concurrency budget or race the queue cursor
 
 | Option                                     | Default                                                                                                                                     | Accepts                                                                            |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `WorkerOptions.WorkerID`                   | Host name, process ID, and a random suffix                                                                                                  |                                                                                    |
+| `WorkerOptions.WorkerName`                 | `nil`                                                                                                                                       |                                                                                    |
 | `WorkerOptions.Concurrency`                | 1                                                                                                                                           | Integers from 1 through 100                                                        |
 | `WorkerOptions.LeaseDuration`              | 30,000 milliseconds                                                                                                                         | Whole-millisecond values from 100 through 86,400,000                               |
 | `WorkerOptions.PollInterval`               | 5,000 milliseconds while the listener is live, else 250 milliseconds, doubling toward 5 seconds                                             | 0, which selects the default, or whole milliseconds from 1 through 2,147,483,647   |
@@ -2012,7 +2013,7 @@ of each duration option above. A zero `ShutdownGracePeriod` is a 25 second grace
 and it does not abandon the handlers at once. Thus `RegistryInterval` cannot turn off registration;
 `DisableRegistry` does.
 
-`register_worker_v1` takes the three interval options as PostgreSQL `integer` milliseconds. Its
+`register_worker_v2` takes the three interval options as PostgreSQL `integer` milliseconds. Its
 check refuses a value below 100. Thus `NewWorker` refuses a value outside the range
 ([ADR 0112](../decisions/0112-define-the-poll-wait-order-and-the-worker-interval-range.md)).
 `NewWorker` refuses a `ShutdownGracePeriod` above 86,400,000 milliseconds (one day), the limit that
@@ -2314,12 +2315,12 @@ panic. The goroutine then takes the path that it takes for any other database er
 | Goroutine                                         | Database call                                               | Path of the error                                                                 |
 | ------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | `Run` at startup                                  | The compatibility check                                     | `Run` returns the startup failure.                                                |
-| `Run` at startup and at the stop                  | `register_worker_v1` and `deregister_worker_v2`             | `OnRegistrationError` gets the registration error. The deregistration ignores it. |
+| `Run` at startup and at the stop                  | `register_worker_v2` and `deregister_worker_v2`             | `OnRegistrationError` gets the registration error. The deregistration ignores it. |
 | Completion flush of the fast tier                 | The pool wait and `complete_many_and_claim_v2`              | Each entry of the chunk gets the error as its answer. `Run` returns the error.    |
 | Expiry request of the ownership supervisor        | `expire_owned_telemetry_v1`                                 | `workhorse.worker.expiration_request_failed`, and the worker asks again           |
 | Heartbeat round, and the connection that it keeps | Each statement of the round, the prepare, and `BeforeClose` | The round fails and discards the connection. The acquisition loop tries again.    |
 | Maintenance loop                                  | Each maintenance pass                                       | `Run` returns the error.                                                          |
-| Registry loop                                     | `register_worker_v1`                                        | `OnRegistrationError` gets the error, and the next interval registers again       |
+| Registry loop                                     | `register_worker_v2`                                        | `OnRegistrationError` gets the error, and the next interval registers again       |
 | Claim                                             | Each claim statement                                        | `Run` returns the error.                                                          |
 | Notification listener                             | `LISTEN`, the wait, and `UNLISTEN`                          | The listener logs the error and connects again after its delay.                   |
 
@@ -2524,7 +2525,7 @@ The smallest supported `heartbeat` is 0.1 seconds. The worker accepts a shorter 
 ([Supported heartbeat interval](lifecycle.md#supported-heartbeat-interval)).
 
 Durations are finite Numeric seconds. The worker rounds each duration to the nearest millisecond
-before the range check. `register_worker_v1` takes the three interval options as PostgreSQL
+before the range check. `register_worker_v2` takes the three interval options as PostgreSQL
 `integer` milliseconds, so the worker refuses a value outside the range
 ([ADR 0112](../decisions/0112-define-the-poll-wait-order-and-the-worker-interval-range.md)).
 The worker also refuses a `poll_interval` outside its range. `disable_registry: true` turns off registration, and the worker
@@ -3025,7 +3026,7 @@ crate. Then it tests the default consumer.
 | Option                         | Default                                                                                     | Accepts                                                                                                                    |
 | ------------------------------ | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `WorkerOptions.queues`         | `["default"]`                                                                               | Drops empty names and later duplicates; must keep one name                                                                 |
-| `worker_id`                    | Host name, process ID, and a random suffix                                                  |                                                                                                                            |
+| `worker_name`                  | `nil`                                                                                       |                                                                                                                            |
 | `concurrency`                  | 1                                                                                           | 1 through 100                                                                                                              |
 | `lease_duration`               | 30 seconds                                                                                  | Whole milliseconds from 100 milliseconds through 24 hours                                                                  |
 | `heartbeat_interval`           | The larger of 100 milliseconds and one third of the lease, truncated to a whole millisecond | Positive values shorter than the lease                                                                                     |
@@ -3042,7 +3043,7 @@ The smallest supported `heartbeat_interval` is 100 milliseconds. The worker acce
 ([Supported heartbeat interval](lifecycle.md#supported-heartbeat-interval)).
 
 `disable_registry` turns off registration, and `registry_interval` keeps its check.
-`register_worker_v1` takes the three interval options as PostgreSQL `integer` milliseconds, and its
+`register_worker_v2` takes the three interval options as PostgreSQL `integer` milliseconds, and its
 check refuses a value below 100, so `Worker::new` refuses a value outside the range
 ([ADR 0112](../decisions/0112-define-the-poll-wait-order-and-the-worker-interval-range.md)).
 `Worker::new` refuses a zero `shutdown_grace_period` with `Error::InvalidArgument`. It also refuses
@@ -3154,7 +3155,7 @@ A batch panic also calls `record_batch_failure_v1`.
 
 When `shutdown` resolves, `Worker::run` stops claims and drains within `shutdown_grace_period`. The
 deadline is set when `dispatch` in `rust/src/worker/dispatch.rs` observes `shutdown`. Claims still
-in flight, the draining `register_worker_v1` refresh, and running handlers all use time from it.
+in flight, the draining `register_worker_v2` refresh, and running handlers all use time from it.
 
 - Plain claims and fused claims settle together.
 - If a claim is still pending at the deadline, the worker drops it. Any task that it claimed stays
@@ -3574,7 +3575,7 @@ run continues.
 - `isRunning()` returns `true` from `start` until its thread ends, and while `run` or `runOnce`
   runs, including the drain.
 - `pause()` and `resume()` change a local pause. `isPaused()` is also true while an operator pause
-  holds. The worker reads the operator pause from `register_worker_v1` at each registry refresh.
+  holds. The worker reads the operator pause from `register_worker_v2` at each registry refresh.
   Each run starts with no operator pause and no registration. A registry response applies only to
   the run that sent it, so a late response of an ended run does not change a later run.
 
@@ -4329,7 +4330,7 @@ the options, so a later change to the `WorkerOptions` object has no effect. An i
 | Property                     | Default                                                                                                                                      | Accepts                                           |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | `Queues`                     | `["default"]`                                                                                                                                | Non-empty names                                   |
-| `WorkerId`                   | The host name, the process ID, and a random suffix                                                                                           | A non-empty string                                |
+| `WorkerName`                 | `null`                                                                                                                                       | A non-empty string                                |
 | `Concurrency`                | 1                                                                                                                                            | 1 through 100                                     |
 | `Cohorts`                    | 0, which selects 1 below concurrency 8, and otherwise concurrency divided by 8, rounded up, from 2 through 8, then capped by `Max Pool Size` | 1 through `Concurrency`                           |
 | `Lease`                      | 30 seconds                                                                                                                                   | 100 milliseconds through 1 day                    |
@@ -4391,7 +4392,7 @@ has no process supervisor.
 - `IsRunning` is `true` from the start of `RunAsync` or `RunOnceAsync` until it returns or throws,
   including the drain. A second run while one runs throws `InvalidOperationException`.
 - `Pause()` and `Resume()` change a local pause. `IsPaused` is also `true` while an operator pause
-  holds. The worker reads the operator pause from `register_worker_v1` at each registry refresh.
+  holds. The worker reads the operator pause from `register_worker_v2` at each registry refresh.
 
 A long-running worker starts its first claim beside its startup maintenance pass, as
 [ADR 0078](../decisions/0078-start-a-long-running-workers-first-claim-beside-its-startup-maintenance-pass.md)
@@ -4594,7 +4595,7 @@ The `Workhorse:*` configuration keys and their defaults:
 | `Workhorse:DataSourceKey`                     | `string?`   | `null`        |
 | `Workhorse:Queue:DefaultQueue`                | `string`    | `"default"`   |
 | `Workhorse:Worker:Queues`                     | `string[]`  | `["default"]` |
-| `Workhorse:Worker:WorkerId`                   | `string?`   | `null`        |
+| `Workhorse:Worker:WorkerName`                 | `string?`   | `null`        |
 | `Workhorse:Worker:Concurrency`                | `int`       | 1             |
 | `Workhorse:Worker:Cohorts`                    | `int`       | 0             |
 | `Workhorse:Worker:Lease`                      | `TimeSpan`  | `00:00:30`    |

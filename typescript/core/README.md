@@ -35,7 +35,7 @@ export async function runQuickstart(databaseUrl: string) {
   try {
     const queue = new Queue(pool);
     const admin = new Admin(pool);
-    const worker = new Worker(queue, { workerId: "quickstart-worker" }).handle<{ name: string }>(
+    const worker = new Worker(queue, { workerName: "quickstart-worker" }).handle<{ name: string }>(
       "welcome.send",
       async (payload) => ({ message: `Welcome, ${payload.name}!` }),
     );

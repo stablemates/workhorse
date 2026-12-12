@@ -18,7 +18,7 @@ use workhorse::{
 };
 
 const QUEUE: &str = "log-probe";
-const WORKER_ID: &str = "log-probe-worker";
+const WORKER_NAME: &str = "log-probe-worker";
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
@@ -46,7 +46,7 @@ async fn probe() -> Result<(), Box<dyn std::error::Error>> {
     options.queues = vec![QUEUE.into()];
     options.concurrency = 1;
     options.polling_only = true;
-    options.worker_id = Some(WORKER_ID.into());
+    options.worker_name = Some(WORKER_NAME.into());
     let worker = Worker::new(pool.clone(), options)?;
     worker.handle("log-probe.succeed", |_: Value, _: HandlerContext| async { Ok(json!({})) });
     worker.handle("log-probe.fail", |_: Value, _: HandlerContext| async {

@@ -332,11 +332,11 @@ class LandingExamplesTest {
   void theBillingWorkerIsPaused() throws Exception {
     Admin admin = db().admin();
     try (Worker worker =
-        Worker.builder(db().dataSource()).queues("billing").workerId("billing-java").build()) {
+        Worker.builder(db().dataSource()).queues("billing").workerName("billing-java").build()) {
       worker.start();
-      LandingDatabase.await(() -> isPaused(admin, "billing-java") != null);
+      LandingDatabase.await(() -> isPaused(admin, worker.workerId()) != null);
       Landing.OperateFleetExample.pauseBilling(db().dataSource());
-      LandingDatabase.await(() -> Boolean.TRUE.equals(isPaused(admin, "billing-java")));
+      LandingDatabase.await(() -> Boolean.TRUE.equals(isPaused(admin, worker.workerId())));
     }
   }
 
