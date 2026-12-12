@@ -59,6 +59,7 @@ type dispatchHarness struct {
 	delayEntered atomic.Pointer[func()]
 	// settled receives whether each claim that the loop settles was skipped.
 	settled chan bool
+	stopped chan struct{}
 	// withoutHeartbeat closes the claim gate, as a pool without its heartbeat connection does.
 	withoutHeartbeat atomic.Bool
 	// notListening reports that the subscription is not live. The loop then polls at the
@@ -106,6 +107,7 @@ func startDispatchWith(t *testing.T, worker *Worker, tier dispatchTier) *dispatc
 		registry:     make(chan struct{}, 1),
 		heartbeat:    make(chan struct{}, 1),
 		settled:      make(chan bool, 100),
+		stopped:      make(chan struct{}),
 		cancel:       cancel,
 		outcome:      make(chan dispatchOutcome, 1),
 	}
@@ -130,6 +132,7 @@ func startDispatchWith(t *testing.T, worker *Worker, tier dispatchTier) *dispatc
 				return <-finish
 			},
 			executionResults: harness.results,
+			stopped:          func() { close(harness.stopped) },
 			notificationWake: harness.notification,
 			registryWake:     harness.registry,
 			listening:        func() bool { return !harness.notListening.Load() },
@@ -370,6 +373,36 @@ func TestDispatchDelaysANotifiedClaimOnlyAfterAClaimThatFoundNothing(t *testing.
 	}
 	if err := harness.stop([]fakeClaimCall{call}, executions[1:]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDispatchSkipsADelayedClaimAfterAnExecutionFails(t *testing.T) {
+	harness := startDispatch(t, WorkerOptions{Concurrency: 2, PollInterval: time.Minute}, false)
+	harness.expectClaim(2).respond <- fakeClaimResponse{tasks: harness.tasks(1, dispatchTaskType)}
+	execution := harness.expectExecutions(1)[0]
+	awaitSignal(t, harness.settled, "the first claim to settle")
+	harness.expectClaim(1).respond <- fakeClaimResponse{}
+	awaitSignal(t, harness.settled, "the empty claim to settle")
+	entered := make(chan struct{})
+	waitForStop := func() {
+		close(entered)
+		<-harness.stopped
+	}
+	harness.delayEntered.Store(&waitForStop)
+	harness.notification <- struct{}{}
+	awaitSignal(t, entered, "the notification delay")
+	failure := errors.New("execution failed")
+	execution.finish <- failure
+	select {
+	case call := <-harness.claims:
+		call.respond <- fakeClaimResponse{}
+		t.Fatal("the delayed claim ran after dispatch stopped")
+	case result := <-harness.outcome:
+		if !errors.Is(result.err, failure) || result.active != 0 {
+			t.Fatalf("dispatch returned %+v, want the execution error and no active tasks", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatch did not drain the delayed claim")
 	}
 }
 

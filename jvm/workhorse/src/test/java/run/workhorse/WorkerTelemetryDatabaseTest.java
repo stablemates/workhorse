@@ -201,6 +201,9 @@ class WorkerTelemetryDatabaseTest {
         handler.getEvents().get(0).getAttributes().get(AttributeKey.stringKey("exception.type")));
     SpanData retry = recording.spans(Names.SPAN_RETRY).get(0);
     assertEquals(handler.getSpanId(), retry.getParentSpanId());
+    List<LogRecordData> failures = recording.logs("workhorse.task.failure_processed");
+    assertEquals(1, failures.size());
+    assertEquals(retry.getSpanContext(), failures.get(0).getSpanContext());
     String state = text(retry, Names.RETRY_OUTCOME);
     assertTrue(List.of("ready", "scheduled").contains(state), state);
     assertEquals(state, text(handler, Names.HANDLER_OUTCOME), "the span names the stored state");

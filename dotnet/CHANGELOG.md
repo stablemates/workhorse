@@ -70,6 +70,12 @@ JVM do (SM-2106). Each enqueue counts, also the members of a task group. Before,
 single enqueue carried the outcome, and a trace is sampled. If a `MeterListener` throws at a value,
 that value is lost, and the enqueue keeps its result. For a request with an empty queue name, the counters and the debug record of the outcome now name the default queue, where the task goes. Before, the debug record named an empty queue.
 
+### The failure record gets the context of the retry span
+
+The worker now writes `workhorse.task.failure_processed` inside the `workhorse.retry` span
+(SM-2133). A logger that reads the current trace context gets the span ID of the retry instead of
+the span ID of the handler.
+
 ### The worker spans mark an error, and the routine metrics get their own loop label
 
 A trace query on the error status now finds each failed statement in a worker span. If an error

@@ -96,6 +96,12 @@ const REFUSE_ACKNOWLEDGEMENT: &str = r"
       p_task_id uuid, p_worker_id text, p_fence_token bigint)
       RETURNS boolean LANGUAGE sql AS $body$ SELECT false $body$;
 ";
+const FAIL_RECONCILIATION: &str = r"
+    CREATE OR REPLACE FUNCTION workhorse.acknowledge_cancel_v1(
+      p_task_id uuid, p_worker_id text, p_fence_token bigint)
+      RETURNS boolean LANGUAGE plpgsql AS $body$
+      BEGIN RAISE EXCEPTION 'injected reconciliation failure'; END $body$;
+";
 const RELEASE_NOT_DUE: &str = r"
     CREATE OR REPLACE FUNCTION workhorse.release_owned_v1(
       p_task_id uuid, p_worker_id text, p_fence_token bigint)
@@ -169,6 +175,11 @@ fn cases() -> Vec<Case> {
         Case {
             fast_heartbeat: true,
             ..case("refused-delivered-cancellation", Handler::CancelsItselfAndWaits, false, "stale")
+        },
+        Case {
+            inject: Some(FAIL_RECONCILIATION),
+            statement_fails: true,
+            ..case("reconciliation-fails", Handler::MovesTheFence { fails: true }, true, "unknown")
         },
         // release_owned_v1 answers not_due. The span keeps the answer, as in TypeScript and Go.
         Case {

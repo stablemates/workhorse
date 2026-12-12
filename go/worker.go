@@ -1256,6 +1256,7 @@ func (worker *Worker) dispatch(ctx context.Context, environment dispatchEnvironm
 	consecutiveEmptyClaims := 0
 	wakeVersion := 0
 	notificationDelayPending := false
+	delayContext, stopDelays := context.WithCancel(ctx)
 	// A short random delay spreads one notification's claims across workers.
 	notificationDelay := environment.notificationDelay
 	if notificationDelay == nil {
@@ -1429,12 +1430,11 @@ func (worker *Worker) dispatch(ctx context.Context, environment dispatchEnvironm
 			if delayed {
 				delay := time.NewTimer(notificationDelay())
 				select {
-				case <-ctx.Done():
+				case <-delayContext.Done():
 					delay.Stop()
-					settlement.skipped = true
 				case <-delay.C:
-					settlement.skipped = worker.remotelyPaused.Load()
 				}
+				settlement.skipped = delayContext.Err() != nil || worker.remotelyPaused.Load()
 				if settlement.skipped {
 					claimResults <- settlement
 					return
@@ -1686,6 +1686,7 @@ func (worker *Worker) dispatch(ctx context.Context, environment dispatchEnvironm
 		}
 	}
 
+	stopDelays()
 	if environment.stopped != nil {
 		environment.stopped()
 	}
@@ -4117,6 +4118,7 @@ func (worker *Worker) reconcileRejectedSettlement(
 	task ClaimedTask,
 	settlementError error,
 ) (handlerOutcome, error) {
+	setHandlerSpanOutcome(ctx, telemetryUnknownValue)
 	accepted, err := worker.cancellationAccepted(ctx, executor, task)
 	if err != nil {
 		return reconciliationFailure(ctx, err)
@@ -4546,9 +4548,9 @@ func (worker *Worker) failAfterShutdown(
 
 // releaseOwned hands an owned task back through release_owned_v1 without charging its attempt.
 // It reports the handler outcome of the release status after it settles that status, and sets the
-// status as the handler span outcome, as in TypeScript. A stale status is reconciled first, so the
-// outcome names the cause that settled the attempt. A refused acknowledgement of a cancel_requested
-// status is a lost lease.
+// status as the handler span outcome, as in TypeScript. It logs a stale status before it checks
+// the cause that settled the attempt. A refused acknowledgement of a cancel_requested status is
+// a lost lease.
 func (worker *Worker) releaseOwned(
 	ctx context.Context,
 	executor Executor,
@@ -4578,22 +4580,11 @@ func (worker *Worker) releaseOwned(
 	switch status {
 	case workerReleaseReleased:
 		outcome = handlerOutcomeReleased
-	case workerFailureCancelRequested:
-		outcome = handlerOutcomeCanceled
 	case workerFailureDeadline:
 		outcome = handlerOutcomeDeadlineExceeded
 	case workerFailureTimeout:
 		outcome = handlerOutcomeTimeout
-	case workerFailureStale:
-		// A lease that lapsed under an unchanged fence can still settle a cancellation or an
-		// expiry, so the reconciled cause is the outcome.
-		outcome, settleError = worker.reconcileRejectedSettlement(
-			ctx,
-			executor,
-			task,
-			&StaleLeaseError{TaskID: task.ID},
-		)
-	case workerReleaseNotDue:
+	case workerFailureStale, workerFailureCancelRequested, workerReleaseNotDue:
 	default:
 		return fmt.Errorf(rejectedReleaseStatusFormat, status)
 	}
@@ -4607,8 +4598,16 @@ func (worker *Worker) releaseOwned(
 			return append(taskLogAttributes(task, worker.workerID), slog.String(releaseStatusAttribute, status))
 		},
 	)
-	if status == workerFailureCancelRequested {
+	switch status {
+	case workerFailureCancelRequested:
 		outcome, settleError = worker.acknowledgeRequestedCancellation(ctx, executor, task)
+	case workerFailureStale:
+		outcome, settleError = worker.reconcileRejectedSettlement(
+			ctx,
+			executor,
+			task,
+			&StaleLeaseError{TaskID: task.ID},
+		)
 	}
 	settled(outcome)
 	return settleError

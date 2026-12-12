@@ -236,6 +236,12 @@ name in at most two lines, or a dash when the group has no name. The detail page
 shows "Task group" above the name, and shows the name in at most three lines. The full name and the
 full ID show when the pointer is on them.
 
+### A failed settlement gives the handler span the outcome `unknown`
+
+If the first settlement write fails, the TypeScript worker now sets `workhorse.handler.outcome`
+to `unknown`. Before, the span had no outcome. If a reconciliation after a `stale` answer fails,
+the span now records `unknown` instead of `stale` (SM-2130). A confirmed lost lease stays `stale`.
+
 ### An exception event of a span holds only the error type
 
 An error can hold any text, also a value of a task. Before, the `exception` event that

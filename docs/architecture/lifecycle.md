@@ -1406,7 +1406,8 @@ The notification claim delay of `NOTIFICATION_CLAIM_DELAY_MS` applies only while
 `consecutiveEmptyClaims` is above zero. It spreads idle workers and does not slow a busy worker. A
 dependency release sends a notification on every completion. A busy worker that paid the delay on
 each claim spent most of a chain or fan-in run asleep. The delay runs inside the claim. If the
-worker paused or stopped during the delay, the worker never sends the claim.
+worker paused or stopped during the delay, the worker never sends the claim. This also applies
+when an error ends the dispatch loop during the delay.
 
 If a claim returns tasks after `stop`, `pause`, a handler failure, or a claim error, those tasks
 still run. Each of these tasks holds a lease. On stop, the loop drains every claim in flight, runs
@@ -2425,8 +2426,8 @@ The span column states the values of each of the seven SDKs.
   `expire_owned_telemetry_v1` again after a `not_due` answer, for up to 1 s. Python, Go, Ruby, the
   JVM, and .NET ask once, as TypeScript does when no expiration request is in flight.
 - If the `expire_owned_telemetry_v1` request or the acknowledgement fails, the reconciliation
-  settles nothing. The attempt then has no outcome in each SDK, and the error ends the run, as for
-  any settlement write that fails.
+  settles nothing. The attempt then has no outcome in each SDK. The handler span records `unknown`,
+  and the error ends the run, as for any settlement write that fails.
 - `acknowledge_cancel_v1` refuses after `expires_at` passed. Thus a cancellation request does not
   settle after a lapsed lease, and the task stays with lease recovery.
 - Ruby, the JVM, and .NET use the same reconciliation after a refused completion.

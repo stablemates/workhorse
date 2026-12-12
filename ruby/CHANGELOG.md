@@ -71,6 +71,12 @@ enqueue counts, also the members of a task group. The outcomes are `accepted`, `
 `replaced`, `non_replaceable`, and `coalesced`. The counters record also when the logger level is
 above debug. If the meter raises, that value is lost, and the enqueue keeps its result.
 
+### The failure record gets the context of the retry span
+
+The worker now writes `workhorse.task.failure_processed` inside the `workhorse.retry` span
+(SM-2133). A logger that reads the current trace context gets the span ID of the retry instead of
+the span ID of the handler.
+
 ### The worker spans mark an error, and the routine metrics get their own loop label
 
 A trace query on the error status now finds each failed statement in a worker span. If an error

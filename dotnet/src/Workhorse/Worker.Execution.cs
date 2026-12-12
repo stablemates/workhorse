@@ -475,25 +475,26 @@ public sealed partial class Worker
             delay = RetryDelayMilliseconds(chosen);
         }
 
-        Row row;
+        string? state;
         using (var span = WorkerTelemetry.StartFailure(task))
         {
             // An error that leaves the span marks it, also an error that reads the answer, as in
             // TypeScript.
             try
             {
-                row = await FencedRowAsync(SqlCatalogue.FailV2, task, () => [Parameters.Json(envelope), Parameters.Integer(delay)], cancellationToken).ConfigureAwait(false);
-                WorkerTelemetry.Failed(span, task, row.Text("state"));
+                var row = await FencedRowAsync(SqlCatalogue.FailV2, task, () => [Parameters.Json(envelope), Parameters.Integer(delay)], cancellationToken).ConfigureAwait(false);
+                state = row.Text("state");
+                WorkerTelemetry.Failed(span, task, state);
             }
             catch (Exception statementError)
             {
                 WorkerTelemetry.SpanFailed(span, statementError);
                 throw;
             }
+
+            WorkerLog.FailureProcessed(_logger, task.Id, task.Type, task.Attempt, task.Queue, WorkerId, state);
         }
 
-        var state = row.Text("state");
-        WorkerLog.FailureProcessed(_logger, task.Id, task.Type, task.Attempt, task.Queue, WorkerId, state);
         if (state is "ready" or "scheduled")
         {
             arbiter.Submit(Outcome.Retry);

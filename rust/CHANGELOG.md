@@ -115,7 +115,8 @@ The `workhorse.handler` span now carries `workhorse.handler.outcome`, as the spa
 SDKs does (SM-2109). The value has the rules of the TypeScript and Go spans, not of the metric
 outcome. A `fail_v2` or `release_owned_v1` answer gives the status that PostgreSQL returned, such as
 `ready`, `scheduled`, or `released`. A lost lease is `stale`, and an attempt timeout is
-`timeout_exceeded`.
+`timeout_exceeded`. If the reconciliation after a `stale` answer fails, the span records `unknown`
+instead of `stale` (SM-2130).
 
 ### A release writes its record for each answer
 

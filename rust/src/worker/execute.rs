@@ -41,8 +41,7 @@ type Outcome = &'static str;
 /// sets the cause that it settled. A cancellation that a heartbeat or an expiry request delivered
 /// sets `canceled` only after PostgreSQL accepts its acknowledgement: a refusal sets `stale`, and a
 /// failed request sets `unknown`. Without a set value, the span names the metric outcome, where a
-/// lost lease is `stale` and an attempt timeout is `timeout_exceeded`. Thus an attempt without an
-/// outcome keeps the last status that PostgreSQL returned, or `unknown` when no status came.
+/// lost lease is `stale` and an attempt timeout is `timeout_exceeded`.
 #[derive(Default)]
 struct SpanOutcome(std::sync::Mutex<Option<String>>);
 
@@ -772,14 +771,14 @@ impl Inner {
     }
 
     /// Explains a rejected settlement: a cancellation or expiration that won, or a lost lease. It
-    /// sets the cause that it settled as the span outcome. A failed request keeps the span outcome
-    /// of the answer that it explains.
+    /// sets the cause that it settled as the span outcome.
     async fn reconcile(
         &self,
         task: &ClaimedTask,
         operation: Operation,
         span_outcome: &SpanOutcome,
     ) -> Result<Outcome, Error> {
+        span_outcome.set("unknown");
         if self.acknowledge_cancel(task).await? {
             span_outcome.set("canceled");
             return Ok("canceled");

@@ -715,6 +715,18 @@ public sealed class LogEventTests(ScratchDatabase database) : IClassFixture<Scra
         }
     }
 
+    [Fact]
+    public async Task TheFailureRecordKeepsTheRetrySpan()
+    {
+        using var recorder = new TelemetryRecorder();
+        await Queue().EnqueueAsync("mail", 1, Token);
+        await using var worker = Worker();
+        worker.Handle<int>("mail", (_, _) => throw new InvalidOperationException("declined"));
+        Assert.True(await worker.RunOnceAsync(Token));
+
+        Assert.Equal("workhorse.retry", _log.Single("workhorse.task.failure_processed").Span);
+    }
+
     /// <summary>TypeScript writes no life-cycle record for a one-pass call, and the .NET worker wrote two.</summary>
     [Fact]
     public async Task ARunOnceCallWritesNoLifeCycleRecord()
