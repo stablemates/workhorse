@@ -448,22 +448,31 @@ internal sealed class Backend
 
     private async Task<string?> SignalTaskAsync(JsonObject input, string actor, CancellationToken cancellationToken)
     {
-        var result = await _queue.SendSignalAsync(
-            Uuid(input, "id"), Text(input, "name"), Element(input["payload"]), Text(input, "idempotencyKey"), actor, cancellationToken)
-            .ConfigureAwait(false);
-        if (result.Status == SignalStatus.NotFound)
+        try
         {
-            throw DashboardRpcException.NotFound("Task not found");
+            var result = await _queue.SendSignalAsync(
+                Uuid(input, "id"), Text(input, "name"), Element(input["payload"]), Text(input, "idempotencyKey"), actor, cancellationToken)
+                .ConfigureAwait(false);
+            if (result.Status == SignalStatus.NotFound)
+            {
+                throw DashboardRpcException.NotFound("Task not found");
+            }
+
+            return Answer(Snake(result.Status), result.Payload, result.DeliveredAt, result.DeliveredBy);
+        }
+        catch (SignalIdempotencyConflictException error) when (error.GetRetainedDelivery() is { } delivery)
+        {
+            return Answer("conflict", delivery.Payload, delivery.DeliveredAt, delivery.DeliveredBy);
         }
 
-        return Write(new JsonObject
+        string Answer(string status, JsonElement? payload, DateTimeOffset? deliveredAt, string? deliveredBy) => Write(new JsonObject
         {
-            ["status"] = Snake(result.Status),
+            ["status"] = status,
             ["taskId"] = Text(input, "id"),
-            ["name"] = result.Name,
-            ["payload"] = result.Payload is { } payload ? JsonSerializer.SerializeToNode(payload) : null,
-            ["deliveredAt"] = Iso(result.DeliveredAt),
-            ["deliveredBy"] = result.DeliveredBy,
+            ["name"] = Text(input, "name"),
+            ["payload"] = payload is { } value ? JsonSerializer.SerializeToNode(value) : null,
+            ["deliveredAt"] = Iso(deliveredAt),
+            ["deliveredBy"] = deliveredBy,
         });
     }
 

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import { SeverityNumber, logs } from "@opentelemetry/api-logs";
-import { BodyLimitPlugin, RPCHandler } from "@orpc/server/fetch";
+import { ORPCError } from "@orpc/server";
+import { RPCHandler } from "@orpc/server/fetch";
 import type { DashboardSingleAdminOptions } from "@stablemates/workhorse-dashboard-contract";
 import {
   Admin,
@@ -24,6 +25,7 @@ import {
   dashboardRouter,
   isDashboardMutation,
   isDashboardProcedure,
+  NUMBER_PAST_DOUBLE_RANGE,
   refuseNumbersPastDoubleRange,
 } from "./router.js";
 import { createDashboardQueueHealthReader, type DashboardQueueHealthReader } from "./read-model.js";
@@ -272,6 +274,52 @@ const UNVERIFIED_COMPATIBILITY =
  */
 const MAX_RPC_BODY_BYTES = 128 * 1024;
 
+function checkRequestTokens(text: string, checkRange = false): void {
+  const objects: Set<string>[] = [];
+  const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|[{}]|\d[\d.eE+-]*|[^"{}\d]+/gy;
+  for (const match of text.matchAll(tokens)) {
+    const token = match[0];
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (match[1]) {
+      const keys = objects.at(-1);
+      const literal = token.slice(0, -match[1].length);
+      const key: string = literal.includes("\\") ? JSON.parse(literal) : literal.slice(1, -1);
+      if (keys?.has(key)) throw new SyntaxError("Duplicate request key");
+      keys?.add(key);
+    } else if (token.length > 1000 && /^\d/.test(token)) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "request body has a number longer than 1000 characters",
+      });
+    } else if (checkRange && /^\d/.test(token) && Number(token) === Infinity) {
+      throw new ORPCError("BAD_REQUEST", { message: NUMBER_PAST_DOUBLE_RANGE });
+    }
+  }
+}
+
+function checkedRequest(request: Request): Request {
+  if (!request.body) return request;
+  const contentType = request.headers.get("content-type");
+  const decoder =
+    !contentType || contentType.startsWith("application/json") ? new TextDecoder() : null;
+  let text = "";
+  let size = 0;
+  const body = request.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        if (size > MAX_RPC_BODY_BYTES) throw new ORPCError("PAYLOAD_TOO_LARGE");
+        if (decoder) text += decoder.decode(chunk, { stream: true });
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (decoder) checkRequestTokens(text + decoder.decode());
+      },
+    }),
+  );
+  return new Request(request, { body, duplex: "half" } as RequestInit);
+}
+
 /**
  * Below this an RPC body is no smaller once its framing is counted.
  *
@@ -442,7 +490,22 @@ async function refuseEnvelopeNumbersPastDoubleRange<Result>(options: {
     } catch {
       return options.next();
     }
-    refuseNumbersPastDoubleRange(envelope);
+    if (envelope instanceof FormData) {
+      const data = envelope.get("data");
+      if (typeof data === "string") {
+        try {
+          checkRequestTokens(data, true);
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          throw new ORPCError("BAD_REQUEST", {
+            message:
+              "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly.",
+          });
+        }
+      }
+    } else {
+      refuseNumbersPastDoubleRange(envelope);
+    }
   }
   return options.next();
 }
@@ -509,10 +572,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         readFileSync(join(assets, "login.html"), "utf8"),
       )
     : undefined;
-  // The plugin bounds a body that declares no length while oRPC reads it; the host refuses a
-  // declared length itself before it dispatches.
   const rpc = new RPCHandler(dashboardRouter, {
-    plugins: [new BodyLimitPlugin({ maxBodySize: MAX_RPC_BODY_BYTES })],
     interceptors: [refuseEnvelopeNumbersPastDoubleRange],
   });
   const staticAssets = createStaticAssetCache(assets);
@@ -775,7 +835,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         if (Number(request.headers.get("content-length")) > MAX_RPC_BODY_BYTES) {
           return payloadTooLarge();
         }
-        const { response } = await rpc.handle(request, {
+        const { response } = await rpc.handle(checkedRequest(request), {
           prefix: rpcPrefix as `/${string}`,
           context: {
             admin: workspace.admin,

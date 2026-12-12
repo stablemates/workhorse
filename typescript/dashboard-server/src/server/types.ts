@@ -125,8 +125,10 @@ export interface DashboardRunNowResult {
   runAt: string | null;
 }
 
+type DashboardSignalDeliveryStatus = SignalDeliveryStatus | "conflict";
+
 export interface DashboardSignalTaskResult {
-  status: SignalDeliveryStatus;
+  status: DashboardSignalDeliveryStatus;
   taskId: string;
   name: string;
   payload: Json | null;

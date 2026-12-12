@@ -111,6 +111,22 @@ the digits.
     double range: the Ruby and Rust hosts for each token, the JVM host for a float token, and the
     Python host for an integer token of more than 309 digits.
 
+## Amendment of 2026-12-12
+
+[SM-2131](https://linear.app/stablemates/issue/SM-2131) replaces the two differences about token
+length and repeated keys. Each dashboard host now applies these rules before input validation:
+
+1. A number token can have at most 1,000 characters after an optional minus sign. The count includes
+   the decimal point, the exponent marker and the exponent sign. The JVM and .NET already use this
+   limit to bound the work of the parser.
+2. Each key must occur only once in an object. Compare keys after decoding JSON escapes. A parser
+   must not discard the first value when it reads the second key.
+
+Both rules apply to the whole envelope, including free JSON. A violation gives 400 `BAD_REQUEST`.
+The `number-reading` exchanges now check the error messages, including the message for a number
+past the double range. The [dashboard reference](../architecture/dashboard.md#request-numbers)
+gives the current rules.
+
 ## Alternatives considered
 
 - **Keep a large integer in free JSON in the Python, Ruby, JVM and .NET hosts.** The maintainer

@@ -90,7 +90,7 @@ interface DashboardProcedureMeta {
 /**
  * The message of the refusal of a number past the double range. Each dashboard host gives it.
  */
-const NUMBER_PAST_DOUBLE_RANGE = "request body has a number past the double range";
+export const NUMBER_PAST_DOUBLE_RANGE = "request body has a number past the double range";
 
 /**
  * Refuse a request input that holds a number that is not finite, at any depth.

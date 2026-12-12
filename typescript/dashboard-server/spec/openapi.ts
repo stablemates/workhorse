@@ -240,7 +240,7 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
   signalTask: {
     summary: "Deliver a signal to a waiting task",
     description:
-      "Delivers a named JSON payload to a task waiting on that signal, under an idempotencyKey. status is delivered, duplicate, already_delivered, not_waiting, or stale.",
+      "Delivers a named JSON payload to a task waiting on that signal, under an idempotencyKey. status is delivered, duplicate, conflict, already_delivered, not_waiting, or stale. A conflict returns the original delivery.",
     notFound: "Task not found",
   },
   completeHumanWait: {

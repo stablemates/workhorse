@@ -376,8 +376,8 @@ More detail: [Telemetry: Structured logs](../architecture/telemetry.md#structure
 
 ### Read the logs of dashboard requests
 
-The dashboard host writes one log record for each operator request. The record shows the request
-and its result, but not the data that the operator sent.
+Only the TypeScript dashboard host writes one log record for each matched operator request.
+The record shows the request and its result, but not the data that the operator sent.
 
 **Example.** An operator pauses the queue `billing` from the dashboard and types a reason.
 

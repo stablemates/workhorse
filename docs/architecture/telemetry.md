@@ -1276,7 +1276,7 @@ writes `workhorse.task.cancellation_processed`, `workhorse.task.signal_processed
 Rust, Ruby, and Java dashboards run the statement themselves, and they write the same record. The
 Go dashboard writes it to `slog.Default()`, as its host error records. The Ruby dashboard writes it to the `logger:` of
 `Dashboard.new`, which it also gives to its `Admin`. Without a logger, the Ruby dashboard writes no
-record.
+record. No host writes `workhorse.task.signal_processed` for a signal conflict.
 
 A failing logger never changes the result of an operation. The Go SDK drops a record whose
 `slog.Handler` panics. The Rust SDK writes each record through one of two internal macros:
@@ -1817,8 +1817,7 @@ not change.
 
 - A request that declares a larger `content-length` receives `413` with the `PAYLOAD_TOO_LARGE`
   error envelope. This happens before the host matches any procedure.
-- If a body declares no length, oRPC's `BodyLimitPlugin` enforces the same bound while it reads the
-  body.
+- If a body declares no length, `checkedRequest` enforces the same bound while oRPC reads the body.
 
 The bound is twice the 65,536-byte cap the database places on a signal payload or a human-wait
 result. Every `audit.reason` accepts at most 2,000 characters, the limit the database enforces.
@@ -1840,8 +1839,9 @@ The embedded SDK hosts read at most 2,097,152 bytes (`2 << 20`) of an RPC reques
 
 #### RPC logs
 
-`createDashboardHost` emits one OpenTelemetry log after `RPCHandler` returns a matched dashboard RPC
-response.
+Only the TypeScript host writes these two records. `createDashboardHost` records the status and
+duration of a matched RPC. The other hosts log [specific failures](#log-content-limits) instead of
+each HTTP result. A signal conflict gives HTTP 200 and counts as a completed RPC.
 
 | Event                               | Severity and condition                                                  |
 | ----------------------------------- | ----------------------------------------------------------------------- |

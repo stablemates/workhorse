@@ -2510,8 +2510,10 @@ interface DashboardSettingsPage {
   }>;
 }
 
+type DashboardSignalDeliveryStatus = SignalDeliveryStatus | "conflict";
+
 interface DashboardSignalTaskResult {
-  status: SignalDeliveryStatus;
+  status: DashboardSignalDeliveryStatus;
   taskId: string;
   name: string;
   payload: Json | null;
@@ -5225,6 +5227,7 @@ class SignalIdempotencyConflictError extends WorkhorseError {
   readonly taskId: string;
   readonly waitName: string;
   constructor(taskId: string, waitName: string);
+  static retainedDelivery(error: SignalIdempotencyConflictError): Pick<SignalDeliveryResult<Json>, "payload" | "deliveredAt" | "deliveredBy"> | undefined;
 }
 
 type SignalWait = ExternalWaitRecord;

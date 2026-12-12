@@ -369,7 +369,7 @@ type failingBody struct{ err error }
 func (body failingBody) Read([]byte) (int, error) { return 0, body.err }
 
 // A body that the host cannot read gets a fixed message. The text of the reader's error can name
-// a path or an address, so it stays in the log. The JSON decoder keeps its own messages.
+// a path or an address, so it stays in the log.
 func TestHandlerAnswersAnUnreadableBodyWithAFixedMessage(t *testing.T) {
 	var logged bytes.Buffer
 	previous := slog.Default()
@@ -408,10 +408,10 @@ func TestHandlerAnswersAnUnreadableBodyWithAFixedMessage(t *testing.T) {
 	if !strings.Contains(logged.String(), marker) {
 		t.Fatalf("log = %q", logged.String())
 	}
-	if syntax := post(strings.NewReader(`{"json":}`)); syntax["message"] != "invalid character '}' looking for beginning of value" {
+	if syntax := post(strings.NewReader(`{"json":}`)); syntax["message"] != malformedRequest {
 		t.Fatalf("syntax error = %v", syntax)
 	}
-	if truncated := post(strings.NewReader(`{"json":`)); truncated["message"] != "unexpected EOF" {
+	if truncated := post(strings.NewReader(`{"json":`)); truncated["message"] != malformedRequest {
 		t.Fatalf("truncated body = %v", truncated)
 	}
 }

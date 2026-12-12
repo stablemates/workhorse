@@ -78,6 +78,12 @@ request body. This includes a signal payload and a human decision. Before, the P
 .NET hosts stored such an integer. The browser app cannot send such a number. If a script sends one
 to the dashboard RPC, send the value as a string.
 
+Before the upgrade, remove duplicate keys from each request object, including objects in a payload.
+Use at most 1,000 characters per number token after an optional minus sign. Some hosts previously
+accepted these requests. Each host now answers 400 `BAD_REQUEST` for either violation.
+If a signal key has a different payload, check for `status: "conflict"` in the HTTP 200 response.
+The TypeScript and .NET hosts previously answered 500.
+
 ## Upgrade from 1.2.x to 1.3.0
 
 1.3.0 lets a caller give a task group a name, and it adds a search to the task group list of the

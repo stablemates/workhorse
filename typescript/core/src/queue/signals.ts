@@ -100,6 +100,11 @@ export class SignalWaitLimitExceededError extends WorkhorseError {
   }
 }
 
+const retainedDeliveries = new WeakMap<
+  SignalIdempotencyConflictError,
+  Pick<SignalDeliveryResult, "payload" | "deliveredAt" | "deliveredBy">
+>();
+
 export class SignalIdempotencyConflictError extends WorkhorseError {
   constructor(
     readonly taskId: string,
@@ -109,6 +114,10 @@ export class SignalIdempotencyConflictError extends WorkhorseError {
       `Signal ${waitName} for task ${taskId} received a different request for a retained idempotency key`,
     );
     this.name = "SignalIdempotencyConflictError";
+  }
+
+  static retainedDelivery(error: SignalIdempotencyConflictError) {
+    return retainedDeliveries.get(error);
   }
 }
 
@@ -172,7 +181,16 @@ export class SignalsModule extends QueueModule {
       [taskId, name, encodedPayload, request.idempotencyKey, request.requestedBy],
     );
     const row = expectOneRow(result, "workhorse.send_signal_v2");
-    if (row.status === "conflict") throw new SignalIdempotencyConflictError(taskId, name);
+    const delivery = {
+      payload: row.payload as TPayload | null,
+      deliveredAt: row.delivered_at === null ? null : new Date(row.delivered_at),
+      deliveredBy: row.delivered_by,
+    };
+    if (row.status === "conflict") {
+      const error = new SignalIdempotencyConflictError(taskId, name);
+      retainedDeliveries.set(error, delivery);
+      throw error;
+    }
     logInfo("workhorse.task.signal_processed", "Task signal processed", {
       "workhorse.task.id": taskId,
       "workhorse.signal.name": name,
@@ -182,9 +200,7 @@ export class SignalsModule extends QueueModule {
       status: row.status,
       taskId,
       name,
-      payload: row.payload as TPayload | null,
-      deliveredAt: row.delivered_at === null ? null : new Date(row.delivered_at),
-      deliveredBy: row.delivered_by,
+      ...delivery,
     };
   }
 }

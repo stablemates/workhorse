@@ -292,10 +292,21 @@ def _declared(schema: dict[str, Any], root: dict[str, Any], value: object) -> ob
 _MAX_JSON_DEPTH = 128
 
 
-def _reject_constant(name: str) -> object:
-    raise DashboardInputValidationError(
-        f"request body is not valid JSON: {name} is not a JSON value"
-    )
+_MALFORMED_REQUEST = (
+    "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' "
+    "header is set correctly."
+)
+
+
+def _reject_constant(_name: str) -> object:
+    raise DashboardInputValidationError(_MALFORMED_REQUEST)
+
+
+def _request_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise DashboardInputValidationError(_MALFORMED_REQUEST)
+    return value
 
 
 # The message of the refusal of a number past the double range. Each dashboard host gives it.
@@ -305,14 +316,13 @@ _NUMBER_PAST_DOUBLE_RANGE = "request body has a number past the double range"
 _MAX_DOUBLE_DIGITS = 309
 
 
-def _read_integer(token: str) -> int:
-    """Read an integer token. A token past the double range does not become an ``int``.
-
-    ``int`` takes time that grows faster than the number of digits, and Python refuses a token of
-    more than 4,300 digits with ``ValueError``. Such a token is past the double range, so the parse
-    refuses it before the conversion.
-    """
-    if len(token) - token.startswith("-") > _MAX_DOUBLE_DIGITS:
+def _read_number(token: str) -> int | float:
+    length = len(token) - token.startswith("-")
+    if length > 1000:
+        raise DashboardInputValidationError("request body has a number longer than 1000 characters")
+    if "." in token or "e" in token or "E" in token:
+        return float(token)
+    if length > _MAX_DOUBLE_DIGITS:
         raise DashboardInputValidationError(_NUMBER_PAST_DOUBLE_RANGE)
     return int(token)
 
@@ -338,7 +348,15 @@ def _parse_body(body: bytes) -> object:
     field that the procedure does not declare (ADR 0132).
     """
     try:
-        value = json.loads(body or b"{}", parse_constant=_reject_constant, parse_int=_read_integer)
+        value = json.loads(
+            body or b"{}",
+            parse_constant=_reject_constant,
+            parse_int=_read_number,
+            parse_float=_read_number,
+            object_pairs_hook=_request_object,
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise DashboardInputValidationError(_MALFORMED_REQUEST) from None
     except RecursionError:
         raise DashboardInputValidationError(
             f"request body is nested deeper than {_MAX_JSON_DEPTH} levels"

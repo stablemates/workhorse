@@ -179,7 +179,7 @@ name a file path, a database address, or a user. Thus each of the seven hosts an
 only when the host or the application wrote that message for the browser.
 
 - The refusals of the host keep their status, code, and message. These are the input validation
-  errors, the JSON parser errors, the request ID bound, and the fixed refusals such as `NOT_FOUND`
+  errors, the request ID bound, and the fixed refusals such as `NOT_FOUND`
   and `FORBIDDEN`.
 - A deliberate RPC error of a procedure keeps its status, code, message, and data. The
   application writes that message. These types carry a message to the browser on purpose:
@@ -209,9 +209,9 @@ only when the host or the application wrote that message for the browser.
   error that a driver or a library raises gets the 500 answer.
 - If the reader of the request body fails in the Go or Rust host, the host answers 400
   `BAD_REQUEST` with the fixed message `Malformed request. Ensure the request body is properly
-  formatted and the 'Content-Type' header is set correctly.` and logs the error. The TypeScript
-  server gives the same answer for a body that it cannot decode. The size limit keeps its own
-  answer.
+  formatted and the 'Content-Type' header is set correctly.` and logs the error. Each host gives
+  that answer for a JSON syntax error or a repeated key. It does not include parser text or the key.
+  The size limit keeps its own answer.
 
 If `Authorize` throws in the .NET backend, the backend logs the exception and answers 500 (see
 [.NET backend](#net-backend)). In the TypeScript, Python, Ruby, Go, and JVM hosts, an exception
@@ -244,30 +244,25 @@ Each of the seven hosts reads each number of a request body in the same way
 4. An integer token in free JSON keeps the value of the parser of the host (see
    [Integer semantics](../parity.md#integer-semantics)).
 
-A host refuses such a number before it validates the input and before SQL runs. A read-only host
-refuses a mutation with 403 before it reads the numbers. The error message is
-`request body has a number past the double range`, except for a float token in the JVM host and
-each number token in the Rust host. There, the JSON parser refuses the token with its own error
-message. The JVM and .NET hosts
-also refuse a number token of more than 1,000 characters.
+Each host refuses a number past the double range with `request body has a number past the double range`.
+A number token can have at most 1,000 characters after an optional minus sign. A longer token gives
+`request body has a number longer than 1000 characters`. Each refusal is 400 `BAD_REQUEST` before
+input validation and SQL. A read-only host refuses a mutation with 403 before it reads the body.
 
-The TypeScript host checks the parsed envelope in an oRPC interceptor, and the Go host decodes each
-member of the envelope. The other hosts check each number of the body when they parse it. For a key
-that occurs two times in one object, the TypeScript and Go hosts check only the last value, and the
-.NET host refuses the body. The other hosts can refuse a first value past the double range: the Ruby
-and Rust hosts for each token, the JVM host for a float token, and the Python host for an integer
-token of more than 309 digits.
+Each object must have unique keys after the host decodes JSON escapes. For example, `"n"` and
+`"\u006e"` are the same key. Two separate objects can use the same key. The key and number checks
+apply at each depth, including free JSON and members of the envelope outside `json`.
 
 Each host has its own reader:
 
 | Host       | Reader                                                                                                                                               |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TypeScript | `JSON.parse`. A middleware before the input schema refuses an infinite number.                                                                       |
-| Python     | `json.loads`. `parse_int` refuses an integer token of more than 309 digits before `int` converts it.                                                 |
-| Go         | The decoder keeps the text. `readNumbers` reads a long float token exactly, because `strconv.ParseFloat` stops reading an exponent at 10,000.        |
-| Rust       | `serde_json` with `float_roundtrip`. It refuses a number past the double range.                                                                      |
+| TypeScript | `checkRequestTokens` checks keys and lengths before `JSON.parse`. An oRPC interceptor refuses an infinite number.                                    |
+| Python     | `json.loads` calls `_read_number` for each token and `_request_object` for each object.                                                              |
+| Go         | `readRequestValue` reads each token with `Decoder.Token`. `readNumber` converts each float and checks the range.                                     |
+| Rust       | `request::parse` checks keys and lengths before `serde_json` reads the numbers with `float_roundtrip`.                                               |
 | Ruby       | The json gem gives each float token as text to `RequestNumbers`. A scan refuses an integer token of more than 309 digits before the json gem parses. |
-| JVM        | `Json.parse` with `Double.parseDouble`. A walk refuses a `BigInteger` past the double range.                                                         |
+| JVM        | `Json.parseRequest` with `Double.parseDouble`. A walk refuses a `BigInteger` past the double range.                                                  |
 | .NET       | `JsonNode.Parse` keeps the text. The host reads each float token with `double.Parse` and refuses an infinity.                                        |
 
 The json gem of Ruby reads a float token such as `0e2147483648` as infinity, and it rounds a long
@@ -1808,17 +1803,23 @@ document for three seconds:
 
 #### Signal delivery
 
-Each of the seven hosts sends an operator signal through `send_signal_v2`. Thus an operator gets
-the answers that an SDK caller gets. The TypeScript host calls `Queue.sendSignal`, and the .NET
+Each of the seven hosts sends an operator signal through `send_signal_v2`.
+The TypeScript host calls `Queue.sendSignal`, and the .NET
 host calls `Queue.SendSignalAsync`. The Go, Python, Rust, Ruby, and JVM hosts call the function
 directly.
 
-| Task state when the signal arrives                  | `status`      | Event                 |
-| --------------------------------------------------- | ------------- | --------------------- |
-| Waits for the signal name                           | `delivered`   | one `signal_received` |
-| Live, with no wait row of that name                 | `not_waiting` | one `signal_rejected` |
-| Terminal, with no wait row of that name             | `stale`       | none                  |
-| Has a wait row with no delivery, and the wait ended | `stale`       | one `signal_rejected` |
+| Task state when the signal arrives                                | `status`      | Event                 |
+| ----------------------------------------------------------------- | ------------- | --------------------- |
+| Waits for the signal name                                         | `delivered`   | one `signal_received` |
+| Live, with no wait row of that name                               | `not_waiting` | one `signal_rejected` |
+| Terminal, with no wait row of that name                           | `stale`       | none                  |
+| Has a wait row with no delivery, and the wait ended               | `stale`       | one `signal_rejected` |
+| Has a delivery with the same key but a different payload or actor | `conflict`    | one `signal_rejected` |
+
+For a conflict, `signalTask` answers 200 with `status: "conflict"` and the original payload,
+delivery time and actor. The TypeScript and .NET queues still throw their signal conflict exceptions.
+The hosts read the original delivery from the exception without another SQL call.
+The `mutations/signal-task-conflicting-payload` exchange checks this answer.
 
 The `mutations/signal-task` conformance exchange holds the first row for each host. The
 `signal-answers-and-callback-failure` scenario holds the second and third rows, and

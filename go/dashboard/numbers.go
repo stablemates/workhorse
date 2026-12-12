@@ -17,7 +17,7 @@ const numberPastDoubleRange = "request body has a number past the double range"
 // errNumberPastDoubleRange refuses a request with a number that JSON.parse reads as infinity.
 var errNumberPastDoubleRange = errors.New(numberPastDoubleRange)
 
-// readNumbers reads each number of a decoded request body as JSON.parse does in the TypeScript
+// readNumber reads each number of a request body as JSON.parse does in the TypeScript
 // host (ADR 0132). The decoder keeps each number as its decimal text.
 //
 //   - A token with a fraction or an exponent becomes the nearest double. So SQL gets that double and
@@ -29,34 +29,12 @@ var errNumberPastDoubleRange = errors.New(numberPastDoubleRange)
 //   - A number past the double range is an error in each field, also in free JSON and in a field
 //     that the procedure does not declare. JSON.parse reads such a number as infinity.
 //
-// A negative zero becomes 0, as JSON.stringify writes it. readNumbers changes the value in place
-// and returns it.
-func readNumbers(value any) (any, error) {
-	switch value := value.(type) {
-	case json.Number:
-		return readNumber(value)
-	case map[string]any:
-		for key, child := range value {
-			read, err := readNumbers(child)
-			if err != nil {
-				return nil, err
-			}
-			value[key] = read
-		}
-	case []any:
-		for index, child := range value {
-			read, err := readNumbers(child)
-			if err != nil {
-				return nil, err
-			}
-			value[index] = read
-		}
-	}
-	return value, nil
-}
-
+// A negative zero becomes 0, as JSON.stringify writes it.
 func readNumber(token json.Number) (any, error) {
 	text := string(token)
+	if len(strings.TrimPrefix(text, "-")) > 1000 {
+		return nil, errors.New("request body has a number longer than 1000 characters")
+	}
 	double, err := nearestDouble(text)
 	if err != nil {
 		return nil, err

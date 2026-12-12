@@ -20,6 +20,9 @@ module Stablemates
       # writes it.
       module RequestNumbers
         MESSAGE = "request body has a number past the double range"
+        TOO_LONG = "request body has a number longer than 1000 characters"
+        NATIVE_DUPLICATE_CHECK = Gem::Version.new(JSON::VERSION) >= Gem::Version.new("2.20.0")
+        OBJECT_TOKEN = /\G(?:("(?:[^"\\]++|\\.)*+")(\s*:)?|([{}])|[^"{}\/]++)/
         # 2**1024 - 2**970 is the midpoint between the largest double and 2**1024. With ties to even
         # it rounds to 2**1024, so an integer of this magnitude or more reads as infinity.
         OVERFLOW = (1 << 1024) - (1 << 970)
@@ -66,7 +69,7 @@ module Stablemates
           def to_json(*) = value.to_s
         end
 
-        private_constant :OVERFLOW, :OVERFLOW_DIGITS, :LONG_DIGITS, :LONG_INTEGER, :SHORT_TOKEN_BYTES,
+        private_constant :OBJECT_TOKEN, :NATIVE_DUPLICATE_CHECK, :OVERFLOW, :OVERFLOW_DIGITS, :LONG_DIGITS, :LONG_INTEGER, :SHORT_TOKEN_BYTES,
           :FAST_EXPONENT, :OVERFLOW_DIGITS_PREFIX, :SMALLEST_SUBNORMAL, :HALF_SUBNORMAL_DIGITS,
           :THREE_HALVES_SUBNORMAL_DIGITS, :EXPONENT_MARK, :NONZERO_DIGIT, :MAX_DIGITS, :SIGNIFICAND_LIMIT, :MIN_EXPONENT, :Converter, :ShortestFloat
 
@@ -75,7 +78,29 @@ module Stablemates
         # The request envelope, parsed one time with each number read as above.
         def parse(body)
           check_long_integers(body)
-          JSON.parse(body, decimal_class: Converter)
+          check_duplicate_keys(body) unless NATIVE_DUPLICATE_CHECK
+          JSON.parse(body, decimal_class: Converter, allow_duplicate_key: !NATIVE_DUPLICATE_CHECK, allow_comments: false)
+        rescue JSON::ParserError
+          raise InputValidationError, "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
+        end
+
+        def check_duplicate_keys(body)
+          objects = []
+          position = 0
+          body.b.scan(OBJECT_TOKEN) do |literal, colon, brace|
+            position = Regexp.last_match.end(0)
+            if brace == "{"
+              objects << {}
+            elsif brace == "}"
+              objects.pop
+            elsif colon && (keys = objects.last)
+              key = literal.include?("\\") ? JSON.parse(literal).b : literal.byteslice(1, literal.bytesize - 2).b
+              raise JSON::ParserError if keys.key?(key)
+
+              keys[key] = true
+            end
+          end
+          raise JSON::ParserError unless position == body.bytesize
         end
 
         # Refuses an integer token past the double range before the json gem converts it. The
@@ -86,6 +111,7 @@ module Stablemates
 
           body.scan(LONG_INTEGER) do |(digits)|
             next if digits.nil? || (digits.length == OVERFLOW_DIGITS && digits.to_i < OVERFLOW)
+            raise InputValidationError, TOO_LONG if digits.length > 1000
 
             raise InputValidationError, MESSAGE
           end
@@ -100,6 +126,8 @@ module Stablemates
 
         # The double of a float token, as JSON.parse reads it.
         def float(text)
+          raise InputValidationError, TOO_LONG if text.bytesize > 1000 && text.delete_prefix("-").bytesize > 1000
+
           value =
             if short?(text) then Float(text)
             elsif text.bytesize <= SHORT_TOKEN_BYTES then short_double(text)

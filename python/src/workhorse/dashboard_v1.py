@@ -703,7 +703,7 @@ class DashboardSettingsPage(TypedDict, total=False):
     workers: Required[list[DashboardSettingsPageWorkersItem]]
 
 
-type DashboardSignalDeliveryStatus = Literal["already_delivered", "delivered", "duplicate", "not_found", "not_waiting", "stale"]
+type DashboardSignalDeliveryStatus = Literal["already_delivered", "conflict", "delivered", "duplicate", "not_found", "not_waiting", "stale"]
 
 
 class DashboardSignalTaskResult(TypedDict, total=False):

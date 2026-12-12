@@ -95,6 +95,17 @@ name, as the other SDKs do (SM-2136). Enqueue requests and schedules use the cli
 A child task uses the queue of its parent. A task that a handler adds to its task group uses
 the queue of the member task. This change needs no schema upgrade.
 
+### Breaking: stricter dashboard requests
+
+The dashboard now refuses a number token longer than 1,000 characters after an optional minus sign.
+It also refuses a duplicate key in any request object, including a payload. **Requests that the
+host accepted before can now give 400 `BAD_REQUEST`.** Use one key per object member and shorter
+numbers. The host does not return JSON parser details.
+
+If a caller uses the same signal key with a different payload, `signalTask` now answers 200 instead
+of 500. Check for `status: "conflict"` and the original delivery. The queue still throws its conflict
+exception. `SignalIdempotencyConflictError.retainedDelivery(error)` gives the original delivery.
+
 ### Set a minimum interval between claims
 
 Use `RateLimit.every(intervalMs)` for a queue, a key, or a named budget.

@@ -178,7 +178,7 @@ func (service *backend) statsExport(ctx context.Context, input any, _ string) (a
 }
 
 // statsExportQuery returns a copy of the statsExport input with windowDays and pairLimit as
-// doubles, as JSON.parse reads them in the TypeScript host. readNumbers already made each token with
+// doubles, as JSON.parse reads them in the TypeScript host. readNumber already made each token with
 // a fraction or an exponent a double. These two fields have no range, so an integer token can be
 // past 2^53, and SQL must get its double. A number past the double range is BAD_REQUEST.
 func statsExportQuery(input map[string]any) (map[string]any, error) {

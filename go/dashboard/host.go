@@ -329,14 +329,12 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	envelope, err := decodeEnvelope(body)
-	if err == nil {
-		// The check covers each member of the envelope, as in the other hosts (ADR 0132).
-		if _, err = readNumbers(envelope.members); err == nil {
-			envelope.JSON = envelope.members["json"]
-		}
-	}
 	if err != nil {
-		writeRPCError(response, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		message := err.Error()
+		if errors.Is(err, errMalformedRequest) {
+			message = malformedRequest
+		}
+		writeRPCError(response, http.StatusBadRequest, "BAD_REQUEST", message)
 		return
 	}
 	if err := ValidateInput(name, envelope.JSON); err != nil {
@@ -392,6 +390,8 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 // TypeScript host gives the same message.
 const malformedRequest = "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
 
+var errMalformedRequest = errors.New("malformed request")
+
 // maxRequestBytes bounds the body of one RPC request.
 const maxRequestBytes = 2 << 20
 
@@ -401,8 +401,6 @@ const maxRequestDepth = 256
 
 type rpcEnvelope struct {
 	JSON any `json:"json"`
-	// members holds each member of the envelope, so readNumbers can check a member other than json.
-	members map[string]any
 }
 
 // decodeEnvelope decodes one RPC request body. An empty body is the envelope {}. A body that nests
@@ -412,52 +410,69 @@ func decodeEnvelope(body []byte) (rpcEnvelope, error) {
 	if len(body) == 0 {
 		return envelope, nil
 	}
-	if jsonDepthExceeds(body, maxRequestDepth) {
-		return envelope, fmt.Errorf("request body nests deeper than %d levels", maxRequestDepth)
-	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
-	if err := decoder.Decode(&envelope.members); err != nil {
+	value, err := readRequestValue(decoder, 0)
+	if err != nil {
 		return envelope, err
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return envelope, errors.New("invalid character after top-level value")
+		return envelope, errMalformedRequest
 	}
-	envelope.JSON = envelope.members["json"]
+	members, ok := value.(map[string]any)
+	if !ok {
+		return envelope, errors.New("request envelope must be an object")
+	}
+	envelope.JSON = members["json"]
 	return envelope, nil
 }
 
-// jsonDepthExceeds reports whether the arrays and objects of data nest deeper than limit. It reads
-// each byte one time and skips the brackets inside strings.
-func jsonDepthExceeds(data []byte, limit int) bool {
-	depth := 0
-	inString := false
-	escaped := false
-	for _, character := range data {
-		if inString {
-			switch {
-			case escaped:
-				escaped = false
-			case character == '\\':
-				escaped = true
-			case character == '"':
-				inString = false
-			}
-			continue
-		}
-		switch character {
-		case '"':
-			inString = true
-		case '[', '{':
-			depth++
-			if depth > limit {
-				return true
-			}
-		case ']', '}':
-			depth--
-		}
+func readRequestValue(decoder *json.Decoder, depth int) (any, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, errMalformedRequest
 	}
-	return false
+	switch value := token.(type) {
+	case json.Number:
+		return readNumber(value)
+	case json.Delim:
+		if depth >= maxRequestDepth {
+			return nil, fmt.Errorf("request body nests deeper than %d levels", maxRequestDepth)
+		}
+		var result any
+		if value == '{' {
+			object := make(map[string]any)
+			for decoder.More() {
+				key, err := decoder.Token()
+				name, ok := key.(string)
+				if _, exists := object[name]; err != nil || !ok || exists {
+					return nil, errMalformedRequest
+				}
+				child, err := readRequestValue(decoder, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				object[name] = child
+			}
+			result = object
+		} else {
+			array := []any{}
+			for decoder.More() {
+				child, err := readRequestValue(decoder, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				array = append(array, child)
+			}
+			result = array
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, errMalformedRequest
+		}
+		return result, nil
+	default:
+		return value, nil
+	}
 }
 
 // maxRequestIDBytes is the audit request ID bound of the SQL audit functions, in UTF-8 bytes.

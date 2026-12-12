@@ -470,7 +470,7 @@ def test_an_application_value_error_gets_the_fixed_500_answer(
     )
 
 
-def test_the_host_keeps_the_message_of_its_own_input_errors() -> None:
+def test_the_host_hides_parser_errors_but_keeps_its_own_input_errors() -> None:
     host = _host()
     status, _, body = _request(
         host, "/workhorse/rpc/dashboard/meta", method="POST", raw_body=b'{"json":'
@@ -478,7 +478,7 @@ def test_the_host_keeps_the_message_of_its_own_input_errors() -> None:
     assert status == "400 Bad Request"
     error = json.loads(body)["json"]
     assert error["code"] == "BAD_REQUEST"
-    assert error["message"].startswith("Expecting value")
+    assert error["message"].startswith("Malformed request.")
 
     status, _, body = _request(
         host, "/workhorse/rpc/dashboard/tasks", method="POST", body={"json": {"page": 0}}

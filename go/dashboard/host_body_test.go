@@ -87,9 +87,13 @@ func TestHandlerReadsTheRequestBodyInBounds(t *testing.T) {
 		t.Fatalf("large body = %d %v", answer.status, answer.json)
 	}
 
+	if answer := postRPC(t, handler, "meta", []byte(`[]`)); answer.status != http.StatusBadRequest || answer.json["message"] != "request envelope must be an object" {
+		t.Fatalf("array envelope = %d %v", answer.status, answer.json)
+	}
+
 	for _, body := range []string{`{"json":null} {"json":1}`, `{"json":null}x`, `{"json":null}]`} {
 		answer := postRPC(t, handler, "meta", []byte(body))
-		if answer.status != http.StatusBadRequest || answer.json["message"] != "invalid character after top-level value" {
+		if answer.status != http.StatusBadRequest || answer.json["message"] != malformedRequest {
 			t.Fatalf("body %q = %d %v", body, answer.status, answer.json)
 		}
 	}
@@ -259,7 +263,7 @@ func TestDeclaredOnlyKeepsFreeJSONInLinearTime(t *testing.T) {
 	}
 }
 
-// readNumbers reads each number as JSON.parse does in the TypeScript host (ADR 0132). A float token
+// readNumber reads each number as JSON.parse does in the TypeScript host (ADR 0132). A float token
 // becomes its nearest double, an integer token keeps its digits, and a number past the double range
 // is an error in each field. 2^1024 - 2^970 is the midpoint between the largest double and 2^1024,
 // and it rounds to infinity.
@@ -271,7 +275,7 @@ func TestReadNumbersReadsEachNumberAsJSONParse(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return readNumbers(envelope.JSON)
+		return envelope.JSON, nil
 	}
 	for _, body := range []string{
 		`{"json":{"payload":{"count":[1,-` + overflow.String() + `]}}}`,
@@ -280,11 +284,11 @@ func TestReadNumbersReadsEachNumberAsJSONParse(t *testing.T) {
 		`{"json":{"n":1` + strings.Repeat("0", 400) + `}}`,
 	} {
 		if _, err := read(body); !errors.Is(err, errNumberPastDoubleRange) {
-			t.Errorf("readNumbers(%.60s) = %v; want the double range refusal", body, err)
+			t.Errorf("readNumber(%.60s) = %v; want the double range refusal", body, err)
 		}
 	}
 	input, err := read(`{"json":{"kept":` + below + `,"small":12,"near":1.9999999999999999,"tiny":2.5e-324,` +
-		`"zero":1e-20000,"negative":-0.0,"exponent":0.5e2,"long":2` + strings.Repeat("0", 10000) + `e-10000}}`)
+		`"zero":1e-20000,"negative":-0.0,"exponent":0.5e2,"long":2` + strings.Repeat("0", 994) + `e-994}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +298,7 @@ func TestReadNumbersReadsEachNumberAsJSONParse(t *testing.T) {
 	}
 }
 
-// redriveLimit reads a limit such as 1e1, which readNumbers made a float64.
+// redriveLimit reads a limit such as 1e1, which readNumber made a float64.
 func TestRedriveLimitReadsEachNumberForm(t *testing.T) {
 	for value, want := range map[any]int{json.Number("7"): 7, float64(10): 10, nil: 100, "5": 100} {
 		if got := redriveLimit(value); got != want {

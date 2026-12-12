@@ -7319,7 +7319,7 @@
       "post": {
         "operationId": "dashboard_signalTask",
         "summary": "Deliver a signal to a waiting task",
-        "description": "Delivers a named JSON payload to a task waiting on that signal, under an idempotencyKey. status is delivered, duplicate, already_delivered, not_waiting, or stale. Answers NOT_FOUND with the message \"Task not found\" when the id matches nothing.",
+        "description": "Delivers a named JSON payload to a task waiting on that signal, under an idempotencyKey. status is delivered, duplicate, conflict, already_delivered, not_waiting, or stale. A conflict returns the original delivery. Answers NOT_FOUND with the message \"Task not found\" when the id matches nothing.",
         "tags": [
           "mutations"
         ],
@@ -11331,6 +11331,7 @@
       "DashboardSignalDeliveryStatus": {
         "enum": [
           "already_delivered",
+          "conflict",
           "delivered",
           "duplicate",
           "not_found",

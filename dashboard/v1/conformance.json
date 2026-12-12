@@ -15648,6 +15648,46 @@
           }
         },
         {
+          "id": "signal-task-conflicting-payload",
+          "procedure": "signalTask",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "signalTask"
+              },
+              "name": "approval",
+              "payload": {
+                "approved": false
+              },
+              "idempotencyKey": "conformance-signal",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "status": "conflict",
+                "taskId": {
+                  "$ref": "signalTask"
+                },
+                "name": "approval",
+                "payload": {
+                  "approved": true
+                },
+                "deliveredAt": {
+                  "$type": "timestamp"
+                },
+                "deliveredBy": "conformance"
+              }
+            }
+          }
+        },
+        {
           "id": "complete-human-wait",
           "procedure": "completeHumanWait",
           "request": {
@@ -25296,10 +25336,6 @@
           "procedure": "statsExport",
           "request": null,
           "requestText": "{\"json\":{\"windowDays\":1e400}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25307,9 +25343,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25319,10 +25353,6 @@
           "procedure": "statsExport",
           "request": null,
           "requestText": "{\"json\":{\"pairLimit\":-10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25330,9 +25360,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25417,6 +25445,108 @@
     {
       "id": "number-reading",
       "exchanges": [
+        {
+          "id": "duplicate-envelope-key",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{},\"json\":{}}",
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
+              }
+            }
+          }
+        },
+        {
+          "id": "duplicate-escaped-payload-key",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":[{\"n\":null,\"\\u006e\":2}],\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
+              }
+            }
+          }
+        },
+        {
+          "id": "malformed-request",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{\"secret\":}",
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
+              }
+            }
+          }
+        },
+        {
+          "id": "long-envelope-number",
+          "procedure": "tasks",
+          "request": null,
+          "requestText": "{\"json\":{},\"extra\":[1e-00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]}",
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "request body has a number longer than 1000 characters"
+              }
+            }
+          }
+        },
+        {
+          "id": "long-payload-integer",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999,\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "request body has a number longer than 1000 characters"
+              }
+            }
+          }
+        },
+        {
+          "id": "number-at-limit-and-separate-keys",
+          "procedure": "signalTask",
+          "request": null,
+          "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":[{\"n\":-1.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000},{\"n\":\"11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\"}],\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
+          "expect": {
+            "status": 404,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "NOT_FOUND",
+                "status": 404,
+                "message": "Task not found"
+              }
+            }
+          }
+        },
         {
           "id": "tasks-page-near-integer",
           "procedure": "tasks",
@@ -25746,10 +25876,6 @@
           "procedure": "signalTask",
           "request": null,
           "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"n\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792},\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25757,9 +25883,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25769,10 +25893,6 @@
           "procedure": "signalTask",
           "request": null,
           "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"approval\",\"payload\":{\"items\":[1,{\"n\":-179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792}]},\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25780,9 +25900,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25792,10 +25910,6 @@
           "procedure": "completeHumanWait",
           "request": null,
           "requestText": "{\"json\":{\"id\":\"00000000-0000-4000-8000-00000000dead\",\"name\":\"review\",\"result\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792,\"idempotencyKey\":\"conformance-number-reading\",\"audit\":{\"actor\":\"browser-operator\",\"reason\":\"conformance number reading\",\"requestId\":\"conformance-number-reading\"}}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25803,9 +25917,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25815,10 +25927,6 @@
           "procedure": "tasks",
           "request": null,
           "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\",\"unknown\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25826,9 +25934,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25838,10 +25944,6 @@
           "procedure": "tasks",
           "request": null,
           "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\",\"unknown\":{\"deep\":[1e400]}}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25849,9 +25951,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25896,10 +25996,6 @@
           "procedure": "tasks",
           "request": null,
           "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\"},\"extra\":179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25907,9 +26003,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
@@ -25919,10 +26013,6 @@
           "procedure": "tasks",
           "request": null,
           "requestText": "{\"json\":{\"queue\":\"conformance-number-reading\"},\"extra\":{\"deep\":[1e400]}}",
-          "coerce": {
-            "body.json.message": "string",
-            "body.json.data": "optional"
-          },
           "expect": {
             "status": 400,
             "body": {
@@ -25930,9 +26020,7 @@
                 "defined": false,
                 "code": "BAD_REQUEST",
                 "status": 400,
-                "message": {
-                  "$type": "string"
-                }
+                "message": "request body has a number past the double range"
               }
             }
           }
