@@ -2470,8 +2470,7 @@ func (worker *Worker) writeCompletion(
 ) (bool, error) {
 	if task.fastTier {
 		accepted, err := worker.writeFastCompletion(ctx, executor, task, encoded)
-		rejection := fastTierRejection(err)
-		if rejection == nil || rejection.Feature != fastTierBatchedCompletionFeature {
+		if fastTierRejection(err) == nil {
 			return accepted, err
 		}
 		worker.markFullTier(task.Queue)

@@ -1056,12 +1056,11 @@ These cases have a different result:
    `HeartbeatGateClosedError`, `_ClaimGateClosed`, or `ClaimWithdrawn`, and the claim span ends
    without the error status. The JVM and .NET claims return no task in this case, and no error
    leaves the span.
-2. A full-tier answer is not a completion error when the worker completes through `complete_v1`
-   after it. The Python, Ruby, JVM, and .NET workers do this in one `workhorse.complete` span.
-   TypeScript emits one span for each statement. Its fused statement span ends without the error
-   status only for a `FastTierUnsupportedError` with the feature `batched completion`, the answer
-   that the worker completes through `complete_v1`. A direct call of `Queue.completeAndClaim` still
-   rejects with that error. Another feature, or no feature, still marks the span.
+2. If PostgreSQL refuses a fused completion with `P1007`, the worker uses `complete_v1` regardless
+   of the error detail. The Python, Ruby, JVM, and .NET workers do this in one `workhorse.complete`
+   span. TypeScript emits one span for each statement. The refusal does not mark the span of the
+   fused statement. A direct call of `Queue.completeAndClaim` still rejects with
+   `FastTierUnsupportedError`.
 3. The TypeScript, Python, Ruby, JVM, and .NET workers read the retry delay before the
    `workhorse.retry` span starts. Thus an error of the retry delay marks only the handler span.
 4. The Python, Ruby, JVM, and .NET `workhorse.recovery` span also covers the background routines of

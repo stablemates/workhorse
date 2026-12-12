@@ -731,8 +731,9 @@ A stale belief is safe, because PostgreSQL routes each claim by the current tier
 
 #### Fused completion
 
-A fast-tier completion uses the fused statement. A `batched completion` rejection means that the
-queue left the fast tier. The worker then uses `complete_v1`.
+A fast-tier completion uses the fused statement. If PostgreSQL refuses it with `P1007`, each SDK
+worker sends the same result through `complete_v1`. The worker does not need the feature name or
+any other error detail. `complete_v1` checks the lease and the result on either tier.
 
 Every SDK worker fuses a completion with a refill claim, for `freeSlots() + 1` tasks under the
 refill-batch rule. It transfers the slot directly.

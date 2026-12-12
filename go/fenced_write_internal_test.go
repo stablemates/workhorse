@@ -28,6 +28,23 @@ func sqlStateError(code string) error {
 	return &pgconn.PgError{Code: code, Message: code}
 }
 
+func TestFusedCompletionUsesCompleteV1ForP1007WithoutDetail(t *testing.T) {
+	worker := newDefaultWorker(t, WorkerOptions{})
+	executor := &scriptedExecutor{
+		failures: []error{sqlStateError(fastTierUnsupportedSQLState)},
+		row:      Row{rowAcceptedField: true},
+	}
+	task := ClaimedTask{ID: "task", Queue: "defaults", FenceToken: 1, fastTier: true}
+	accepted, err := worker.writeCompletion(context.Background(), executor, task, []byte(`null`))
+	if err != nil || !accepted {
+		t.Fatalf("writeCompletion answered %v, %v", accepted, err)
+	}
+	if len(executor.sent) != 2 || executor.sent[0] != protocolStatementRegistry[completeManyAndClaimStatementName] ||
+		executor.sent[1] != protocolStatementRegistry[completeStatementName] {
+		t.Fatalf("sent %q, want complete_many_and_claim_v2 then complete_v1", executor.sent)
+	}
+}
+
 // A settlement whose dependency cascade crossed another one is sent again, and the fence decides
 // again whether it still holds.
 func TestFencedWriteRetriesADeadlockVictim(t *testing.T) {
