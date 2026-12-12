@@ -397,6 +397,32 @@ More detail: [Data model: Naming a budget on a task](../architecture/data-model.
 
 </details>
 
+## Charge a budget inside a task
+
+**Example.** Instead of sending all four records at once, an invoice handler sends two requests.
+
+1. The task starts without a claim charge to `provider`. The bucket holds three tokens.
+2. Each request has its own checkpoint name and a [permit](130-durable-waits.md#limit-checkpoint-operations) for two tokens from `provider`.
+3. The first operation uses two tokens. The worker saves its result before the next token arrives.
+4. Only one token remains. Workhorse suspends the task at the second checkpoint.
+5. On replay, the first checkpoint returns its saved result. Only the second still needs tokens.
+
+Choose `budgetCost` at enqueue to charge each start. Choose `permit` on a checkpoint to charge
+each new operation. Do not use the same budget for both on one task. Both use the same bucket
+across queues, including any cooldown. A permit ignores `maxActive`. Workhorse does not reserve
+tokens or guarantee that a task gets the next refill.
+
+<details>
+<summary>Reference: charges for checkpoint operations</summary>
+
+- `checkpoint_permit_v1` shares `budget_bucket` with claims. It uses `rate_burst`, not `max_active`.
+- A stored result costs nothing. A new operation needs the full `cost`. A missing rate causes a configuration error.
+- A permit suspension keeps the task `scheduled`, not `ready`. Budget status samples ready tasks only.
+
+More detail: [Checkpoint permits](../architecture/data-model.md#checkpoint-permits), [permit suspension](../architecture/lifecycle.md#permit-suspension), and [status and telemetry](../architecture/data-model.md#status-and-telemetry-1).
+
+</details>
+
 ## Find tasks that cannot start
 
 **Example.** The operator reduces the burst of `provider` from ten tokens to three.
@@ -448,7 +474,8 @@ More detail: [Data model: Counting and charging](../architecture/data-model.md#c
 
 Use the budget of the account that the provider limits. It can differ from the budget of this
 task. A shorter delay cannot reduce the deadline. The call does not retry the request or the task.
-Handle the task result separately.
+Handle the task result separately. A cooldown also delays new permits. It does not revoke a permit
+that the worker already received.
 
 Read `Retry-After` with your HTTP client. Convert whole seconds to milliseconds. For an HTTP date,
 subtract the current UTC time and round a positive difference up to whole milliseconds. Skip a

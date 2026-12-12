@@ -10,6 +10,10 @@ import {
   ChildResultLimitExceededError,
 } from "./child-tasks.js";
 import { HumanWaitConflictError } from "./human-waits.js";
+import {
+  CheckpointPermitConfigurationError,
+  CheckpointPermitConflictError,
+} from "../checkpoint-permit.js";
 
 /** The most errors of a cause chain that the conflict check reads. A cause chain can be a cycle. */
 const MAX_CAUSE_DEPTH = 16;
@@ -25,12 +29,20 @@ const MAX_CAUSE_DEPTH = 16;
  * Rust, and the failure envelope records its name.
  */
 export function terminalReplayError(error: unknown): Error | undefined {
+  const cause = replayFailure(error);
+  return cause instanceof CheckpointPermitConfigurationError ? undefined : cause;
+}
+
+export function replayFailure(error: unknown): Error | undefined {
   let current = error;
+  let configuration: CheckpointPermitConfigurationError | undefined;
   try {
     for (let depth = 0; depth < MAX_CAUSE_DEPTH && current instanceof Error; depth += 1) {
+      if (current instanceof CheckpointPermitConfigurationError) configuration = current;
       if (
         current instanceof CheckpointConflictError ||
         current instanceof CheckpointInputConflictError ||
+        current instanceof CheckpointPermitConflictError ||
         current instanceof WaitConflictError ||
         current instanceof ChildConflictError ||
         // Not replay conflicts, but terminal: a retry replays the same child calls and gets the
@@ -48,5 +60,5 @@ export function terminalReplayError(error: unknown): Error | undefined {
   } catch {
     // A cause that is a revoked proxy throws on the instanceof check. Such a cause is no conflict.
   }
-  return undefined;
+  return configuration;
 }

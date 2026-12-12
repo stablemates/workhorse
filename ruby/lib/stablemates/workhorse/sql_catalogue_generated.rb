@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 121
-      MAXIMUM_SCHEMA_VERSION = 122
+      MINIMUM_SCHEMA_VERSION = 123
+      MAXIMUM_SCHEMA_VERSION = 123
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -296,6 +296,9 @@ module Stablemates
 
       # `save_checkpoint_v2` (protocol)
       SAVE_CHECKPOINT_V2 = 'SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)'
+
+      # `checkpoint_permit_v1` (protocol)
+      CHECKPOINT_PERMIT_V1 = 'SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)'
 
       # `save_checkpoint_v3` (protocol)
       SAVE_CHECKPOINT_V3 = 'SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint, value_bytes, max_bytes FROM workhorse.save_checkpoint_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)'

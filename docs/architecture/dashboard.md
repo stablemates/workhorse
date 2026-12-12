@@ -1046,7 +1046,7 @@ the full task table.
 For a worker filter or worker groups, the chart uses the same worker as the task lists:
 
 1. Use the current worker from the runtime row.
-2. If there is no current worker, use the worker of the durable wait that matches the task ID and `wait_name`.
+2. If there is no current worker, use the worker of the current permit suspension or matching timer.
 3. Otherwise, use the worker of the highest attempt number in `dashboard_attempt_history_v1` for the task.
 4. If none of these rows gives a worker, the chart uses `unassigned`.
 
@@ -1841,6 +1841,18 @@ the floor of the dashboard reads is 112. `scripts/sql-schema-floor.test.ts` hold
 
 `dashboard_task_detail_v1(p_input jsonb)` accepts `id`, `canSignal`, and `health`. It returns SQL
 `NULL` when `id` does not exist.
+
+During a [permit suspension](lifecycle.md#permit-suspension), only task detail adds
+`current.runtime.checkpointPermit` with `name`, `budget`, `cost`, `denialCount` and `wakeAt`.
+Lists keep `runAt` and `waitName`. The marker disables **Run now**. It is not a timer.
+`wait`, `signalWait` and `humanWait` are null. The task counts as `scheduled`, not as sleeping,
+an overdue timer or an external `waiting` task. Statistics export still counts a marked
+suspension as `waiting`.
+
+`dashboard_tasks_v1` and `dashboard_tasks_cursor_v1` use the suspending worker for display and
+the worker filter before they consult attempt history. The task has no active owner.
+Task detail matches the suspension event to the claim event by fence token. Neither the worker nor the fence is in `checkpointPermit`.
+If either event has expired, task detail can omit the worker filter. It does not use an earlier worker instead.
 
 #### Sections
 

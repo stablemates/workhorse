@@ -43,6 +43,10 @@ class CheckpointConflictError
 class CheckpointInputConflictError
 class CheckpointLeaseLostError
 interface CheckpointOptions
+interface CheckpointPermit
+class CheckpointPermitConfigurationError
+class CheckpointPermitConflictError
+type CheckpointPermitResult
 class CheckpointValueSizeLimitError
 class ChildConflictError
 class ChildLeaseLostError
@@ -1091,7 +1095,10 @@ interface BatchExecutionRecord {
 
 type BatchHandler<TPayload extends Json = Json, TResult extends Json = Json> = (items: readonly BatchHandlerItem<TPayload>[]) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
-type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "sleep" | "sleepUntil" | "waitForSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll">;
+type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll"> & {
+  checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
+  checkpoint(name: string, operation: () => Promise<void> | void, options?: Pick<CheckpointOptions, "input">): Promise<null>;
+};
 
 interface BatchHandlerItem<TPayload extends Json = Json> {
   payload: TPayload;
@@ -1220,6 +1227,7 @@ class CheckpointLeaseLostError extends WorkhorseError {
 }
 
 interface CheckpointOptions {
+  permit?: CheckpointPermit;
   /**
   * The JSON input of the operation. If the name is stored with the fingerprint of a different
   * input, the call fails with `CheckpointInputConflictError` and the operation does not run. If
@@ -1227,6 +1235,34 @@ interface CheckpointOptions {
   */
   input?: Json;
 }
+
+interface CheckpointPermit {
+  budget: string;
+  cost?: number;
+}
+
+class CheckpointPermitConfigurationError extends WorkhorseError {
+  readonly checkpointName: string;
+  readonly budget: string;
+  readonly cost: number;
+  readonly reason: "missing_budget" | "no_rate" | "over_burst";
+  constructor(checkpointName: string, budget: string, cost: number, reason: "missing_budget" | "no_rate" | "over_burst");
+}
+
+class CheckpointPermitConflictError extends WorkhorseError {
+  readonly checkpointName: string;
+  readonly budget: string;
+  readonly cost: number;
+  readonly reason = "own_budget";
+  constructor(checkpointName: string, budget: string, cost: number);
+}
+
+type CheckpointPermitResult = {
+  status: "existing" | "input_conflict";
+  checkpoint: TaskCheckpoint;
+} | {
+  status: "stale" | "own_budget" | "missing_budget" | "no_rate" | "over_burst" | "granted" | "denied" | "scheduled";
+};
 
 class CheckpointValueSizeLimitError extends WorkhorseError {
   readonly taskId: string;
@@ -3006,6 +3042,13 @@ interface DashboardTaskDetail {
       heartbeatAt: string | null;
       expiresAt: string | null;
       waitName: string | null;
+      checkpointPermit?: {
+        name: string;
+        budget: string;
+        cost: number;
+        denialCount: number;
+        wakeAt: string;
+      };
       attemptStartedAt: string | null;
       attemptTimeoutAt?: string | null;
       /** Cooperative cancellation requested against this live runtime, if any. */
@@ -3845,6 +3888,7 @@ interface HandlerContext<TPayload extends Json = Json> {
   * With `options.input`, the checkpoint also stores the fingerprint of the input. A later call
   * whose input has a different fingerprint fails with `CheckpointInputConflictError`.
   */
+  checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
   checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: CheckpointOptions): Promise<TValue>;
   checkpoint(name: string, operation: () => Promise<void> | void, options?: CheckpointOptions): Promise<null>;
   /** Suspend this task without consuming its logical attempt until the relative timer is due. */
@@ -4017,7 +4061,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 122;
+const MAXIMUM_SCHEMA_VERSION = 123;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4099,7 +4143,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 121;
+const MINIMUM_SCHEMA_VERSION = 123;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4499,6 +4543,7 @@ class Queue {
   [workerCheckpointsRead]<TValue extends Json = Json>(taskId: string): Promise<TaskCheckpoint<TValue>[]>;
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   [workerProgressRead]<TValue extends Json = Json>(taskId: string): Promise<TaskProgress<TValue> | null>;
+  [workerCheckpointPermit](task: ClaimedTask, workerId: string, name: string, fingerprint: string | null, budgetName: string, cost: number, suspend: boolean): Promise<CheckpointPermitResult>;
   [workerCooldown](task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
   updateProgress<TValue extends Json>(task: ClaimedTask, workerId: string, value: TValue): Promise<TaskProgress<TValue>>;
   [workerWaitsRead](taskId: string): Promise<TaskWait[]>;
@@ -6033,7 +6078,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 122;
+const WORKHORSE_SCHEMA_VERSION = 123;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6351,6 +6396,7 @@ interface WorkerQueueApi {
   releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus>;
   acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean>;
   listCheckpoints(taskId: string): Promise<TaskCheckpoint[]>;
+  checkpointPermit?(task: ClaimedTask, workerId: string, name: string, fingerprint: string | null, budget: string, cost: number, suspend: boolean): Promise<CheckpointPermitResult>;
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   getProgress(taskId: string): Promise<TaskProgress | null>;
   cooldown?(task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
@@ -6475,7 +6521,7 @@ class WorkhorseError extends Error {
   constructor(message: string, options?: ErrorOptions);
 }
 
-type WorkhorseLogEvent = "workhorse.handler.batch_dispatched" | "workhorse.handler.batch_evidence_failed" | "workhorse.handler.finished" | "workhorse.handler.missing" | "workhorse.handler.registered" | "workhorse.handler.signal_swallowed" | "workhorse.handler.started" | "workhorse.task.cancellation_acknowledged" | "workhorse.task.cancellation_processed" | "workhorse.task.checkpoint_saved" | "workhorse.task.child_processed" | "workhorse.task.debounce_rejected" | "workhorse.task.debounced" | "workhorse.task.claimed" | "workhorse.task.completed" | "workhorse.task.completion_rejected" | "workhorse.task.enqueue_replayed" | "workhorse.task.enqueued" | "workhorse.task.throttled" | "workhorse.task.execution_finished" | "workhorse.task.failure_processed" | "workhorse.task.heartbeat_accepted" | "workhorse.task.heartbeat_rejected" | "workhorse.task.ownership_expired" | "workhorse.task.progress_updated" | "workhorse.task.redrive_processed" | "workhorse.task.release_processed" | "workhorse.task.run_now_requested" | "workhorse.task.signal_processed" | "workhorse.task.human_wait_processed" | "workhorse.task.wait_processed" | "workhorse.tasks.promoted" | "workhorse.tasks.redrive_processed" | "workhorse.leases.recovered" | "workhorse.cold_export_policy.synchronized" | "workhorse.maintenance.completed" | "workhorse.maintenance_policy.synchronized" | "workhorse.queue.paused" | "workhorse.queue.purged" | "workhorse.queue.resumed" | "workhorse.queue.tier_set" | "workhorse.retention_policy.synchronized" | "workhorse.schedule.fire_replayed" | "workhorse.schedule.fired" | "workhorse.schedules.synchronized" | "workhorse.worker.deregistered" | "workhorse.worker.expiration_request_failed" | "workhorse.worker.heartbeat_late" | "workhorse.worker.heartbeat_round_failed" | "workhorse.worker.paused" | "workhorse.worker.polling_only" | "workhorse.worker.registered" | "workhorse.worker.registration_failed" | "workhorse.worker.reporter_failed" | "workhorse.worker.resumed" | "workhorse.worker.shutdown_settlement_failed" | "workhorse.worker.started" | "workhorse.worker.statement_slow" | "workhorse.worker.stop_requested" | "workhorse.worker.stopped" | "workhorse.worker_registry.pruned";
+type WorkhorseLogEvent = "workhorse.handler.batch_dispatched" | "workhorse.handler.batch_evidence_failed" | "workhorse.handler.finished" | "workhorse.handler.missing" | "workhorse.handler.registered" | "workhorse.handler.signal_swallowed" | "workhorse.handler.started" | "workhorse.task.cancellation_acknowledged" | "workhorse.task.cancellation_processed" | "workhorse.task.checkpoint_saved" | "workhorse.task.checkpoint_permit" | "workhorse.task.child_processed" | "workhorse.task.debounce_rejected" | "workhorse.task.debounced" | "workhorse.task.claimed" | "workhorse.task.completed" | "workhorse.task.completion_rejected" | "workhorse.task.enqueue_replayed" | "workhorse.task.enqueued" | "workhorse.task.throttled" | "workhorse.task.execution_finished" | "workhorse.task.failure_processed" | "workhorse.task.heartbeat_accepted" | "workhorse.task.heartbeat_rejected" | "workhorse.task.ownership_expired" | "workhorse.task.progress_updated" | "workhorse.task.redrive_processed" | "workhorse.task.release_processed" | "workhorse.task.run_now_requested" | "workhorse.task.signal_processed" | "workhorse.task.human_wait_processed" | "workhorse.task.wait_processed" | "workhorse.tasks.promoted" | "workhorse.tasks.redrive_processed" | "workhorse.leases.recovered" | "workhorse.cold_export_policy.synchronized" | "workhorse.maintenance.completed" | "workhorse.maintenance_policy.synchronized" | "workhorse.queue.paused" | "workhorse.queue.purged" | "workhorse.queue.resumed" | "workhorse.queue.tier_set" | "workhorse.retention_policy.synchronized" | "workhorse.schedule.fire_replayed" | "workhorse.schedule.fired" | "workhorse.schedules.synchronized" | "workhorse.worker.deregistered" | "workhorse.worker.expiration_request_failed" | "workhorse.worker.heartbeat_late" | "workhorse.worker.heartbeat_round_failed" | "workhorse.worker.paused" | "workhorse.worker.polling_only" | "workhorse.worker.registered" | "workhorse.worker.registration_failed" | "workhorse.worker.reporter_failed" | "workhorse.worker.resumed" | "workhorse.worker.shutdown_settlement_failed" | "workhorse.worker.started" | "workhorse.worker.statement_slow" | "workhorse.worker.stop_requested" | "workhorse.worker.stopped" | "workhorse.worker_registry.pruned";
 
 class WorkhorseMetricsObserver {
   constructor(database: Queryable, options?: {
@@ -6754,6 +6800,8 @@ const dashboardRouter: {
         execution_timed_out: "execution_timed_out";
         redrive_created: "redrive_created";
         checkpoint_saved: "checkpoint_saved";
+        checkpoint_permit_scheduled: "checkpoint_permit_scheduled";
+        checkpoint_permit_elapsed: "checkpoint_permit_elapsed";
         progress_updated: "progress_updated";
         wait_scheduled: "wait_scheduled";
         wait_elapsed: "wait_elapsed";
@@ -7201,7 +7249,7 @@ const dashboardStatsExportGrains: readonly ["hour", "day"];
 
 const dashboardStatsExportTables: readonly ["pairs", "stats", "queues", "backlog", "budgets", "policies", "taskSettings", "keySpread", "errorNames", "errors", "errorsHourly", "workers"];
 
-const dashboardTaskEventTypes: readonly ["enqueued", "debounced", "debounce_rejected", "throttled", "claimed", "batch_dispatched", "batch_failed", "succeeded", "failed", "retry_scheduled", "canceled", "cancel_requested", "promoted", "lease_expired", "released", "deadline_exceeded", "execution_timed_out", "redriven", "redrive_created", "checkpoint_saved", "progress_updated", "wait_scheduled", "wait_elapsed", "wait_replayed", "signal_waiting", "signal_received", "signal_replayed", "signal_rejected", "dependency_blocked", "dependency_released", "dependency_failed", "dependency_canceled", "dependency_counter_repaired", "child_created", "child_joined", "children_created", "children_joined", "parent_linked", "human_wait_created", "human_wait_completed", "human_wait_replayed", "human_wait_rejected"];
+const dashboardTaskEventTypes: readonly ["enqueued", "debounced", "debounce_rejected", "throttled", "claimed", "batch_dispatched", "batch_failed", "succeeded", "failed", "retry_scheduled", "canceled", "cancel_requested", "promoted", "lease_expired", "released", "deadline_exceeded", "execution_timed_out", "redriven", "redrive_created", "checkpoint_saved", "checkpoint_permit_scheduled", "checkpoint_permit_elapsed", "progress_updated", "wait_scheduled", "wait_elapsed", "wait_replayed", "signal_waiting", "signal_received", "signal_replayed", "signal_rejected", "dependency_blocked", "dependency_released", "dependency_failed", "dependency_canceled", "dependency_counter_repaired", "child_created", "child_joined", "children_created", "children_joined", "parent_linked", "human_wait_created", "human_wait_completed", "human_wait_replayed", "human_wait_rejected"];
 
 const dashboardTaskFacetNames: readonly ["queues", "workers", "taskTypes", "tags"];
 

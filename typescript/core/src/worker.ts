@@ -17,7 +17,8 @@ import {
   inspectableThrownValue,
   type FailureStatus,
 } from "./queue/claim-lease-fence.js";
-import { terminalReplayError } from "./queue/replay-conflicts.js";
+import { replayFailure } from "./queue/replay-conflicts.js";
+import { CheckpointPermitConfigurationError } from "./checkpoint-permit.js";
 import { jitterDuration } from "./notifications.js";
 import type { TaskNotificationSubscription } from "./notifications.js";
 import { heartbeatRoundBoundMs, HeartbeatRoundTimeoutError } from "./heartbeat-round.js";
@@ -53,6 +54,7 @@ import {
 import type { TaskGroupLink } from "./queue/task-groups.js";
 import type {
   CheckpointOptions,
+  CheckpointPermitResult,
   ChildTaskOptions,
   ChildOutcomes,
   EnqueueRequest,
@@ -96,6 +98,7 @@ import {
   workerListenerPoolMaxSize,
   workerProgressRead,
   workerCooldown,
+  workerCheckpointPermit,
   workerQueueTierRead,
   workerSchemaCheck,
   workerWaitsRead,
@@ -235,6 +238,11 @@ export interface HandlerContext<TPayload extends Json = Json> {
   checkpoint<TValue extends Json>(
     name: string,
     operation: () => Promise<TValue> | TValue,
+    options?: Pick<CheckpointOptions, "input">,
+  ): Promise<TValue>;
+  checkpoint<TValue extends Json>(
+    name: string,
+    operation: () => Promise<TValue> | TValue,
     options?: CheckpointOptions,
   ): Promise<TValue>;
   checkpoint(
@@ -311,6 +319,7 @@ export type Handler<TPayload extends Json = Json, TResult extends Json = Json> =
 /** Per-task batch context without APIs that suspend and replay an individual handler. */
 export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   HandlerContext<TPayload>,
+  | "checkpoint"
   | "sleep"
   | "sleepUntil"
   | "waitForSignal"
@@ -318,7 +327,18 @@ export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   | "runChild"
   | "runChildren"
   | "runChildrenAll"
->;
+> & {
+  checkpoint<TValue extends Json>(
+    name: string,
+    operation: () => Promise<TValue> | TValue,
+    options?: Pick<CheckpointOptions, "input">,
+  ): Promise<TValue>;
+  checkpoint(
+    name: string,
+    operation: () => Promise<void> | void,
+    options?: Pick<CheckpointOptions, "input">,
+  ): Promise<null>;
+};
 
 /** One independently leased task delivered to a shared batch-handler invocation. */
 export interface BatchHandlerItem<TPayload extends Json = Json> {
@@ -396,6 +416,15 @@ export interface WorkerQueueApi {
   releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus>;
   acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean>;
   listCheckpoints(taskId: string): Promise<TaskCheckpoint[]>;
+  checkpointPermit?(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    fingerprint: string | null,
+    budget: string,
+    cost: number,
+    suspend: boolean,
+  ): Promise<CheckpointPermitResult>;
   saveCheckpoint<TValue extends Json>(
     task: ClaimedTask,
     workerId: string,
@@ -698,6 +727,7 @@ function queueAsWorkerApi(queue: Queue, sink: WorkerLogSink): WorkerQueueApi {
       if (property === "listCheckpoints") return target[workerCheckpointsRead].bind(target);
       if (property === "getProgress") return target[workerProgressRead].bind(target);
       if (property === "cooldown") return target[workerCooldown].bind(target);
+      if (property === "checkpointPermit") return target[workerCheckpointPermit].bind(target);
       if (property === "listWaits") return target[workerWaitsRead].bind(target);
       const value: unknown = Reflect.get(target, property, target);
       if (
@@ -730,6 +760,7 @@ export class Worker {
   private readonly handlers = new Map<string, Handler>();
   readonly #workerId: string;
   private readonly workerName: string | null;
+  private readonly batchHandlers = new WeakSet<Handler>();
   private readonly queueNames: readonly string[];
   private nextQueueIndex = 0;
   // The monotonic time when a claim last asked each queue for tasks, plain or fused. A worker with
@@ -1524,6 +1555,7 @@ export class Worker {
       });
 
     this.handlers.set(type, adapter as unknown as Handler);
+    this.batchHandlers.add(adapter as unknown as Handler);
     this.logSink.debug("workhorse.handler.registered", "Batch task handler registered", {
       "workhorse.task.type": type,
       "workhorse.handler.batch.max_size": maxSize,
@@ -2002,6 +2034,7 @@ export class Worker {
           task,
           attempt,
           this.contextTier(task),
+          this.batchHandlers.has(handler),
         );
         handlerReturns.set(context, () => attempt.markHandlerReturned());
         let result: Json;
@@ -2010,8 +2043,12 @@ export class Worker {
           result = (await handler(task.payload, context)) ?? null;
         } finally {
           attempt.markHandlerReturned();
+          if (attempt.permitGate) await attempt.permitGate.finish();
         }
+        if (attempt.permitGate?.failure) throw attempt.permitGate.failure.error;
         await this.inject("afterHandler", task);
+        if (attempt.permitGate?.scheduled && !attempt.arbiter.isSuspended())
+          this.logSignalSwallowed(task);
         if (attempt.arbiter.isSuspended()) {
           this.logSignalSwallowed(task);
           span.setAttribute("workhorse.handler.outcome", "suspended");
@@ -2275,6 +2312,12 @@ export class Worker {
     // attempt then fails with NonErrorThrown, and the worker continues (SM-1940).
     const error = inspectableThrownValue(thrown);
     const { arbiter } = attempt;
+    if (
+      attempt.permitGate?.scheduled &&
+      !arbiter.isSuspended() &&
+      !attempt.isSuspensionSignal(thrown)
+    )
+      this.logSignalSwallowed(task);
     if (arbiter.isSuspended()) {
       // A handler that throws another value after the suspension caught the signal. The task still
       // suspends, and the warning is the only record of the defect, as in the other SDKs (SM-2066).
@@ -2345,16 +2388,27 @@ export class Worker {
       await this.releaseAfterShutdown(task, span, attempt);
       return;
     }
+    if (attempt.permitGate?.failure) {
+      const outcome = await attempt.reconcileStale(!attempt.permitGate.failure.stale);
+      if (outcome !== "not_due") {
+        span.setAttribute("workhorse.handler.outcome", outcome);
+        return;
+      }
+    }
     span.recordException(errorForTelemetry(error, task.redactErrorDetails));
     span.setStatus("error");
     // A replay conflict or a second child set that the handler wrapped in its own error is
     // terminal too.
-    const terminalConflict = terminalReplayError(error) !== undefined;
+    const replay = replayFailure(error);
+    const terminalConflict =
+      replay !== undefined && !(replay instanceof CheckpointPermitConfigurationError);
     const delay = terminalConflict
       ? -1
-      : typeof this.options.retryDelayMs === "function"
-        ? this.options.retryDelayMs(task.attempt, task)
-        : this.options.retryDelayMs;
+      : replay !== undefined
+        ? undefined
+        : typeof this.options.retryDelayMs === "function"
+          ? this.options.retryDelayMs(task.attempt, task)
+          : this.options.retryDelayMs;
     // fail_v2 reads -1 as the terminal sentinel, which only a terminal replay error or an
     // oversized checkpoint value may send.
     if (

@@ -201,13 +201,17 @@ await replayHandler(shipVersion2, { orderId: "o-1" }, state);
 ```
 
 Thus the test finds the change before a task resumes on it. The replay returns each stored value,
-and it runs the operation of a new checkpoint only after the code asks for every stored name. It
+and it runs a new ordinary checkpoint only after the code asks for every stored name. It
 stops where a live task waits: at a pending signal, timer, human decision, or child. A changed
 absolute wait time, human-decision context, or child request also fails the replay, as it fails
 the task.
 
 A version checkpoint is a new name before the stored names, so the replay fails on it too. Give
 the names that you add on purpose in `allowNew`, for example `{ allowNew: ["code-version"] }`.
+
+For a [checkpoint permit](130-durable-waits.md#limit-checkpoint-operations), `replayHandler` checks
+the stored input fingerprint as usual. It cannot charge a budget offline. It refuses to run a
+new permitted operation, even with `allowNew`.
 
 If the replay finds no problem, it returns a report. The report lists the stored names that the
 code replayed, the new names, and the stored names that the code did not ask for. A stored name that
@@ -222,7 +226,7 @@ human-decision result, or a child result, so write these values yourself.
 
 | `DurableState` field | Each entry, keyed by name                                                                 |
 | -------------------- | ----------------------------------------------------------------------------------------- |
-| `checkpoints`        | `{ value }`                                                                               |
+| `checkpoints`        | `value` and optional `inputFingerprint`                                                   |
 | `waits`              | `mode`, `wakeAt` as an ISO 8601 string, `durationMs` for `relative`, optional `pending`   |
 | `signals`            | `{ payload }` or `{ pending: true }`                                                      |
 | `humanWaits`         | `{ context, result }` or `{ context, pending: true }`                                     |

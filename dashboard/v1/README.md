@@ -62,6 +62,16 @@ older events that `events` does not hold. `pnpm dashboard-bindings:check` fails 
 stale. The dashboard spec commands run the matching bindings command, so one generation command
 updates the router artifact and both language bindings in order.
 
+During a permit suspension, `taskDetail` includes `current.runtime.checkpointPermit` with
+`name`, `budget`, `cost`, `denialCount`, and `wakeAt`. The wake time does not reserve tokens.
+Other tasks and earlier schemas omit the field. A non-null `waitName` prevents Run now but does
+not identify a timer. Only the timer record does that.
+
+In Go, decode the detail into `DashboardTaskDetailWithPermit` to read the optional field.
+`DashboardTaskDetail` and `TaskDetailOutput` keep their original anonymous runtime struct.
+Adding a field to that struct would break assignments in existing Go programs. The Go host
+returns the SQL document directly, so it serves the complete response.
+
 `pnpm dashboard-bundle:generate` rebuilds the application, writes the deterministic tracked
 archive, and fetches it into the Go module and Python package. `pnpm dashboard-bundle:check`
 rebuilds and compares all three copies. `pnpm dashboard-bundle:fetch` materializes the committed

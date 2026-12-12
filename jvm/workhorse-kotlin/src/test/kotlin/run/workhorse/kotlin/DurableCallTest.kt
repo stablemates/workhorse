@@ -1,10 +1,15 @@
 package run.workhorse.kotlin
 
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
 import java.time.Duration
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -14,7 +19,10 @@ import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import run.workhorse.CheckpointPermit
+import run.workhorse.HandlerContext
 import run.workhorse.internal.Suspension
+import run.workhorse.internal.coroutines.CheckpointOperation
 
 /**
  * The order of a cancellation and the end of a [durable] call, and the interrupts of a
@@ -22,6 +30,48 @@ import run.workhorse.internal.Suspension
  */
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class DurableCallTest {
+  @Test
+  fun aCustomJavaContextNeedsNoRegistrationSupport() {
+    val custom =
+      Proxy.newProxyInstance(
+        HandlerContext::class.java.classLoader,
+        arrayOf(HandlerContext::class.java),
+      ) { proxy, method, arguments ->
+        if (method.isDefault) InvocationHandler.invokeDefault(proxy, method, *arguments)
+        else (arguments.last() as Callable<*>).call()
+      } as HandlerContext
+    val context = SuspendHandlerContext(custom)
+    runBlocking {
+      assertEquals("saved", context.checkpoint<String>("part", null) { "saved" })
+      val result = runCatching {
+        context.checkpoint<String>("part", CheckpointPermit("budget")) { error("ran") }
+      }
+      assertInstanceOf(UnsupportedOperationException::class.java, result.exceptionOrNull())
+    }
+  }
+
+  @Test
+  fun releasesTheReservationWhenDispatchCannotStart() {
+    val closed = CountDownLatch(1)
+    runBlocking {
+      launch {
+        val job = currentCoroutineContext()[Job]!!
+        val custom =
+          Proxy.newProxyInstance(
+            HandlerContext::class.java.classLoader,
+            arrayOf(HandlerContext::class.java, CheckpointOperation.Registry::class.java),
+          ) { _, method, _ ->
+            assertEquals("reserveCheckpoint", method.name)
+            job.cancel()
+            CheckpointOperation.Reservation { closed.countDown() }
+          } as HandlerContext
+        SuspendHandlerContext(custom).checkpoint<String>("part") { error("ran") }
+      }
+        .join()
+    }
+    assertEquals(0L, closed.count)
+  }
+
   /**
    * Starts [call] in [durable], cancels the caller while the call runs, and returns what the caller
    * got. The call waits until the cancellation reached the caller, and then continues.

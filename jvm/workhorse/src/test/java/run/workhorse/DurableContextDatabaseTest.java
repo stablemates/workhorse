@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,7 +20,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -28,6 +34,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.workhorse.internal.Json;
 import run.workhorse.internal.SqlCatalogue;
 import run.workhorse.testing.ScratchDataSource;
@@ -160,6 +169,442 @@ class DurableContextDatabaseTest {
   }
 
   // Checkpoints and suspension.
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aCancelledLeaseRefusesACachedHitOrAnOutstandingSave(boolean cached) throws Exception {
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("provider", null, RateLimit.every(Duration.ofHours(1)))));
+    UUID id = enqueue("stale", null);
+    AtomicInteger operations = new AtomicInteger();
+    Worker worker =
+        worker()
+            .lease(Duration.ofMinutes(2))
+            .heartbeat(Duration.ofSeconds(30))
+            .handle(
+                "stale",
+                Object.class,
+                (context, payload) -> {
+                  if (cached) {
+                    context.checkpoint("charge", String.class, () -> "saved");
+                    queue.cancel(id, "test", "cancel before read");
+                  }
+                  var permit = new CheckpointPermit("provider");
+                  assertThrows(
+                      LeaseLostException.class,
+                      () ->
+                          context.checkpoint(
+                              "charge",
+                              String.class,
+                              null,
+                              permit,
+                              () -> {
+                                operations.incrementAndGet();
+                                queue.cancel(id, "test", "cancel before save");
+                                return "not saved";
+                              }));
+                  assertThrows(
+                      LeaseLostException.class,
+                      () -> context.checkpoint("other", String.class, null, permit, () -> "wrong"));
+                  assertFalse(context.isCancelled());
+                  assertThrows(
+                      LeaseLostException.class,
+                      () ->
+                          context.checkpoint(
+                              "ordinary", Integer.class, operations::incrementAndGet));
+                  if (cached) {
+                    assertEquals(
+                        "saved", context.checkpoint("charge", String.class, () -> "wrong"));
+                  }
+                  return "cannot settle";
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("canceled", state(id).state);
+    assertEquals(cached ? 0 : 1, operations.get());
+    assertEquals(
+        cached ? 1 : 0,
+        count(
+            "SELECT count(*) FROM workhorse.task_checkpoint WHERE task_id = ?::uuid",
+            id.toString()));
+  }
+
+  @Test
+  void anOrdinaryStaleSaveDoesNotChangeLaterOrdinaryCalls() throws Exception {
+    UUID id = enqueue("ordinary-stale", null);
+    var calls = new AtomicInteger();
+    Worker worker =
+        worker()
+            .lease(Duration.ofMinutes(2))
+            .heartbeat(Duration.ofSeconds(30))
+            .handle(
+                "ordinary-stale",
+                Object.class,
+                (context, payload) -> {
+                  queue.cancel(id, "test", "cancel before save");
+                  for (String name : List.of("first", "second")) {
+                    assertThrows(
+                        LeaseLostException.class,
+                        () -> context.checkpoint(name, Integer.class, calls::incrementAndGet));
+                  }
+                  return "cannot settle";
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("canceled", state(id).state);
+    assertEquals(2, calls.get());
+  }
+
+  @Test
+  void anEffectWithoutASaveNeedsAnotherChargeWithTheSameProviderKey() throws Exception {
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("provider", null, new RateLimit(1, Duration.ofDays(1), 2))));
+    UUID id =
+        enqueue(
+            "retry",
+            null,
+            EnqueueOptions.builder()
+                .maxAttempts(2)
+                .retryPolicy(Map.of("type", "fixed", "delayMs", 0)));
+    List<String> keys = new CopyOnWriteArrayList<>();
+    Worker worker =
+        worker()
+            .handle(
+                "retry",
+                Object.class,
+                (context, payload) ->
+                    context.checkpoint(
+                        "charge",
+                        String.class,
+                        null,
+                        new CheckpointPermit("provider"),
+                        () -> {
+                          keys.add(context.task().id() + ":charge");
+                          if (context.task().attempt() == 1) {
+                            throw new IllegalStateException("lost effect result");
+                          }
+                          return "saved";
+                        }))
+            .build();
+    assertEquals("saved", drive(worker, id, "succeeded").result);
+    assertEquals(List.of(id + ":charge", id + ":charge"), keys);
+    assertEquals(
+        1,
+        count(
+            "SELECT count(*) FROM workhorse.budget_bucket WHERE budget_name = ? AND tokens < 1",
+            "provider"));
+  }
+
+  @Test
+  void chargesBeforeCallingAndReadsEvenACachedNullBeforeBudgetChecks() throws Exception {
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("provider", null, new RateLimit(1, Duration.ofHours(1), 2))));
+    UUID taskId = enqueue("charge", null, EnqueueOptions.builder().budget("own"));
+    Worker worker =
+        worker()
+            .handle(
+                "charge",
+                Object.class,
+                (ctx, payload) -> {
+                  CheckpointOptions input = CheckpointOptions.input(null);
+                  assertTrue(ctx.getCheckpoint("part").isEmpty());
+                  assertNull(
+                      ctx.checkpoint(
+                          "part",
+                          Object.class,
+                          input,
+                          new CheckpointPermit("provider", 2),
+                          () -> {
+                            assertEquals(
+                                1,
+                                count(
+                                    "SELECT count(*) FROM workhorse.budget_bucket WHERE budget_name = ? AND tokens = 0",
+                                    "provider"));
+                            return null;
+                          }));
+                  TaskCheckpoint record = ctx.getCheckpoint("part").orElseThrow();
+                  assertEquals(Checkpoints.inputFingerprint(null), record.inputFingerprint());
+                  CheckpointPermit own = new CheckpointPermit("own", 1_000_000);
+                  assertNull(ctx.checkpoint("part", Object.class, null, own, () -> "wrong"));
+                  var conflict =
+                      assertThrows(
+                          CheckpointInputConflictException.class,
+                          () ->
+                              ctx.checkpoint(
+                                  "part",
+                                  Object.class,
+                                  CheckpointOptions.input(5),
+                                  own,
+                                  () -> "wrong"));
+                  assertEquals(record.inputFingerprint(), conflict.storedFingerprint());
+                  assertEquals(Checkpoints.inputFingerprint(5), conflict.requestedFingerprint());
+                  return ctx.checkpoint(
+                      "part", Object.class, input, new CheckpointPermit("missing"), () -> "wrong");
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("succeeded", state(taskId).state);
+    assertNull(state(taskId).result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void sharesOneOperationWithAnotherPolicyAndChecksJoinerInput(boolean permitFirst)
+      throws Exception {
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("provider", null, RateLimit.every(Duration.ofHours(1)))));
+    UUID id = enqueue("mixed", null);
+    Worker worker =
+        worker()
+            .handle(
+                "mixed",
+                Object.class,
+                (ctx, payload) -> {
+                  var input = CheckpointOptions.input(1);
+                  var called = new CountDownLatch(1);
+                  var release = new CountDownLatch(1);
+                  Callable<String> callback =
+                      () -> {
+                        called.countDown();
+                        assertTrue(release.await(10, TimeUnit.SECONDS));
+                        return "shared";
+                      };
+                  var first =
+                      new FutureTask<String>(
+                          () ->
+                              permitFirst
+                                  ? ctx.checkpoint(
+                                      "part",
+                                      String.class,
+                                      input,
+                                      new CheckpointPermit("provider"),
+                                      callback)
+                                  : ctx.checkpoint("part", String.class, input, callback));
+                  Thread.startVirtualThread(first);
+                  assertTrue(called.await(10, TimeUnit.SECONDS));
+                  var second =
+                      new FutureTask<String>(
+                          () ->
+                              permitFirst
+                                  ? ctx.checkpoint("part", String.class, () -> "wrong")
+                                  : ctx.checkpoint(
+                                      "part",
+                                      String.class,
+                                      null,
+                                      new CheckpointPermit("missing"),
+                                      () -> "wrong"));
+                  try {
+                    assertThrows(
+                        CheckpointInputConflictException.class,
+                        () ->
+                            ctx.checkpoint(
+                                "part",
+                                String.class,
+                                CheckpointOptions.input(null),
+                                new CheckpointPermit("missing"),
+                                () -> "wrong"));
+                    startJoiner(second);
+                  } finally {
+                    release.countDown();
+                  }
+                  return List.of(first.get(5, TimeUnit.SECONDS), second.get(5, TimeUnit.SECONDS));
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals(List.of("shared", "shared"), state(id).result);
+    assertEquals(
+        permitFirst ? 1 : 0,
+        count("SELECT count(*) FROM workhorse.budget_bucket WHERE budget_name = ?", "provider"));
+  }
+
+  private static void startJoiner(FutureTask<String> second) throws InterruptedException {
+    Thread joiner = Thread.startVirtualThread(second);
+    long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (joiner.getState() != Thread.State.WAITING && System.nanoTime() < limit) {
+      Thread.sleep(1);
+    }
+    assertEquals(Thread.State.WAITING, joiner.getState());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"shutdown", "finish", "stale permit"})
+  void ordinaryJoinerSharesTheSaveErrorEvenWhenAdmissionStops(String reason) throws Exception {
+    ClaimedTask task =
+        new ClaimedTask(
+            UUID.randomUUID(),
+            queueName,
+            "sample",
+            0,
+            null,
+            null,
+            null,
+            false,
+            null,
+            1,
+            1,
+            null,
+            null,
+            null,
+            null,
+            1,
+            null);
+    try (Worker worker = worker().build()) {
+      TaskCancellation token = new TaskCancellation();
+      TaskContext ctx =
+          new TaskContext(worker, task, token, new Worker.Arbiter(), permitted -> false);
+      var second = new FutureTask<>(() -> ctx.checkpoint("part", String.class, () -> "wrong"));
+      Callable<String> callback =
+          () -> {
+            startJoiner(second);
+            switch (reason) {
+              case "shutdown" -> token.cancel(CancellationReason.SHUTDOWN);
+              case "finish" -> ctx.finish();
+              case "stale permit" ->
+                  assertThrows(
+                      LeaseLostException.class,
+                      () ->
+                          ctx.checkpoint(
+                              "other",
+                              String.class,
+                              null,
+                              new CheckpointPermit("other"),
+                              () -> "wrong"));
+              default -> throw new AssertionError(reason);
+            }
+            return "value";
+          };
+      var failure =
+          assertThrows(
+              LeaseLostException.class, () -> ctx.checkpoint("part", String.class, callback));
+      var joined = assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
+      assertSame(failure, joined.getCause());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "true, false", "false, true", "true, true"})
+  void shutdownDuringCallbackKeepsTheSaveAndCancelsOnlyPermitJoins(
+      boolean firstPermitted, boolean secondPermitted) throws SQLException {
+    var permit = new CheckpointPermit("provider");
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("provider", null, RateLimit.every(Duration.ofHours(1)))));
+    UUID id = enqueue("shutdown", null);
+    Worker worker =
+        worker()
+            .handle(
+                "shutdown",
+                Object.class,
+                (ctx, payload) -> {
+                  var second =
+                      new FutureTask<>(
+                          () ->
+                              secondPermitted
+                                  ? ctx.checkpoint(
+                                      "part", String.class, null, permit, () -> "wrong")
+                                  : ctx.checkpoint("part", String.class, () -> "wrong"));
+                  Callable<String> callback =
+                      () -> {
+                        startJoiner(second);
+                        ((TaskCancellation) ctx.cancellation()).cancel(CancellationReason.SHUTDOWN);
+                        if (firstPermitted || secondPermitted) {
+                          var failed =
+                              assertThrows(
+                                  ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
+                          assertInstanceOf(CancelledException.class, failed.getCause());
+                        }
+                        return "saved";
+                      };
+                  String result =
+                      firstPermitted
+                          ? ctx.checkpoint("part", String.class, null, permit, callback)
+                          : ctx.checkpoint("part", String.class, callback);
+                  if (!firstPermitted && !secondPermitted) {
+                    assertEquals(result, second.get(5, TimeUnit.SECONDS));
+                  }
+                  return result;
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("saved", state(id).result);
+    assertEquals(
+        1,
+        count(
+            "SELECT count(*) FROM workhorse.task_checkpoint WHERE task_id = ?::uuid",
+            id.toString()));
+  }
+
+  @Test
+  void wrappedOwnBudgetAndOversizeEndTheTaskButBadConfigurationRetries() throws Exception {
+    queue.syncBudgets(
+        "test",
+        List.of(
+            new BudgetDefinition("parallel", 1, null),
+            new BudgetDefinition("small", null, RateLimit.every(Duration.ofDays(1)))));
+    for (String reason :
+        List.of("missing_budget", "no_rate", "over_burst", "own_budget", "large")) {
+      String budget =
+          switch (reason) {
+            case "over_burst", "large" -> "small";
+            case "no_rate" -> "parallel";
+            default -> reason;
+          };
+      CheckpointPermit permit = new CheckpointPermit(budget, reason.equals("large") ? 1 : 2);
+      var configuration = new AtomicReference<CheckpointPermitConfigurationException>();
+      UUID id =
+          enqueue(
+              reason,
+              null,
+              EnqueueOptions.builder()
+                  .budget("own_budget")
+                  .maxAttempts(2)
+                  .retryPolicy(Map.of("type", "fixed", "delayMs", 0)));
+      Worker worker =
+          worker()
+              .retryDelay((attempt, task) -> Duration.ofHours(1))
+              .handle(
+                  reason,
+                  Object.class,
+                  (ctx, payload) -> {
+                    try {
+                      return ctx.checkpoint(
+                          "charge", String.class, null, permit, () -> "x".repeat(1_048_576));
+                    } catch (CheckpointPermitConfigurationException refusal) {
+                      configuration.set(refusal);
+                      throw new CompletionException(refusal);
+                    } catch (CheckpointPermitConflictException refusal) {
+                      assertEquals(reason, refusal.reason());
+                      assertEquals("charge", refusal.name());
+                      assertEquals(budget, refusal.budget());
+                      assertEquals(2, refusal.cost());
+                      throw new CompletionException(refusal);
+                    } catch (CheckpointValueSizeLimitException refusal) {
+                      throw new CompletionException(refusal);
+                    }
+                  })
+              .build();
+      State failed = drive(worker, id, "failed");
+      boolean terminal = reason.equals("own_budget") || reason.equals("large");
+      assertEquals(terminal ? 1 : 2, failed.attempt, reason);
+      if (!terminal) {
+        var refusal = configuration.get();
+        assertNotNull(refusal);
+        assertEquals(WorkhorseException.class, refusal.getClass().getSuperclass());
+        assertEquals("checkpoint", refusal.operation());
+        assertEquals("charge", refusal.name());
+        assertEquals(budget, refusal.budget());
+        assertEquals(2, refusal.cost());
+        assertEquals(reason, refusal.reason());
+        assertEquals(
+            "checkpoint charge cannot charge budget " + budget + ": " + reason,
+            refusal.getMessage());
+      }
+    }
+  }
 
   @Test
   void suspendsATaskAndResumesItOnASecondWorkerThatReadsTheCheckpoint() throws SQLException {
@@ -1127,6 +1572,13 @@ class DurableContextDatabaseTest {
                   List<Runnable> calls =
                       List.of(
                           () -> ctx.checkpoint("step", Object.class, () -> 1),
+                          () ->
+                              ctx.checkpoint(
+                                  "part",
+                                  Object.class,
+                                  null,
+                                  new CheckpointPermit("provider"),
+                                  () -> 1),
                           () -> ctx.setProgress(1),
                           () -> ctx.cooldown("vendor", Duration.ofSeconds(1)),
                           () -> ctx.sleep("nap", Duration.ofSeconds(1)),
@@ -1143,7 +1595,9 @@ class DurableContextDatabaseTest {
             .build();
     assertTrue(worker.runOnce());
     assertEquals(
-        List.of("checkpoints", "progress", "cooldown", "durable waits", "signal waits"), features);
+        List.of(
+            "checkpoints", "checkpoints", "progress", "cooldown", "durable waits", "signal waits"),
+        features);
     assertEquals(
         0,
         count(

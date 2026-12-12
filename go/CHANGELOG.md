@@ -36,7 +36,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -51,6 +51,22 @@ numbers. The host does not return JSON parser details.
 The worker makes each instrument on its first value. If the meter returns an error or panics,
 only that value is lost. The next value tries again. The two enqueue counters also retry separately
 within one batch.
+
+### Charge a named budget for a checkpoint operation
+
+Full-tier handlers outside a batch can call `handler.CheckpointWithPermit(name, operation, permit, options...)`.
+Use `CheckpointPermit{Budget: "provider", Cost: &cost}`. A nil cost means 1. The range is 1 through 1,000,000.
+Only the input determines the fingerprint. Overlapping calls with compatible inputs share the first call's permit choice and result.
+Workhorse charges nothing for a stored result. If tokens are insufficient, Workhorse can suspend the task within the same attempt.
+If the worker cannot confirm a permit decision, it stops new admissions for this activation.
+If either the first call or a duplicate requested a permit, the duplicate stops waiting and returns the error.
+Operations that already started can still save their results while the handler runs.
+
+On a miss, the task's own budget causes a terminal `CheckpointPermitConflictError`.
+A missing budget, a budget without a rate, or a cost above the burst causes `CheckpointPermitConfigurationError`.
+The worker uses the task's retry policy without calling `RetryDelay`, even if the handler wraps this error.
+The operation must not call checkpoint, suspension or child methods or wait for another checkpoint in this activation.
+Workhorse does not refund a charge if the operation or save fails. Use the task ID and checkpoint name as the provider idempotency key.
 
 ### The worker uses `complete_v1` after any `P1007` on a fused completion
 
@@ -83,7 +99,7 @@ The `time.Duration` must round to 1 through 86,400,000 milliseconds, half up. Th
 the `*time.Time` when refill starts again, or `nil` if the budget does not exist or has no rate limit.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 121.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Set the cost of a task for a named budget

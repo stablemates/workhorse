@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 121;
-  public static final int MAXIMUM_SCHEMA_VERSION = 122;
+  public static final int MINIMUM_SCHEMA_VERSION = 123;
+  public static final int MAXIMUM_SCHEMA_VERSION = 123;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -532,6 +532,14 @@ public final class SqlCatalogue {
           "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2(?::uuid, ?::text, ?::bigint, ?::text, ?::jsonb, ?::text)",
           6,
           new int[] {1, 2, 3, 4, 5, 6});
+
+  /** {@code checkpoint_permit_v1} (protocol). */
+  public static final Statement CHECKPOINT_PERMIT_V1 =
+      new Statement(
+          "checkpoint_permit_v1",
+          "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1(?::uuid, ?::text, ?::bigint, ?::text, ?::text, ?::text, ?::integer, ?::boolean)",
+          8,
+          new int[] {1, 2, 3, 4, 5, 6, 7, 8});
 
   /** {@code save_checkpoint_v3} (protocol). */
   public static final Statement SAVE_CHECKPOINT_V3 =
@@ -1585,6 +1593,7 @@ public final class SqlCatalogue {
           RUN_MAINTENANCE_V1,
           SAVE_CHECKPOINT_V1,
           SAVE_CHECKPOINT_V2,
+          CHECKPOINT_PERMIT_V1,
           SAVE_CHECKPOINT_V3,
           SCHEDULE_WAIT_V1,
           SCHEDULE_WAIT_V2,

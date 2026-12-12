@@ -4,6 +4,7 @@ import {
   ExecutionTimeoutError,
 } from "./errors.js";
 import type { FailureStatus } from "./queue/claim-lease-fence.js";
+import { CheckpointPermitGate } from "./checkpoint-permit-gate.js";
 import type { WorkerLogSink } from "./stdout-log.js";
 import {
   recordHandlerExecution,
@@ -124,6 +125,19 @@ export interface TaskAttemptServices {
  * `stop()` ends them.
  */
 export class TaskAttempt {
+  permitGate?: CheckpointPermitGate;
+
+  permits(): CheckpointPermitGate {
+    this.requireLease();
+    if (this.shutdownAtReturn !== undefined) throw new Error("Checkpoint activation ended");
+    return (this.permitGate ??= new CheckpointPermitGate(this, this.services.logSink));
+  }
+
+  markStaleCheckpoint(error: Error): void {
+    this.stop();
+    this.abort(error);
+  }
+
   readonly arbiter = new AttemptOutcomeArbiter();
   private readonly controller = new AbortController();
   private cancelExpirationTimer: (() => void) | undefined;
@@ -312,11 +326,14 @@ export class TaskAttempt {
    * request can ask again after a `not_due` answer. If it does not answer in time, the
    * reconciliation sends one request of its own.
    */
-  async reconcileStale(): Promise<"canceled" | "deadline_exceeded" | "timeout_exceeded" | "stale"> {
+  async reconcileStale(
+    allowRetry = false,
+  ): Promise<"canceled" | "deadline_exceeded" | "timeout_exceeded" | "stale" | "not_due"> {
     let status =
       (await this.sharedExpiration()) ??
       (await this.services.expireOwned(this.task, this.services.workerId));
     if (status === "stale") status = (await this.sharedExpiration()) ?? status;
+    if (status === "not_due" && allowRetry) return status;
     if (status === "deadline_exceeded") return this.recordSettled("deadline_exceeded");
     if (status === "timeout_exceeded") return this.recordSettled("attempt_timeout");
     if (

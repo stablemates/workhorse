@@ -10,6 +10,7 @@ import { StatusLabel } from "../status-badge.js";
 import { formatClock, formatDuration, formatExact, formatRelative } from "../preferences.js";
 import {
   DrawerSection,
+  lastTaskWorker,
   TaskCheckpoints,
   TaskProgress,
   TaskStoredValue,
@@ -24,6 +25,7 @@ import {
 } from "../components/task-detail-relations.js";
 import { HelpButton } from "../components/help-button.js";
 import {
+  CheckpointPermitLine,
   ChildLine,
   ConcurrencyPolicyLine,
   DependencyLine,
@@ -257,6 +259,7 @@ function TaskDetailContent({
           <RetryPolicyLine task={task} />
           <TimingPolicyLine task={task} />
           <ConcurrencyPolicyLine task={task} />
+          <CheckpointPermitLine task={task} />
           <DependencyLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
           <ChildLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
           <RedriveLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
@@ -347,10 +350,7 @@ function TaskDetailActions({
     ...task.identity,
     payload: task.payload,
     workerId: runtime?.workerId ?? null,
-    lastWorkerId:
-      task.waits.find((wait) => wait.name === runtime?.waitName)?.workerId ??
-      task.attempts.at(-1)?.workerId ??
-      null,
+    lastWorkerId: lastTaskWorker(task),
     cancellation: runtime?.cancellation ?? null,
     waitName: runtime?.waitName ?? null,
     wait: runtime?.waitName

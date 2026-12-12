@@ -315,6 +315,18 @@ html:has(.wh-diagram-dialog[open]) {
   overflow-wrap: anywhere;
 }
 
+.wh-docs-body > #choose-a-control-for-each-need ~ div > table {
+  min-width: 46rem;
+}
+
+.wh-docs-body
+  > :is(#choose-a-control-for-each-need, #limit-checkpoint-operations)
+  ~ div
+  > table
+  code {
+  overflow-wrap: normal;
+}
+
 .wh-docs-body :where(ul, ol) > li::marker {
   color: var(--wh-accent);
   font-weight: 650;

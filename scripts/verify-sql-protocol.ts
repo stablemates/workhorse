@@ -735,7 +735,14 @@ export interface MaintenancePhaseErrorRuntimeFixture extends RuntimeFixtureBase 
 
 /** One durable call of a `durable-script` handler. */
 export type DurableScriptOperation =
-  | { op: "checkpoint"; key: string; name: string; value: JsonValue; input?: JsonValue }
+  | {
+      op: "checkpoint";
+      key: string;
+      name: string;
+      value: JsonValue;
+      input?: JsonValue;
+      permit?: { budget: string; cost?: number };
+    }
   | { op: "sleep"; name: string; durationMs: number }
   | { op: "sleepUntil"; name: string; wakeAtField: string }
   | { op: "waitForSignal"; key: string; name: string }

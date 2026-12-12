@@ -86,6 +86,34 @@ class CheckpointValueSizeLimitError(WorkhorseError):
         )
 
 
+class CheckpointPermitConflictError(WorkhorseError):
+    """The task already pays this budget at claim."""
+
+    def __init__(self, name: str, budget: str, cost: int) -> None:
+        self.name = name
+        self.budget = budget
+        self.cost = cost
+        self.reason: Literal["own_budget"] = "own_budget"
+        super().__init__(f"Checkpoint {name} cannot charge the task's own budget {budget}")
+
+
+class CheckpointPermitConfigurationError(WorkhorseError):
+    """The named budget cannot grant the permit. The retry policy applies."""
+
+    def __init__(
+        self,
+        name: str,
+        budget: str,
+        cost: int,
+        reason: Literal["missing_budget", "no_rate", "over_burst"],
+    ) -> None:
+        self.name = name
+        self.budget = budget
+        self.cost = cost
+        self.reason = reason
+        super().__init__(f"Checkpoint {name} cannot charge budget {budget}: {reason}")
+
+
 class CheckpointInputConflictError(CheckpointConflictError):
     """A checkpoint stores the result of a different input (ADR 0098).
 
@@ -478,6 +506,8 @@ __all__ = [
     "CheckpointConflictError",
     "CheckpointInputConflictError",
     "CheckpointLeaseLostError",
+    "CheckpointPermitConfigurationError",
+    "CheckpointPermitConflictError",
     "CheckpointValueSizeLimitError",
     "ChildConflictError",
     "ChildLeaseLostError",

@@ -6,9 +6,10 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, cast
 from weakref import WeakKeyDictionary
 
+from psycopg.pq import TransactionStatus
 from psycopg.rows import tuple_row
 
-from ._statements import SQL_STATEMENTS, DriverDialect, DriverStatement
+from ._statements import SQL_STATEMENTS, STATEMENTS, DriverDialect, DriverStatement
 
 Row = Mapping[str, object]
 
@@ -108,6 +109,11 @@ def _execute_options(prepare: bool | None) -> dict[str, bool]:
     return {} if prepare is None else {"prepare": prepare}
 
 
+def _require_permit_autocommit(connection: Any) -> None:
+    if not connection.autocommit or connection.info.transaction_status != TransactionStatus.IDLE:
+        raise ValueError("Checkpoint permits require an idle autocommit connection")
+
+
 class SyncExecutor:
     """Run statements on one psycopg connection.
 
@@ -123,6 +129,8 @@ class SyncExecutor:
         self._options = _execute_options(prepare)
 
     def rows(self, statement: DriverStatement, parameters: Sequence[object] = ()) -> list[Row]:
+        if statement is STATEMENTS.checkpoint_permit:
+            _require_permit_autocommit(self.connection)
         # The caller may configure any row factory; the SDK reads positional rows.
         with self.connection.cursor(row_factory=tuple_row) as cursor:
             cursor.execute(statement.for_dialect(self.dialect), parameters, **self._options)
@@ -146,6 +154,8 @@ class AsyncPsycopgExecutor:
     async def rows(
         self, statement: DriverStatement, parameters: Sequence[object] = ()
     ) -> list[Row]:
+        if statement is STATEMENTS.checkpoint_permit:
+            _require_permit_autocommit(self.connection)
         async with self.connection.cursor(row_factory=tuple_row) as cursor:
             await cursor.execute(statement.for_dialect(self.dialect), parameters, **self._options)
             return _mapping_rows(cursor.description, await cursor.fetchall())
@@ -186,6 +196,8 @@ class AsyncpgExecutor:
     async def rows(
         self, statement: DriverStatement, parameters: Sequence[object] = ()
     ) -> list[Row]:
+        if statement is STATEMENTS.checkpoint_permit and self.connection.is_in_transaction():
+            raise ValueError("Checkpoint permits require an idle asyncpg connection")
         sql = statement.for_dialect(self.dialect)
         prepared = self._prepared.get(sql)
         records = await (

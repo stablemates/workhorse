@@ -321,9 +321,9 @@ throttle modes before expiry.
    sequences.
 4. Appends events and emits a wake hint.
 
-Every promoted row emits `promoted`. The locked `due` CTE of `promote_v1` also carries any durable
-`wait_name` through the update. Thus `promote_v1` appends `wait_elapsed` for a timer-backed row
-before it clears the marker.
+Every promoted row emits `promoted`. The locked `due` CTE of `promote_v1` carries `wait_name`
+and `permit_wait_fence` through the update. Promotion clears both markers. It emits `wait_elapsed`
+for a timer or `checkpoint_permit_elapsed` for a [permit suspension](#permit-suspension).
 
 #### Maintenance cadence
 
@@ -809,7 +809,7 @@ Between passes, a worker sends only the claim query.
 ADR 0030 reserves **timer wait** for the immutable `task_wait` record. Signal boundaries, human
 decisions, child joins, and dependency gates keep separate meanings, although they share storage.
 
-The three suspensions below have the same structure. Each suspension clears ownership but does not
+The suspensions below have the same structure. Each suspension clears ownership but does not
 close the logical attempt. Each wake path makes the same attempt claimable under a new fence.
 
 <picture>
@@ -842,7 +842,8 @@ exact active worker/fence generation. After it gets the runtime lock, it checks 
 Suspension aborts the cooperative signal of the handler. It exits through private worker control
 flow. The heartbeat stops, and the worker slot becomes free for another claim.
 
-If the handler catches that signal and returns, the worker applies the recorded suspension again.
+If the worker records a suspension and the handler catches its signal and returns, the worker
+applies the recorded suspension again.
 Every SDK also emits `workhorse.handler.signal_swallowed` at warning severity with
 `workhorse.handler.outcome = suspended` (SM-2016). If the handler throws or returns an error other
 than the suspension, the worker also applies the suspension, and each of the seven workers emits
@@ -865,6 +866,85 @@ Suspension does not call failure or completion and does not increment attempts. 
 promotion makes the same logical attempt claimable with a new fence. Maintenance cadence and worker
 availability bound wake latency. There is no exact wall-clock guarantee. Queue health reports the
 number of sleeping and overdue waits plus the next durable wake target.
+
+### Permit suspension
+
+A [checkpoint permit](data-model.md#checkpoint-permits) can suspend a full-tier task outside a
+batch. The worker coordinates calls within one activation, the run under one claim and fence.
+
+1. Validate arguments, then check cancellation and ownership before a read or a join. For overlapping
+   calls with the same name, compare only supplied input fingerprints. The first call selects the
+   permit or none. Compatible calls share its value, error or suspension, even with different valid
+   options. An ordinary first call does not acquire a permit for a later caller.
+2. Serialize only permit decisions. For each new permitted call, check the lease again and use
+   `checkpoint_permit_v1`, not a local cache. Set `suspend` only if no permitted operation or save
+   is in progress. Release the database connection after the decision.
+3. On a committed `granted`, count the operation before the next decision. Check ownership and
+   cancellation again before calling the operation. Different operations can run in parallel.
+   Count each through `save_checkpoint_v3`. On every exit, decrease the count and notify the worker.
+4. On `denied`, stop new permit decisions and continue heartbeats. Wait for the count to reach zero
+   without polling or holding a connection. Recheck ownership and cancellation. Repeat the decision
+   with `suspend` true. A refill can now give a grant. The drain has no independent timeout.
+5. Only `scheduled` triggers [worker suspension](#worker-suspension). Record it before releasing
+   other callers. A stale heartbeat does not let the handler continue. A handler that catches the
+   signal cannot complete or fail the task instead.
+
+If a permit error escapes the handler, the worker checks wrapped causes before it selects a retry delay.
+For `missing_budget`, `no_rate` or `over_burst`, it sends SQL `NULL` to `fail_v2` so the task policy applies.
+It ignores any custom worker delay. For `own_budget`, it sends `-1` to stop retries.
+
+Cancellation, shutdown abort, loss of ownership, suspension, execution timeout and deadline stop
+callers that still wait. Cancellation of one caller does not cancel the activation.
+
+On every exit from the handler, wait for the pending decision before settlement. If the decision
+is `stale` or the commit result is unknown, stop new permit requests for this activation.
+Do not repeat the request or start the operation. Only a known rollback allows a bounded resend.
+A worker can stop permit requests on any decision error. When it does, callers that joined a
+pending call stop waiting promptly if either call uses a permit. In Rust, once any caller uses
+a permit, this applies to all callers that wait for the same operation.
+
+After a stale permit decision or stale permitted save, start no new checkpoint callback under
+that fence, even an ordinary one. This applies even if the handler catches the error. A stored
+read or a save that already committed can still be visible. A stale save on an ordinary checkpoint
+alone keeps its usual behavior.
+
+An unknown commit result alone does not block unrelated ordinary checkpoints, stop a callback
+that already runs under a valid fence or hide its confirmed save from the initiating caller.
+The usual lifecycle rules, explicit caller cancellation and the loss of the handler or its
+future still apply.
+
+If the handler returns normally, a stored decision failure prevents completion even if the handler
+caught the error. If the handler throws an error or propagates a private suspension signal, keep
+that outcome instead. A propagated signal does not cause a `workhorse.handler.signal_swallowed`
+warning. Apply the usual cancellation, expiry and suspension rules. Use the fence for settlement
+and check ownership if PostgreSQL refuses the write.
+
+After a shutdown abort, the worker must not start a new operation. If an operation already
+returned a value, the worker uses the usual fenced save. A save is not a new permit request.
+Cancellation can still prevent a save. See [SDK differences](../parity.md#checkpoint-permits).
+
+The application must keep the operation independent. It must not call checkpoint, suspension or
+child methods of the handler context or await another checkpoint in this activation. The worker
+does not detect cycles. A cycle can last until cancellation or timeout. A permit suspension can
+prevent an ordinary checkpoint from saving. A different suspension can also prevent a permitted save.
+
+On `scheduled`, PostgreSQL clears ownership and sets `run_at` to the estimated `wake_at`.
+It records [suspension evidence](data-model.md#task_permit_suspension). It preserves the attempt
+and its start, adds elapsed active time to `execution_used_ms` and releases concurrency capacity.
+The worker releases its slot. The execution timeout pauses. The task deadline does not change.
+`run_task_now_v1` returns `waiting`. Neither a signal nor a human decision can resume the task.
+
+`checkpoint_permit_scheduled` and `checkpoint_permit_elapsed` include `name`, `budget`, `cost`,
+`denial_count`, `wake_at` and the fence token as a decimal string in `fence_token`. Promotion adds
+`reason: "due"`. Neither event contains provider data. `denied` emits no event. There is no timer
+record or reservation. `Admin.getWait` and `Admin.listWaits` still read timers only.
+
+After promotion, a new claim checks pause, concurrency and time limits. It charges applicable
+queue, key and task budget costs again. The handler restarts in the same attempt under a new fence
+and requests another decision. The next refill can go to another caller. Workhorse guarantees
+neither order nor progress across queues. If cancellation or the deadline ends the task before
+reclaim, `cancel_v1` or `terminalize_deadline_v1` closes history once. It uses the original attempt
+start and the last suspending worker, fence and acquisition time, even after promotion.
 
 ### Durable signal suspension
 
@@ -1191,6 +1271,9 @@ clock. See [`budget`](data-model.md#budget-and-budget_bucket).
 - Claims of unrelated budgets do not serialize.
 - A queue with no budget-named ready work takes no budget lock.
 - A claim that skips a saturated budget locks no ready row.
+
+[Checkpoint permits](data-model.md#checkpoint-permits) share the budget lock and rate bucket
+with claims. They do not consume concurrency capacity.
 
 #### Key limits and the policy window
 

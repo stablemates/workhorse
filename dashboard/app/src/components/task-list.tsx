@@ -137,6 +137,9 @@ export function TaskStatusDetail({ task }: { task: DashboardTaskRow }) {
     // A durable wait is a scheduled restart boundary, not an owned execution.
     detail = `sleeping until ${formatClock(task.wait.wakeAt)} · ${task.wait.name}`;
     exactTime = formatExact(task.wait.wakeAt);
+  } else if (task.state === "scheduled" && task.waitName != null && task.runAt) {
+    detail = `suspended until ${formatClock(task.runAt)}`;
+    exactTime = formatExact(task.runAt);
   } else if (task.state === "scheduled" && task.runAt) {
     detail = `runs ${formatRelative(task.runAt)}`;
     exactTime = formatExact(task.runAt);

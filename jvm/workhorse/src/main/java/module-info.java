@@ -4,9 +4,12 @@
  * <p>The module exports the public packages only. {@code run.workhorse.internal} stays private to
  * the SDK.
  */
+@SuppressWarnings("module")
 module run.workhorse {
   exports run.workhorse;
   exports run.workhorse.dashboard;
+  exports run.workhorse.internal.coroutines to
+      run.workhorse.kotlin;
 
   requires transitive java.sql;
   requires transitive org.jspecify;

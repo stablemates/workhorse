@@ -542,6 +542,76 @@ More detail: [Data model: `task_checkpoint`](https://github.com/stablemates/work
 
 </details>
 
+## Limit checkpoint operations
+
+A task can call a provider several times. A task start limit cannot count those calls. A **permit**
+lets the worker start one checkpoint operation after it charges a [named budget](/docs/rate-limits#share-one-bucket-across-queues).
+Use permits only in full-tier handlers outside a batch.
+
+**Example.** The provider charges two units to send a welcome email. Give the account a rate
+and a burst that covers the cost. Do not use this account budget at enqueue for the same task.
+
+Use `welcome` as the checkpoint name and the address as its input. When you call `mailer.welcome`,
+send the task ID, a colon and the checkpoint name as the provider idempotency key. Use these permit values:
+
+| Language   | Checkpoint call                    | Permit for two tokens                                            |
+| ---------- | ---------------------------------- | ---------------------------------------------------------------- |
+| TypeScript | `checkpoint` option `permit`       | `{ budget: "mail", cost: 2 }`                                    |
+| Python     | `checkpoint` keyword `permit`      | `CheckpointPermit("mail", cost=2)`                               |
+| Go         | `CheckpointWithPermit`             | `CheckpointPermit{Budget: "mail", Cost: &cost}` with `cost := 2` |
+| Rust       | `checkpoint_with_input_and_permit` | `CheckpointPermit::new("mail").with_cost(2)`                     |
+| Ruby       | `checkpoint` keyword `permit:`     | `CheckpointPermit.new(budget: "mail", cost: 2)`                  |
+| Java       | `checkpoint` after options         | `new CheckpointPermit("mail", 2)`                                |
+| Kotlin     | `checkpoint` after name            | `CheckpointPermit("mail", 2)`                                    |
+| C#         | `CheckpointAsync` after options    | `new CheckpointPermit("mail", 2)`                                |
+
+1. The worker finds no stored result. The budget has too few tokens.
+2. Workhorse suspends the task and releases the lease and worker slot. This is a **permit suspension**.
+3. After a new claim, the handler restarts in the same attempt and checks the budget again.
+4. When PostgreSQL commits the full charge, the worker can call the provider and save the result.
+5. A later replay returns the saved result without another charge, even if the rate or cost changed.
+
+Only the input affects the fingerprint. Without a stored result, the task's own budget causes a
+terminal conflict. If the budget is missing, has no rate, or has too small a burst, the retry policy
+applies. Workhorse never refunds a charge. A crash before the save can repeat both the charge and
+the call. Use the same provider key on replay. A redrive creates a new task ID.
+
+Keep one request per operation. Disable automatic retries in the provider client if each request
+needs a charge. A permit controls admission, not HTTP timing or the number of requests in progress.
+
+Different names can run in parallel. If calls with compatible inputs overlap under one name,
+the first call decides whether to use a permit. The others share its outcome.
+Wait for every checkpoint before the handler returns. In an async handler, await each call.
+Workhorse does not support detached callbacks.
+
+Keep the operation independent. Inside it, do not call a checkpoint, suspend the task or start
+a child through the handler context. Do not wait for another checkpoint in the same run. A cycle
+can prevent the operation from finishing.
+
+If tokens run short, the worker first waits for other permitted operations and their saves.
+It continues heartbeats and checks the budget again before it suspends. This drain has no separate
+timeout. Cancellation, lease loss, the execution timeout and the task deadline still apply.
+The worker does not wait for ordinary checkpoints. A suspension can prevent their saves.
+
+During suspension, the execution timeout pauses but the deadline still applies. Workhorse adds
+a random delay to the refill estimate. The wake time reserves no tokens. A new claim must pass all normal limits and
+pays the applicable costs again. Other tasks can use the tokens first. Workhorse guarantees no
+order or progress under contention.
+
+<details>
+<summary>Reference: checkpoint permits and suspension</summary>
+
+- `permit.budget` names a rate budget. `permit.cost` is an integer from 1 through 1,000,000. The default is 1.
+- `checkpoint_permit_v1` returns `existing` for a compatible stored result, including JSON null. It charges only on `granted`.
+- In TypeScript, `own_budget` gives `CheckpointPermitConflictError`.
+- In TypeScript, `missing_budget`, `no_rate` and `over_burst` give `CheckpointPermitConfigurationError`. See the [error names in other SDKs](https://github.com/stablemates/workhorse/blob/main/docs/parity.md#checkpoint-permits).
+- `denied` changes nothing. Only `scheduled` suspends. The wake time is at most 1 hour ahead, even during a longer cooldown. A busy queue can delay the next claim beyond that time.
+- `checkpoint_permit_scheduled` and `checkpoint_permit_elapsed` are not timer events. `Admin.listWaits` lists timers only.
+
+More detail: [Checkpoint permits](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#checkpoint-permits), [suspension evidence](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#task_permit_suspension), and [worker behavior](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#permit-suspension).
+
+</details>
+
 ## Handle a replay conflict
 
 A replay conflict occurs when a replay asks for a different value than the stored value. A retry

@@ -512,6 +512,10 @@ operation that has a `key` puts its value under that key in the result of the ha
 | `catchSuspension`        | Runs `step` and catches each error. After a catch, it returns `{ key: true }`. |
 | `overlappingCheckpoints` | Starts a second checkpoint call with one name while the first one runs.        |
 
+The `checkpoint` operation can also specify `permit: { budget, cost }`. The default cost is 1.
+`checkpointOperations` counts only calls that enter the operation. A checkpoint never increases
+`returnedSuspendingCalls`, even when it specifies a permit.
+
 The child handler returns `{ "echo": payload }`. For `overlappingCheckpoints`, the operation of a
 call returns `{ "operation": n }`, and `n` counts the operations. The first operation waits for a
 second operation for at most `overlapWindowMs`, and the second call starts after the first
@@ -606,7 +610,11 @@ TypeScript. The Go CI job runs them. Add `--pair <a>:<b>` to run another pair, w
 `typescript`, `python`, `go`, `rust`, `ruby`, `java`, and `csharp`. A pair needs the toolchain of
 each SDK.
 
-Three cross-SDK fixtures run one script with the same payload. They differ in the rows that SDK A
+In `durable-script-replays-a-checkpoint-permit-in-another-sdk`, SDK A spends two tokens, saves one
+checkpoint and suspends at the second. The fixture supplies one token before SDK B replays the task.
+SDK B must read the first checkpoint without a charge and use the token for the second.
+
+Three other cross-SDK fixtures run one script with the same payload. They differ in the rows that SDK A
 stores before `handOff`, which SDK B then replays:
 
 | Fixture                                                         | SDK A stores before `handOff`                    |

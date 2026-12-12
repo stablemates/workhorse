@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,9 +83,86 @@ class BatchOptionOrderTest {
         sampleTask(),
         new TaskCancellation(),
         new Worker.Arbiter(),
-        () -> {
+        permitted -> {
           throw new AssertionError("the tier lookup must not run");
         });
+  }
+
+  @Test
+  void checksPermitArgumentsBeforeTheLeaseOrTheTier() {
+    assertEquals(1, new CheckpointPermit("a").cost());
+    assertEquals(1_000_000, new CheckpointPermit("🌎".repeat(64), 1_000_000).cost());
+    for (String budget : List.of("", "\0", "\ud800", "🌎".repeat(64) + "x")) {
+      assertThrows(IllegalArgumentException.class, () -> new CheckpointPermit(budget));
+    }
+    for (int cost : List.of(0, -1, 1_000_001)) {
+      assertThrows(IllegalArgumentException.class, () -> new CheckpointPermit("valid", cost));
+    }
+    TaskCancellation token = new TaskCancellation();
+    token.cancel(CancellationReason.LEASE_LOST);
+    var stale =
+        new TaskContext(worker, sampleTask(), token, new Worker.Arbiter(), permitted -> true);
+    var permit = new CheckpointPermit("valid");
+    var ended =
+        new TaskContext(
+            worker, sampleTask(), new TaskCancellation(), new Worker.Arbiter(), permitted -> true);
+    ended.finish();
+    assertThrows(
+        LeaseLostException.class,
+        () -> ended.checkpoint("charge", String.class, null, permit, () -> "wrong"));
+    for (String name : List.of("", "bad\0", "\udc00", "🌎".repeat(201))) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> stale.checkpoint(name, String.class, null, permit, () -> "wrong"));
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            stale.checkpoint(
+                "name", String.class, CheckpointOptions.input(Double.NaN), permit, () -> "wrong"));
+    assertThrows(
+        LeaseLostException.class,
+        () -> stale.checkpoint("🌎".repeat(200), String.class, null, permit, () -> "wrong"));
+    Worker batch =
+        Worker.builder(refusingDataSource())
+            .queues("default")
+            .concurrency(2)
+            .handleBatch(
+                "sample",
+                Object.class,
+                new BatchOptions(2, Duration.ofMillis(1)),
+                items -> List.of())
+            .build();
+    var batchToken = new TaskCancellation();
+    var context =
+        new TaskContext(batch, sampleTask(), batchToken, new Worker.Arbiter(), permitted -> false);
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> context.checkpoint("name", String.class, null, permit, () -> "wrong"));
+    batchToken.cancel(CancellationReason.SHUTDOWN);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> context.checkpoint("bad\0", String.class, null, permit, () -> "wrong"));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> context.checkpoint("name", String.class, null, permit, () -> "wrong"));
+    assertEquals(0, statements.get());
+  }
+
+  @Test
+  void anExistingHandlerContextDoesNotFallBackToAnOrdinaryCheckpoint() {
+    HandlerContext previous =
+        (HandlerContext)
+            Proxy.newProxyInstance(
+                HandlerContext.class.getClassLoader(),
+                new Class<?>[] {HandlerContext.class},
+                (proxy, method, arguments) ->
+                    InvocationHandler.invokeDefault(proxy, method, arguments));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            previous.checkpoint(
+                "name", Object.class, null, new CheckpointPermit("provider"), () -> 42));
   }
 
   @Test

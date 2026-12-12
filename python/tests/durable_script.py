@@ -25,6 +25,7 @@ from psycopg_pool import AsyncConnectionPool, ConnectionPool
 from workhorse import (
     AsyncHandlerContext,
     AsyncWorker,
+    CheckpointPermit,
     ChildTaskRequest,
     EnqueueOptions,
     HandlerContext,
@@ -340,11 +341,12 @@ def run_operation_once(
             counters.add_operation()
             return operation["value"]
 
+        permit = CheckpointPermit(**operation["permit"]) if "permit" in operation else None
         if "input" in operation:
             return context.checkpoint(
-                operation["name"], checkpoint_operation, input=operation["input"]
+                operation["name"], checkpoint_operation, input=operation["input"], permit=permit
             )
-        return context.checkpoint(operation["name"], checkpoint_operation)
+        return context.checkpoint(operation["name"], checkpoint_operation, permit=permit)
     if op == "sleep":
         context.sleep(operation["name"], operation["durationMs"])
         return None
@@ -477,11 +479,12 @@ async def run_async_operation_once(
             counters.add_operation()
             return operation["value"]
 
+        permit = CheckpointPermit(**operation["permit"]) if "permit" in operation else None
         if "input" in operation:
             return await context.checkpoint(
-                operation["name"], checkpoint_operation, input=operation["input"]
+                operation["name"], checkpoint_operation, input=operation["input"], permit=permit
             )
-        return await context.checkpoint(operation["name"], checkpoint_operation)
+        return await context.checkpoint(operation["name"], checkpoint_operation, permit=permit)
     if op == "sleep":
         await context.sleep(operation["name"], operation["durationMs"])
         return None

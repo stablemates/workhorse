@@ -15,6 +15,7 @@ use serde::{ser, Serialize};
 use serde_json::Value;
 use tokio::sync::{watch, OnceCell};
 use tokio_postgres::Row;
+use tokio_util::sync::CancellationToken as ProtectionSignal;
 
 use crate::checkpoint_input::checkpoint_input_fingerprint;
 use crate::enqueue::EnqueueClient;
@@ -25,6 +26,9 @@ use crate::sql_catalogue_generated as sql;
 use crate::stdout_log::WorkerLog;
 use crate::task_groups::{TaskGroupContext, TaskGroupLink};
 use crate::{CancelReason, CancellationToken, ClaimedTask, Error, HandlerError, Operation};
+
+mod permit;
+pub use permit::CheckpointPermit;
 
 /// The fenced task, its cancellation and its durable operations for one handler invocation.
 ///
@@ -46,6 +50,7 @@ struct Durable {
     suspended: AtomicBool,
     calls: InFlight<Error>,
     checkpoints: InFlight<HandlerError>,
+    permits: permit::Gate,
     task_group: OnceCell<Option<TaskGroupLink>>,
     /// Prepares the requests a member task adds to its group, with this invocation's contracts.
     group_enqueue: EnqueueClient,
@@ -82,6 +87,7 @@ impl HandlerContext {
             suspended: AtomicBool::new(false),
             calls: InFlight::default(),
             checkpoints: InFlight::new(inputs_agree),
+            permits: permit::Gate::default(),
             task_group: OnceCell::new(),
             group_enqueue,
         };
@@ -134,7 +140,7 @@ impl HandlerContext {
     {
         self.fast_tier_guard("checkpoints").map_err(named)?;
         validate_name(name, "checkpoint")?;
-        self.shared_checkpoint(name, None, op).await
+        self.shared_checkpoint(name, None, None, op).await
     }
 
     /// As [`HandlerContext::checkpoint`], and also stores the fingerprint of `input` with the
@@ -159,13 +165,14 @@ impl HandlerContext {
         self.fast_tier_guard("checkpoints").map_err(named)?;
         validate_name(name, "checkpoint")?;
         let fingerprint = checkpoint_input_fingerprint(input)?;
-        self.shared_checkpoint(name, Some(fingerprint), op).await
+        self.shared_checkpoint(name, Some(fingerprint), None, op).await
     }
 
     async fn shared_checkpoint<T, F, Fut>(
         &self,
         name: &str,
         fingerprint: Option<String>,
+        permit: Option<CheckpointPermit>,
         op: F,
     ) -> Result<T, HandlerError>
     where
@@ -175,14 +182,43 @@ impl HandlerContext {
     {
         // An overlapping call with one name joins the call in flight if their inputs agree.
         let request = fingerprint.clone().unwrap_or_default();
-        let conflict = |stored: &str| self.input_conflict(name, stored, &request);
-        let value = self
-            .inner
-            .checkpoints
-            .run(name, request.clone(), conflict, || {
-                self.run_checkpoint(name, fingerprint.as_deref(), op)
-            })
-            .await?;
+        let value = loop {
+            if permit.is_some() {
+                self.check_permit()?;
+            }
+            match self.inner.checkpoints.join(name, &request, permit.is_some()) {
+                Err(stored) => return Err(self.input_conflict(name, &stored, &request)),
+                Ok(Role::Drive(entry)) => {
+                    let result = match permit {
+                        Some(permit) => {
+                            self.run_permitted(entry.clone(), fingerprint, permit, op).await
+                        }
+                        None => self.run_checkpoint(name, fingerprint.as_deref(), op).await,
+                    };
+                    entry.sender.send_replace(Some(share(&result)));
+                    break result?;
+                }
+                Ok(Role::Wait(mut receiver, protected)) => {
+                    let stopped = async {
+                        self.permit_stopped().await;
+                        protected.cancelled().await;
+                    };
+                    let outcome = tokio::select! {
+                        outcome = receiver.wait_for(Option::is_some) => outcome,
+                        () = stopped => return Err(self.check_permit().expect_err("activation stopped")),
+                    };
+                    if protected.is_cancelled() {
+                        self.check_permit()?;
+                        if outcome.is_err() {
+                            return Err(HandlerError::new("Checkpoint initiator was dropped"));
+                        }
+                    }
+                    if let Ok(result) = outcome {
+                        break share(result.as_ref().expect("waited for an outcome"))?;
+                    }
+                }
+            }
+        };
         serde_json::from_value(value).map_err(HandlerError::from)
     }
 
@@ -209,9 +245,25 @@ impl HandlerContext {
             }
             return Ok(row.try_get::<_, Value>("checkpoint_value")?);
         }
+        if self.permit_stale() {
+            return Err(self.stale_permit());
+        }
         let value = finite_json(&op().await?, "Checkpoint")?;
+        self.save_checkpoint(name, fingerprint, value, false).await
+    }
+
+    async fn save_checkpoint(
+        &self,
+        name: &str,
+        fingerprint: Option<&str>,
+        value: Value,
+        permitted: bool,
+    ) -> Result<Value, HandlerError> {
+        let task = &self.inner.task;
         let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [&name, &value, &fingerprint];
-        let row = self.call(sql::SAVE_CHECKPOINT_V3, "save_checkpoint_v3", &params).await?;
+        let pool = if permitted { self.pool().require_autocommit() } else { self.pool() };
+        let row =
+            self.call_on(pool, sql::SAVE_CHECKPOINT_V3, "save_checkpoint_v3", &params).await?;
         match status(&row)?.as_str() {
             status @ ("saved" | "existing") => {
                 crate::stdout_log::worker_log!(
@@ -243,6 +295,7 @@ impl HandlerContext {
                 let stored = stored.unwrap_or_default();
                 Err(self.input_conflict(name, &stored, fingerprint.unwrap_or_default()))
             }
+            "stale" if permitted => Err(self.stale_permit()),
             other => Err(named(self.refusal(Operation::Checkpoint, name, other))),
         }
     }
@@ -369,11 +422,21 @@ impl HandlerContext {
         function: &str,
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<Row, Error> {
+        self.call_on(self.pool(), statement, function, params).await
+    }
+
+    async fn call_on(
+        &self,
+        pool: crate::queue::BoundedPool<'_>,
+        statement: &str,
+        function: &str,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Result<Row, Error> {
         let task = &self.inner.task;
         let mut all: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
             vec![&task.id, &self.inner.worker_id, &task.fence_token];
         all.extend_from_slice(params);
-        let mut rows = fenced_rows(&self.pool(), statement, &all).await?;
+        let mut rows = fenced_rows(&pool, statement, &all).await?;
         exactly_one(&rows, function)?;
         Ok(rows.remove(0))
     }
@@ -1043,7 +1106,13 @@ impl Shared for HandlerError {
 }
 
 type Outcome<E> = Option<Result<Value, E>>;
-type Calls<E> = Mutex<HashMap<String, (String, watch::Receiver<Outcome<E>>)>>;
+type Calls<E> = Arc<Mutex<HashMap<String, Flight<E>>>>;
+
+struct Flight<E> {
+    request: String,
+    receiver: watch::Receiver<Outcome<E>>,
+    protected: ProtectionSignal,
+}
 
 /// The calls in flight, by key, with the request each one was issued for.
 struct InFlight<E> {
@@ -1054,7 +1123,7 @@ struct InFlight<E> {
 
 impl<E> InFlight<E> {
     fn new(agree: fn(&str, &str) -> bool) -> Self {
-        Self { calls: Mutex::default(), agree }
+        Self { calls: Calls::default(), agree }
     }
 }
 
@@ -1065,20 +1134,21 @@ impl<E> Default for InFlight<E> {
 }
 
 /// Removes a driver's entry when its call ends or its future is dropped.
-struct Entry<'a, E> {
-    calls: &'a Calls<E>,
-    key: &'a str,
+struct Entry<E> {
+    calls: Calls<E>,
+    key: String,
+    sender: watch::Sender<Outcome<E>>,
 }
 
-impl<E> Drop for Entry<'_, E> {
+impl<E> Drop for Entry<E> {
     fn drop(&mut self) {
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner).remove(self.key);
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
     }
 }
 
 enum Role<E> {
-    Drive(watch::Sender<Outcome<E>>),
-    Wait(watch::Receiver<Outcome<E>>),
+    Drive(Arc<Entry<E>>),
+    Wait(watch::Receiver<Outcome<E>>, ProtectionSignal),
 }
 
 impl<E: Shared> InFlight<E> {
@@ -1099,15 +1169,14 @@ impl<E: Shared> InFlight<E> {
         Fut: Future<Output = Result<Value, E>>,
     {
         loop {
-            match self.join(key, &request) {
+            match self.join(key, &request, false) {
                 Err(existing) => return Err(conflict(&existing)),
-                Ok(Role::Drive(sender)) => {
-                    let _entry = Entry { calls: &self.calls, key };
+                Ok(Role::Drive(entry)) => {
                     let result = drive().await;
-                    sender.send_replace(Some(share(&result)));
+                    entry.sender.send_replace(Some(share(&result)));
                     return result;
                 }
-                Ok(Role::Wait(mut receiver)) => {
+                Ok(Role::Wait(mut receiver, _)) => {
                     // An error means the driver was dropped unfinished, so this caller drives.
                     if let Ok(outcome) = receiver.wait_for(Option::is_some).await {
                         return share(outcome.as_ref().expect("waited for an outcome"));
@@ -1119,15 +1188,31 @@ impl<E: Shared> InFlight<E> {
 
     /// Registers the caller as the driver of `key`, or as a waiter. A conflict returns the
     /// request in flight.
-    fn join(&self, key: &str, request: &str) -> Result<Role<E>, String> {
+    fn join(&self, key: &str, request: &str, permitted: bool) -> Result<Role<E>, String> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         match calls.get(key) {
-            Some((existing, _)) if !(self.agree)(existing, request) => Err(existing.clone()),
-            Some((_, receiver)) => Ok(Role::Wait(receiver.clone())),
+            Some(flight) if !(self.agree)(&flight.request, request) => Err(flight.request.clone()),
+            Some(flight) => {
+                if permitted {
+                    flight.protected.cancel();
+                }
+                Ok(Role::Wait(flight.receiver.clone(), flight.protected.clone()))
+            }
             None => {
                 let (sender, receiver) = watch::channel(None);
-                calls.insert(key.to_owned(), (request.to_owned(), receiver));
-                Ok(Role::Drive(sender))
+                let protected = ProtectionSignal::new();
+                if permitted {
+                    protected.cancel();
+                }
+                calls.insert(
+                    key.to_owned(),
+                    Flight { request: request.to_owned(), receiver, protected },
+                );
+                Ok(Role::Drive(Arc::new(Entry {
+                    calls: self.calls.clone(),
+                    key: key.to_owned(),
+                    sender,
+                })))
             }
         }
     }
@@ -1164,6 +1249,10 @@ mod tests {
 
     fn fast_context() -> HandlerContext {
         context(true, CancellationToken::default(), unreachable_pool())
+    }
+
+    pub(super) fn ordinary_context() -> HandlerContext {
+        context(false, CancellationToken::default(), unreachable_pool())
     }
 
     fn context(
@@ -1246,6 +1335,62 @@ mod tests {
         ] {
             assert!(matches!(cooldown_millis(delay), Err(Error::InvalidArgument(_))));
         }
+    }
+
+    #[tokio::test]
+    async fn permit_arguments_precede_lease_checks_and_joins() {
+        let context = context(false, CancellationToken::default(), unreachable_pool());
+        let run = || async { Ok(1) };
+        let name = "é".repeat(200);
+        let budget = "é".repeat(128);
+        let valid = CheckpointPermit::new(&budget).with_cost(1_000_000);
+        let Ok(Role::Drive(_entry)) = context.inner.checkpoints.join(&name, "", false) else {
+            panic!("no driver")
+        };
+        context.cancellation().cancel(CancelReason::LeaseLost);
+        for (invalid, permit) in [
+            (String::new(), valid.clone()),
+            (format!("{name}x"), valid.clone()),
+            ("a\0b".into(), valid.clone()),
+            (name.clone(), CheckpointPermit::new("")),
+            (name.clone(), CheckpointPermit::new("a\0b")),
+            (name.clone(), CheckpointPermit::new(format!("{budget}x"))),
+            (name.clone(), valid.clone().with_cost(0)),
+            (name.clone(), valid.clone().with_cost(1_000_001)),
+        ] {
+            let error = context.checkpoint_with_permit(&invalid, permit, run).await.unwrap_err();
+            assert_eq!(error.name, None);
+            assert!(error.message.contains("must"));
+        }
+        let error = context
+            .checkpoint_with_input_and_permit(&name, &f64::NAN, valid.clone(), run)
+            .await
+            .unwrap_err();
+        assert_eq!(error.name, None);
+        let error = context.checkpoint_with_permit(&name, valid.clone(), run).await.unwrap_err();
+        assert_eq!(error.name.as_deref(), Some("LeaseLostError"));
+        let error = fast_context().checkpoint_with_permit(&name, valid, run).await.unwrap_err();
+        assert_eq!(error.name.as_deref(), Some("FastTierUnsupportedError"));
+    }
+
+    #[test]
+    fn permit_errors_use_the_typed_cause_not_the_display_name() {
+        let conflict = Error::CheckpointPermitConflict {
+            name: "step".into(),
+            budget: "own".into(),
+            cost: 1,
+            reason: "own_budget".into(),
+        };
+        let configuration = Error::CheckpointPermitConfiguration {
+            name: "step".into(),
+            budget: "missing".into(),
+            cost: 2,
+            reason: "missing_budget".into(),
+        };
+        let wrap = |error| HandlerError::from(Error::database(None, None, error));
+        assert!(wrap(conflict).is_conflict());
+        assert!(!wrap(configuration).is_conflict());
+        assert!(!HandlerError::named("CheckpointPermitConflictError", "own_budget").is_conflict());
     }
 
     #[tokio::test]

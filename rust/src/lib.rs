@@ -43,7 +43,7 @@ mod worker;
 pub use admin::*;
 pub use checkpoint_input::checkpoint_input_fingerprint;
 pub use children::{ChildOutcome, ChildTaskRequest, FailureEnvelope};
-pub use context::{BatchHandlerContext, HandlerContext};
+pub use context::{BatchHandlerContext, CheckpointPermit, HandlerContext};
 pub use deadpool_postgres;
 pub use enqueue::{
     EnqueueBind, EnqueueClient, EnqueueColumn, EnqueueColumnType, EnqueueQuery, EnqueueRow,

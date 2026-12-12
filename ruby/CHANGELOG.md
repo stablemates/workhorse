@@ -28,7 +28,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -44,6 +44,17 @@ that could hide a duplicate key. The host does not return JSON parser details.
 Workhorse discards values until the application sets a meter provider. The OpenTelemetry proxy
 can no longer create a Workhorse instrument during `OpenTelemetry.meter_provider=`. If the meter
 refuses an instrument on the first value, the next value tries again.
+
+### Checkpoint permits
+
+Full-tier handlers outside a batch can call `context.checkpoint(name, permit: CheckpointPermit.new(budget: "provider", cost: 2)) { ... }`.
+The cost defaults to 1. A stored result costs nothing. If tokens are insufficient, the task can suspend in the same attempt.
+Do not call other checkpoints, waits or child tasks from the block. Do not wait for another checkpoint in the same activation.
+A crash before the save can cause another charge. Use the task ID and checkpoint name as the provider's idempotency key.
+If a permit request or a permitted save reports a stale fence, no new checkpoint block starts on that fence, even without a permit.
+
+`CheckpointPermitConflictError` ends the task when a new operation uses the task's own budget.
+`CheckpointPermitConfigurationError` follows the retry policy if the budget is absent, has no rate, or has too small a burst.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
@@ -65,7 +76,7 @@ multiplication by 1,000 can lose precision before rounding. The call returns the
 refill starts again, or `nil` if the budget does not exist or has no rate limit.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 121.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error

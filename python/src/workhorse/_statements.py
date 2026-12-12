@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 121
-MAXIMUM_SCHEMA_VERSION = 122
+MINIMUM_SCHEMA_VERSION = 123
+MAXIMUM_SCHEMA_VERSION = 123
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -254,6 +254,10 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "save_checkpoint_v2": (
         "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2(%s::uuid, %s::text, %s::bigint, %s::text, %s::jsonb, %s::text)",
         "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)",
+    ),
+    "checkpoint_permit_v1": (
+        "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1(%s::uuid, %s::text, %s::bigint, %s::text, %s::text, %s::text, %s::integer, %s::boolean)",
+        "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
     ),
     "save_checkpoint_v3": (
         "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint, value_bytes, max_bytes FROM workhorse.save_checkpoint_v3(%s::uuid, %s::text, %s::bigint, %s::text, %s::jsonb, %s::text)",
@@ -787,6 +791,7 @@ class StatementRegistry:
     record_batch_failure: DriverStatement
     register_worker: DriverStatement
     run_maintenance: DriverStatement
+    checkpoint_permit: DriverStatement
     save_checkpoint: DriverStatement
     schedule_wait: DriverStatement
     send_signal: DriverStatement
@@ -833,6 +838,7 @@ STATEMENTS = StatementRegistry(
     record_batch_failure=_statement("record_batch_failure_v1"),
     register_worker=_statement("register_worker_v2"),
     run_maintenance=_statement("run_maintenance_v1"),
+    checkpoint_permit=_statement("checkpoint_permit_v1"),
     save_checkpoint=_statement("save_checkpoint_v3"),
     schedule_wait=_statement("schedule_wait_v2"),
     send_signal=_statement("send_signal_v2"),

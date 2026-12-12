@@ -33,6 +33,8 @@ function row(overrides: Partial<DashboardTaskRow> = {}): DashboardTaskRow {
     waitName: null,
     wakeAt: null,
     wait: null,
+    signalWait: null,
+    humanWait: null,
     ...overrides,
   };
 }
@@ -79,11 +81,27 @@ describe("task row actions", () => {
     expect(cancel.label).toContain("Request cancellation");
   });
 
-  it("names the durable wait a scheduled task is suspended at", () => {
+  it("distinguishes a scheduled start from a suspension without a timer", () => {
     expect(action(row({ state: "scheduled" }), "cancel").label).toBe("Cancel scheduled task…");
-    expect(action(row({ state: "scheduled", waitName: "payment" }), "cancel").label).toBe(
-      "Cancel task at wait…",
-    );
+    const suspended = row({ state: "scheduled", waitName: "permit:42" });
+    expect(action(suspended, "cancel").label).toBe("Cancel suspended task…");
+    const refusal = action(suspended, "run-now").unavailable;
+    expect(refusal).toContain("suspended task");
+    expect(refusal).not.toMatch(/permit:42|wait/);
+  });
+
+  it("uses the suspension actions for signal and human waits, not the timer actions", () => {
+    const deadlineAt = "2026-12-19T00:00:00.000Z";
+    for (const wait of [
+      { waitName: "approval", signalWait: { name: "approval", deadlineAt } },
+      { waitName: "review", humanWait: { name: "review", quickAction: null, deadlineAt } },
+    ]) {
+      const suspended = row({ state: "scheduled", ...wait });
+      expect(action(suspended, "cancel").label).toBe("Cancel suspended task…");
+      expect(action(suspended, "run-now").unavailable).toBe(
+        "The dashboard cannot resume a suspended task early.",
+      );
+    }
   });
 
   it("refuses to cancel a terminal task and says the outcome is immutable", () => {
@@ -143,8 +161,14 @@ describe("task row actions", () => {
     });
 
     it("refuses a task suspended at a durable wait and names the wait", () => {
-      const waiting = action(row({ state: "scheduled", waitName: "payment" }), "run-now");
-      expect(waiting.unavailable).toContain("payment");
+      const timer = row({
+        state: "scheduled",
+        waitName: "permit:42",
+        wait: { name: "permit:42", mode: "absolute", wakeAt: "2026-01-02T00:00:00.000Z" },
+      });
+      expect(action(timer, "cancel").label).toBe("Cancel task at wait…");
+      const waiting = action(timer, "run-now");
+      expect(waiting.unavailable).toContain("permit:42");
       expect(waiting.unavailable).toContain("durable wait");
       // The reason has to be about the boundary, not about the state being wrong.
       expect(waiting.unavailable).toContain("handler requested");

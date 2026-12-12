@@ -386,8 +386,12 @@ between these two events.
 3. In attempt 2, the `charge` checkpoint finds no stored value. It charges the card a second time.
 
 Thus, a checkpoint makes the risk smaller, but it does not remove it. If a second run of an
-operation causes damage, use a checkpoint and a provider idempotency key together. The provider then
-charges the card only one time, for all attempts.
+operation causes damage, use a checkpoint and a provider idempotency key together. Check how long
+the provider keeps the key. Use the task ID and checkpoint name, not the attempt or fence token.
+
+A [checkpoint permit](/docs/durable-execution#limit-checkpoint-operations) limits starts of the operation.
+It does not prevent duplicate effects. A replay after a crash before the save needs a new permit,
+even if the provider already accepted the request.
 
 <details>
 <summary>Reference: checkpoint window</summary>

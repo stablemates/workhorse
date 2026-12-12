@@ -32,20 +32,21 @@ type durableScriptFixture struct {
 }
 
 type durableScriptOperation struct {
-	Op              string                  `json:"op"`
-	Key             string                  `json:"key"`
-	Name            string                  `json:"name"`
-	Value           json.RawMessage         `json:"value"`
-	Input           json.RawMessage         `json:"input"`
-	DurationMS      int64                   `json:"durationMs"`
-	WakeAtField     string                  `json:"wakeAtField"`
-	Context         json.RawMessage         `json:"context"`
-	Payload         json.RawMessage         `json:"payload"`
-	DeadlineField   string                  `json:"deadlineField"`
-	RunAtField      string                  `json:"runAtField"`
-	Children        []durableScriptChild    `json:"children"`
-	Step            *durableScriptOperation `json:"step"`
-	OverlapWindowMS int64                   `json:"overlapWindowMs"`
+	Op              string                      `json:"op"`
+	Key             string                      `json:"key"`
+	Name            string                      `json:"name"`
+	Value           json.RawMessage             `json:"value"`
+	Input           json.RawMessage             `json:"input"`
+	Permit          *workhorse.CheckpointPermit `json:"permit"`
+	DurationMS      int64                       `json:"durationMs"`
+	WakeAtField     string                      `json:"wakeAtField"`
+	Context         json.RawMessage             `json:"context"`
+	Payload         json.RawMessage             `json:"payload"`
+	DeadlineField   string                      `json:"deadlineField"`
+	RunAtField      string                      `json:"runAtField"`
+	Children        []durableScriptChild        `json:"children"`
+	Step            *durableScriptOperation     `json:"step"`
+	OverlapWindowMS int64                       `json:"overlapWindowMs"`
 }
 
 type durableScriptChild struct {
@@ -364,12 +365,16 @@ func runDurableScriptOperationOnce(
 	case "checkpoint":
 		var options []workhorse.CheckpointOptions
 		if operation.Input != nil {
-			options = append(options, workhorse.CheckpointOptions{Input: decodeScriptJSON(operation.Input)})
+			options = append(options, workhorse.CheckpointOptions{Input: operation.Input})
 		}
-		return handler.Checkpoint(operation.Name, func() (any, error) {
+		callback := func() (any, error) {
 			counters.checkpointOperations.Add(1)
 			return decodeScriptJSON(operation.Value), nil
-		}, options...)
+		}
+		if operation.Permit != nil {
+			return handler.CheckpointWithPermit(operation.Name, callback, *operation.Permit, options...)
+		}
+		return handler.Checkpoint(operation.Name, callback, options...)
 	case "sleep":
 		return nil, handler.Sleep(operation.Name, time.Duration(operation.DurationMS)*time.Millisecond)
 	case "sleepUntil":

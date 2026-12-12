@@ -124,9 +124,11 @@ module Stablemates
       # The attempt's CancellationToken.
       attr_reader :cancellation
 
-      def initialize(executor:, queue:, task:, worker_id:, cancellation:, arbiter:, logger: nil, fast_tier: false) # :nodoc:
+      def initialize(executor:, queue:, task:, worker_id:, cancellation:, arbiter:, logger: nil, fast_tier: false, batch: false, ownership: nil) # :nodoc:
         @executor = executor
         @fast_tier = fast_tier
+        @batch = batch
+        @ownership = ownership
         @queue = queue
         @task = task
         @worker_id = worker_id
@@ -135,7 +137,11 @@ module Stablemates
         @logger = logger
         @lock = Monitor.new
         @loaded = {}
+        @calls_lock = Mutex.new
         @calls = Hash.new { |calls, kind| calls[kind] = {} }
+        @checkpoint_cache = {}
+        @checkpoint_fence_stale = Concurrent::AtomicBoolean.new(false)
+        @gate = CheckpointGate.new(cancellation) { checkpoint_live! }
         @task_group = TaskGroupContext.new(
           get: -> { load(:task_group) { @queue.find_task_group(@task.id) } },
           add: lambda do |requests|
@@ -146,7 +152,21 @@ module Stablemates
       end
 
       # The TaskCheckpoint named +name+ this task saved, or nil when it saved none.
-      def get_checkpoint(name) = checkpoints[name]
+      def get_checkpoint(name)
+        cached = @calls_lock.synchronize { @checkpoint_cache[name] }
+        return cached if cached
+
+        load(:checkpoints) do
+          rows = @executor.rows(SqlCatalogue::LIST_CHECKPOINTS, [@task.id])
+          records = rows.to_h do |row|
+            [row.fetch("checkpoint_name"), checkpoint_record(row, row.fetch("checkpoint_name"))]
+          end
+          @calls_lock.synchronize { @checkpoint_cache.merge!(records) { |_key, saved, _loaded| saved } }
+        end
+        @calls_lock.synchronize { @checkpoint_cache[name] }
+      end
+
+      def finish_checkpoints = @gate.finish # :nodoc:
 
       # Returns the value a checkpoint named +name+ saved, running the block to produce and save it
       # only when no such checkpoint exists.
@@ -156,33 +176,34 @@ module Stablemates
       # call with the same name has the fingerprint of a different input, the call raises
       # CheckpointInputConflictError and the block does not run. If either side has no input, the
       # call compares nothing.
-      def checkpoint(name, input: NO_INPUT, &block)
+      def checkpoint(name, input: NO_INPUT, permit: nil, &block)
+        unless permit.nil?
+          name = permit_checkpoint_name(name)
+          permit = checked_permit(permit)
+          raise ArgumentError, "batch handlers cannot use checkpoint permits" if @batch
+        end
         durable_name(name, "checkpoint")
-        durable!("checkpoints")
+        durable!("checkpoints") if permit.nil?
         raise ArgumentError, "checkpoint needs a block" if block.nil?
 
         fingerprint = input.equal?(NO_INPUT) ? nil : Workhorse.checkpoint_input_fingerprint(input)
+        @gate.check! if permit
         overlap = ->(running) { check_input(name, running, fingerprint) }
-        once(:checkpoint, name, fingerprint, overlap: overlap) do
-          existing = checkpoints[name]
+        once(:checkpoint, name, fingerprint, overlap: overlap, permitted: !permit.nil?) do
+          if permit
+            durable!("checkpoints")
+            decide = ->(suspend) { decide_permit(name, fingerprint, permit, suspend) }
+            next @gate.run(decide) { save_checkpoint(name, fingerprint, block.call, permitted: true) }
+          end
+
+          existing = get_checkpoint(name)
           unless existing.nil?
             check_input(name, existing.input_fingerprint, fingerprint)
             next existing.value
           end
 
-          live!(:checkpoint)
-          value = block.call
-          row = write(SqlCatalogue::SAVE_CHECKPOINT_V3, name, Values.json(value, "checkpoint value"), fingerprint)
-          check_input(name, row["input_fingerprint"], fingerprint) if row.fetch("status") == "input_conflict"
-          if row.fetch("status") == "value_too_large"
-            raise CheckpointValueSizeLimitError.new(name, Integer(row.fetch("value_bytes")), Integer(row.fetch("max_bytes")))
-          end
-          status = expect(:checkpoint, row, %w[saved existing], name)
-          log(:debug, "workhorse.task.checkpoint_saved", "Task checkpoint persisted",
-            "workhorse.checkpoint.name" => name, "workhorse.checkpoint.status" => status)
-          saved = checkpoint_record(row, name)
-          @lock.synchronize { checkpoints[name] = saved }
-          saved.value
+          check_checkpoint_fence!
+          save_checkpoint(name, fingerprint, block.call)
         end
       end
 
@@ -332,7 +353,7 @@ module Stablemates
 
       def cooldown(budget_name, delay)
         durable!("cooldown")
-        name = cooldown_budget_name(budget_name)
+        name = checked_budget_name(budget_name)
         delay_ms = Values.milliseconds(delay, "cooldown delay", 1..86_400_000, exact: true)
         live!(:cooldown)
         row = write(SqlCatalogue::COOLDOWN_V1, name, delay_ms)
@@ -348,7 +369,124 @@ module Stablemates
 
       private
 
-      def cooldown_budget_name(value)
+      def check_checkpoint_fence!
+        live!(:checkpoint)
+        raise LeaseLostError.new(@task.id, :checkpoint) if @checkpoint_fence_stale.true?
+      end
+
+      def checkpoint_live!
+        raise Suspension.new if @arbiter.suspended?
+
+        check_checkpoint_fence!
+        expired = if @ownership
+          !@ownership.lease_remaining.positive?
+        else
+          @task.lease_expires_at && @task.lease_expires_at <= Time.now
+        end
+        raise LeaseLostError.new(@task.id, :checkpoint) if expired || @arbiter.outcome
+      end
+
+      def permit_checkpoint_name(value)
+        name = value.encode(Encoding::UTF_8) if value.is_a?(String)
+        return name.freeze if name&.valid_encoding? && !name.include?("\0")
+
+        raise ArgumentError, "checkpoint name must be valid UTF-8 without NUL"
+      rescue EncodingError
+        raise ArgumentError, "checkpoint name must be valid UTF-8 without NUL"
+      end
+
+      def checked_permit(permit)
+        raise ArgumentError, "permit must be a CheckpointPermit" unless permit.is_a?(CheckpointPermit)
+        unless permit.cost.is_a?(Integer) && permit.cost.between?(1, 1_000_000)
+          raise ArgumentError, "checkpoint permit cost must be an integer from 1 through 1000000"
+        end
+
+        CheckpointPermit.new(budget: checked_budget_name(permit.budget).freeze, cost: permit.cost)
+      end
+
+      def decide_permit(name, fingerprint, permit, suspend)
+        status, record = request_permit(name, fingerprint, permit, suspend)
+        return :denied if status == "denied"
+
+        @checkpoint_fence_stale.make_true if status == "stale"
+        processed(status == "scheduled" && :suspended_for_wait) do
+          log(:debug, "workhorse.task.checkpoint_permit", "Checkpoint permit decided",
+            "workhorse.checkpoint.name" => name, "workhorse.budget.name" => permit.budget,
+            "workhorse.checkpoint.permit.cost" => permit.cost, "workhorse.operation.status" => status)
+        end
+        case status
+        when "granted" then :granted
+        when "existing"
+          @gate.check!
+          @calls_lock.synchronize { @checkpoint_cache[name] = record }
+        when "input_conflict" then raise CheckpointInputConflictError.new(name, record.input_fingerprint, fingerprint)
+        when "own_budget" then raise CheckpointPermitConflictError.new(name, permit.budget, permit.cost)
+        when "missing_budget", "no_rate", "over_burst"
+          raise CheckpointPermitConfigurationError.new(name, permit.budget, permit.cost, status.to_sym)
+        when "stale" then @gate.stop(LeaseLostError.new(@task.id, :checkpoint))
+        end
+      end
+
+      def request_permit(name, fingerprint, permit, suspend)
+        params = lambda do
+          @gate.check!
+          [@task.id, @worker_id, @task.fence_token, name, fingerprint, permit.budget, permit.cost, suspend]
+        end
+        rows = @executor.fenced_rows(SqlCatalogue::CHECKPOINT_PERMIT_V1, params)
+        raise Error, "PostgreSQL did not return one checkpoint permit decision" unless rows.size == 1
+
+        row = rows.first
+        status = row.fetch("status")
+        case status
+        when "existing", "input_conflict"
+          [status, permit_record(row, name, fingerprint)]
+        when "stale", "own_budget", "missing_budget", "no_rate", "over_burst", "granted", "denied", "scheduled"
+          fields = row.fetch_values("checkpoint_value", "attempt", "fence_token", "worker_id", "created_at", "input_fingerprint")
+          invalid_status = suspend ? "denied" : "scheduled"
+          unless fields.all?(&:nil?) && status != invalid_status
+            raise Error, "PostgreSQL returned an invalid checkpoint permit decision"
+          end
+          [status, nil]
+        else raise UnexpectedStatusError.new(:checkpoint, status)
+        end
+      rescue CancelledError
+        raise
+      rescue => error
+        @gate.stop(error)
+      end
+
+      def permit_record(row, name, fingerprint)
+        record = checkpoint_record(row, name)
+        stored = row.fetch("input_fingerprint")
+        conflict = !stored.nil? && !fingerprint.nil? && stored != fingerprint
+        valid_digest = stored.nil? || /\A[0-9a-f]{64}\z/.match?(stored)
+        unless row["checkpoint_value"] && record.attempt&.positive? && record.fence_token&.positive? &&
+            record.worker_id.is_a?(String) && record.created_at.is_a?(Time) && valid_digest &&
+            conflict == (row["status"] == "input_conflict")
+          raise Error, "PostgreSQL returned an invalid stored checkpoint"
+        end
+        record
+      end
+
+      def save_checkpoint(name, fingerprint, value, permitted: false)
+        row = write(SqlCatalogue::SAVE_CHECKPOINT_V3, name, Values.json(value, "checkpoint value"), fingerprint)
+        if permitted && row["status"] == "stale"
+          @checkpoint_fence_stale.make_true
+          @gate.stop(LeaseLostError.new(@task.id, :checkpoint))
+        end
+        check_input(name, row["input_fingerprint"], fingerprint) if row.fetch("status") == "input_conflict"
+        if row.fetch("status") == "value_too_large"
+          raise CheckpointValueSizeLimitError.new(name, Integer(row.fetch("value_bytes")), Integer(row.fetch("max_bytes")))
+        end
+        status = expect(:checkpoint, row, %w[saved existing], name)
+        log(:debug, "workhorse.task.checkpoint_saved", "Task checkpoint persisted",
+          "workhorse.checkpoint.name" => name, "workhorse.checkpoint.status" => status)
+        saved = checkpoint_record(row, name)
+        @calls_lock.synchronize { @checkpoint_cache[name] = saved }
+        saved.value
+      end
+
+      def checked_budget_name(value)
         name = value.encode(Encoding::UTF_8) if value.is_a?(String)
         return name if name&.valid_encoding? && name.bytesize.between?(1, 256) && !name.include?("\0")
 
@@ -494,13 +632,13 @@ module Stablemates
       # +request+ receives the running call's result or error; a different request conflicts.
       # +overlap+, when given, receives the running call's request and raises in place of that
       # comparison.
-      def once(kind, name, request = nil, conflict_name = name, overlap: nil)
+      def once(kind, name, request = nil, conflict_name = name, overlap: nil, permitted: false)
         future = nil
-        running = @lock.synchronize do
+        running = @calls_lock.synchronize do
           current = @calls[kind][name]
           if current.nil?
             future = Concurrent::Promises.resolvable_future
-            @calls[kind][name] = [request, future]
+            @calls[kind][name] = [request, permitted, future]
             nil
           else
             if overlap
@@ -512,10 +650,15 @@ module Stablemates
               raise ConflictError.new(kind, conflict_name)
             end
 
-            current[1]
+            current
           end
         end
-        return running.value! unless running.nil?
+        if running
+          _, owner_permitted, pending = running
+          return @gate.join(pending) if permitted || owner_permitted
+
+          return pending.value!
+        end
 
         begin
           result = yield
@@ -525,7 +668,9 @@ module Stablemates
           future.reject(e)
           raise
         ensure
-          @lock.synchronize { @calls[kind].delete(name) if @calls[kind][name]&.last.equal?(future) }
+          future.reject(CancelledError.new(:requested)) unless future.resolved?
+          @calls_lock.synchronize { @calls[kind].delete(name) if @calls[kind][name]&.last.equal?(future) }
+          @gate.notify if kind == :checkpoint
         end
       end
 
@@ -544,6 +689,7 @@ module Stablemates
       def suspend(outcome)
         @arbiter.release!(outcome)
         @cancellation.cancel(:suspended) if @arbiter.submit(outcome)
+        @gate.notify
         raise Suspension.new
       end
 
@@ -558,6 +704,8 @@ module Stablemates
       end
 
       def fast_tier?
+        return @fast_tier unless @fast_tier.respond_to?(:call)
+
         @lock.synchronize do
           @fast_tier = @fast_tier.call if @fast_tier.respond_to?(:call)
           @fast_tier
@@ -610,14 +758,6 @@ module Stablemates
         return if stored.nil? || requested.nil? || stored == requested
 
         raise CheckpointInputConflictError.new(name, stored, requested)
-      end
-
-      def checkpoints
-        load(:checkpoints) do
-          @executor.rows(SqlCatalogue::LIST_CHECKPOINTS, [@task.id]).to_h do |row|
-            [row.fetch("checkpoint_name"), checkpoint_record(row, row.fetch("checkpoint_name"))]
-          end
-        end
       end
 
       def waits

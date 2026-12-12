@@ -198,11 +198,13 @@ module Conformance
           @counters.add(:checkpoint_operations)
           operation["value"]
         end
-        if operation.key?("input")
-          context.checkpoint(operation["name"], input: operation["input"], &block)
-        else
-          context.checkpoint(operation["name"], &block)
+        options = {}
+        options[:input] = operation["input"] if operation.key?("input")
+        if operation.key?("permit")
+          permit = operation.fetch("permit")
+          options[:permit] = W::CheckpointPermit.new(budget: permit.fetch("budget"), cost: permit.fetch("cost", 1))
         end
+        context.checkpoint(operation["name"], **options, &block)
       when "sleep"
         context.sleep(operation["name"], operation["durationMs"] / 1000.0)
         nil

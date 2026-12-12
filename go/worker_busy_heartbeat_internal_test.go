@@ -156,7 +156,7 @@ func superviseAttempt(t *testing.T, worker *Worker, id string, fence int64) *sup
 		abortOnce.Do(func() { aborted <- time.Now() })
 	}
 	task := ClaimedTask{ID: id, FenceToken: fence, claimSentAt: time.Now()}
-	_, release := worker.superviseOwnership(ctx, task, cancelHandler)
+	_, release := worker.superviseOwnership(ctx, task, cancelHandler, &permitGate{})
 	t.Cleanup(release)
 	t.Cleanup(func() { cancel(nil) })
 	member := func() *heartbeatMember {

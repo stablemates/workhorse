@@ -455,7 +455,7 @@ and the Ruby gem on RubyGems. The Go module, the Rust crate, the three JVM artif
 The ten TypeScript packages are versioned in lockstep and released from a single `vX.Y.Z` tag. An
 optional TypeScript package always declares the core version it was released with as a peer range.
 The Python package, the Go module, the Rust crate, the Ruby gem, the JVM SDK, and the .NET SDK declare no
-TypeScript peer range. SQL protocol 5 and schema version 121 are their compatibility boundary instead. Their version numbers
+TypeScript peer range. SQL protocol 5 and schema version 123 are their compatibility boundary instead. Their version numbers
 still match the npm packages, because every line releases from one commit.
 
 Every release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
@@ -626,6 +626,10 @@ The durable protocol is the PostgreSQL schema, not the TypeScript API. Its guara
   migrates before any process from the new release starts. Inside a major line, a migration only
   adds. Thus a schema that is only newer still has every function that the runtime calls. If the
   runtime refuses that schema, each rolling deployment becomes an outage.
+
+  For [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations), migrate first
+  so that workers can call `checkpoint_permit_v1`. Then upgrade every handler that can run the task
+  before you enable permits. An older handler can run the operation without a charge.
 
   The ceiling is `workhorse.protocol_version`. In that table, the installed schema lists the client
   protocols that it still answers. A contract step drops the protocols that it stops serving. Then

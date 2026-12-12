@@ -65,11 +65,11 @@ describe("run-now vocabulary", () => {
     expect(described.label.toLowerCase()).not.toContain("error");
   });
 
-  it("explains a refused durable wait in terms of the handler that asked for it", () => {
+  it("explains a refused suspension without assuming a timer", () => {
     const described = describeRunNowOutcome("waiting");
-    expect(described.summary).toContain("durable wait");
-    expect(described.exact).toContain("its handler asked for");
-    expect(described.exact).toContain("left exactly as it was");
+    expect(described.summary).toContain("suspended task");
+    expect(described.exact).toContain("did not change the task");
+    expect(described.exact).not.toContain("wait");
   });
 
   it("names the state that makes a task ineligible, and reads cleanly without one", () => {

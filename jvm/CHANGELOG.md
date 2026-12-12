@@ -37,8 +37,27 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
+
+### Checkpoint permits
+
+Java and Kotlin handlers on the full tier can give `checkpoint` a `CheckpointPermit` outside a batch.
+The worker charges the named budget before the operation starts. A saved result costs nothing.
+If the budget has too few tokens, the task can suspend and restart in the same attempt.
+The first valid overlapping call for a name selects the permit. The cost defaults to one token.
+Kotlin suspend calls keep their entry order even if a later call starts on its virtual thread first.
+This order also applies when neither checkpoint call uses a permit.
+If the permit check or the save after a grant reports a stale fence, no new checkpoint operation
+starts on that fence, even without a permit. A handler can still read a saved value.
+
+Use a worker pool that gives idle connections and exposes the pgjdbc transaction state. The worker
+checks that state before and after each permit decision and the save after a grant. A pool can
+start with autocommit off. Do not use a data source bound to an application transaction.
+
+Do not call checkpoint, suspension or child methods from the operation. Do not wait for another
+checkpoint in the same activation. A crash before the save can cause another charge and another call.
+Use the task ID and checkpoint name as the idempotency key at the provider.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
@@ -59,7 +78,7 @@ The call returns the `Instant` when the budget starts to refill. If the budget d
 has no rate limit, Java returns `Optional.empty()` and a Kotlin suspend handler gets `null`.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 121.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### The worker reads the clock once for each schedule result

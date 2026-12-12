@@ -36,7 +36,6 @@ class TelemetrySurfaceTest {
           "workhorse.budget.blocked_ready",
           "workhorse.budget.concurrency.active",
           "workhorse.budget.concurrency.limit",
-          "workhorse.budget.name",
           "workhorse.budget.next_eligible_delay",
           "workhorse.budget.rate_limit.available_tokens",
           "workhorse.budget.rate_limit.configured",
@@ -179,7 +178,7 @@ class TelemetrySurfaceTest {
     while (matcher.find()) {
       events.add(matcher.group(1));
     }
-    assertEquals(61, events.size(), "the union has 61 events");
+    assertEquals(62, events.size(), "the union has 62 events");
     Set<String> forwarded = new TreeSet<>(Names.LOG_EVENTS);
     forwarded.removeAll(Names.JVM_LOG_EVENTS);
     assertEquals(events, forwarded);

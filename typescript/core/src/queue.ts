@@ -1,3 +1,4 @@
+import { Client, Pool } from "pg";
 import { SQL_STATEMENTS } from "./queue/sql-catalogue.generated.js";
 import type {
   ChildTaskOptions,
@@ -9,6 +10,7 @@ import type {
   CancelResult,
   BatchExecutionRecord,
   ClaimedTask,
+  CheckpointPermitResult,
   ClaimOptions,
   CompletionClaim,
   CompletionClaimResult,
@@ -159,6 +161,7 @@ import {
   workerListenerPoolMaxSize,
   workerProgressRead,
   workerCooldown,
+  workerCheckpointPermit,
   workerQueueTierRead,
   workerSchemaCheck,
   workerWaitsRead,
@@ -269,6 +272,7 @@ export class Queue {
   private readonly options: QueueOptions;
   private readonly modules: QueueModules;
   private readonly moduleState: QueueModuleState;
+  private readonly permitPool?: Pool;
 
   constructor(database: Queryable, defaultQueue?: string, options?: QueueOptions);
   /** @internal */
@@ -282,14 +286,15 @@ export class Queue {
     private readonly database: Queryable,
     readonly defaultQueue = "default",
     options: QueueOptions = {},
-    moduleState: QueueModuleState = createQueueModuleState(),
+    moduleState?: QueueModuleState,
   ) {
     checkQueueName(defaultQueue);
     this.options = validateQueueOptions(options);
-    this.moduleState = moduleState;
+    if (moduleState === undefined && database instanceof Pool) this.permitPool = database;
+    this.moduleState = moduleState ?? createQueueModuleState();
     this.modules = createQueueModules(
       createQueueModuleContext(database, defaultQueue, this.options),
-      moduleState,
+      this.moduleState,
     );
   }
 
@@ -1083,6 +1088,43 @@ export class Queue {
   ): Promise<TaskProgress<TValue> | null> {
     await this.checkSchema();
     return this.modules.checkpointsProgressWaits.getProgress<TValue>(taskId);
+  }
+
+  async [workerCheckpointPermit](
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    fingerprint: string | null,
+    budgetName: string,
+    cost: number,
+    suspend: boolean,
+  ): Promise<CheckpointPermitResult> {
+    if (!this.permitPool)
+      throw new TypeError("Checkpoint permits require a root node-postgres Pool");
+    const client = await this.permitPool.connect();
+    let discard = true;
+    try {
+      if (!(client instanceof Client) || client.getTransactionStatus() !== "I") {
+        throw new TypeError("Checkpoint permits require an idle node-postgres connection");
+      }
+      await this.checkSchema(client);
+      const result = await this.modules.checkpointsProgressWaits.checkpointPermit(
+        client,
+        task,
+        workerId,
+        name,
+        fingerprint,
+        budgetName,
+        cost,
+        suspend,
+      );
+      if (client.getTransactionStatus() !== "I")
+        throw new Error("Checkpoint permit commit not confirmed");
+      discard = false;
+      return result;
+    } finally {
+      client.release(discard);
+    }
   }
 
   async [workerCooldown](

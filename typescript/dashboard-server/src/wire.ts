@@ -1003,6 +1003,8 @@ export const dashboardTaskEventTypes = [
   "redriven",
   "redrive_created",
   "checkpoint_saved",
+  "checkpoint_permit_scheduled",
+  "checkpoint_permit_elapsed",
   "progress_updated",
   "wait_scheduled",
   "wait_elapsed",
@@ -1315,6 +1317,13 @@ export interface DashboardTaskDetail {
       heartbeatAt: string | null;
       expiresAt: string | null;
       waitName: string | null;
+      checkpointPermit?: {
+        name: string;
+        budget: string;
+        cost: number;
+        denialCount: number;
+        wakeAt: string;
+      };
       attemptStartedAt: string | null;
       attemptTimeoutAt?: string | null;
       /** Cooperative cancellation requested against this live runtime, if any. */

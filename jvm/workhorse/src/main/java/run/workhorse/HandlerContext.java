@@ -63,6 +63,25 @@ public interface HandlerContext {
       String name, Type type, CheckpointOptions options, Callable<T> operation);
 
   /**
+   * Like {@link #checkpoint(String, Type, Callable)}, but charges the named budget before it runs
+   * the operation. A saved checkpoint costs nothing. Null options omit the input. The first
+   * overlapping call for a name selects the permit, if any. If the budget has too few tokens, the
+   * handler can suspend and restart in the same attempt.
+   *
+   * <p>The operation must not call a checkpoint, suspension or child method, or wait for another
+   * checkpoint in this activation. A crash before the save can cause another charge and another
+   * call. Use the task ID and checkpoint name as the provider's idempotency key.
+   */
+  default <T extends @Nullable Object> T checkpoint(
+      String name,
+      Type type,
+      @Nullable CheckpointOptions options,
+      CheckpointPermit permit,
+      Callable<T> operation) {
+    throw new UnsupportedOperationException("This context does not support checkpoint permits");
+  }
+
+  /**
    * Suspends the attempt for {@code duration} under the durable timer {@code name}. Returns at once
    * when the timer elapsed in an earlier attempt. Relative sleeps under one name share the first
    * write, whatever their durations.

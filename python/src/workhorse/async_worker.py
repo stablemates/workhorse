@@ -9,7 +9,7 @@ from datetime import datetime
 from functools import partial
 from itertools import count
 from queue import Empty, SimpleQueue
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from typing import Any, Literal, Never, Protocol, TypeVar, cast
 
@@ -46,6 +46,8 @@ from .types import (
     AsyncHandlerContext,
     BatchHandlerItem,
     BatchHandlerOutcome,
+    CancellationToken,
+    CheckpointPermit,
     ChildOutcome,
     ChildTaskRequest,
     ClaimedTask as _ClaimedTask,
@@ -58,7 +60,9 @@ from .types import (
     TaskGroupLink,
     TaskProgress,
     TaskWait,
+    _CheckpointFlight,
     _NoInput,
+    _WorkerCheckpoint,
 )
 from .worker import Worker, _CheckedExecutor, _reject_unknown_options
 
@@ -288,6 +292,15 @@ class _CheckpointContext(Protocol):
     def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None: ...
 
 
+class _CheckpointRegistrations:
+    """One flight's callers in loop order. Only the bridge signals completion."""
+
+    def __init__(self) -> None:
+        self.tail: Future[_CheckpointFlight | None] | None = None
+        self.callers = 0
+        self.finished = Event()
+
+
 class _AsyncCheckpointAdapter:
     def __init__(
         self,
@@ -298,6 +311,7 @@ class _AsyncCheckpointAdapter:
         self._checkpoint_context = context
         self._loop = loop
         self._threads = threads
+        self._registrations: dict[str, _CheckpointRegistrations] = {}
 
     async def _call(self, operation: Callable[..., _T], /, *arguments: Any) -> _T:
         """Await a synchronous context call without holding an event loop thread."""
@@ -313,7 +327,22 @@ class _AsyncCheckpointAdapter:
         name: str,
         operation: Callable[[], Awaitable[Json]],
         input: Json | _NoInput = _NoInput.NO_INPUT,
+        permit: CheckpointPermit | None = None,
     ) -> Json:
+        context = self._checkpoint_context
+        checkpoint = (
+            context._checkpoint
+            if isinstance(context, HandlerContext)
+            and isinstance(context._checkpoint, _WorkerCheckpoint)
+            else None
+        )
+        prepare = checkpoint.prepare if checkpoint is not None else None
+        if permit is not None:
+            if prepare is None:
+                raise TypeError("This handler context does not support checkpoint permits")
+            if not callable(operation):
+                raise TypeError("Checkpoint operation must be callable")
+        caller = CancellationToken()
         # The operation and the cancellation callback both run on the event loop. The
         # tracked task calls the operation in its first step, so a cancellation either
         # stops it before the operation is created or cancels it while it runs.
@@ -327,7 +356,11 @@ class _AsyncCheckpointAdapter:
             nonlocal running
             if cancelled:
                 raise asyncio.CancelledError
+            if permit is not None and isinstance(context, HandlerContext):
+                context.cancellation.raise_if_cancelled()
             running = asyncio.current_task()
+            if checkpoint is not None and checkpoint.check_fence is not None:
+                checkpoint.check_fence(name)
             value = await operation()
             if cancelled:
                 # The operation absorbed its cancellation, but the caller has moved on,
@@ -345,21 +378,46 @@ class _AsyncCheckpointAdapter:
         def cancel_operation() -> None:
             nonlocal cancelled
             cancelled = True
+            caller._cancel(asyncio.CancelledError())
             if running is not None:
                 running.cancel()
 
         # The operation's cleanup finishes before the core sees the cancellation, and
         # the core saves no checkpoint for it.
-        return await _await_bridge_call(
-            asyncio.wrap_future(
-                self._threads.run(
-                    partial(
-                        self._checkpoint_context.checkpoint, name, invoke_operation, input=input
-                    )
-                )
-            ),
-            cancel_operation,
-        )
+        if prepare is None:
+            bridge = self._threads.run(
+                partial(context.checkpoint, name, invoke_operation, input=input)
+            )
+            return await _await_bridge_call(asyncio.wrap_future(bridge), cancel_operation)
+
+        group = self._registrations.get(name)
+        if group is None or group.finished.is_set():
+            group = self._registrations[name] = _CheckpointRegistrations()
+        previous = group.tail
+        finished = group.finished
+        registration: Future[_CheckpointFlight | None] = Future()
+        group.callers += 1
+
+        def run() -> Json:
+            """Reserve in loop order. Only bridge threads wait or fingerprint the input."""
+            flight = previous.result() if previous is not None else None
+            try:
+                prepared = prepare(name, invoke_operation, input, permit, caller, flight)
+                if flight is None:
+                    prepared.flight.result.add_done_callback(lambda _result: finished.set())
+                flight = prepared.flight
+            finally:
+                registration.set_result(flight)
+            return prepared.run()
+
+        try:
+            bridge = self._threads.run(run)
+            group.tail = registration
+            return await _await_bridge_call(asyncio.wrap_future(bridge), cancel_operation)
+        finally:
+            group.callers -= 1
+            if self._registrations.get(name) is group and (finished.is_set() or not group.callers):
+                del self._registrations[name]
 
     async def get_progress(self) -> TaskProgress | None:
         return await self._call(self._checkpoint_context.get_progress)
@@ -389,7 +447,7 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
             self.get_wait,
             self.get_progress,
             self.set_progress,
-            self.checkpoint,
+            _WorkerCheckpoint(self.checkpoint),
             self.sleep,
             self.sleep_until,
             self.wait_for_signal,
@@ -498,6 +556,8 @@ class AsyncWorker:
             _executor=self._bridge,
             **worker_options,
         )
+        if type(executor) in (_PooledAsyncPsycopgExecutor, _PooledAsyncpgExecutor):
+            self._inner._permit_executor = self._bridge
         # The async run attaches to the hub and listens on the event loop, so the core only
         # takes the hub's heartbeat reservation.
         self._inner._listens = False

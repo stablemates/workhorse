@@ -681,6 +681,16 @@ pub workhorse::Error::CheckpointInputConflict::name: alloc::string::String
 pub workhorse::Error::CheckpointInputConflict::requested_fingerprint: alloc::string::String
 pub workhorse::Error::CheckpointInputConflict::stored_fingerprint: alloc::string::String
 pub workhorse::Error::CheckpointInputConflict::task_id: uuid::Uuid
+pub workhorse::Error::CheckpointPermitConfiguration
+pub workhorse::Error::CheckpointPermitConfiguration::budget: alloc::string::String
+pub workhorse::Error::CheckpointPermitConfiguration::cost: u32
+pub workhorse::Error::CheckpointPermitConfiguration::name: alloc::string::String
+pub workhorse::Error::CheckpointPermitConfiguration::reason: alloc::string::String
+pub workhorse::Error::CheckpointPermitConflict
+pub workhorse::Error::CheckpointPermitConflict::budget: alloc::string::String
+pub workhorse::Error::CheckpointPermitConflict::cost: u32
+pub workhorse::Error::CheckpointPermitConflict::name: alloc::string::String
+pub workhorse::Error::CheckpointPermitConflict::reason: alloc::string::String
 pub workhorse::Error::CheckpointValueSizeLimit
 pub workhorse::Error::CheckpointValueSizeLimit::actual_bytes: i64
 pub workhorse::Error::CheckpointValueSizeLimit::max_bytes: i64
@@ -1466,6 +1476,26 @@ impl core::marker::Sync for workhorse::CancellationToken
 impl core::marker::Unpin for workhorse::CancellationToken
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::CancellationToken
 impl core::panic::unwind_safe::UnwindSafe for workhorse::CancellationToken
+#[non_exhaustive] pub struct workhorse::CheckpointPermit
+pub workhorse::CheckpointPermit::budget: alloc::string::String
+pub workhorse::CheckpointPermit::cost: u32
+impl workhorse::CheckpointPermit
+pub fn workhorse::CheckpointPermit::new(budget: impl core::convert::Into<alloc::string::String>) -> Self
+pub fn workhorse::CheckpointPermit::with_cost(self, cost: u32) -> Self
+impl core::clone::Clone for workhorse::CheckpointPermit
+pub fn workhorse::CheckpointPermit::clone(&self) -> workhorse::CheckpointPermit
+impl core::cmp::Eq for workhorse::CheckpointPermit
+impl core::cmp::PartialEq for workhorse::CheckpointPermit
+pub fn workhorse::CheckpointPermit::eq(&self, other: &workhorse::CheckpointPermit) -> bool
+impl core::fmt::Debug for workhorse::CheckpointPermit
+pub fn workhorse::CheckpointPermit::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::CheckpointPermit
+impl core::marker::Freeze for workhorse::CheckpointPermit
+impl core::marker::Send for workhorse::CheckpointPermit
+impl core::marker::Sync for workhorse::CheckpointPermit
+impl core::marker::Unpin for workhorse::CheckpointPermit
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::CheckpointPermit
+impl core::panic::unwind_safe::UnwindSafe for workhorse::CheckpointPermit
 #[non_exhaustive] pub struct workhorse::ChildTaskRequest
 pub workhorse::ChildTaskRequest::name: alloc::string::String
 pub workhorse::ChildTaskRequest::options: workhorse::EnqueueOptions
@@ -1969,6 +1999,9 @@ pub async fn workhorse::HandlerContext::cooldown(&self, budget_name: &str, delay
 pub async fn workhorse::HandlerContext::get_progress<T: serde_core::de::DeserializeOwned>(&self) -> core::result::Result<core::option::Option<T>, workhorse::Error>
 pub async fn workhorse::HandlerContext::set_progress<T: serde_core::ser::Serialize>(&self, progress: &T) -> core::result::Result<(), workhorse::Error>
 pub fn workhorse::HandlerContext::task(&self) -> &workhorse::ClaimedTask
+impl workhorse::HandlerContext
+pub async fn workhorse::HandlerContext::checkpoint_with_input_and_permit<T, I, F, Fut>(&self, name: &str, input: &I, permit: workhorse::CheckpointPermit, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, I: serde_core::ser::Serialize + ?core::marker::Sized, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
+pub async fn workhorse::HandlerContext::checkpoint_with_permit<T, F, Fut>(&self, name: &str, permit: workhorse::CheckpointPermit, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
 impl workhorse::HandlerContext
 pub async fn workhorse::HandlerContext::run_child<P: serde_core::ser::Serialize, R: serde_core::de::DeserializeOwned>(&self, name: &str, task_type: &str, payload: &P, options: workhorse::EnqueueOptions) -> core::result::Result<R, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_children(&self, children: alloc::vec::Vec<workhorse::ChildTaskRequest>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, workhorse::ChildOutcome>, workhorse::Error>

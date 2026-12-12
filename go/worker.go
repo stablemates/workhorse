@@ -2991,7 +2991,13 @@ func (worker *Worker) execute(
 	// The handler context has no deadline of its own. Only the ownership supervisor cancels it for
 	// an expiry, after PostgreSQL confirms it, so a worker clock that runs ahead cannot end it early.
 	handlerContext, cancelHandler := context.WithCancelCause(handlerParent)
-	handlerReturned, releaseOwnership := worker.superviseOwnership(ctx, task, cancelHandler)
+	durability := &HandlerContext{
+		Task: task, context: handlerContext, cancel: cancelHandler, executor: executor,
+		contracts: &worker.contracts, compatibility: worker.compatibility, workerID: worker.workerID,
+		logger:  worker.logger,
+		permits: permitGate{executor: guardQueries(permitPool{pool: worker.pool})},
+	}
+	handlerReturned, releaseOwnership := worker.superviseOwnership(ctx, task, cancelHandler, &durability.permits)
 	// Renewal outlives the handler: result validation and the fenced final write can wait on the
 	// pool past a whole lease, and a lapsed lease would hand the finished task to recovery.
 	defer releaseOwnership()
@@ -3006,11 +3012,6 @@ func (worker *Worker) execute(
 			settledAfterShutdown = outcome != handlerOutcomeUnknown
 		}
 	}()
-	durability := &HandlerContext{
-		Task: task, context: handlerContext, cancel: cancelHandler, executor: executor,
-		contracts: &worker.contracts, compatibility: worker.compatibility, workerID: worker.workerID,
-		logger: worker.logger,
-	}
 	if task.payloadError != nil {
 		handler = func(context.Context, any, *HandlerContext) (any, error) {
 			return nil, &PayloadDecodeError{Err: task.payloadError}
@@ -3023,6 +3024,9 @@ func (worker *Worker) execute(
 	ownership := handlerReturned()
 	cause := context.Cause(handlerContext)
 	cancelHandler(nil)
+	if failure := durability.finishAdmissions(); failure != nil && handlerError == nil {
+		handlerError = failure
+	}
 
 	// The stop is the end of Run, or of the context a caller passed to RunOnce. The supervisor
 	// usually reports it first, as its ownership error. A handler that fails after the stop
@@ -3069,7 +3073,7 @@ func (worker *Worker) execute(
 		settledAfterShutdown = outcome != handlerOutcomeUnknown
 		return shutdownSettlementError(err)
 	}
-	if ownership.err != nil {
+	if ownership.err != nil && !durability.permits.scheduled {
 		if (stoppedForShutdown || failAfterStop) && errors.Is(ownership.err, ctx.Err()) {
 			if err := settleStopped(); err != nil {
 				return err
@@ -3096,7 +3100,7 @@ func (worker *Worker) execute(
 				},
 			)
 		}
-		return nil
+		return ownership.err
 	}
 	// A settlement write that fails leaves the attempt without an outcome, as in TypeScript. A
 	// stale answer becomes lease_lost in the defer above.
@@ -3132,6 +3136,10 @@ func (worker *Worker) execute(
 		return err
 	}
 	if errors.Is(cause, ErrLeaseLost) {
+		if _, checkpoint := cause.(*CheckpointLeaseLostError); checkpoint {
+			outcome, err = worker.reconcileRejectedSettlement(ctx, executor, task, &StaleLeaseError{TaskID: task.ID})
+			return err
+		}
 		outcome = handlerOutcomeLeaseLost
 		return &StaleLeaseError{TaskID: task.ID}
 	}
@@ -3253,7 +3261,11 @@ func (worker *Worker) superviseOwnership(
 	ctx context.Context,
 	task ClaimedTask,
 	cancelHandler context.CancelCauseFunc,
+	permits *permitGate,
 ) (handlerReturned func() ownershipResult, release func()) {
+	if task.Deadline != nil || task.AttemptTimeout != nil {
+		permits.decision = make(chan struct{}, 1)
+	}
 	returned := make(chan struct{})
 	settled := make(chan struct{})
 	done := make(chan ownershipResult, 1)
@@ -3373,6 +3385,15 @@ func (worker *Worker) superviseOwnership(
 				member.expiring.Store(true)
 				expiryAnswers = make(chan expiryAnswer, 1)
 				go func(answers chan<- expiryAnswer) {
+					if err := permits.lockDecision(expiryContext); err != nil {
+						answers <- expiryAnswer{err: err}
+						return
+					}
+					defer permits.unlockDecision()
+					if permits.scheduled {
+						answers <- expiryAnswer{status: workerOwnershipStale}
+						return
+					}
 					// A panic of caller code in the request becomes its error, so the handler keeps
 					// running and the worker asks again (SM-2010).
 					var status ownershipStatus
@@ -4689,6 +4710,7 @@ func (worker *Worker) callRetryDelay(task ClaimedTask) (delay *time.Duration, er
 func durableReplayConflictName(err error) string {
 	var checkpointValue *CheckpointValueSizeLimitError
 	var checkpointInput *CheckpointInputConflictError
+	var checkpointPermit *CheckpointPermitConflictError
 	var checkpoint *CheckpointConflictError
 	var wait *WaitConflictError
 	var child *ChildConflictError
@@ -4700,6 +4722,8 @@ func durableReplayConflictName(err error) string {
 		return checkpointValueSizeLimitErrorName
 	case errors.As(err, &checkpointInput):
 		return checkpointInputConflictErrorName
+	case errors.As(err, &checkpointPermit):
+		return checkpointPermitConflictErrorName
 	case errors.As(err, &checkpoint):
 		return checkpointConflictErrorName
 	case errors.As(err, &wait):
@@ -4786,6 +4810,10 @@ func (worker *Worker) failAttempt(
 func (worker *Worker) failureDelay(task ClaimedTask, handlerError error) (any, error, error) {
 	if durableReplayConflictName(handlerError) != emptyString {
 		return int64(-1), handlerError, nil
+	}
+	var configuration *CheckpointPermitConfigurationError
+	if errors.As(handlerError, &configuration) {
+		return nil, handlerError, nil
 	}
 	delay, err := worker.retryDelayOverride(task)
 	var panicked *retryDelayPanic

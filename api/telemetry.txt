@@ -98,6 +98,7 @@ workhorse.budget.name
 workhorse.cancel.accepted
 workhorse.cancellation.status
 workhorse.checkpoint.name
+workhorse.checkpoint.permit.cost
 workhorse.checkpoint.status
 workhorse.child.count
 workhorse.child.name

@@ -63,6 +63,42 @@ describe("worker log sink on a pool", () => {
     vi.unstubAllEnvs();
   });
 
+  it("writes one permit decision per initiator without input or value", async () => {
+    const queue = new Queue(pool);
+    await queue.syncBudgets("accounts", [
+      { name: "provider", rate: { limit: 1, intervalMs: 1000, burst: 2 } },
+    ]);
+    const id = await queue.enqueue("send", null);
+    const worker = new Worker(queue, { workerName: "sender" }).handle("send", async (_, ctx) => {
+      const call = () =>
+        ctx.checkpoint("send", () => "private value", {
+          input: "private input",
+          permit: { budget: "provider", cost: 2 },
+        });
+      await Promise.all([call(), call()]);
+      return call();
+    });
+    await worker.runOnce();
+    const records = lines.filter((line) => line.eventName === "workhorse.task.checkpoint_permit");
+    expect(records.map((record) => record.attributes)).toEqual(
+      ["granted", "existing"].map((status) => ({
+        "workhorse.task.id": id,
+        "workhorse.task.type": "send",
+        "workhorse.queue.name": "default",
+        "workhorse.worker.id": worker.id,
+        "workhorse.task.attempt": 1,
+        "workhorse.checkpoint.name": "send",
+        "workhorse.budget.name": "provider",
+        "workhorse.checkpoint.permit.cost": 2,
+        "workhorse.operation.status": status,
+      })),
+    );
+    expect(records[0]).toMatchObject({ severityText: "DEBUG", body: "Checkpoint permit decided" });
+    expect(
+      lines.filter((line) => line.eventName === "workhorse.task.checkpoint_saved"),
+    ).toHaveLength(1);
+  });
+
   it("[heartbeat connection] writes an accepted renewal on the dedicated connection through the sink", async () => {
     const queue = new CountingQueue(pool);
     const taskId = await queue.enqueue("sink-heartbeat", null, { queue: "sink-heartbeat" });

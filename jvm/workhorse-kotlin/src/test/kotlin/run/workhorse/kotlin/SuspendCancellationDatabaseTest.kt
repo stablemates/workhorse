@@ -8,15 +8,21 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 import javax.sql.DataSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -25,11 +31,17 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+import run.workhorse.BudgetDefinition
+import run.workhorse.CheckpointPermit
 import run.workhorse.ConnectionSource
 import run.workhorse.EnqueueOptions
 import run.workhorse.Queue
+import run.workhorse.RateLimit
 import run.workhorse.ShutdownIncompleteException
 import run.workhorse.Worker
+import run.workhorse.internal.Suspension
 import run.workhorse.testing.ScratchDataSource
 import run.workhorse.testing.ScratchDatabase
 
@@ -60,6 +72,7 @@ class SuspendCancellationDatabaseTest {
     val holding = CountDownLatch(1)
     val released = CountDownLatch(1)
     val interruptedDuringWrite = CopyOnWriteArrayList<Boolean>()
+    val permits = CountDownLatch(2)
 
     override fun getConnection(): Connection {
       val connection = source.connection
@@ -68,6 +81,11 @@ class SuspendCancellationDatabaseTest {
         arrayOf(Connection::class.java),
       ) { _, method, arguments ->
         val sql = arguments?.firstOrNull()
+        if (
+          method.name == "prepareStatement" && sql is String && sql.contains("checkpoint_permit_v1")
+        ) {
+          permits.countDown()
+        }
         if (
           method.name == "prepareStatement" &&
             sql is String &&
@@ -156,6 +174,133 @@ class SuspendCancellationDatabaseTest {
       observed.thrown.get() is CancellationException,
       "the handler sees the cancellation after the write: ${observed.thrown.get()}",
     )
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = [false, true])
+  fun cancellingAWaiterDoesNotCancelTheAdmissionOrSaveOfItsSibling(drain: Boolean) {
+    val permit = CheckpointPermit("provider")
+    queue.syncBudgets(
+      "test",
+      listOf(BudgetDefinition(permit.budget(), null, RateLimit.every(Duration.ofDays(1)))),
+    )
+    val id = enqueue("siblings")
+    val held = HeldWrite(scratch, if (drain) "save_checkpoint_v3" else "checkpoint_permit_v1")
+    val calls = AtomicInteger()
+    val worker =
+      worker(held) {
+        handle<Any?>("siblings") { ctx, _ ->
+          coroutineScope {
+            val first = async {
+              ctx.checkpoint<Long>("charge", permit) { calls.incrementAndGet().toLong() }
+            }
+            try {
+              assertTrue(held.holding.await(5, TimeUnit.SECONDS))
+              val entered = CountDownLatch(3)
+              val jobs =
+                listOf("next", "charge").map { name ->
+                  launch {
+                    entered.countDown()
+                    ctx.checkpoint<Long>(name, permit) { error("waiter ran") }
+                  }
+                } +
+                  launch {
+                    entered.countDown()
+                    ctx.checkpoint<Long>("charge") { error("ordinary joiner ran") }
+                  }
+              assertTrue(entered.await(5, TimeUnit.SECONDS))
+              if (drain) assertTrue(held.permits.await(5, TimeUnit.SECONDS))
+              withTimeout(5_000) { jobs.forEach { it.cancelAndJoin() } }
+              assertFalse(first.isCompleted)
+            } finally {
+              held.released.countDown()
+            }
+            first.await()
+          }
+        }
+      }
+    assertTrue(worker.runOnce())
+    assertEquals("succeeded", state(id))
+    assertEquals(1, calls.get())
+    assertEquals(1L, checkpoints(id))
+    assertEquals(listOf(false), held.interruptedDuringWrite)
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = [false, true])
+  fun cancellationDuringPermitJdbcKeepsTheDecisionButDoesNotStartTheCallback(empty: Boolean) {
+    val permit = CheckpointPermit("provider")
+    queue.syncBudgets(
+      "test",
+      listOf(BudgetDefinition(permit.budget(), null, RateLimit.every(Duration.ofDays(1)))),
+    )
+    val id = enqueue("permit")
+    val observed = Observed()
+    val calls = AtomicInteger()
+    val worker =
+      worker(scratch) {
+        handle<Any?>("permit") { ctx, _ ->
+          observed.job.set(currentCoroutineContext()[Job])
+          try {
+            observed.returned.set(
+              ctx.checkpoint<Long>("charge", permit) { calls.incrementAndGet().toLong() },
+            )
+          } catch (error: Throwable) {
+            observed.thrown.set(error)
+            throw error
+          } finally {
+            observed.done.countDown()
+          }
+        }
+      }
+    try {
+      ScratchDatabase.connect().use { connection ->
+        connection.createStatement().use { statement ->
+          if (empty) {
+            statement.execute(
+              "INSERT INTO workhorse.budget_bucket(budget_name, tokens, refilled_at) VALUES ('provider',0,clock_timestamp()) ON CONFLICT (budget_name) DO UPDATE SET tokens=0",
+            )
+          }
+          connection.autoCommit = false
+          statement.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('workhorse:budget:provider',0))",
+          )
+          worker.start()
+          waitUntil("the permit is waiting in PostgreSQL") {
+            statement
+              .executeQuery(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+              )
+              .use { rows ->
+                rows.next() && rows.getBoolean(1)
+              }
+          }
+          present(observed.job.get(), "the handler started").cancel()
+          assertFalse(observed.done.await(100, TimeUnit.MILLISECONDS))
+          connection.commit()
+        }
+      }
+      assertTrue(observed.done.await(WAIT.toSeconds(), TimeUnit.SECONDS))
+      waitUntil("the worker stops the attempt") { state(id) != "active" }
+    } finally {
+      worker.close()
+    }
+    assertEquals(0, calls.get())
+    assertEquals(0L, checkpoints(id))
+    assertNull(observed.returned.get())
+    if (empty) {
+      assertTrue(observed.thrown.get() is Suspension, observed.thrown.get().toString())
+      assertEquals("scheduled", state(id))
+    } else {
+      assertTrue(observed.thrown.get() is CancellationException, observed.thrown.get().toString())
+      assertEquals(
+        1L,
+        count(
+          "SELECT count(*) FROM workhorse.budget_bucket WHERE budget_name = 'provider' AND tokens = 0 AND ?::uuid IS NOT NULL",
+          id,
+        ),
+      )
+    }
   }
 
   @Test

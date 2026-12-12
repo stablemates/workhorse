@@ -3,13 +3,15 @@ package run.workhorse.kotlin
 import java.lang.reflect.Type
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.Callable
+import java.util.concurrent.locks.Condition
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import run.workhorse.CancellationToken
 import run.workhorse.CheckpointOptions
+import run.workhorse.CheckpointPermit
 import run.workhorse.ChildOutcome
 import run.workhorse.ChildRequest
 import run.workhorse.ClaimedTask
@@ -21,6 +23,7 @@ import run.workhorse.TaskCheckpoint
 import run.workhorse.TaskGroupContext
 import run.workhorse.TaskGroupLink
 import run.workhorse.TaskProgress
+import run.workhorse.internal.coroutines.CheckpointOperation
 
 /**
  * What a suspend handler receives beside its payload. It wraps the core's `HandlerContext`, and
@@ -79,11 +82,40 @@ internal constructor(
     return value
   }
 
+  /**
+   * Charges [permit] before [operation] runs, but not for a stored result. The task can suspend and
+   * restart if the budget has too few tokens. The operation must not call checkpoint, child or
+   * suspension methods or wait for another checkpoint in this activation.
+   */
+  public suspend inline fun <reified T> checkpoint(
+    name: String,
+    permit: CheckpointPermit,
+    options: CheckpointOptions? = null,
+    noinline operation: suspend () -> T,
+  ): T {
+    val value: T = checkpoint(name, javaTypeOf<T>(), options, permit, operation)
+    if (value == null && null !is T) {
+      throw IllegalArgumentException(
+        "The checkpoint $name holds null, and its type is not nullable",
+      )
+    }
+    return value
+  }
+
   @PublishedApi
   internal suspend fun <T> checkpoint(
     name: String,
     type: Type,
     options: CheckpointOptions?,
+    operation: suspend () -> T,
+  ): T = checkpoint(name, type, options, null, operation)
+
+  @PublishedApi
+  internal suspend fun <T> checkpoint(
+    name: String,
+    type: Type,
+    options: CheckpointOptions?,
+    permit: CheckpointPermit?,
     operation: suspend () -> T,
   ): T {
     // The operation runs inside the core's call, on its thread. It keeps the caller's context
@@ -92,11 +124,40 @@ internal constructor(
     // ends, so work that the operation runs on another dispatcher, for example in `withContext`,
     // also ends first. kotlinx-coroutines 1.10.2, the floor of this module, behaves so. The core's
     // write after the operation is not interrupted.
-    val context = currentCoroutineContext().minusKey(ContinuationInterceptor).minusKey(Job)
-    return durable { call ->
-      val callable = Callable { call.interruptible { runBlocking(context) { operation() } } }
-      if (options == null) java.checkpoint(name, type, callable)
-      else java.checkpoint(name, type, options, callable)
+    val caller = currentCoroutineContext()
+    val context = caller.minusKey(ContinuationInterceptor).minusKey(Job)
+    caller.ensureActive()
+    val entry = (java as? CheckpointOperation.Registry)?.reserveCheckpoint(name)
+    try {
+      return durable { call ->
+        entry.use {
+          caller.ensureActive()
+          val callable =
+            object : CheckpointOperation<T> {
+              override fun reservation() = entry
+
+              override fun checkActive() = caller.ensureActive()
+
+              override fun await(changed: Condition) = call.interruptible {
+                checkActive()
+                changed.await()
+              }
+
+              override fun call(): T = call.interruptible {
+                checkActive()
+                runBlocking(context) {
+                  checkActive()
+                  operation()
+                }
+              }
+            }
+          if (permit != null) java.checkpoint(name, type, options, permit, callable)
+          else if (options == null) java.checkpoint(name, type, callable)
+          else java.checkpoint(name, type, options, callable)
+        }
+      }
+    } finally {
+      entry?.close()
     }
   }
 

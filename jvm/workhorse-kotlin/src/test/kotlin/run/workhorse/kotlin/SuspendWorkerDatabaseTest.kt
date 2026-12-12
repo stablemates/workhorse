@@ -28,8 +28,11 @@ import run.workhorse.BatchHandlerOutcome
 import run.workhorse.BatchOptions
 import run.workhorse.BatchSucceeded
 import run.workhorse.CancellationReason
+import run.workhorse.CheckpointOptions
+import run.workhorse.CheckpointPermit
 import run.workhorse.ConnectionSource
 import run.workhorse.EnqueueOptions
+import run.workhorse.LeaseLostException
 import run.workhorse.Queue
 import run.workhorse.ShutdownIncompleteException
 import run.workhorse.TaskCheckpoint
@@ -213,6 +216,71 @@ class SuspendWorkerDatabaseTest {
     assertEquals(first.workerId(), checkpoint.workerId())
     val stored = runBlocking { admin.getCheckpointSuspend(taskId, "prepare") }
     assertEquals(mapOf("operation" to 1L), present(stored, "Admin reads the checkpoint").value())
+  }
+
+  @Test
+  fun acceptsBothCheckpointOverloadsAndPreservesExplicitNullInput() {
+    execute(
+      """SELECT * FROM workhorse.sync_budgets_v1('test', '[{"name":"provider","rate":{"limit":1,"intervalMs":60000,"burst":2}}]')""",
+      null,
+    )
+    val taskId = enqueue("permit", null)
+    val worker =
+      worker("permit-worker") {
+        handle<Any?>("permit") { context, _ ->
+          val permit = CheckpointPermit("provider")
+          context.checkpoint<String?>("absent", permit) {
+            yield()
+            null
+          }
+          context.checkpoint<String?>("present", permit, CheckpointOptions(null)) {
+            yield()
+            null
+          }
+          context.checkpoint<String?>("present", null) { error("unexpected call") }
+          context.checkpoint<String?>("present", options = CheckpointOptions(null)) {
+            error("unexpected call")
+          }
+          context.checkpoint<String?>("absent", permit = permit) { error("unexpected call") }
+        }
+      }
+    assertTrue(worker.runOnce())
+    assertEquals("succeeded", state(taskId).state)
+    assertNull(admin.getCheckpoint(taskId, "absent").orElseThrow().inputFingerprint())
+    assertEquals(
+      run.workhorse.Checkpoints.inputFingerprint(null),
+      admin.getCheckpoint(taskId, "present").orElseThrow().inputFingerprint(),
+    )
+  }
+
+  @Test
+  fun aCaughtStalePermitStopsAnOrdinarySuspendOperation() {
+    val taskId = enqueue("stale", null)
+    val calls = AtomicInteger()
+    val observed = AtomicReference<Throwable?>()
+    val worker =
+      worker("kotlin-stale") {
+        lease = Duration.ofMinutes(2)
+        heartbeat = Duration.ofSeconds(30)
+        handle<Any?>("stale") { context, _ ->
+          queue.cancelSuspend(taskId, requestedBy = "test", reason = "cancel before admission")
+          val decision = runCatching {
+            context.checkpoint<Int>("metered", CheckpointPermit("provider")) {
+              calls.incrementAndGet()
+            }
+          }
+          assertInstanceOf(LeaseLostException::class.java, decision.exceptionOrNull())
+          val ordinary = runCatching {
+            context.checkpoint<Int>("other") { calls.incrementAndGet() }
+          }
+          observed.set(ordinary.exceptionOrNull())
+          "cannot settle"
+        }
+      }
+    assertTrue(worker.runOnce())
+    assertInstanceOf(LeaseLostException::class.java, observed.get())
+    assertEquals(0, calls.get())
+    assertEquals("canceled", state(taskId).state)
   }
 
   @Test

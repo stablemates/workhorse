@@ -126,6 +126,10 @@ module Stablemates
     # A stored budget. +max_active+ and +rate+ may each be nil.
     Budget = Data.define(:namespace, :name, :max_active, :rate, :updated_at)
 
+    CheckpointPermit = Data.define(:budget, :cost) do
+      def initialize(budget:, cost: 1) = super
+    end
+
     # One attempt a worker leased. PostgreSQL's fence token guards every write the attempt makes.
     ClaimedTask = Data.define(
       :id, :queue, :type, :priority, :payload, :contract_version, :result_max_bytes,

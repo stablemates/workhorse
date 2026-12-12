@@ -93,7 +93,7 @@ class ExternalWaitValueSizeTest {
             sampleTask(),
             new TaskCancellation(),
             new Worker.Arbiter(),
-            () -> {
+            permitted -> {
               throw new AssertionError("the tier lookup must not run");
             });
     IllegalArgumentException error =

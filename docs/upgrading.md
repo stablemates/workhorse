@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 123. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -83,17 +83,24 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
 5. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0123 and leaves the schema at
-   version 122. The SDK schema floor rises from 112 to 121. SQL protocol 5 does not change.
-   A process of the next release refuses every mutation on a schema below version 121.
+   release starts. The command applies migrations 0114 through 0124 and leaves the schema at
+   version 123. The SDK schema floor rises from 112 to 123. SQL protocol 5 does not change.
+   The new SDKs need `checkpoint_permit_v1`. They refuse every mutation on a schema below version 123.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 122 for each
+   If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 123 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
    next release
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
+7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
+   upgrade every handler that can run the task. An older handler can run the operation without
+   a charge, even on schema 123. This also applies when a task resumes after a suspension.
+   For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
+   For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
+   Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
 
 | Migration                                                       | Schema version | Purpose                                                                                                                                                                                      |
 | --------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -107,6 +114,7 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0121-validate-the-budget-cost-of-each-task.sql`                | 120            | Validates `task_budget_cost_check` and `task_runtime_budget_cost_check` without an exclusive table lock                                                                                      |
 | `0122-add-worker-names.sql`                                     | 121            | Adds the worker name to registration and dashboard reads                                                                                                                                     |
 | `0123-validate-worker-names.sql`                                | 122            | Validates the name constraint after migration 0122 releases the table lock                                                                                                                   |
+| `0124-charge-a-named-budget-before-a-checkpoint-operation.sql`  | 123            | Adds `checkpoint_permit_v1`, `task_permit_suspension`, `task_runtime.permit_wait_fence` and the `dashboard_checkpoint_permit_v1` view                                                        |
 
 Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
 their names. Migrations 0116 and 0117 each change one function body. Migration 0118 adds

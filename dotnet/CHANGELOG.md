@@ -35,7 +35,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Dashboard parser errors and signal conflicts
@@ -53,6 +53,15 @@ exception. `SignalIdempotencyConflictException.GetRetainedDelivery()` gives the 
 
 The meter publishes each instrument on its first value. If a listener throws at publication,
 only that value is lost. Later spans and other instruments stay usable. The next value tries again.
+
+### Checkpoint permits
+
+Full-tier handlers outside a batch can call `CheckpointAsync(name, options, new CheckpointPermit(budget, cost), operation)`.
+The default cost is one token. A stored result costs nothing. If the budget has too few tokens,
+the handler can suspend and restart in the same attempt. A crash before the save can cause another charge.
+The operation must not call a checkpoint, suspension or child method or wait for another checkpoint in this activation.
+If a permit decision or the save of a permitted checkpoint reports a stale fence, the worker starts
+no more checkpoint operations on that fence, including operations without a permit.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
@@ -73,7 +82,7 @@ The call returns the `DateTimeOffset` when the budget starts to refill. If the b
 exist or has no rate limit, the call returns `null`.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 121.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error

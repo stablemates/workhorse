@@ -104,6 +104,10 @@ final class Intercept implements DataSource, AutoCloseable {
     this.hook = hook;
   }
 
+  int borrowed() {
+    return opened.size() - idle.size();
+  }
+
   @Override
   public Connection getConnection() throws SQLException {
     if (closed.get()) {

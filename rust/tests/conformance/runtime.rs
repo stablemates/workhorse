@@ -103,7 +103,7 @@ pub async fn run_runtime(fixture: &Value) -> Outcome {
             other => Err(format!("the Rust runner does not know runtime kind {other}")),
         }
     };
-    bounded(&name, executor).await
+    bounded(&name, Box::pin(executor)).await
 }
 
 pub(crate) async fn scratch(name: &str) -> Option<ScratchDatabase> {

@@ -39,6 +39,7 @@ WorkhorseLogEvent = Literal[
     "workhorse.handler.started",
     "workhorse.task.cancellation_acknowledged",
     "workhorse.task.cancellation_processed",
+    "workhorse.task.checkpoint_permit",
     "workhorse.task.checkpoint_saved",
     "workhorse.task.child_processed",
     "workhorse.task.claimed",

@@ -51,7 +51,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Warn about an empty task table estimate (SM-2139)
@@ -60,6 +60,26 @@ Old callers can still use `register_worker_v1`, which writes a null name.
 `workhorse.task`. A large enqueue can then be slow. The JSON output and exit code stay the same.
 See [how to check the plan](docs/architecture/operations.md#planner-statistics-of-an-empty-task-table).
 No migration or upgrade step is necessary for this check.
+
+### Charge a named budget before a checkpoint operation
+
+A full-tier handler outside a batch can set `permit: { budget, cost }` in `context.checkpoint`.
+The cost is an integer from 1 through 1,000,000. The default is 1. A stored result costs nothing.
+If the budget has too few tokens, the task can suspend and resume in the same attempt.
+
+Use the `Pool` that `@stablemates/workhorse` exports. Pass the pool directly to the root queue.
+Do not use a queue from `queue.forDatabase` or `adapter.forTransaction`, a `Pool` from another
+installation of `pg` or another database client. A custom worker queue must confirm the commit
+before it returns a grant.
+
+Batch handlers can still pass `CheckpointOptions` for ordinary checkpoints. TypeScript rejects a
+`permit` in a batch options literal, but a shared options variable can contain one. The batch call
+then throws `TypeError` before it queries the database. Omit `permit` or use a non-batch handler.
+
+Do not call other checkpoints, waits or child methods from the operation. A crash before the save
+can cause another charge. Use the task ID and checkpoint name as the provider idempotency key.
+Run `workhorse schema migrate` to apply migration 0124 before you deploy handlers that use permits.
+The SDK requires schema version 123 and SQL protocol 5.
 
 ### Set the cost of a task for a named budget
 
@@ -77,8 +97,7 @@ Queue and key rates still count starts. Concurrency limits still count tasks.
   `waitingForTokens` and `aboveBurst`. See [rate limits](docs/guides/250-rate-limits.md#charge-a-different-cost-for-each-start).
 
 Migration 0120 adds the cost and `budget_status_v2`. Migration 0121 validates the new checks.
-The SDK requires schema version 121 and SQL protocol 5. Run `workhorse schema migrate` before
-you roll out this release.
+Migration 0121 installs schema version 120.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 

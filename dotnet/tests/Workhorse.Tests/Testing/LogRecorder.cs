@@ -13,6 +13,8 @@ internal sealed class LogRecorder : ILoggerFactory, ILogger
 {
     private readonly ConcurrentQueue<LogRecord> _records = new();
 
+    internal Action<LogRecord>? OnRecord { get; init; }
+
     /// <summary>The records of <paramref name="eventName"/>, in the order that they were written.</summary>
     internal List<LogRecord> Of(string eventName) => [.. _records.Where(record => record.Event == eventName)];
 
@@ -43,7 +45,9 @@ internal sealed class LogRecorder : ILoggerFactory, ILogger
         var pairs = state as IEnumerable<KeyValuePair<string, object?>> ?? [];
         var values = pairs.Where(pair => pair.Key != "{OriginalFormat}").ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         var template = pairs.FirstOrDefault(pair => pair.Key == "{OriginalFormat}").Value as string;
-        _records.Enqueue(new LogRecord(logLevel, eventId, values, exception, Activity.Current?.OperationName, formatter(state, exception), template));
+        var record = new LogRecord(logLevel, eventId, values, exception, Activity.Current?.OperationName, formatter(state, exception), template);
+        _records.Enqueue(record);
+        OnRecord?.Invoke(record);
     }
 }
 

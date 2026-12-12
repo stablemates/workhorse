@@ -18,6 +18,7 @@ from workhorse import (
     BatchHandlerItem,
     BatchHandlerOutcome,
     BudgetDefinition,
+    CheckpointPermit,
     ChildTaskRequest,
     ConcurrencyPolicyDefinition,
     DeadLetterQuery,
@@ -156,6 +157,7 @@ def sync_worker(pool: ConnectionPool[Any]) -> bool:
         assert context.get_progress() == progress
         prepared = context.checkpoint("prepare", lambda: {"payload": payload})
         charged = context.checkpoint("charge", lambda: 1, input={"amountCents": 1000})
+        context.checkpoint("notify", lambda: None, None, permit=CheckpointPermit("provider"))
         assert charged == 1
         signal = context.wait_for_signal("approval", timeout_ms=60_000)
         decision = context.wait_for_human("review", {"signal": signal})
@@ -259,6 +261,9 @@ async def async_psycopg_worker(pool: AsyncConnectionPool[Any]) -> bool:
         assert await context.get_progress() == progress
         prepared = await context.checkpoint("prepare", lambda: async_value(payload))
         await context.checkpoint("charge", lambda: async_value(1), input={"amountCents": 1000})
+        await context.checkpoint(
+            "notify", lambda: async_value(None), permit=CheckpointPermit("provider", 2)
+        )
         await context.sleep("delay", 1)
         return {"prepared": prepared}
 

@@ -296,8 +296,16 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
                     return Task.FromResult(value);
                 }
 
-                return operation.TryGetValue("input", out var input)
-                    ? await context.CheckpointAsync(name, new CheckpointOptions { Input = Json.Element(input) }, Operation)
+                var checkpointOptions = operation.TryGetValue("input", out var input) ? new CheckpointOptions { Input = Json.Element(input) } : null;
+                if (operation.TryGetValue("permit", out var request))
+                {
+                    var permit = Runner.Object(request, "permit");
+                    var cost = permit.TryGetValue("cost", out var tokens) ? checked((int)(long)tokens!) : 1;
+                    return await context.CheckpointAsync(name, checkpointOptions, new CheckpointPermit(Runner.Text(permit["budget"]), cost), Operation);
+                }
+
+                return checkpointOptions is not null
+                    ? await context.CheckpointAsync(name, checkpointOptions, Operation)
                     : await context.CheckpointAsync(name, Operation);
             case "sleep":
                 await context.SleepAsync(name, TimeSpan.FromMilliseconds((long)operation["durationMs"]!));

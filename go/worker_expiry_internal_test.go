@@ -26,7 +26,7 @@ func superviseExpiringAttempt(t *testing.T, worker *Worker, id string) *expiring
 	handler, cancel := context.WithCancelCause(context.Background())
 	due := time.Now()
 	task := ClaimedTask{ID: id, FenceToken: 1, Attempt: 1, AttemptTimeout: &due, claimSentAt: time.Now()}
-	returned, release := worker.superviseOwnership(run, task, cancel)
+	returned, release := worker.superviseOwnership(run, task, cancel, &permitGate{})
 	t.Cleanup(stop)
 	t.Cleanup(release)
 	t.Cleanup(func() { cancel(nil) })

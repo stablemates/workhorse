@@ -1370,6 +1370,21 @@ CREATE TABLE IF NOT EXISTS workhorse.task_wait (
   )
 );
 
+CREATE TABLE IF NOT EXISTS workhorse.task_permit_suspension (
+  task_id uuid PRIMARY KEY REFERENCES workhorse.task(id) ON DELETE CASCADE,
+  checkpoint_name text NOT NULL CHECK (char_length(checkpoint_name) BETWEEN 1 AND 200),
+  budget_name text NOT NULL CHECK (octet_length(budget_name) BETWEEN 1 AND 256),
+  cost integer NOT NULL CHECK (cost BETWEEN 1 AND 1000000),
+  denial_count integer NOT NULL CHECK (denial_count > 0),
+  wait_name text NOT NULL CHECK (char_length(wait_name) BETWEEN 1 AND 200),
+  wake_at timestamptz NOT NULL CHECK (isfinite(wake_at)),
+  attempt integer NOT NULL CHECK (attempt BETWEEN 1 AND 100),
+  fence_token bigint NOT NULL CHECK (fence_token > 0),
+  worker_id text NOT NULL CHECK (worker_id <> ''),
+  claimed_at timestamptz NOT NULL CHECK (isfinite(claimed_at)),
+  created_at timestamptz NOT NULL CHECK (isfinite(created_at))
+);
+
 -- One named external signal boundary per stable task identity. A row starts as a fenced waiting
 -- declaration and later retains the one accepted payload, idempotency identity, and audit actor.
 CREATE TABLE IF NOT EXISTS workhorse.task_signal_wait (
@@ -1505,6 +1520,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task_runtime (
   budget_cost integer CONSTRAINT task_runtime_budget_cost_check CHECK (
     budget_cost IS NULL OR (budget_name IS NOT NULL AND budget_cost BETWEEN 1 AND 1000000)
   ),
+  permit_wait_fence bigint,
   CHECK (wait_name IS NULL OR (wait_name <> '' AND char_length(wait_name) <= 200)),
   CHECK (
     (cancel_requested_at IS NULL AND cancel_requested_by IS NULL AND cancel_reason IS NULL)
@@ -11695,24 +11711,34 @@ DECLARE
   v_notify_queue text;
 BEGIN
   WITH due AS (
-    SELECT r.task_id, r.wait_name, r.run_at AS wake_at FROM workhorse.task_runtime r
+    SELECT r.task_id, r.wait_name, r.run_at AS wake_at, r.permit_wait_fence
+      FROM workhorse.task_runtime r
      WHERE r.state = 'scheduled' AND r.run_at <= v_now
      ORDER BY r.run_at, r.task_id FOR UPDATE SKIP LOCKED
      LIMIT GREATEST(1, LEAST(p_limit, 10000))
   ), promoted AS (
     UPDATE workhorse.task_runtime r
        SET state = 'ready', ready_at = clock_timestamp(),
-           sequence = nextval('workhorse.ready_sequence_seq'), wait_name = NULL,
+           sequence = nextval('workhorse.ready_sequence_seq'), wait_name = NULL, permit_wait_fence = NULL,
            updated_at = clock_timestamp()
       FROM due d WHERE r.task_id = d.task_id AND r.state = 'scheduled'
-    RETURNING r.task_id, r.queue_name, r.current_attempt, d.wait_name, d.wake_at
+    RETURNING r.task_id, r.queue_name, r.current_attempt, d.wait_name, d.wake_at, d.permit_wait_fence
   ), events AS (
     INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
       SELECT task_id, current_attempt, 'promoted', '{}'::jsonb FROM promoted
       UNION ALL
       SELECT task_id, current_attempt, 'wait_elapsed',
              jsonb_build_object('name', wait_name, 'wake_at', wake_at, 'reason', 'due')
-        FROM promoted WHERE wait_name IS NOT NULL
+        FROM promoted WHERE wait_name IS NOT NULL AND permit_wait_fence IS NULL
+      UNION ALL
+      SELECT permit.task_id, permit.attempt, 'checkpoint_permit_elapsed',
+             jsonb_build_object('name', permit.checkpoint_name, 'budget', permit.budget_name,
+               'cost', permit.cost, 'denial_count', permit.denial_count, 'wake_at', permit.wake_at,
+               'fence_token', permit.fence_token::text, 'reason', 'due')
+        FROM promoted
+        JOIN workhorse.task_permit_suspension permit ON permit.task_id = promoted.task_id
+         AND permit.attempt = promoted.current_attempt AND permit.wait_name = promoted.wait_name
+         AND permit.fence_token = promoted.permit_wait_fence
     RETURNING 1
   )
   SELECT count(*)::integer, array_agg(DISTINCT queue_name)
@@ -14555,6 +14581,164 @@ BEGIN
       v_now
     );
   RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.checkpoint_permit_v1(
+  p_task_id uuid, p_worker_id text, p_fence_token bigint,
+  p_checkpoint_name text, p_input_fingerprint text, p_budget_name text, p_cost integer,
+  p_suspend boolean
+) RETURNS TABLE (
+  status text, checkpoint_value jsonb, attempt integer, fence_token bigint,
+  worker_id text, created_at timestamptz, input_fingerprint text
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_runtime workhorse.task_runtime%ROWTYPE;
+  v_budget workhorse.budget%ROWTYPE;
+  v_bucket workhorse.budget_bucket%ROWTYPE;
+  v_previous workhorse.task_permit_suspension%ROWTYPE;
+  v_checkpoint workhorse.task_checkpoint%ROWTYPE;
+  v_now timestamptz;
+  v_base timestamptz;
+  v_balance numeric;
+  v_count integer := 1;
+  v_marker text;
+  v_deficit_ms numeric;
+  v_unit_ms numeric;
+  v_window_ms numeric;
+  v_jitter_ms integer;
+  v_wake_at timestamptz;
+BEGIN
+  IF p_checkpoint_name IS NULL OR char_length(p_checkpoint_name) NOT BETWEEN 1 AND 200
+     OR p_budget_name IS NULL OR octet_length(p_budget_name) NOT BETWEEN 1 AND 256
+     OR p_cost IS NULL OR p_cost NOT BETWEEN 1 AND 1000000 OR p_suspend IS NULL
+     OR p_input_fingerprint !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Invalid checkpoint permit request';
+  END IF;
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Checkpoint permits require read committed isolation';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtextextended('workhorse:budget:' || p_budget_name, 0));
+  SELECT runtime.* INTO v_runtime FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
+     AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
+   FOR UPDATE;
+  SELECT budget.* INTO v_budget FROM workhorse.budget budget
+   WHERE budget.budget_name = p_budget_name FOR KEY SHARE;
+  SELECT bucket.* INTO v_bucket FROM workhorse.budget_bucket bucket
+   WHERE bucket.budget_name = p_budget_name FOR UPDATE;
+  IF v_runtime.task_id IS NULL THEN status := 'stale'; RETURN NEXT; RETURN; END IF;
+  IF p_suspend THEN
+    SELECT prior.* INTO v_previous FROM workhorse.task_permit_suspension prior
+     WHERE prior.task_id = p_task_id FOR UPDATE;
+  END IF;
+  SELECT stored.* INTO v_checkpoint FROM workhorse.task_checkpoint stored
+   WHERE stored.task_id = p_task_id AND stored.checkpoint_name = p_checkpoint_name;
+  v_now := clock_timestamp();
+  IF v_runtime.expires_at <= v_now
+     OR v_runtime.deadline_at <= v_now OR v_runtime.attempt_timeout_at <= v_now
+     OR v_runtime.cancel_requested_at IS NOT NULL THEN
+    status := 'stale'; RETURN NEXT; RETURN;
+  END IF;
+
+  IF v_checkpoint.task_id IS NOT NULL THEN
+    checkpoint_value := v_checkpoint.checkpoint_value;
+    attempt := v_checkpoint.attempt;
+    fence_token := v_checkpoint.fence_token;
+    worker_id := v_checkpoint.worker_id;
+    created_at := v_checkpoint.created_at;
+    input_fingerprint := v_checkpoint.input_fingerprint;
+    status := CASE WHEN input_fingerprint <> p_input_fingerprint THEN 'input_conflict'
+                   ELSE 'existing' END;
+  ELSIF v_runtime.budget_name = p_budget_name THEN status := 'own_budget';
+  ELSIF v_budget.budget_name IS NULL THEN status := 'missing_budget';
+  ELSIF v_budget.rate_limit IS NULL THEN status := 'no_rate';
+  ELSIF p_cost > v_budget.rate_burst THEN status := 'over_burst';
+  END IF;
+  IF status IS NOT NULL THEN RETURN NEXT; RETURN; END IF;
+
+  v_base := GREATEST(v_now, v_bucket.refilled_at);
+  v_balance := LEAST(v_budget.rate_burst, COALESCE(v_bucket.tokens, v_budget.rate_burst)
+    + GREATEST(0, extract(epoch FROM v_now - v_bucket.refilled_at) * 1000)
+      * v_budget.rate_limit / v_budget.rate_interval_ms);
+  IF v_balance >= p_cost THEN
+    INSERT INTO workhorse.budget_bucket(budget_name, tokens, refilled_at)
+      SELECT p_budget_name, v_balance - p_cost, v_base
+       WHERE v_runtime.expires_at > clock_timestamp()
+         AND (v_runtime.deadline_at IS NULL OR v_runtime.deadline_at > clock_timestamp())
+         AND (v_runtime.attempt_timeout_at IS NULL OR v_runtime.attempt_timeout_at > clock_timestamp())
+    ON CONFLICT (budget_name) DO UPDATE
+       SET tokens = EXCLUDED.tokens, refilled_at = EXCLUDED.refilled_at;
+    status := CASE WHEN FOUND THEN 'granted' ELSE 'stale' END;
+    RETURN NEXT; RETURN;
+  END IF;
+  IF NOT p_suspend THEN status := 'denied'; RETURN NEXT; RETURN; END IF;
+
+  IF v_previous.attempt = v_runtime.current_attempt AND v_previous.checkpoint_name = p_checkpoint_name
+     AND v_previous.budget_name = p_budget_name AND v_previous.cost = p_cost THEN
+    v_count := LEAST(2147483647, v_previous.denial_count::bigint + 1);
+  END IF;
+  v_marker := 'permit:' || p_fence_token::text;
+  FOR probe IN 1..2 LOOP
+    EXIT WHEN NOT EXISTS (
+      SELECT 1 FROM workhorse.task_wait timer
+       WHERE timer.task_id = p_task_id AND timer.wait_name = v_marker
+      UNION ALL
+      SELECT 1 FROM workhorse.task_signal_wait signal
+       WHERE signal.task_id = p_task_id AND signal.signal_name = v_marker
+      UNION ALL
+      SELECT 1 FROM workhorse.task_human_wait human_wait
+       WHERE human_wait.task_id = p_task_id AND human_wait.token_name = v_marker
+    );
+    IF probe = 2 THEN RAISE EXCEPTION 'Checkpoint permit marker conflict'; END IF;
+    v_marker := v_marker || ':' || gen_random_uuid()::text;
+  END LOOP;
+
+  v_wake_at := v_now + interval '1 hour';
+  IF v_base < v_wake_at THEN
+    v_deficit_ms := ceil((p_cost - v_balance) * v_budget.rate_interval_ms / v_budget.rate_limit);
+    v_unit_ms := LEAST(30000, GREATEST(50,
+      ceil(p_cost::numeric * v_budget.rate_interval_ms / v_budget.rate_limit)));
+    v_window_ms := LEAST(30000, v_unit_ms * power(2::numeric, LEAST(v_count - 1, 10)));
+    v_jitter_ms := floor(random() * (v_window_ms + 1));
+    v_wake_at := LEAST(v_wake_at,
+      v_base + LEAST(3600000, v_deficit_ms + v_jitter_ms) * interval '1 millisecond');
+  END IF;
+
+  UPDATE workhorse.task_runtime runtime
+     SET state = 'scheduled', run_at = v_wake_at, fence_token = 0,
+         ready_at = NULL, sequence = NULL, worker_id = NULL, acquired_at = NULL,
+         heartbeat_at = NULL, expires_at = NULL, wait_name = v_marker,
+         permit_wait_fence = p_fence_token, attempt_timeout_at = NULL,
+         execution_used_ms = LEAST(31536000000, runtime.execution_used_ms + GREATEST(
+           0, floor(extract(epoch FROM v_now - runtime.acquired_at) * 1000)::bigint)),
+         error = NULL, updated_at = v_now
+   WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
+     AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
+     AND runtime.cancel_requested_at IS NULL AND runtime.expires_at > clock_timestamp()
+     AND (runtime.deadline_at IS NULL OR runtime.deadline_at > clock_timestamp())
+     AND (runtime.attempt_timeout_at IS NULL OR runtime.attempt_timeout_at > clock_timestamp());
+  IF NOT FOUND THEN status := 'stale'; RETURN NEXT; RETURN; END IF;
+
+  INSERT INTO workhorse.task_permit_suspension(
+    task_id, checkpoint_name, budget_name, cost, denial_count, wait_name, wake_at,
+    attempt, fence_token, worker_id, claimed_at, created_at
+  ) VALUES (
+    p_task_id, p_checkpoint_name, p_budget_name, p_cost, v_count, v_marker, v_wake_at,
+    v_runtime.current_attempt, p_fence_token, p_worker_id, v_runtime.acquired_at, v_now
+  ) ON CONFLICT (task_id) DO UPDATE SET
+    checkpoint_name = EXCLUDED.checkpoint_name, budget_name = EXCLUDED.budget_name,
+    cost = EXCLUDED.cost, denial_count = EXCLUDED.denial_count, wait_name = EXCLUDED.wait_name,
+    wake_at = EXCLUDED.wake_at, attempt = EXCLUDED.attempt, fence_token = EXCLUDED.fence_token,
+    worker_id = EXCLUDED.worker_id, claimed_at = EXCLUDED.claimed_at, created_at = EXCLUDED.created_at;
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+    VALUES (p_task_id, v_runtime.current_attempt, 'checkpoint_permit_scheduled',
+      jsonb_build_object('name', p_checkpoint_name, 'budget', p_budget_name, 'cost', p_cost,
+        'denial_count', v_count, 'wake_at', v_wake_at, 'fence_token', p_fence_token::text), v_now);
+  status := 'scheduled'; RETURN NEXT;
 END;
 $$;
 
@@ -21794,6 +21978,48 @@ CREATE OR REPLACE VIEW workhorse.dashboard_human_wait_v1 AS
      AND runtime.current_attempt = wait.attempt
    WHERE wait.completed_at IS NULL;
 
+CREATE OR REPLACE VIEW workhorse.dashboard_checkpoint_permit_v1 AS
+  SELECT permit.task_id, permit.checkpoint_name, permit.budget_name, permit.cost,
+         permit.denial_count, permit.wake_at, permit.worker_id
+    FROM workhorse.task_permit_suspension permit
+    JOIN workhorse.task_runtime runtime ON runtime.task_id = permit.task_id
+     AND runtime.state = 'scheduled' AND runtime.current_attempt = permit.attempt
+     AND runtime.wait_name = permit.wait_name AND runtime.permit_wait_fence = permit.fence_token;
+
+CREATE OR REPLACE FUNCTION workhorse.suspension_owner_v1(
+  p_task_id uuid, p_attempt integer, p_permit_wait_fence bigint, p_wait_name text
+) RETURNS TABLE (worker_id text, fence_token bigint, claimed_at timestamptz)
+LANGUAGE sql STABLE
+AS $$
+  WITH permit AS (
+    SELECT evidence.* FROM workhorse.task_permit_suspension evidence
+     WHERE evidence.task_id = p_task_id AND evidence.attempt = p_attempt
+  ), provenance AS (
+    SELECT timer.worker_id, timer.fence_token, timer.claimed_at, timer.created_at,
+           timer.wait_name AS name, false AS current_permit
+      FROM workhorse.task_wait timer WHERE timer.task_id = p_task_id AND timer.attempt = p_attempt
+    UNION ALL
+    SELECT signal.worker_id, signal.fence_token, signal.claimed_at, signal.created_at,
+           signal.signal_name, false
+      FROM workhorse.task_signal_wait signal WHERE signal.task_id = p_task_id AND signal.attempt = p_attempt
+    UNION ALL
+    SELECT human_wait.worker_id, human_wait.fence_token, human_wait.claimed_at, human_wait.created_at,
+           human_wait.token_name, false
+      FROM workhorse.task_human_wait human_wait
+     WHERE human_wait.task_id = p_task_id AND human_wait.attempt = p_attempt
+    UNION ALL
+    SELECT permit.worker_id, permit.fence_token, permit.claimed_at, permit.created_at,
+           permit.wait_name, permit.fence_token = p_permit_wait_fence AND permit.wait_name = p_wait_name
+      FROM permit
+  )
+  SELECT provenance.worker_id, provenance.fence_token, provenance.claimed_at
+    FROM provenance
+   ORDER BY (provenance.current_permit IS TRUE) DESC,
+            CASE WHEN EXISTS (SELECT 1 FROM permit) THEN provenance.fence_token END DESC,
+            provenance.created_at DESC, provenance.name DESC
+   LIMIT 1;
+$$;
+
 -- These lifecycle functions read every suspension provenance table, so the clean-install layout
 -- defines them after human waits instead of carrying incomplete earlier versions.
 CREATE OR REPLACE FUNCTION workhorse.terminalize_deadline_v1(p_task_id uuid)
@@ -21862,24 +22088,9 @@ BEGIN
     -- worker reached the handler; it closes like never-started work.
     SELECT provenance.worker_id, provenance.fence_token, provenance.claimed_at
       INTO v_worker_id, v_fence_token, v_claimed_at
-      FROM (
-        SELECT wait_row.worker_id, wait_row.fence_token, wait_row.claimed_at,
-               wait_row.created_at, wait_row.wait_name AS name
-          FROM workhorse.task_wait wait_row
-         WHERE wait_row.task_id = p_task_id AND wait_row.attempt = v_runtime.current_attempt
-        UNION ALL
-        SELECT signal.worker_id, signal.fence_token, signal.claimed_at,
-               signal.created_at, signal.signal_name AS name
-          FROM workhorse.task_signal_wait signal
-         WHERE signal.task_id = p_task_id AND signal.attempt = v_runtime.current_attempt
-        UNION ALL
-        SELECT human_wait.worker_id, human_wait.fence_token, human_wait.claimed_at,
-               human_wait.created_at, human_wait.token_name AS name
-          FROM workhorse.task_human_wait human_wait
-         WHERE human_wait.task_id = p_task_id
-           AND human_wait.attempt = v_runtime.current_attempt
-      ) provenance
-     ORDER BY provenance.created_at DESC, provenance.name DESC LIMIT 1;
+      FROM workhorse.suspension_owner_v1(
+        p_task_id, v_runtime.current_attempt, v_runtime.permit_wait_fence, v_runtime.wait_name
+      ) provenance;
     v_attributed := FOUND;
     IF NOT v_attributed THEN v_fence_token := 0; END IF;
   END IF;
@@ -21995,33 +22206,12 @@ BEGIN
       RETURN;
     END IF;
 
-    -- A suspended logical attempt retains its original worker/fence attribution in its timer or
-    -- signal or human boundary even though scheduled runtime ownership has been released. A task an
-    -- owner released through release_owned_v1 keeps attempt_started_at but retains none, because
-    -- no worker reached the handler; it closes like never-started work.
     IF v_runtime.attempt_started_at IS NOT NULL THEN
-      SELECT provenance.fence_token, provenance.worker_id, provenance.attempt,
-             provenance.claimed_at
+      SELECT provenance.fence_token, provenance.worker_id, v_runtime.current_attempt, provenance.claimed_at
         INTO v_fence_token, v_worker_id, v_attempt, v_claimed_at
-        FROM (
-          SELECT wait_row.fence_token, wait_row.worker_id, wait_row.attempt,
-                 wait_row.claimed_at, wait_row.created_at, wait_row.wait_name AS name
-            FROM workhorse.task_wait wait_row
-           WHERE wait_row.task_id = p_task_id AND wait_row.attempt = v_runtime.current_attempt
-          UNION ALL
-          SELECT signal.fence_token, signal.worker_id, signal.attempt,
-                 signal.claimed_at, signal.created_at, signal.signal_name AS name
-            FROM workhorse.task_signal_wait signal
-           WHERE signal.task_id = p_task_id AND signal.attempt = v_runtime.current_attempt
-          UNION ALL
-          SELECT human_wait.fence_token, human_wait.worker_id, human_wait.attempt,
-                 human_wait.claimed_at, human_wait.created_at, human_wait.token_name AS name
-            FROM workhorse.task_human_wait human_wait
-           WHERE human_wait.task_id = p_task_id
-             AND human_wait.attempt = v_runtime.current_attempt
-        ) provenance
-       ORDER BY provenance.created_at DESC, provenance.name DESC
-       LIMIT 1;
+        FROM workhorse.suspension_owner_v1(
+          p_task_id, v_runtime.current_attempt, v_runtime.permit_wait_fence, v_runtime.wait_name
+        ) provenance;
       IF NOT FOUND THEN v_fence_token := 0; END IF;
     END IF;
     v_envelope := workhorse.cancellation_envelope_v1(v_now, p_requested_by, p_reason);
@@ -24285,6 +24475,10 @@ BEGIN
        AND (parameters.queue_filter IS NULL OR task_rows.queue = parameters.queue_filter)
        AND (parameters.worker_filter IS NULL OR COALESCE(
          task_rows.current_worker_id,
+         CASE WHEN task_rows.wait_name IS NOT NULL THEN (
+           SELECT permit.worker_id FROM workhorse.dashboard_checkpoint_permit_v1 permit
+            WHERE permit.task_id = task_rows.id
+         ) END,
          (
            SELECT wait.worker_id FROM workhorse.dashboard_task_wait_v1 wait
             WHERE wait.task_id = task_rows.id AND wait.wait_name = task_rows.wait_name
@@ -24331,7 +24525,7 @@ BEGIN
            j.max_attempts, j.retry_policy, j.tags,
            COALESCE(r.run_at, o.run_at) AS run_at,
            r.worker_id AS current_worker_id,
-           COALESCE(r.worker_id, durable_wait.worker_id, attempt_worker.worker_id) AS worker_id,
+           COALESCE(r.worker_id, permit.worker_id, durable_wait.worker_id, attempt_worker.worker_id) AS worker_id,
            o.finished_at, COALESCE(o.error, r.error) AS error, j.created_at,
            page_ids.updated_at,
            r.wait_name, r.cancel_requested_at, r.cancel_requested_by, r.cancel_reason,
@@ -24345,6 +24539,7 @@ BEGIN
       JOIN workhorse.dashboard_task_v1 j ON j.id = page_ids.id
       LEFT JOIN workhorse.dashboard_task_runtime_v1 r ON r.task_id = j.id
       LEFT JOIN workhorse.dashboard_task_outcome_v1 o ON o.task_id = j.id
+      LEFT JOIN workhorse.dashboard_checkpoint_permit_v1 permit ON permit.task_id = j.id
       LEFT JOIN workhorse.dashboard_task_wait_v1 durable_wait
         ON durable_wait.task_id = j.id AND durable_wait.wait_name = r.wait_name
       LEFT JOIN workhorse.dashboard_signal_wait_v1 signal_wait
@@ -24524,6 +24719,10 @@ AS $$
   ), worker_tasks AS NOT MATERIALIZED (
     SELECT candidate.updated_at, candidate.queue_name, candidate.task_type, candidate.state,
            COALESCE(candidate.worker_id,
+             CASE WHEN candidate.wait_name IS NOT NULL THEN (
+               SELECT permit.worker_id FROM workhorse.dashboard_checkpoint_permit_v1 permit
+                WHERE permit.task_id = candidate.task_id
+             ) END,
              CASE WHEN candidate.wait_name IS NOT NULL THEN (
                SELECT wait.worker_id FROM workhorse.dashboard_task_wait_v1 wait
                 WHERE wait.task_id = candidate.task_id AND wait.wait_name = candidate.wait_name
@@ -25639,10 +25838,15 @@ AS $$
            progress.worker_id AS progress_worker_id,
            progress.created_at AS progress_created_at,
            progress.updated_at AS progress_updated_at,
-           signal_wait.deadline_at AS signal_wait_deadline_at
+           signal_wait.deadline_at AS signal_wait_deadline_at,
+           CASE WHEN permit.task_id IS NOT NULL THEN jsonb_build_object('checkpointPermit',
+             jsonb_build_object('name', permit.checkpoint_name, 'budget', permit.budget_name,
+               'cost', permit.cost, 'denialCount', permit.denial_count,
+               'wakeAt', workhorse.dashboard_iso_v1(permit.wake_at))) ELSE '{}'::jsonb END AS permit_detail
       FROM parameters
       JOIN workhorse.dashboard_task_v1 j ON j.id = parameters.task_id
       LEFT JOIN workhorse.dashboard_task_runtime_v1 runtime ON runtime.task_id = j.id
+      LEFT JOIN workhorse.dashboard_checkpoint_permit_v1 permit ON permit.task_id = j.id
       LEFT JOIN workhorse.dashboard_task_outcome_v1 outcome ON outcome.task_id = j.id
       LEFT JOIN workhorse.dashboard_task_progress_v1 progress ON progress.task_id = j.id
       LEFT JOIN workhorse.dashboard_signal_wait_v1 signal_wait
@@ -25801,7 +26005,8 @@ AS $$
           'requestedAt', workhorse.dashboard_iso_v1(cancel_requested_at),
           'requestedBy', NULLIF(cancel_requested_by, ''),
           'reason', NULLIF(cancel_reason, '')) END,
-        'error', workhorse.dashboard_error_without_stack_v1(runtime_error, parameters.redact)) END,
+        'error', workhorse.dashboard_error_without_stack_v1(runtime_error, parameters.redact))
+        || permit_detail END,
       'outcome', CASE WHEN outcome_state IS NOT NULL THEN jsonb_build_object(
         'state', outcome_state, 'attempt', outcome_attempt,
         'finishedAt', workhorse.dashboard_iso_v1(finished_at),
@@ -28849,6 +29054,10 @@ __outcome_scope__
        AND (parameters.queue_filter IS NULL OR task_rows.queue = parameters.queue_filter)
        AND (parameters.worker_filter IS NULL OR COALESCE(
          task_rows.current_worker_id,
+         CASE WHEN task_rows.wait_name IS NOT NULL THEN (
+           SELECT permit.worker_id FROM workhorse.dashboard_checkpoint_permit_v1 permit
+            WHERE permit.task_id = task_rows.id
+         ) END,
          (
            SELECT wait.worker_id FROM workhorse.dashboard_task_wait_v1 wait
             WHERE wait.task_id = task_rows.id AND wait.wait_name = task_rows.wait_name
@@ -28890,7 +29099,7 @@ __outcome_scope__
            j.max_attempts, j.retry_policy, j.tags,
            COALESCE(r.run_at, o.run_at) AS run_at,
            r.worker_id AS current_worker_id,
-           COALESCE(r.worker_id, durable_wait.worker_id, attempt_worker.worker_id) AS worker_id,
+           COALESCE(r.worker_id, permit.worker_id, durable_wait.worker_id, attempt_worker.worker_id) AS worker_id,
            o.finished_at, COALESCE(o.error, r.error) AS error, j.created_at,
            page_ids.updated_at,
            r.wait_name, r.cancel_requested_at, r.cancel_requested_by, r.cancel_reason,
@@ -28904,6 +29113,7 @@ __outcome_scope__
       JOIN workhorse.dashboard_task_v1 j ON j.id = page_ids.id
       LEFT JOIN workhorse.dashboard_task_runtime_v1 r ON r.task_id = j.id
       LEFT JOIN workhorse.dashboard_task_outcome_v1 o ON o.task_id = j.id
+      LEFT JOIN workhorse.dashboard_checkpoint_permit_v1 permit ON permit.task_id = j.id
       LEFT JOIN workhorse.dashboard_task_wait_v1 durable_wait
         ON durable_wait.task_id = j.id AND durable_wait.wait_name = r.wait_name
       LEFT JOIN workhorse.dashboard_signal_wait_v1 signal_wait
@@ -29584,10 +29794,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (119, 'charge the full cost of a named budget at claim'),
   (120, 'validate the budget cost of each task'),
   (121, 'add worker names to registration and dashboard reads'),
-  (122, 'validate worker names')
+  (122, 'validate worker names'),
+  (123, 'charge a named budget before a checkpoint operation')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (122) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (123) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

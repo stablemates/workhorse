@@ -1003,6 +1003,22 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
     // The fast tier
 
     [Fact]
+    public async Task ALoggerFailureCannotChangeAPermitDecision()
+    {
+        await ScalarAsync(DataSource, """
+            SELECT count(*) FROM workhorse.sync_budgets_v1('test', '[{"name":"vendor","rate":{"limit":1,"intervalMs":1000,"burst":1}}]')
+            """);
+        var id = await EnqueueAsync("failing-permit-log", null);
+        var calls = 0;
+        await using var worker = Worker(configure: options => options.LoggerFactory = new FailingLoggerFactory("workhorse.task.checkpoint_permit"));
+        worker.Handle<object?>("failing-permit-log", (context, _) =>
+            context.CheckpointAsync("page", null, new CheckpointPermit("vendor"), _ => Task.FromResult(Interlocked.Increment(ref calls))));
+        Assert.True(await worker.RunOnceAsync(Token));
+        Assert.Equal("succeeded", (await TaskAsync(DataSource, id)).Text("state"));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public async Task AFastTierTaskRefusesEachDurableCallBeforeAnyWrite()
     {
         await using (var connection = await DataSource.OpenConnectionAsync(Token))
@@ -1022,6 +1038,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             Func<Task>[] calls =
             [
                 () => context.CheckpointAsync("step", _ => Task.FromResult(1)),
+                () => context.CheckpointAsync("step", null, new CheckpointPermit("vendor"), _ => Task.FromResult(1)),
                 () => context.SetProgressAsync(1),
                 () => context.CooldownAsync("vendor", TimeSpan.FromSeconds(1)),
                 () => context.SleepAsync("nap", TimeSpan.FromSeconds(1)),
@@ -1041,7 +1058,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
 
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(["checkpoints", "progress", "cooldown", "durable waits", "signal waits"], features);
+        Assert.Equal(["checkpoints", "checkpoint permits", "progress", "cooldown", "durable waits", "signal waits"], features);
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_checkpoint WHERE task_id = $1", taskId));
     }
 

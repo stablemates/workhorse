@@ -468,12 +468,9 @@ export function describeRunNowOutcome(
   }
   if (status === "waiting") {
     return {
-      label: "Suspended at a wait",
-      summary: "This task is at a durable wait, so Workhorse kept its requested wake time",
-      exact:
-        "The task is parked at a durable wait boundary its handler asked for. Moving that boundary " +
-        "would resume the handler earlier than the code it is running asked to be resumed, so the " +
-        "wait was left exactly as it was.",
+      label: "Task suspended",
+      summary: "Workhorse cannot release a suspended task early",
+      exact: "Run now cannot end a suspension. Workhorse did not change the task.",
     };
   }
   if (status === "not_scheduled") {
@@ -762,7 +759,11 @@ function cancelRowAction(task: TaskActionTarget): TaskRowAction {
   if (task.state === "scheduled") {
     return {
       id: "cancel",
-      label: task.waitName === null ? "Cancel scheduled task…" : "Cancel task at wait…",
+      label: task.wait
+        ? "Cancel task at wait…"
+        : task.waitName === null
+          ? "Cancel scheduled task…"
+          : "Cancel suspended task…",
       unavailable: null,
       destructive,
     };
@@ -836,7 +837,9 @@ function runNowRowAction(task: TaskActionTarget, supported: boolean): TaskRowAct
       return {
         id: "run-now",
         label: "Run now",
-        unavailable: `The handler requested the durable wait ${task.waitName ?? task.wait!.name}, so the dashboard cannot shorten it.`,
+        unavailable: task.wait
+          ? `The handler requested the durable wait ${task.wait.name}, so the dashboard cannot shorten it.`
+          : "The dashboard cannot resume a suspended task early.",
         destructive,
       };
     }

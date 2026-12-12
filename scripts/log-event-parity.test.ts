@@ -114,6 +114,8 @@ describe("worker log event parity", () => {
     const events = await logEvents();
     expect(events.length).toBeGreaterThan(50);
     expect(events).toContain("workhorse.worker.registered");
+    expect(events).toContain("workhorse.task.checkpoint_permit");
+    expect(intendedGaps).not.toHaveProperty(["workhorse.task.checkpoint_permit"]);
   });
 
   it("writes every event in every SDK, apart from the intended gaps", async () => {

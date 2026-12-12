@@ -167,6 +167,7 @@ func (coordinator *batchCoordinator) handle(
 	payload any,
 	handler *HandlerContext,
 ) (any, error) {
+	handler.batch = true
 	member := &batchMember{
 		arrived: time.Now(),
 		item: BatchHandlerItem{

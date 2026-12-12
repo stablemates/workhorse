@@ -108,7 +108,7 @@ type AsyncHandler = Callable[[Any, AsyncHandlerContext], Awaitable[Json]]
 class AsyncHandlerContext
   def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>) -> None
   cancellation: AsyncCancellationToken
-  async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
@@ -294,6 +294,25 @@ class CheckpointLeaseLostError(LifecycleError)
   def __init__(self, task_id: str, checkpoint_name: str) -> None
   checkpoint_name: str  # set by __init__
   task_id: str  # set by __init__
+
+class CheckpointPermit
+  def __init__(self, budget: str, cost: int = 1) -> None
+  budget: str
+  cost: int = 1
+
+class CheckpointPermitConfigurationError(WorkhorseError)
+  def __init__(self, name: str, budget: str, cost: int, reason: Literal['missing_budget', 'no_rate', 'over_burst']) -> None
+  budget: str  # set by __init__
+  cost: int  # set by __init__
+  name: str  # set by __init__
+  reason: Literal['missing_budget', 'no_rate', 'over_burst']  # set by __init__
+
+class CheckpointPermitConflictError(WorkhorseError)
+  def __init__(self, name: str, budget: str, cost: int) -> None
+  budget: str  # set by __init__
+  cost: int  # set by __init__
+  name: str  # set by __init__
+  reason: Literal['own_budget']  # set by __init__
 
 class CheckpointValueSizeLimitError(WorkhorseError)
   def __init__(self, task_id: str, checkpoint_name: str, actual_bytes: int, max_bytes: int) -> None
@@ -576,7 +595,7 @@ type Handler = Callable[[Any, HandlerContext], Json]
 class HandlerContext
   def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>) -> None
   cancellation: CancellationToken
-  def checkpoint(self, name: str, operation: Callable[[], _TJson], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  def checkpoint(self, name: str, operation: Callable[[], _TJson], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
@@ -5003,6 +5022,7 @@ class DashboardTaskDetailCurrentRuntime(dict)
   attemptStartedAt: ForwardRef('Required[str | None]', module='dashboard_v1')
   attemptTimeoutAt: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
   cancellation: ForwardRef('Required[DashboardCancellationRequest | None]', module='dashboard_v1')
+  checkpointPermit: ForwardRef('NotRequired[DashboardTaskDetailCurrentRuntimeCheckpointPermit]', module='dashboard_v1')
   def clear(...)
   def copy(...)
   error: ForwardRef('Required[object]', module='dashboard_v1')
@@ -5023,6 +5043,26 @@ class DashboardTaskDetailCurrentRuntime(dict)
   def values(...)
   waitName: ForwardRef('Required[str | None]', module='dashboard_v1')
   workerId: ForwardRef('Required[str | None]', module='dashboard_v1')
+
+class DashboardTaskDetailCurrentRuntimeCheckpointPermit(dict)
+  def __init__(self, *args, **kwargs)
+  def __iter__(self)
+  budget: ForwardRef('Required[str]', module='dashboard_v1')
+  def clear(...)
+  def copy(...)
+  cost: ForwardRef('Required[float]', module='dashboard_v1')
+  denialCount: ForwardRef('Required[float]', module='dashboard_v1')
+  def fromkeys(type, iterable, value=None)
+  def get(self, key, default=None)
+  def items(...)
+  def keys(...)
+  name: ForwardRef('Required[str]', module='dashboard_v1')
+  def pop(...)
+  def popitem(self)
+  def setdefault(self, key, default=None)
+  def update(...)
+  def values(...)
+  wakeAt: ForwardRef('Required[str]', module='dashboard_v1')
 
 class DashboardTaskDetailDependencyLineage(dict)
   def __init__(self, *args, **kwargs)
@@ -5860,7 +5900,7 @@ class EventsInput(dict)
   def setdefault(self, key, default=None)
   taskId: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
   taskType: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
-  types: ForwardRef("NotRequired[list[Literal['enqueued', 'debounced', 'debounce_rejected', 'throttled', 'claimed', 'batch_dispatched', 'batch_failed', 'succeeded', 'failed', 'retry_scheduled', 'canceled', 'cancel_requested', 'promoted', 'lease_expired', 'released', 'deadline_exceeded', 'execution_timed_out', 'redriven', 'redrive_created', 'checkpoint_saved', 'progress_updated', 'wait_scheduled', 'wait_elapsed', 'wait_replayed', 'signal_waiting', 'signal_received', 'signal_replayed', 'signal_rejected', 'dependency_blocked', 'dependency_released', 'dependency_failed', 'dependency_canceled', 'dependency_counter_repaired', 'child_created', 'child_joined', 'children_created', 'children_joined', 'parent_linked', 'human_wait_created', 'human_wait_completed', 'human_wait_replayed', 'human_wait_rejected', 'retry', 'timeout']]]", module='dashboard_v1')
+  types: ForwardRef("NotRequired[list[Literal['enqueued', 'debounced', 'debounce_rejected', 'throttled', 'claimed', 'batch_dispatched', 'batch_failed', 'succeeded', 'failed', 'retry_scheduled', 'canceled', 'cancel_requested', 'promoted', 'lease_expired', 'released', 'deadline_exceeded', 'execution_timed_out', 'redriven', 'redrive_created', 'checkpoint_saved', 'checkpoint_permit_scheduled', 'checkpoint_permit_elapsed', 'progress_updated', 'wait_scheduled', 'wait_elapsed', 'wait_replayed', 'signal_waiting', 'signal_received', 'signal_replayed', 'signal_rejected', 'dependency_blocked', 'dependency_released', 'dependency_failed', 'dependency_canceled', 'dependency_counter_repaired', 'child_created', 'child_joined', 'children_created', 'children_joined', 'parent_linked', 'human_wait_created', 'human_wait_completed', 'human_wait_replayed', 'human_wait_rejected', 'retry', 'timeout']]]", module='dashboard_v1')
   def update(...)
   def values(...)
   window: ForwardRef("NotRequired[Literal['15m', '1h', '6h', '24h']]", module='dashboard_v1')
@@ -6987,6 +7027,20 @@ class CheckpointLeaseLostError(LifecycleError)
   checkpoint_name: str  # set by __init__
   task_id: str  # set by __init__
 
+class CheckpointPermitConfigurationError(WorkhorseError)
+  def __init__(self, name: str, budget: str, cost: int, reason: Literal['missing_budget', 'no_rate', 'over_burst']) -> None
+  budget: str  # set by __init__
+  cost: int  # set by __init__
+  name: str  # set by __init__
+  reason: Literal['missing_budget', 'no_rate', 'over_burst']  # set by __init__
+
+class CheckpointPermitConflictError(WorkhorseError)
+  def __init__(self, name: str, budget: str, cost: int) -> None
+  budget: str  # set by __init__
+  cost: int  # set by __init__
+  name: str  # set by __init__
+  reason: Literal['own_budget']  # set by __init__
+
 class CheckpointValueSizeLimitError(WorkhorseError)
   def __init__(self, task_id: str, checkpoint_name: str, actual_bytes: int, max_bytes: int) -> None
   actual_bytes: int  # set by __init__
@@ -7228,7 +7282,7 @@ class AsyncCancellationToken
 class AsyncHandlerContext
   def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>) -> None
   cancellation: AsyncCancellationToken
-  async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
@@ -7334,6 +7388,11 @@ class CancellationToken
   def raise_if_cancelled(self) -> None
   @property reason -> BaseException
   def wait(self, timeout: float | None = None) -> bool
+
+class CheckpointPermit
+  def __init__(self, budget: str, cost: int = 1) -> None
+  budget: str
+  cost: int = 1
 
 class ChildCanceled(dict)
   def __init__(self, *args, **kwargs)
@@ -7484,7 +7543,7 @@ class EnqueueResult
 class HandlerContext
   def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>) -> None
   cancellation: CancellationToken
-  def checkpoint(self, name: str, operation: Callable[[], _TJson], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  def checkpoint(self, name: str, operation: Callable[[], _TJson], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None

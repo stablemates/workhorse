@@ -214,6 +214,38 @@
         "status": "text"
       }
     },
+    "checkpoint_permit_v1": {
+      "arguments": ["uuid", "text", "bigint", "text", "text", "text", "integer", "boolean"],
+      "argumentNames": [
+        "p_task_id",
+        "p_worker_id",
+        "p_fence_token",
+        "p_checkpoint_name",
+        "p_input_fingerprint",
+        "p_budget_name",
+        "p_cost",
+        "p_suspend"
+      ],
+      "returnsColumnOrder": [
+        "status",
+        "checkpoint_value",
+        "attempt",
+        "fence_token",
+        "worker_id",
+        "created_at",
+        "input_fingerprint"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "attempt": "integer",
+        "checkpoint_value": "jsonb",
+        "created_at": "timestamptz",
+        "fence_token": "bigint",
+        "input_fingerprint": "text",
+        "status": "text",
+        "worker_id": "text"
+      }
+    },
     "claim_cold_export_segment_v1": {
       "arguments": ["text", "text", "integer", "timestamptz?"],
       "argumentNames": ["p_dataset", "p_exporter_id", "p_lease_ms", "p_now"],
@@ -3174,6 +3206,18 @@
         "worker_id": "text"
       }
     },
+    "dashboard_checkpoint_permit_v1": {
+      "kind": "view",
+      "columns": {
+        "budget_name": "text",
+        "checkpoint_name": "text",
+        "cost": "integer",
+        "denial_count": "integer",
+        "task_id": "uuid",
+        "wake_at": "timestamptz",
+        "worker_id": "text"
+      }
+    },
     "dashboard_concurrency_policy_v1": {
       "kind": "view",
       "columns": {
@@ -4032,6 +4076,7 @@
       "stats_export_text_internal_v1",
       "stats_export_worker_queues_internal_v1",
       "store_terminal_prune_slice_internal_v1",
+      "suspension_owner_v1",
       "sync_queue_health_policy_v1",
       "sync_queue_health_policy_v2",
       "sync_schedule_definitions_internal_v1",
@@ -4078,6 +4123,7 @@
       "task_group_event",
       "task_group_member",
       "task_group_shard",
+      "task_permit_suspension",
       "task_redrive",
       "terminal_hold_end",
       "terminal_prune_position",

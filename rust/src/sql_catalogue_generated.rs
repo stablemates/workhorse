@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 121;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 122;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 123;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 123;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -305,6 +305,9 @@ pub const SAVE_CHECKPOINT_V1: &str = r#"SELECT status, checkpoint_value, attempt
 
 /// `save_checkpoint_v2` (protocol)
 pub const SAVE_CHECKPOINT_V2: &str = r#"SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)"#;
+
+/// `checkpoint_permit_v1` (protocol)
+pub const CHECKPOINT_PERMIT_V1: &str = r#"SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)"#;
 
 /// `save_checkpoint_v3` (protocol)
 pub const SAVE_CHECKPOINT_V3: &str = r#"SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint, value_bytes, max_bytes FROM workhorse.save_checkpoint_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)"#;

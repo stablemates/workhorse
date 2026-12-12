@@ -1111,7 +1111,7 @@
         },
         "types": {
           "type": "array",
-          "maxItems": 44,
+          "maxItems": 46,
           "required": false
         },
         "types[]": {
@@ -1121,6 +1121,8 @@
             "batch_failed",
             "cancel_requested",
             "canceled",
+            "checkpoint_permit_elapsed",
+            "checkpoint_permit_scheduled",
             "checkpoint_saved",
             "child_created",
             "child_joined",
@@ -5799,6 +5801,24 @@
         },
         "current.runtime.cancellation.requestedBy": {
           "type": "null|string"
+        },
+        "current.runtime.checkpointPermit": {
+          "type": "object"
+        },
+        "current.runtime.checkpointPermit.budget": {
+          "type": "string"
+        },
+        "current.runtime.checkpointPermit.cost": {
+          "type": "number"
+        },
+        "current.runtime.checkpointPermit.denialCount": {
+          "type": "number"
+        },
+        "current.runtime.checkpointPermit.name": {
+          "type": "string"
+        },
+        "current.runtime.checkpointPermit.wakeAt": {
+          "type": "string"
         },
         "current.runtime.error": {
           "type": "unknown"

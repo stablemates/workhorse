@@ -1,6 +1,39 @@
 using System.Text.Json;
+using Workhorse.Internal;
+using Workhorse.Internal.Json;
 
 namespace Workhorse;
+
+/// <summary>A charge against a named budget before a checkpoint operation starts.</summary>
+public sealed class CheckpointPermit
+{
+    /// <summary>Request a charge of one token.</summary>
+    public CheckpointPermit(string budget)
+        : this(budget, 1)
+    {
+    }
+
+    /// <summary>Request a charge of 1 through 1,000,000 tokens.</summary>
+    public CheckpointPermit(string budget, int cost)
+    {
+        if (string.IsNullOrEmpty(budget) || budget.Contains('\0', StringComparison.Ordinal)
+            || Values.Bytes(budget) > 256 || Utf16.HasLoneSurrogate(budget))
+        {
+            throw new ArgumentException("budget must be 1 through 256 UTF-8 bytes without NUL", nameof(budget));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(cost, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(cost, 1_000_000);
+        Budget = budget;
+        Cost = cost;
+    }
+
+    /// <summary>The name of the budget.</summary>
+    public string Budget { get; }
+
+    /// <summary>The number of tokens for one operation.</summary>
+    public int Cost { get; }
+}
 
 /// <summary>
 /// The options of <see cref="HandlerContext.CheckpointAsync{T}(string, CheckpointOptions, Func{CancellationToken, Task{T}})"/>.

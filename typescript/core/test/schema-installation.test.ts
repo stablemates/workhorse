@@ -151,6 +151,15 @@ describe("schema installation", () => {
         "error",
         "occurred_at",
       ],
+      dashboard_checkpoint_permit_v1: [
+        "task_id",
+        "checkpoint_name",
+        "budget_name",
+        "cost",
+        "denial_count",
+        "wake_at",
+        "worker_id",
+      ],
       dashboard_concurrency_policy_v1: [
         "namespace",
         "queue_name",
@@ -863,6 +872,7 @@ describe("schema installation", () => {
       { version: 120, description: "validate the budget cost of each task" },
       { version: 121, description: "add worker names to registration and dashboard reads" },
       { version: 122, description: "validate worker names" },
+      { version: 123, description: "charge a named budget before a checkpoint operation" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

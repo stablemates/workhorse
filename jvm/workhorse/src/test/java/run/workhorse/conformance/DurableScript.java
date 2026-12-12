@@ -14,12 +14,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import run.workhorse.CheckpointOptions;
+import run.workhorse.CheckpointPermit;
 import run.workhorse.ChildOutcome;
 import run.workhorse.ChildRequest;
 import run.workhorse.ChildStatus;
@@ -333,23 +335,24 @@ final class DurableScript {
     return switch (String.valueOf(operation.get("op"))) {
       case "checkpoint" -> {
         @Nullable Object value = operation.get("value");
-        if (operation.containsKey("input")) {
-          yield context.checkpoint(
-              name,
-              Object.class,
-              CheckpointOptions.input(operation.get("input")),
-              () -> {
-                checkpointOperations.incrementAndGet();
-                return value;
-              });
-        }
-        yield context.checkpoint(
-            name,
-            Object.class,
+        Callable<@Nullable Object> callback =
             () -> {
               checkpointOperations.incrementAndGet();
               return value;
-            });
+            };
+        CheckpointOptions options =
+            operation.containsKey("input") ? CheckpointOptions.input(operation.get("input")) : null;
+        if (operation.containsKey("permit")) {
+          Map<String, @Nullable Object> permit =
+              Runner.object(operation.get("permit"), "checkpoint permit");
+          String budget = (String) Objects.requireNonNull(permit.get("budget"));
+          int cost = Objects.requireNonNull(Runner.intValue(permit.getOrDefault("cost", 1L)));
+          yield context.checkpoint(
+              name, Object.class, options, new CheckpointPermit(budget, cost), callback);
+        }
+        yield options == null
+            ? context.checkpoint(name, Object.class, callback)
+            : context.checkpoint(name, Object.class, options, callback);
       }
       case "sleep" -> {
         long millis = ((Number) Objects.requireNonNull(operation.get("durationMs"))).longValue();

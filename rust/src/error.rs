@@ -232,6 +232,10 @@ pub enum Error {
         stored_fingerprint: String,
         requested_fingerprint: String,
     },
+    #[error("Checkpoint {name} cannot charge the task budget {budget} (cost {cost}): {reason}")]
+    CheckpointPermitConflict { name: String, budget: String, cost: u32, reason: String },
+    #[error("Checkpoint {name} cannot charge budget {budget} (cost {cost}): {reason}")]
+    CheckpointPermitConfiguration { name: String, budget: String, cost: u32, reason: String },
     /// PostgreSQL cannot store a checkpoint value, because its jsonb text is above the limit. The
     /// operation already ran, and a retry would run it again with its effects, so the worker fails
     /// the task without a retry (SM-1982).
