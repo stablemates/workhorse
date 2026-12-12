@@ -46,6 +46,14 @@ than one byte, so count bytes, not characters.
   this limit. The dashboard still reads stored rows with longer names. A new redrive of a failed
   task with a longer task type is an error.
 
+### Set a minimum interval between claims
+
+In Java and Kotlin, use the Java factory `RateLimit.every(interval)` with a `java.time.Duration`.
+The rate has one token per interval and a burst of one for a queue, a key, or a named budget.
+Before the sync statement, the SDK rounds to the nearest millisecond, half up, then checks the range.
+A retry needs another token. The interval separates claims, not handler starts or HTTP requests.
+No schema change is necessary.
+
 ### Schedule catch-up and the dashboard activity chart
 
 - Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects

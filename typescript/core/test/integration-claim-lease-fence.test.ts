@@ -8,6 +8,7 @@ import {
   ExecutionTimeoutError,
   type Json,
   Queue,
+  RateLimit,
   Worker,
   type WorkerMaintenanceTelemetry,
 } from "../src/index.js";
@@ -2095,7 +2096,7 @@ describe("claim lease fence", () => {
         queue: queueName,
         rate: { limit: 100, intervalMs: 1_000, burst: 100 },
         // A key refills one token a minute, so time between the claims cannot refill key a.
-        perKey: { limit: 1, intervalMs: 60_000, burst: 1 },
+        perKey: RateLimit.every(60_000),
       },
     ]);
     const firstA = await queue.enqueue("key-rate", {}, { queue: queueName, concurrencyKey: "a" });
@@ -2113,9 +2114,10 @@ describe("claim lease fence", () => {
 
   it("consumes one queue token across competing claims and recovers by elapsed database time", async () => {
     const queueName = `rate-limit-atomic-${randomUUID()}`;
-    await queue.syncRateLimitPolicies("test", [
-      { queue: queueName, rate: { limit: 1, intervalMs: 60_000, burst: 1 } },
-    ]);
+    const rate: RateLimit = RateLimit.every(60_000);
+    expect(rate).toEqual({ limit: 1, intervalMs: 60_000, burst: 1 });
+    const [policy] = await queue.syncRateLimitPolicies("test", [{ queue: queueName, rate }]);
+    expect(policy?.rate).toEqual(rate);
     await queue.enqueueMany([
       { type: "atomic-rate", payload: { ordinal: 1 }, options: { queue: queueName } },
       { type: "atomic-rate", payload: { ordinal: 2 }, options: { queue: queueName } },
@@ -2126,6 +2128,13 @@ describe("claim lease fence", () => {
       queue.claim("atomic-rate-worker-b", { queue: queueName }),
     ]);
     expect(claims.filter((claim) => claim !== null)).toHaveLength(1);
+    await pool.query(
+      `UPDATE workhorse.admission_shard
+          SET refilled_at = clock_timestamp() - interval '30 seconds'
+        WHERE queue_name = $1`,
+      [queueName],
+    );
+    await expect(queue.claim("atomic-rate-worker-c", { queue: queueName })).resolves.toBeNull();
     await pool.query(
       `UPDATE workhorse.admission_shard
           SET refilled_at = clock_timestamp() - interval '60 seconds'
@@ -2657,13 +2666,29 @@ describe("claim lease fence", () => {
     ).resolves.toMatchObject({ rows: [{ count: "1" }] });
   });
 
+  it("keeps the rate interval in whole milliseconds from one millisecond to one day", async () => {
+    for (const intervalMs of [1, 86_400_000]) {
+      const [policy] = await queue.syncRateLimitPolicies("test", [
+        { queue: "spacing", rate: RateLimit.every(intervalMs) },
+      ]);
+      expect(policy?.rate).toEqual({ limit: 1, intervalMs, burst: 1 });
+    }
+    for (const intervalMs of [-1, 0, 1.5, 86_400_001]) {
+      await expect(
+        queue.syncRateLimitPolicies("test", [
+          { queue: "spacing", rate: RateLimit.every(intervalMs) },
+        ]),
+      ).rejects.toThrow(/bounded positive integers/);
+    }
+  });
+
   it("charges retries as new starts and validates deployment ownership", async () => {
     const queueName = `rate-limit-retry-${randomUUID()}`;
     // A 100 ms interval let an ordinary CI stall refill the bucket before the assertion that the
     // retry is still charged, and made the refill itself a fixed sleep. An interval no stall can
     // outlast, plus an explicit refill-clock rewind, asserts the same charge deterministically.
     await queue.syncRateLimitPolicies("deployment-a", [
-      { queue: queueName, rate: { limit: 1, intervalMs: 60_000, burst: 1 } },
+      { queue: queueName, rate: RateLimit.every(60_000) },
     ]);
     await expect(
       queue.syncRateLimitPolicies("deployment-b", [

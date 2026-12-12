@@ -271,7 +271,6 @@ export type {
   BudgetStatus,
   ConcurrencyPolicy,
   ConcurrencyPolicyDefinition,
-  RateLimit,
   RateLimitPolicy,
   RateLimitPolicyDefinition,
   RateLimitStatus,
@@ -397,6 +396,7 @@ export {
   MAX_REDRIVE_BATCH_SIZE,
   MAX_REDRIVE_REQUEST_ID_BYTES,
   MAX_WAIT_DURATION_MS,
+  RateLimit,
 } from "./types.js";
 
 // Deprecated 0.x names for the ten types Python and Go already agreed on (WH-590).

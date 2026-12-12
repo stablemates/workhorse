@@ -682,12 +682,12 @@ class QueueDatabaseTest {
     String namespace = unique("rate");
     String name = unique("queue");
     RateLimit rate = new RateLimit(10, Duration.ofSeconds(1), 20);
-    RateLimit perKey = new RateLimit(1, Duration.ofMillis(250), 1);
+    RateLimit perKey = RateLimit.every(Duration.ofNanos(249_500_000));
     List<RateLimitPolicy> stored =
         queue.syncRateLimitPolicies(
             namespace, List.of(new RateLimitPolicyDefinition(name, rate, perKey)));
     assertEquals(rate, stored.get(0).rate());
-    assertEquals(perKey, stored.get(0).perKey());
+    assertEquals(new RateLimit(1, Duration.ofMillis(250), 1), stored.get(0).perKey());
     assertEquals(stored, queue.listRateLimitPolicies(List.of(name)));
     assertTrue(queue.listRateLimitPolicies(List.of()).containsAll(stored));
     assertThrows(
@@ -695,8 +695,7 @@ class QueueDatabaseTest {
         () ->
             queue.syncRateLimitPolicies(
                 namespace,
-                List.of(
-                    new RateLimitPolicyDefinition(name, new RateLimit(1, Duration.ofDays(2), 1)))));
+                List.of(new RateLimitPolicyDefinition(name, RateLimit.every(Duration.ofDays(2))))));
     assertEquals(List.of(), queue.syncRateLimitPolicies(namespace, List.of(), true));
     assertEquals(List.of(), queue.listRateLimitPolicies(List.of(name)));
   }

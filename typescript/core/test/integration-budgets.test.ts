@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { RateLimit } from "../src/index.js";
 import { SQL_STATEMENTS } from "../src/queue/sql-catalogue.generated.js";
 import {
   gateBudgetCharge,
@@ -260,9 +261,7 @@ describe("named budgets", () => {
     const budget = `budget-rate-${randomUUID()}`;
     const queueA = `budget-rate-a-${randomUUID()}`;
     const queueB = `budget-rate-b-${randomUUID()}`;
-    await queue.syncBudgets("budget-test", [
-      { name: budget, rate: { limit: 1, intervalMs: 60_000, burst: 1 } },
-    ]);
+    await queue.syncBudgets("budget-test", [{ name: budget, rate: RateLimit.every(60_000) }]);
     await queue.enqueue("rated", null, { queue: queueA, budget });
     await queue.enqueue("rated", null, { queue: queueB, budget });
 

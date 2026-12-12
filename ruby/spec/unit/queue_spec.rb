@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "bigdecimal"
+
 RSpec.describe Stablemates::Workhorse::Queue do
   task = "0190a6f8-0000-7000-8000-000000000001"
 
@@ -168,6 +170,51 @@ RSpec.describe Stablemates::Workhorse::Queue do
       ["app", '[{"queue":"q","rate":{"limit":10,"intervalMs":1000,"burst":20},"perKey":null}]', "false"],
       ["app", '[{"name":"b","maxActive":null,"rate":{"limit":10,"intervalMs":1000,"burst":20}}]', "true"]
     ])
+  end
+
+  describe "minimum claim intervals" do
+    let(:executor) { FakeExecutor.new }
+    let(:queue) { described_class.new(executor) }
+
+    def rates(interval)
+      [W::RateLimit.every(interval), W::RateLimit.new(limit: 1, interval: interval, burst: 1)]
+    end
+
+    it "keeps the supplied interval until sync" do
+      [0.5005, Rational(1001, 2000), BigDecimal("0.5005")].each do |interval|
+        expect(W::RateLimit.every(interval).interval).to equal(interval)
+      end
+    end
+
+    [
+      [1, 1000], [0.5005, 500], [Rational(1001, 2000), 501], [BigDecimal("0.5005"), 501],
+      [0.0005, 1], [BigDecimal("86400.000499999999"), 86_400_000]
+    ].each do |interval, milliseconds|
+      it "sends #{interval.inspect} seconds as #{milliseconds} ms for both constructors" do
+        rates(interval).each do |rate|
+          queue.sync_rate_limit_policies("app", [W::RateLimitPolicyDefinition.new(queue: "q", rate: rate, per_key: rate)])
+          queue.sync_budgets("app", [W::BudgetDefinition.new(name: "b", rate: rate)])
+        end
+        document = {"limit" => 1, "intervalMs" => milliseconds, "burst" => 1}
+        expect(executor.statements.map { |_, params| JSON.parse(params[1]).first }).to eq([
+          {"queue" => "q", "rate" => document, "perKey" => document},
+          {"name" => "b", "maxActive" => nil, "rate" => document}
+        ] * 2)
+      end
+    end
+
+    it "refuses invalid intervals before a policy or budget statement" do
+      [-0.0001, 0, 0.0004, 86_400.0005, BigDecimal("86400.0005"), Rational(172_800_001, 2000),
+        Float::INFINITY, Float::NAN, BigDecimal("NaN")].each do |interval|
+        rates(interval).each do |rate|
+          policy = W::RateLimitPolicyDefinition.new(queue: "q", rate: W::RateLimit.every(1), per_key: rate)
+          expect { queue.sync_rate_limit_policies("app", [policy]) }.to raise_error(ArgumentError, /per key interval/)
+          budget = W::BudgetDefinition.new(name: "b", rate: rate)
+          expect { queue.sync_budgets("app", [budget]) }.to raise_error(ArgumentError, /rate interval/)
+        end
+      end
+      expect(executor.statements).to be_empty
+    end
   end
 
   it "refuses an invalid policy sync before any statement" do

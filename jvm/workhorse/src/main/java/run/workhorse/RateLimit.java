@@ -10,4 +10,14 @@ import java.time.Duration;
  * @param interval the interval, 1 millisecond to 1 day
  * @param burst the reserve, 1 to 1,000,000
  */
-public record RateLimit(int limit, Duration interval, int burst) {}
+public record RateLimit(int limit, Duration interval, int burst) {
+  /**
+   * Sets the minimum interval between claims, including retries.
+   *
+   * @param interval the interval, 1 millisecond to 1 day
+   * @return a rate limit with one token per interval and a burst of one
+   */
+  public static RateLimit every(Duration interval) {
+    return new RateLimit(1, interval, 1);
+  }
+}

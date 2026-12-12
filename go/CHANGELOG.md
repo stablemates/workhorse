@@ -16,6 +16,14 @@ migrations, and inside a major line a migration only adds.
 If PostgreSQL refuses a fused completion with `P1007`, the worker now uses `complete_v1` even if
 the error names another feature or has no detail (SM-2134). The worker uses the same handler result.
 
+### Set a minimum interval between claims
+
+Use `workhorse.RateLimitEvery(intervalMS)` for a queue, a key, or a named budget.
+Specify the interval in whole milliseconds. PostgreSQL checks the range at synchronization.
+The rate has one token per interval and a burst of one.
+A retry needs another token. The interval separates claims, not handler starts or HTTP requests.
+No schema change is necessary.
+
 ### Schedule catch-up and the dashboard activity chart
 
 - Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects

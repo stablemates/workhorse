@@ -57,6 +57,15 @@ The `rate` bucket adds `limit` tokens in each `intervalMs`. `burst` sets the max
 tokens after an idle period. Thus, a quiet hour gives a limited number of immediate starts.
 `perKey` is optional. It adds one bucket for each key, as the next section shows.
 
+To prevent a burst of claims after idle time, set a minimum interval between claims. For example,
+`RateLimit.every(1_000)` in TypeScript lets PostgreSQL admit one claim. The same bucket cannot
+admit another claim for at least one second. Use this setting for a queue `rate`, a `perKey`
+bucket, or the `rate` of a shared budget. A retry needs another token.
+
+The interval separates claim admissions, not handler starts or HTTP requests. A worker can delay
+the first handler after its claim. The next handler can then start soon after the first one.
+If the provider requires a gap between requests, enforce that gap where you send them.
+
 <details>
 <summary>Reference: bucket fields, refill, and consumption</summary>
 
@@ -69,6 +78,32 @@ tokens after an idle period. Thus, a quiet hour gives a limited number of immedi
 | `burst`      | `rate_burst`, `per_key_burst`             | Tokens kept after idle time. 1 to 1,000,000. |
 
 The three `perKey` columns are all set or all null.
+
+**Minimum claim interval.** Each factory sets `limit` and `burst` to 1. These calls set the same
+interval for a queue, a key, or a budget:
+
+| SDK             | One second between claims                    |
+| --------------- | -------------------------------------------- |
+| TypeScript      | `RateLimit.every(1_000)`                     |
+| Python          | `RateLimit.every(1_000)`                     |
+| Go              | `workhorse.RateLimitEvery(1_000)`            |
+| Rust            | `RateLimit::every(1_000)`                    |
+| Ruby            | `Stablemates::Workhorse::RateLimit.every(1)` |
+| Java and Kotlin | `RateLimit.every(Duration.ofSeconds(1))`     |
+| .NET            | `RateLimit.Every(TimeSpan.FromSeconds(1))`   |
+
+Each factory keeps the supplied interval until synchronization. TypeScript, Python, Go, and Rust
+take whole milliseconds. PostgreSQL checks the integer value and range for rates it receives.
+An SDK can reject a value that it cannot encode.
+In Go, assign the result to a variable. Use its address for `PerKey` or a budget's `Rate`.
+
+Ruby takes `Numeric` seconds. Java and Kotlin use the same Java factory with `java.time.Duration`.
+C# takes a `TimeSpan`. These SDKs reject negative durations. They round to the nearest millisecond,
+half up, then check the range before they send the synchronization statement.
+
+Ruby rejects nonfinite seconds. Both `RateLimit.every` and `RateLimit.new` keep `Integer`,
+`Rational`, and `BigDecimal` values exact until rounding. A `Float` can lose precision during
+multiplication. For example, `BigDecimal("0.5005")` gives 501 ms, but `0.5005` gives 500 ms.
 
 **Refill.** `rate_limit_bucket_v1` refills a bucket in these steps:
 
@@ -176,6 +211,12 @@ In Python, use `Queue.sync_rate_limit_policies` or `AsyncQueue.sync_rate_limit_p
 connection that your application owns. `Queue.list_rate_limit_policies` and
 `AsyncQueue.list_rate_limit_policies` return the stored definitions.
 
+In Rust, use `Queue::sync_rate_limit_policies` and `Queue::list_rate_limit_policies`. In Ruby, use
+`Queue#sync_rate_limit_policies` and `Queue#list_rate_limit_policies`.
+
+In Java, use `Queue.syncRateLimitPolicies` and `Queue.listRateLimitPolicies`. In Kotlin, use
+`Queue.syncRateLimitPoliciesSuspend` and `Queue.listRateLimitPoliciesSuspend`.
+
 In C#, use `Queue.SyncRateLimitPoliciesAsync`. `Queue.ListRateLimitPoliciesAsync` returns the stored
 definitions.
 
@@ -193,13 +234,18 @@ with a full burst.
 | TypeScript | `Queue.syncRateLimitPolicies(namespace, definitions, { prune })`                                   | `Queue.listRateLimitPolicies(queueNames)`                                   |
 | Python     | `Queue.sync_rate_limit_policies(namespace, definitions, prune=True)`, and the same on `AsyncQueue` | `Queue.list_rate_limit_policies(queue_names)`, and the same on `AsyncQueue` |
 | Go         | `Queue.SyncRateLimitPolicies(ctx, namespace, definitions, options...)`                             | `Queue.ListRateLimitPolicies(ctx, queueNames)`                              |
+| Rust       | `Queue::sync_rate_limit_policies(namespace, definitions, prune)`                                   | `Queue::list_rate_limit_policies(queues)`                                   |
+| Ruby       | `Queue#sync_rate_limit_policies(namespace, definitions, prune: true)`                              | `Queue#list_rate_limit_policies(queues: nil)`                               |
+| Java       | `Queue.syncRateLimitPolicies(namespace, definitions, prune)`                                       | `Queue.listRateLimitPolicies(queues)`                                       |
+| Kotlin     | `Queue.syncRateLimitPoliciesSuspend(namespace, definitions, prune, connection)`                    | `Queue.listRateLimitPoliciesSuspend(queues, connection)`                    |
 | .NET       | `Queue.SyncRateLimitPoliciesAsync(namespace, definitions, prune)`                                  | `Queue.ListRateLimitPoliciesAsync(queues)`                                  |
 
 - Every SDK wraps `sync_rate_limit_policies_v1(namespace, definitions, prune)`.
 - A definition contains only `queue`, `rate`, and optional `perKey`.
 - One call accepts at most 10,000 unique queues.
 - The call rejects a queue that another namespace owns.
-- Pruning is on by default. It removes the namespace's policies that the call omits.
+- Rust requires a `prune` argument. The other SDKs prune by default. Pruning removes the
+  namespace's policies that the call omits.
 - The call rebalances the admission shards of every queue it changes.
 - For each queue whose rate changed, the call reads `clock_timestamp()` one time. It refills the
   shards and key buckets of the queue to that reading at the old rate. The new rate applies from
@@ -208,7 +254,7 @@ with a full burst.
 - A listing has no implicit result cap. An omitted or empty list of names reads every policy.
 - A fast-tier queue rejects a rate-limit policy with `P1007`.
 
-More detail: [Data model: Synchronization](../architecture/data-model.md#synchronization-1) and [Schema and SQL protocol: .NET queue](../architecture/schema-and-protocol.md#net-queue).
+More detail: [Data model: Synchronization](../architecture/data-model.md#synchronization-1), [Data model: Listing](../architecture/data-model.md#listing-2), and [Schema and SQL protocol: .NET queue](../architecture/schema-and-protocol.md#net-queue).
 
 </details>
 

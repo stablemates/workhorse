@@ -267,6 +267,13 @@ export interface RateLimit {
   burst: number;
 }
 
+export const RateLimit = {
+  /** Require at least `intervalMs` between claims, including retries. */
+  every(intervalMs: number): RateLimit {
+    return { limit: 1, intervalMs, burst: 1 };
+  },
+};
+
 /** One queue's deployment-synchronized start-rate budget. */
 export interface RateLimitPolicyDefinition {
   queue: string;

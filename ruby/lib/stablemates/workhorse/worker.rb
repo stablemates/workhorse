@@ -2431,22 +2431,9 @@ module Stablemates
       # millisecond, half up. A negative delay is refused also when it rounds to 0 (ADR 0111).
       # A real value other than a Float converts exactly, so 500.5 ms is 501 ms.
       def retry_delay_milliseconds(delay)
-        negative = delay.is_a?(Numeric) && delay.respond_to?(:negative?) && delay.negative?
-        exact = exact_retry_delay_milliseconds(delay) unless negative
-        return exact if exact && RETRY_DELAY_RANGE.cover?(exact)
-        raise ArgumentError, RETRY_DELAY_REFUSAL if negative || exact
+        raise ArgumentError, RETRY_DELAY_REFUSAL if delay.is_a?(Numeric) && delay.respond_to?(:negative?) && delay.negative?
 
-        Values.milliseconds(delay, "retry_delay", RETRY_DELAY_RANGE)
-      end
-
-      # Whole milliseconds of an Integer, Rational, or BigDecimal count of seconds, rounded half up.
-      # Returns nil for a Float or for a value without an exact Rational form.
-      def exact_retry_delay_milliseconds(delay)
-        return nil if !delay.is_a?(Numeric) || delay.is_a?(Float) || !delay.real?
-
-        (delay.to_r * 1000).round(half: :up)
-      rescue NoMethodError, RangeError
-        nil
+        Values.milliseconds(delay, "retry_delay", RETRY_DELAY_RANGE, exact: true)
       end
 
       def error_envelope(error, redact)

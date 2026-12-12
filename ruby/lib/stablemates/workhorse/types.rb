@@ -97,7 +97,10 @@ module Stablemates
 
     # A token bucket: +limit+ admissions per +interval+ seconds, with at most +burst+ in reserve.
     # PostgreSQL stores the interval in whole milliseconds.
-    RateLimit = Data.define(:limit, :interval, :burst)
+    RateLimit = Data.define(:limit, :interval, :burst) do
+      # Require at least +interval+ seconds between claims, including retries.
+      def self.every(interval) = new(limit: 1, interval: interval, burst: 1)
+    end
 
     # The concurrency limit a sync gives one queue. +max_active_per_key+ may be nil.
     ConcurrencyPolicyDefinition = Data.define(:queue, :max_active, :max_active_per_key) do
@@ -237,13 +240,22 @@ module Stablemates
       # Whole milliseconds from a finite Numeric count of seconds, within +range+ milliseconds.
       # An ActiveSupport::Duration is Numeric and converts the same way. An endless +range+ has
       # only a lower limit.
-      def milliseconds(value, label, range)
-        milliseconds = whole_milliseconds(value)
+      def milliseconds(value, label, range, exact: false)
+        milliseconds = exact_milliseconds(value) if exact
+        milliseconds ||= whole_milliseconds(value)
         return milliseconds if milliseconds && range.cover?(milliseconds)
 
         limits = range.end.nil? ? "of at least #{seconds(range.begin)}" :
           "between #{seconds(range.begin)} and #{seconds(range.end)}"
         raise ArgumentError, "#{label} must be a finite Numeric count of seconds #{limits}"
+      end
+
+      def exact_milliseconds(value)
+        return nil if !value.is_a?(Numeric) || value.is_a?(Float) || !value.real?
+
+        (value.to_r * 1000).round(half: :up)
+      rescue NoMethodError, RangeError
+        nil
       end
 
       def whole_milliseconds(value)

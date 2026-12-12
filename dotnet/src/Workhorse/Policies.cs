@@ -14,6 +14,9 @@ public sealed record RateLimit
 
     /// <summary>The reserve, 1 to 1,000,000.</summary>
     public required int Burst { get; init; }
+
+    /// <summary>Sets the minimum interval between claims, including retries.</summary>
+    public static RateLimit Every(TimeSpan interval) => new() { Limit = 1, Interval = interval, Burst = 1 };
 }
 
 /// <summary>The concurrency limit that a sync gives one queue.</summary>

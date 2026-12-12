@@ -194,6 +194,7 @@ RSpec.describe W::Worker do
       expect(override(Rational(14, 10_000))).to eq(1)
       expect(override(Rational(15, 10_000))).to eq(2)
       expect(override(Rational(1001, 2000))).to eq(501)
+      expect(override(0.5005)).to eq(500)
       expect(override(0.0015)).to eq(2)
       expect(worker(retry_delay: Rational(1001, 2000)).send(:retry_delay_override, task)).to eq(501)
       expect(override(BigDecimal("0.5005"))).to eq(501)

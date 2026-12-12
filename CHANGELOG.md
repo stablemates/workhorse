@@ -63,6 +63,14 @@ name, as the other SDKs do (SM-2136). Enqueue requests and schedules use the cli
 A child task uses the queue of its parent. A task that a handler adds to its task group uses
 the queue of the member task. This change needs no schema upgrade.
 
+### Set a minimum interval between claims
+
+Use `RateLimit.every(intervalMs)` for a queue, a key, or a named budget.
+Specify the interval in whole milliseconds. PostgreSQL checks the range at synchronization.
+The rate has one token per interval and a burst of one.
+A retry needs another token. The interval separates claims, not handler starts or HTTP requests.
+No schema change is necessary.
+
 ### The activity chart and the task lists use the same worker
 
 Before, a worker filter could hide a task in the activity chart during a retry or a durable wait.
