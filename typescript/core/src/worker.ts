@@ -1904,6 +1904,7 @@ export class Worker {
         ...taskSpanAttributes(task),
       },
       async (span) => {
+        span.setAttribute("workhorse.handler.outcome", "unknown");
         this.logSink.debug("workhorse.handler.started", "Task handler started", {
           ...taskSpanAttributes(task),
           "workhorse.queue.name": task.queue,
@@ -2158,14 +2159,15 @@ export class Worker {
     attempt: TaskAttempt,
   ): Promise<void> {
     const released = await this.queue.releaseOwned(task, this.workerId);
+    if (released === "stale") {
+      span.setAttribute("workhorse.handler.outcome", await attempt.reconcileStale());
+      return;
+    }
     span.setAttribute("workhorse.handler.outcome", released);
     if (released === "cancel_requested") {
       if (!(await attempt.acknowledgeRequestedCancellation())) {
         span.setAttribute("workhorse.handler.outcome", "stale");
       }
-    } else if (released === "stale") {
-      // A lease that lapsed under an unchanged fence can still settle a due boundary.
-      span.setAttribute("workhorse.handler.outcome", await attempt.reconcileStale());
     } else attempt.recordRelease(released);
   }
 
@@ -2351,14 +2353,15 @@ export class Worker {
       throw new Error(`retryDelayMs must return a safe integer ${RETRY_DELAY_RANGE}, or undefined`);
     }
     const failed = await this.queue.fail(task, this.workerId, error, delay);
+    if (failed === "stale") {
+      span.setAttribute("workhorse.handler.outcome", await attempt.reconcileStale());
+      return;
+    }
     span.setAttribute("workhorse.handler.outcome", failed);
     if (failed === "cancel_requested") {
       if (!(await attempt.acknowledgeRequestedCancellation())) {
         span.setAttribute("workhorse.handler.outcome", "stale");
       }
-    } else if (failed === "stale") {
-      // A lease that lapsed under an unchanged fence can still settle a due boundary.
-      span.setAttribute("workhorse.handler.outcome", await attempt.reconcileStale());
     } else attempt.recordFailure(failed);
   }
 

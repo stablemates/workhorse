@@ -63,6 +63,12 @@ No schema change is necessary.
 
 The minimum schema version for the SDK remains 114.
 
+### The failure record gets the context of the retry span
+
+The worker now writes `workhorse.task.failure_processed` inside the `workhorse.retry` span
+(SM-2133). A logger that reads the current trace context gets the span ID of the retry instead of
+the span ID of the handler.
+
 ### The worker spans mark an error, and the routine metrics get their own loop label
 
 A trace query on the error status now finds each failed statement in a worker span. If an error

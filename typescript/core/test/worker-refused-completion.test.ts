@@ -81,6 +81,39 @@ function recordTelemetry(): { recorded: Recorded; unregister: () => void } {
   return { recorded, unregister: registerTelemetryProvider(provider) };
 }
 
+describe("handler span after a settlement error", () => {
+  let unregister: (() => void) | undefined;
+  afterEach(() => unregister?.());
+
+  it.each(["complete", "fail", "reconcile"])("records unknown when %s fails", async (operation) => {
+    const telemetry = recordTelemetry();
+    unregister = telemetry.unregister;
+    const error = new Error("settlement failed");
+    const reject = async () => {
+      throw error;
+    };
+    const queue = {
+      defaultQueue: "default",
+      claim: async () => task,
+      complete: reject,
+      fail: operation === "fail" ? reject : async () => "stale",
+      expireOwned: reject,
+      heartbeatStatus: async () => "renewed",
+      tick: async () => [],
+      runMaintenance: async () => [],
+    } as unknown as WorkerQueueApi;
+    const worker = new Worker(queue, { registryIntervalMs: 0 }).handle(task.type, async () => {
+      if (operation !== "complete") throw new Error("handler failed");
+      return null;
+    });
+
+    await expect(worker.runOnce()).rejects.toThrow(error);
+    expect(telemetry.recorded.handlerSpan["workhorse.handler.outcome"]).toBe("unknown");
+    expect(telemetry.recorded.durationOutcomes).toEqual(["unknown"]);
+    expect(telemetry.recorded.executionOutcomes).toEqual([]);
+  });
+});
+
 // complete_v1 refuses the result, and no heartbeat delivered an outcome. As in Python, Ruby, the
 // JVM, and .NET, the worker asks expire_owned_v1 for the cause, and acknowledges a requested
 // cancellation. It sends nothing to fail_v1. A lost lease is an outcome, not an error, so the

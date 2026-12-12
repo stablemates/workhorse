@@ -929,6 +929,15 @@ so that SDK span limits can match it.
 
 #### Handler span status
 
+If the first settlement write fails, each worker sets `workhorse.handler.outcome` to `unknown`
+on the `workhorse.handler` span. A `stale` answer of `fail_v2` or `release_owned_v1` starts a
+reconciliation. The worker checks whether a cancellation, a deadline, or an attempt timeout caused
+the refusal. If a statement of that check fails, the span outcome is `unknown`, not `stale`.
+
+If the first write instead answers `cancel_requested` and `acknowledge_cancel_v1` fails, the span
+keeps `cancel_requested` in TypeScript, Go, Rust, the JVM, and .NET. Python and Ruby record
+`unknown`. This is not a reconciliation of a `stale` answer.
+
 The `workhorse.handler` span gets the error status and an `exception` event in these cases only:
 
 1. The handler fails, and the worker sends the failure to `fail_v1`. The worker records the handler
@@ -1088,9 +1097,8 @@ The handler span outcome has the values of the TypeScript span, not the metric o
 `scheduled`, or `released`. A reconciliation sets the cause that it settled. A lost lease is `stale`,
 and an attempt timeout is `timeout_exceeded`. A cancellation that a heartbeat or an expiry
 request delivered is `canceled` only after PostgreSQL accepts its acknowledgement. A refused
-acknowledgement is `stale`, and a failed request is `unknown`. The span outcome can differ from the
-metric outcome: an attempt without an outcome has the metric outcome `unknown`, but its span keeps
-the last status that PostgreSQL returned, such as `stale`, or `unknown` when no status came.
+acknowledgement is `stale`, and a failed request is `unknown`. If the reconciliation fails, the
+span and the duration metric both have the outcome `unknown`.
 
 The `workhorse.retry` span is a child of the handler span. It carries `workhorse.task.id`,
 `workhorse.task.type`, `workhorse.task.attempt`, and `workhorse.retry.outcome`, as the TypeScript
@@ -1159,8 +1167,7 @@ The handler span also carries the bounded `workhorse.handler.outcome` (SM-2109).
 it empty, and `SpanOutcome::record` in `rust/src/worker/execute.rs` records it when the attempt
 settles. It has the values of the Go span, as [Go spans](#go-spans) states. Thus a `fail_v2` or
 `release_owned_v1` answer gives the status that PostgreSQL returned, such as `ready`, `scheduled`,
-or `released`. An attempt without an outcome keeps the last status that PostgreSQL returned, or
-`unknown` when no status came.
+or `released`. If the reconciliation fails, the span outcome is `unknown`.
 
 The `workhorse.retry` span is a child of the handler span. It carries `workhorse.task.id`,
 `workhorse.task.type`, `workhorse.task.attempt`, and `workhorse.retry.outcome`, as the TypeScript
@@ -1262,6 +1269,15 @@ acknowledge also leaves the attempt without an outcome. The worker still writes
 outcome, so the worker writes the execution record also then. For one attempt, each of the seven
 workers writes `workhorse.task.execution_finished` first and `workhorse.handler.finished` last.
 
+Each worker writes `workhorse.task.failure_processed` inside the `workhorse.retry` span. A logger
+that reads the current trace context can attach the trace ID and span ID of that span to the record.
+For this write, Ruby and the JVM update `workhorse.tasks.failed` and `workhorse.tasks.retried`
+after the span ends. The other five workers update these counters inside the span.
+If `release_owned_v1` answers `stale`, each worker writes `workhorse.task.release_processed` before
+it starts the reconciliation. The record gives the release status, not the result of the check.
+The [settlement records and spans](../parity.md#settlement-records-and-spans) table explains why
+Go and Rust can write two acknowledgement records during that check.
+
 A heartbeat can deliver a cancellation before the worker calls `acknowledge_cancel_v1`. The
 `workhorse.handler` span gets the outcome `canceled` only after PostgreSQL accepts that
 acknowledgement. If the acknowledgement is not accepted, the worker settled nothing, and lease
@@ -1274,8 +1290,7 @@ recovery settles the task later:
 | The statement fails   | `unknown`    | `unknown`                    | not counted                    |
 
 The table describes each of the seven workers. A refused acknowledgement gives the span no error status, as
-[Handler span status](#handler-span-status) states. When the statement fails, the TypeScript span gets no outcome, as after any failed
-settlement, and the Python, Go, Rust, Ruby, JVM, and .NET spans get `unknown`. The table covers the direct settlement of a
+[Handler span status](#handler-span-status) states. The table covers the direct settlement of a
 delivered cancellation. During the reconciliation of a refused settlement, a refused acknowledgement
 is a lost lease: the metric outcome is `lease_lost` and the span outcome is `stale`, as
 [the lifecycle](lifecycle.md) states. This rule also applies when a heartbeat delivered the

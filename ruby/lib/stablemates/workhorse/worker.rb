@@ -2386,14 +2386,14 @@ module Stablemates
         state = Telemetry.span("workhorse.retry", Telemetry.task_span_attributes(task)) do |span|
           state = fenced_row(SqlCatalogue::FAIL_V2, task, JSON.generate(envelope), delay&.to_s)["state"]
           Telemetry.set_attribute(span, "workhorse.retry.outcome", state.to_s)
+          log(:info, "workhorse.task.failure_processed", "Task attempt failure processed",
+            Telemetry.task_log_attributes(task).merge("workhorse.attempt.outcome" => state))
           state
         end
         retried = %w[ready scheduled].include?(state)
         Telemetry.add("workhorse.tasks.failed", 1,
           Telemetry.task_metric_attributes(task).merge("workhorse.attempt.outcome" => state))
         Telemetry.add("workhorse.tasks.retried", 1, Telemetry.task_metric_attributes(task)) if retried
-        log(:info, "workhorse.task.failure_processed", "Task attempt failure processed",
-          Telemetry.task_log_attributes(task).merge("workhorse.attempt.outcome" => state))
         if retried
           arbiter.submit(:retry)
           return state

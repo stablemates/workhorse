@@ -191,6 +191,15 @@ name in at most two lines, or a dash when the group has no name. The detail page
 shows "Task group" above the name, and shows the name in at most three lines. The full name and the
 full ID show when the pointer is on them.
 
+### The worker records a release before it checks the cause of a refusal
+
+If `release_owned_v1` answers `stale`, the worker now writes `workhorse.task.release_processed`
+before the reconciliation. If the reconciliation of a release or failure fails, the handler span
+now records `unknown` instead of `stale` (SM-2130).
+
+If an error stops dispatch during the notification delay, the worker no longer sends the delayed
+claim. Tasks that the worker already claimed still run.
+
 ### An exception event of a span holds only the error type
 
 An error can hold any text, also a value of a task. Before, the `exception` event of the

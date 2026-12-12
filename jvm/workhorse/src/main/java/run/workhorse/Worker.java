@@ -3534,16 +3534,18 @@ public final class Worker implements AutoCloseable {
     telemetry.handlerFailure(task, error);
     String envelope = Json.write(failureEnvelope(error, task.redactErrorDetails()));
     Long delay = replayConflict(error) != null ? Long.valueOf(-1) : retryDelayOverride(task);
+    String state = telemetry.fail(task, () -> writeFailure(task, envelope, delay));
+    if ("ready".equals(state) || "scheduled".equals(state)) {
+      arbiter.submit(Outcome.RETRY);
+    } else {
+      settleStatus(task, state, arbiter, "fail", Set.of("failed"), Outcome.FAILED, ownership);
+    }
+  }
+
+  private @Nullable String writeFailure(ClaimedTask task, String envelope, @Nullable Long delay) {
     String state =
-        telemetry.fail(
-            task,
-            () ->
-                fencedRow(
-                        SqlCatalogue.FAIL_V2,
-                        task,
-                        envelope,
-                        delay == null ? null : Long.toString(delay))
-                    .text("state"));
+        fencedRow(SqlCatalogue.FAIL_V2, task, envelope, delay == null ? null : Long.toString(delay))
+            .text("state");
     Map<String, @Nullable Object> attributes = taskAttributes(task);
     attributes.put("workhorse.attempt.outcome", state);
     log(
@@ -3551,11 +3553,7 @@ public final class Worker implements AutoCloseable {
         "workhorse.task.failure_processed",
         "Task attempt failure processed",
         attributes);
-    if ("ready".equals(state) || "scheduled".equals(state)) {
-      arbiter.submit(Outcome.RETRY);
-    } else {
-      settleStatus(task, state, arbiter, "fail", Set.of("failed"), Outcome.FAILED, ownership);
-    }
+    return state;
   }
 
   private @Nullable Long retryDelayOverride(ClaimedTask task) {

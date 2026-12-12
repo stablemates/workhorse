@@ -20,6 +20,8 @@ module RecordedTelemetry
   end
 
   class RecordedSpan < OpenTelemetry::Trace::Span
+    attr_reader :record
+
     def initialize(record, context)
       super(span_context: context)
       @record = record
@@ -819,6 +821,20 @@ RSpec.describe "Worker runtime against PostgreSQL" do
       recorded.name == name && recorded.attributes["workhorse.task.id"] == task_id
     end
     [span.status&.code == OpenTelemetry::Trace::Status::ERROR, span.exceptions]
+  end
+
+  it "writes the failure record inside the retry span" do
+    task_id = queue.enqueue("failure-record", {}).task_id
+    spans = []
+    logger = Logger.new(StringIO.new)
+    logger.formatter = lambda do |_, _, _, message|
+      spans << OpenTelemetry::Trace.current_span.record if message.start_with?("workhorse.task.failure_processed:")
+      message
+    end
+    subject = worker(logger: logger).handle("failure-record") { raise "the handler failed" }
+    expect(subject.run_once).to be(true)
+    expect(spans.map(&:name)).to eq(["workhorse.retry"])
+    expect(spans.first.attributes["workhorse.task.id"]).to eq(task_id)
   end
 
   # TypeScript records the handler error before fail_v1, and then the error of the statement.

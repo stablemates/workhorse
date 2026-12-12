@@ -2,12 +2,48 @@ package workhorse_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	workhorse "github.com/stablemates/workhorse/go"
 	"go.opentelemetry.io/otel/codes"
 )
+
+const staleRelease = `CREATE OR REPLACE FUNCTION workhorse.release_owned_v1(
+  p_task_id uuid, p_worker_id text, p_fence_token bigint)
+  RETURNS text LANGUAGE sql AS $body$ SELECT 'stale'::text $body$;`
+
+func TestFailedReleaseReconciliationHasUnknownSpanOutcome(t *testing.T) {
+	pool := outcomeTestPool(t, "failed-release-reconciliation")
+	withoutTaskTypeFilter(t, pool)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, staleRelease+`CREATE OR REPLACE FUNCTION workhorse.acknowledge_cancel_v1(
+      p_task_id uuid, p_worker_id text, p_fence_token bigint)
+      RETURNS boolean LANGUAGE plpgsql AS $body$ BEGIN RAISE EXCEPTION 'injected acknowledgement failure'; END $body$;`); err != nil {
+		t.Fatal(err)
+	}
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "failed-release")
+	taskID, err := queue.Enqueue(ctx, "missing", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exporter := installSpanExporter(t)
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue: "failed-release", WorkerID: "worker", PollingOnly: true, DisableRegistry: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Handle("handled", func(context.Context, any, *workhorse.HandlerContext) (any, error) { return nil, nil })
+	if _, err := worker.RunOnce(ctx); err == nil || !strings.Contains(err.Error(), "injected acknowledgement failure") {
+		t.Fatalf("RunOnce error = %v, want the acknowledgement error", err)
+	}
+	span := spanOfTask(t, exporter, "workhorse.handler", taskID)
+	if outcome := spanAttribute(span, "workhorse.handler.outcome"); outcome != "unknown" {
+		t.Fatalf("handler span outcome = %q, want unknown", outcome)
+	}
+}
 
 // The worker releases a claimed task that has no handler, and the release loses its lease. A lost
 // lease ends that activation only, as in TypeScript: the worker records lease_lost and continues.
@@ -21,10 +57,8 @@ func TestALostLeaseOfAReleaseLetsTheWorkerContinue(t *testing.T) {
 		{
 			// release_owned_v1 answers stale. The reconciliation finds no cancellation, and
 			// expire_owned_v1 answers not_due, so the lease is lost.
-			name: "stale",
-			functions: `CREATE OR REPLACE FUNCTION workhorse.release_owned_v1(
-			  p_task_id uuid, p_worker_id text, p_fence_token bigint)
-			  RETURNS text LANGUAGE sql AS $body$ SELECT 'stale'::text $body$;`,
+			name:      "stale",
+			functions: staleRelease,
 		},
 		{
 			// release_owned_v1 answers cancel_requested, and acknowledge_cancel_v1 refuses it.
@@ -78,6 +112,12 @@ func testALostLeaseOfARelease(t *testing.T, name, functions string) {
 	// RunOnce returns no error, and the release made no progress.
 	if processed, err := worker.RunOnce(ctx); err != nil || processed {
 		t.Fatalf("RunOnce() = %t, %v, want false, nil", processed, err)
+	}
+	records := logs.String()
+	release := strings.Index(records, "workhorse.task.release_processed")
+	acknowledgement := strings.Index(records, "workhorse.task.cancellation_acknowledged")
+	if release < 0 || release >= acknowledgement {
+		t.Fatalf("expected the release record before the acknowledgement: %s", records)
 	}
 	executions, _ := handlerMetricOutcomes(t, reader, "missing")
 	if len(executions) != 1 || executions[0] != "lease_lost" {
