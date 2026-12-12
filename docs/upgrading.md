@@ -13,17 +13,39 @@ The next release adds the statistics export. It also refuses a task type and eac
 worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error. The
 upgrade is a rolling deployment: migrate first, then roll out the new processes.
 
-1. Before the upgrade, find each task type of more than 256 UTF-8 bytes in the application code,
-   also the task type of a schedule definition and of a contract, and make it shorter. Do the same
-   for each queue name of a worker. A schedule name does not have this limit. A name of at most 256
-   bytes does not change. A redrive of a failed task with a longer task type is also an error.
-2. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
+1. Stop enqueuing parents that request a child with a task type over 256 UTF-8 bytes.
+   If new work must continue, give new parents a different task type. Use the shorter child task
+   type in the new handler. Keep the old handler for existing parents.
+2. Find parents that can replay a stored child request. This read-only query lists parents that
+   are not terminal and have a stored child request with a task type over 256 UTF-8 bytes.
+   It includes single children and child sets. On a large table, use a `statement_timeout` to
+   limit the time that the query can take.
+
+   ```sql
+   SELECT DISTINCT child.parent_task_id
+   FROM workhorse.task_child AS child
+   JOIN workhorse.task_runtime AS parent ON parent.task_id = child.parent_task_id
+   WHERE octet_length(child.request_fingerprint->>'type') > 256;
+   ```
+
+3. Let the old parents reach a terminal state before you rename the child task type. If you migrate
+   earlier, keep the old type for their replays until they reach a terminal state. Workhorse compares
+   the whole request on replay. A different type causes a replay conflict.
+
+   The query does not show parents that have not yet requested a child. After migration 0115,
+   Workhorse accepts an unchanged replay but refuses a new child with a task type over 256 UTF-8
+   bytes. Before you migrate, make sure no parent still needs to create such a child.
+
+4. For new tasks, use task types of at most 256 UTF-8 bytes. Check schedule definitions and payload
+   contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
+   have this limit. A new redrive of a failed task with a longer task type is also an error.
+5. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
    release starts. The command applies migrations 0114 through 0117 and leaves the schema at
    version 116. The SDK schema floor rises from 112 to 114. A process of the next release refuses every
    mutation on a schema below version 114. Every dashboard host and the admin CLI call
    `dashboard_stats_export_v1`, and version 114 makes the database refuse a longer name from every
    writer.
-3. Roll out the new processes in any order. A 1.3.x process keeps working on schema 116 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 116 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. The process gets that plain database error, not the typed error of the
    next release

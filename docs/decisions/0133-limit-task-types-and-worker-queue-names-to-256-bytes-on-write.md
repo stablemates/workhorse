@@ -143,6 +143,10 @@ event when the group finishes.
 
 ## Consequences
 
+- On replay, Workhorse compares the whole request with the stored request for each child. A different
+  type causes a replay conflict, for a single child or a child set. Keep the old type for these
+  replays until the parent task is terminal. The [upgrade notes](../upgrading.md) show how to
+  find these parents.
 - During a rolling deployment, the migration runs first. A process of an earlier release then gets
   a plain database error (SQLSTATE `P0001`) for a longer name, not the typed error of section 4.
   For each name of at most 256 bytes, that process keeps working.
