@@ -19,8 +19,8 @@ describe("dashboard procedure plans", () => {
   beforeAll(async () => {
     await database.setup();
     await database.pool.query(
-      `INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
-       SELECT 'dashboard-plan', 'dashboard.plan', '{}'::jsonb, 1
+      `INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts, created_at)
+       SELECT 'dashboard-plan', 'dashboard.plan', '{}'::jsonb, 1, statement_timestamp()
          FROM generate_series(1, $1)`,
       [seededTasks],
     );
@@ -50,8 +50,9 @@ describe("dashboard procedure plans", () => {
          FROM workhorse.task
         WHERE queue_name = 'dashboard-plan'`,
     );
-    // The harness truncates between files, which discards the empty statistics the schema records
-    // for the fast-tier tables. Without them the planner probes both tables once per seeded row.
+    // All events have one timestamp. With a range of times, the planner can read one extra event
+    // to check the end of the range. The transaction counters include that read.
+    // Analyze the empty fast-tier tables so the planner does not probe them for each task.
     await database.pool.query(
       `ANALYZE workhorse.task;
        ANALYZE workhorse.task_outcome;
@@ -152,19 +153,34 @@ describe("dashboard procedure plans", () => {
   });
 
   it("enriches only the requested task page", async () => {
-    const result = await database.pool.query<{ "QUERY PLAN": unknown }>(
-      `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
-       SELECT workhorse.dashboard_tasks_v1(
-         '{"filter":"all","sort":"updated","tags":[],"page":1,"pageSize":25}'::jsonb
-       )`,
-    );
-    const explain = result.rows[0]?.["QUERY PLAN"] as
-      | Array<{ Plan?: { "Shared Hit Blocks"?: number } }>
-      | undefined;
-    const sharedHits = explain?.[0]?.Plan?.["Shared Hit Blocks"];
-
-    expect(sharedHits).toBeTypeOf("number");
-    // Enriching all seeded rows probes every event and attempt partition and exceeds this bound.
-    expect(sharedHits).toBeLessThan(seededTasks * 10);
+    const client = await database.pool.connect();
+    const rowsRead = async (table: string) => {
+      const result = await client.query<{ rows: number }>(
+        `SELECT sum(seq_tup_read + COALESCE(idx_tup_fetch, 0))::integer AS rows
+           FROM pg_stat_xact_user_tables
+           JOIN pg_partition_tree($1::regclass) USING (relid)
+          WHERE isleaf`,
+        [table],
+      );
+      return result.rows[0]!.rows;
+    };
+    try {
+      await client.query("BEGIN");
+      const eventsBefore = await rowsRead("workhorse.task_event");
+      const attemptsBefore = await rowsRead("workhorse.attempt_history");
+      const pageSize = 25;
+      const page = await client.query<{ tasks: unknown[] }>(
+        `SELECT workhorse.dashboard_tasks_v1($1::jsonb)->'tasks' AS tasks`,
+        [{ filter: "all", sort: "updated", tags: [], page: 1, pageSize }],
+      );
+      expect(page.rows[0]!.tasks).toHaveLength(pageSize);
+      expect((await rowsRead("workhorse.task_event")) - eventsBefore).toBe(pageSize);
+      expect((await rowsRead("workhorse.attempt_history")) - attemptsBefore).toBeLessThanOrEqual(
+        pageSize,
+      );
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
   });
 });
