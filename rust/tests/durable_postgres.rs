@@ -21,10 +21,12 @@ use workhorse::contracts::{TaskContractVersion, TaskTypeContracts};
 use workhorse::{
     checkpoint_input_fingerprint, Admin, BatchItem, BatchOptions, BatchResult, ChildOutcome,
     ChildTaskRequest, DeliveryOptions, EnqueueOptions, Error, HandlerContext, HandlerError,
-    HumanOutcome, Operation, Queue, SignalOutcome, TaskState, Worker, WorkerOptions,
+    HumanOutcome, InboxSignalStatus, Operation, Queue, SignalOutcome, TaskState, Worker,
+    WorkerOptions,
 };
 
 const QUEUE: &str = "rust-durable";
+const INBOX_VERSION: &str = "inbox-v1";
 const HOUR: Duration = Duration::from_secs(3600);
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -68,6 +70,12 @@ impl Harness {
         let mut options = EnqueueOptions::default();
         options.handler_version = Some("parent-blue".into());
         self.queue.enqueue("parent", &payload, options).await.unwrap().task_id
+    }
+
+    async fn enqueue_inbox(&self) -> Uuid {
+        let mut options = EnqueueOptions::default();
+        options.handler_version = Some(INBOX_VERSION.into());
+        self.queue.enqueue("inbox", &Value::Null, options).await.unwrap().task_id
     }
 
     async fn run_once(&self) {
@@ -266,6 +274,137 @@ async fn sleep_suspends_until_its_wake_time_and_a_past_wake_time_returns_at_once
     assert_eq!(harness.state(sleeping).await, TaskState::Succeeded);
     assert_eq!(harness.result(sleeping).await, Some(json!("rested")));
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn inbox_signals_require_an_exact_handler_version() {
+    let Some(harness) = harness("durable_inbox_version").await else { return };
+    let unpinned = harness.enqueue("inbox", Value::Null).await;
+    let pinned = harness.enqueue_inbox().await;
+    let client = harness.database.connect().await;
+    for (task, version) in [(unpinned, INBOX_VERSION), (pinned, "INBOX-v1")] {
+        let status = harness
+            .queue
+            .send_inbox_signal(
+                task,
+                "approval",
+                &json!(true),
+                DeliveryOptions::new("one", "ops"),
+                version,
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, InboxSignalStatus::Stale);
+        let row = client
+            .query_opt("SELECT 1 FROM workhorse.task_signal_inbox WHERE task_id = $1", &[&task])
+            .await
+            .unwrap();
+        assert!(row.is_none(), "a stale send reached the inbox of {task}");
+    }
+}
+
+#[tokio::test]
+async fn inbox_signals_replay_by_receive_id_before_and_after_suspension() {
+    let Some(harness) = harness("durable_inbox").await else { return };
+    let task = harness.enqueue_inbox().await;
+    let options = DeliveryOptions::new("one", "ops");
+    let early = json!({"approved": true});
+    for status in [InboxSignalStatus::Accepted, InboxSignalStatus::Duplicate] {
+        let sent = harness
+            .queue
+            .send_inbox_signal(task, "approval", &early, options.clone(), INBOX_VERSION)
+            .await
+            .unwrap();
+        assert_eq!(sent, status);
+    }
+    assert!(matches!(
+        harness.queue.send_inbox_signal(task, "approval", &Value::Null, options.clone(), INBOX_VERSION).await,
+        Err(Error::SignalIdempotencyConflict { task_id, name }) if task_id == task && name == "approval"
+    ));
+    harness.worker.handle_versioned("inbox", INBOX_VERSION, |_: Value, context: HandlerContext| async move {
+        let first: Value = context.receive_signal("approval", "first", None).await?;
+        let replay: Value = context.receive_signal("approval", "first", None).await?;
+        let conflict = matches!(
+            context.receive_signal::<Value>("other", "first", None).await,
+            Err(Error::Conflict { operation: Operation::ReceiveSignal, name }) if name == "first"
+        );
+        let second: Value = context.receive_signal("approval", "second", Some(HOUR)).await?;
+        Ok(json!([first, replay, conflict, second]))
+    });
+    harness.run_once().await;
+    assert_eq!(harness.state(task).await, TaskState::Scheduled);
+    let sent = harness
+        .queue
+        .send_inbox_signal(
+            task,
+            "approval",
+            &Value::Null,
+            DeliveryOptions::new("two", "ops"),
+            INBOX_VERSION,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent, InboxSignalStatus::Accepted);
+    harness.run_once().await;
+    assert_eq!(harness.result(task).await, Some(json!([early, early, true, null])));
+    for (id, expected) in
+        [(Uuid::nil(), InboxSignalStatus::NotFound), (task, InboxSignalStatus::Stale)]
+    {
+        let status = harness
+            .queue
+            .send_inbox_signal(
+                id,
+                "approval",
+                &early,
+                DeliveryOptions::new("three", "ops"),
+                INBOX_VERSION,
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, expected);
+    }
+}
+
+#[tokio::test]
+async fn inbox_signal_validation_rejects_invalid_requests() {
+    let Some(harness) = harness("durable_inbox_invalid").await else { return };
+    let task = harness.enqueue_inbox().await;
+    for version in ["", "v\0", &"é".repeat(129)] {
+        let response = harness
+            .queue
+            .send_inbox_signal(
+                task,
+                "approval",
+                &Value::Null,
+                DeliveryOptions::new("one", "ops"),
+                version,
+            )
+            .await;
+        assert!(matches!(response, Err(Error::InvalidArgument(_))));
+    }
+    harness.worker.handle_versioned(
+        "inbox",
+        INBOX_VERSION,
+        |_: Value, context: HandlerContext| async move {
+            for (mailbox, id, timeout) in [
+                ("approval", "", None),
+                ("approval", " padded", None),
+                ("approval", "first\n", None),
+                ("\tapproval", "first", None),
+                ("approval", &"x".repeat(201), None),
+                (" padded", "first", None),
+                ("approval", "first", Some(Duration::ZERO)),
+            ] {
+                let response = context.receive_signal::<Value>(mailbox, id, timeout).await;
+                if !matches!(response, Err(Error::InvalidArgument(_))) {
+                    return Err(HandlerError::new(format!("unexpected response: {response:?}")));
+                }
+            }
+            Ok(json!(true))
+        },
+    );
+    harness.run_once().await;
+    assert_eq!(harness.result(task).await, Some(json!(true)));
 }
 
 #[tokio::test]

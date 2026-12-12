@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 130. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 132. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -86,14 +86,14 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    [prepare the function grants](#function-grants-for-restricted-callers). This also applies to
    existing dashboard hosts and callers that do not set a handler version.
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0132 and leaves the schema at
-   version 131. The SDK schema floor rises from 112 to 130. SQL protocol 5 does not change.
-   The SDKs need `enqueue_many_v2`, versioned claims and named child joins. They refuse every
-   mutation on a schema below version 130.
+   release starts. The command applies migrations 0114 through 0133 and leaves the schema at
+   version 132. The SDK schema floor rises from 112 to 132. SQL protocol 5 does not change.
+   The SDKs need `enqueue_many_v2`, versioned claims, named child joins and the signal inbox. They refuse every
+   mutation on a schema below version 132.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
    If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 131 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 132 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -101,7 +101,7 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 131. This also applies when a task resumes after a suspension.
+   a charge, even on schema 132. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
@@ -113,6 +113,13 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 9. Before you set a handler version, deploy a worker that registers it. Keep compatible workers
    for tasks without a version until those tasks finish. Check delayed and suspended tasks before
    you withdraw a version. See [Change a handler](guides/132-handler-changes.md).
+10. For a [signal inbox](guides/135-signals.md), use a dedicated handler version on a full-tier
+    task or named child request. Register it only on workers that can replay every receive. Senders must supply that
+    exact version. A legacy `sendSignal` still needs an open wait. It cannot deliver to the inbox.
+    Migration 0133 takes an `ACCESS EXCLUSIVE` lock to add `task_runtime.child_wait_attempt`.
+    It does not rewrite existing rows. If a parent started a child wait before the upgrade,
+    new `signal_received` events have no attempt until the parent is claimed again.
+    This also applies if the child released the parent before the upgrade. Delivery does not change.
 
 | Migration                                                       | Schema version | Purpose                                                                                                                                                                                      |
 | --------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -135,10 +142,11 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0130-cancel-children-that-opt-in.sql`                          | 129            | Stores the cancellation policy of each child and delivers requests on a tick                                                                                                                 |
 | `0131-join-named-children-in-sequence.sql`                      | 130            | Adds the join position, full names and fenced calls for named child joins                                                                                                                    |
 | `0132-validate-named-child-joins.sql`                           | 131            | Validates the child join constraint                                                                                                                                                          |
+| `0133-add-a-durable-signal-inbox.sql`                           | 132            | Adds a signal inbox and includes its waits in health and attempt history                                                                                                                     |
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
-Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 130.
+Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 132.
 
 Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
 Upgrade the database before you start a dashboard host from the new release.
@@ -254,6 +262,16 @@ Migration 0130 adds these requirements for restricted callers:
   record a cancellation. Grant `INSERT` on `workhorse.pending_child_cancellation` to callers
   that can cancel or purge a parent with selected children. Include group cancellation callers.
   Keep the existing grants on task and runtime rows.
+
+Migration 0133 adds these requirements for restricted callers:
+
+- **Signal inbox.** Grant `EXECUTE` on `send_inbox_signal_v1(uuid, text, jsonb, text, text, text)`
+  for senders and `receive_signal_v1(uuid, text, bigint, text, text, bigint)` for workers.
+  Give those roles `SELECT`, `INSERT` and `UPDATE` on `task_signal_inbox` in addition to the
+  existing delivery and worker grants. Callers of legacy signal waits and suspension owner
+  checks also need read access to that table. Health and dashboard reads need
+  `non_inbox_wait_name_internal_v1(uuid, text)` and read access to `task_signal_inbox`.
+  Give health and metrics readers `SELECT` on `pending_signal_internal_v1`.
 
 ## Upgrade from 1.2.x to 1.3.0
 

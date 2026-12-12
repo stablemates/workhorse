@@ -44,6 +44,10 @@ func TestExternalWaitValuesAreMeasuredAsJSONBText(t *testing.T) {
 			_, err := queue.SendSignal(context.Background(), taskID, "approval", externalWaitZeros, delivery)
 			return err
 		}},
+		{signalPayloadLabelValue, func(queue *Queue) error {
+			_, err := queue.SendInboxSignal(context.Background(), taskID, "approval", externalWaitZeros, delivery, "inbox-v1")
+			return err
+		}},
 		{humanWaitResultLabelValue, func(queue *Queue) error {
 			_, err := queue.CompleteHumanWait(context.Background(), taskID, "review", externalWaitZeros, delivery)
 			return err
@@ -66,6 +70,33 @@ func TestExternalWaitValuesAreMeasuredAsJSONBText(t *testing.T) {
 				t.Fatalf("%d statements ran, want none", executor.statements)
 			}
 		})
+	}
+}
+
+func TestInboxSignalValidationPrecedesStatements(t *testing.T) {
+	executor := &refusingExecutor{}
+	ctx := context.Background()
+	queue := NewQueue(executor, "default")
+	delivery := ExternalWaitDelivery{IdempotencyKey: "one", RequestedBy: "ops"}
+	for _, version := range []string{"", namePastTheLimit, "v\x00", "\xff"} {
+		if _, err := queue.SendInboxSignal(ctx, "task", "approval", nil, delivery, version); err == nil {
+			t.Errorf("accepted handler version %q", version)
+		}
+	}
+	handler := newDurableCallHandler(ctx, executor)
+	for _, name := range []string{"", " padded", strings.Repeat("x", 201)} {
+		if _, err := handler.ReceiveSignal("approval", name); err == nil {
+			t.Errorf("accepted receive ID %q", name)
+		}
+		if _, err := handler.ReceiveSignal(name, "first"); err == nil {
+			t.Errorf("accepted mailbox %q", name)
+		}
+	}
+	if _, err := handler.ReceiveSignal("approval", "first", ExternalWaitOptions{Timeout: -1}); err == nil {
+		t.Error("accepted negative timeout")
+	}
+	if executor.statements != 0 {
+		t.Fatalf("%d statements ran, want none", executor.statements)
 	}
 }
 

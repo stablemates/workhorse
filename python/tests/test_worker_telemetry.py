@@ -60,6 +60,7 @@ from workhorse import (
     Queue,
     ScheduleDefinition,
     ScheduledTask,
+    SignalIdempotencyConflictError,
     Throttle,
     Worker,
 )
@@ -1340,6 +1341,28 @@ def test_a_task_group_logs_the_enqueue_of_its_members_only(database_url: str) ->
             "workhorse.queue.name": queue_name,
         }
     ]
+
+
+def test_inbox_signal_logs_only_non_conflicting_sends(database_url: str) -> None:
+    LOG_EXPORTER.clear()
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        queue = Queue(connection)
+        task_id = queue.enqueue("inbox.logs", {}, EnqueueOptions(handler_version="inbox-v1"))
+        request = dict(
+            idempotency_key="key", requested_by="api", expected_handler_version="inbox-v1"
+        )
+        queue.send_inbox_signal(task_id, "updates", {"secret": True}, **request)
+        with pytest.raises(SignalIdempotencyConflictError):
+            queue.send_inbox_signal(task_id, "updates", {"secret": False}, **request)
+    assert _log_record("workhorse.task.signal_processed") == (
+        "INFO",
+        "Task signal processed",
+        {
+            "workhorse.task.id": task_id,
+            "workhorse.signal.name": "updates",
+            "workhorse.signal.status": "accepted",
+        },
+    )
 
 
 def test_cancel_signal_and_human_wait_log_their_processing(database_url: str) -> None:

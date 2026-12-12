@@ -62,6 +62,7 @@ describe("batch handlers", () => {
       | "sleep"
       | "sleepUntil"
       | "waitForSignal"
+      | "receiveSignal"
       | "waitForHuman"
       | "runChild"
       | "runChildren"

@@ -78,6 +78,25 @@ public enum SignalStatus
     NotFound,
 }
 
+/// <summary>The result of a signal send to a task inbox.</summary>
+public enum InboxSignalStatus
+{
+    /// <summary>The inbox accepted the signal.</summary>
+    Accepted,
+
+    /// <summary>The inbox already accepted this request.</summary>
+    Duplicate,
+
+    /// <summary>The task can no longer receive signals.</summary>
+    Stale,
+
+    /// <summary>No such task exists.</summary>
+    NotFound,
+
+    /// <summary>The task reached the inbox limit.</summary>
+    LimitExceeded,
+}
+
 /// <summary>The disposition of PostgreSQL for a signal.</summary>
 public sealed record SignalDeliveryResult
 {

@@ -14,6 +14,7 @@ import {
   CheckpointPermitConfigurationError,
   CheckpointPermitConflictError,
 } from "../checkpoint-permit.js";
+import { SignalReceiveConflictError } from "./signals.js";
 
 /** The most errors of a cause chain that the conflict check reads. A cause chain can be a cycle. */
 const MAX_CAUSE_DEPTH = 16;
@@ -50,6 +51,7 @@ export function replayFailure(error: unknown): Error | undefined {
         current instanceof ChildLimitExceededError ||
         current instanceof ChildResultLimitExceededError ||
         current instanceof HumanWaitConflictError ||
+        current instanceof SignalReceiveConflictError ||
         // Not a replay conflict, but terminal for the same reason: a retry runs the operation of
         // the checkpoint again and still cannot store its value (SM-1982).
         current instanceof CheckpointValueSizeLimitError

@@ -14,6 +14,7 @@ import {
 } from "./queue/child-tasks.js";
 import { checkedOptions } from "./queue/enqueue-contracts.js";
 import { encodeExternalWaitValue, type ExternalWaitOptions } from "./queue/external-waits.js";
+import { SignalReceiveConflictError } from "./queue/signals.js";
 import { checkedCopy } from "./queue/stored-json.js";
 import type { TaskAttempt } from "./task-attempt.js";
 import type { TaskGroupLink } from "./queue/task-groups.js";
@@ -163,6 +164,7 @@ export function createHandlerContext(
     sleep: guard("durable waits", context.sleep),
     sleepUntil: guard("durable waits", context.sleepUntil),
     waitForSignal: guard("signal waits", context.waitForSignal),
+    receiveSignal: guard("signal waits", context.receiveSignal),
     waitForHuman: checked(
       "human waits",
       context.waitForHuman,
@@ -377,6 +379,33 @@ function createDurableHandlerContext(
       if (inFlightSignals.get(name) === execution) inFlightSignals.delete(name);
     }
   };
+  const inFlightReceives = new Map<string, { mailbox: string; execution: Promise<Json> }>();
+  const receiveSignal: HandlerContext["receiveSignal"] = async <TPayload extends Json>(
+    name: string,
+    receiveId: string,
+    options: ExternalWaitOptions = {},
+  ): Promise<TPayload> => {
+    attempt.requireLease();
+    if (!queue.receiveSignal)
+      throw new TypeError("This worker queue does not support signal inboxes");
+    const pending = inFlightReceives.get(receiveId);
+    if (pending) {
+      if (pending.mailbox !== name) throw new SignalReceiveConflictError(task.id, name, receiveId);
+      return (await pending.execution) as TPayload;
+    }
+    const execution = queue
+      .receiveSignal<TPayload>(task, workerId, name, receiveId, options)
+      .then((signal) => {
+        if (signal.status === "waiting") attempt.suspend("suspended_for_wait");
+        return signal.payload as TPayload;
+      });
+    inFlightReceives.set(receiveId, { mailbox: name, execution });
+    try {
+      return await execution;
+    } finally {
+      inFlightReceives.delete(receiveId);
+    }
+  };
   const inFlightHumanWaits = new Map<
     string,
     { contextKey: string | undefined; execution: Promise<Json> }
@@ -545,6 +574,7 @@ function createDurableHandlerContext(
     sleep: durableSleep,
     sleepUntil,
     waitForSignal,
+    receiveSignal,
     waitForHuman,
     runChild: (name, type, payload, options) => runSingle(undefined, name, type, payload, options),
     runChildren: (children) => runChildSet(undefined, children, "settled"),

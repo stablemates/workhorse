@@ -510,40 +510,62 @@ public sealed partial class Queue
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <exception cref="SignalIdempotencyConflictException">The key was retained for a different request.</exception>
     public Task<SignalDeliveryResult> SendSignalAsync<TPayload>(
-        Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, CancellationToken cancellationToken = default)
+        Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, CancellationToken cancellationToken = default) =>
+        SendSignalCoreAsync<TPayload, SignalStatus, SignalDeliveryResult>(
+            taskId, name, payload, idempotencyKey, requestedBy, null,
+            (row, status) => new SignalDeliveryResult
+            {
+                Status = status,
+                TaskId = taskId,
+                Name = name,
+                Payload = row.Json("payload"),
+                DeliveredAt = row.Instant("delivered_at"),
+                DeliveredBy = row.Text("delivered_by"),
+            }, cancellationToken);
+
+    /// <summary>Sends a signal to the task inbox, even before the task waits for it.</summary>
+    /// <exception cref="SignalIdempotencyConflictException">The key identifies a different request.</exception>
+    public Task<InboxSignalStatus> SendInboxSignalAsync<TPayload>(
+        Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, string expectedHandlerVersion,
+        CancellationToken cancellationToken = default) =>
+        SendSignalCoreAsync<TPayload, InboxSignalStatus, InboxSignalStatus>(
+            taskId, name, payload, idempotencyKey, requestedBy, RequireHandlerVersion(expectedHandlerVersion),
+            static (_, status) => status, cancellationToken);
+
+    private Task<TResult> SendSignalCoreAsync<TPayload, TStatus, TResult>(
+        Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, string? expectedHandlerVersion,
+        Func<Row, TStatus, TResult> result, CancellationToken cancellationToken)
+        where TStatus : struct, Enum
     {
         var document = ValidateDelivery("signal", "signal payload", name, payload, idempotencyKey, requestedBy);
         return RunAsync(
             async call =>
             {
                 await AssertCompatibleAsync(call, cancellationToken).ConfigureAwait(false);
-                var rows = await Sql.RowsAsync(
-                    call.Connection,
-                    SqlCatalogue.SendSignalV2,
-                    [Parameters.Uuid(taskId), Parameters.Text(name), Parameters.Json(document), Parameters.Text(idempotencyKey), Parameters.Text(requestedBy)],
-                    cancellationToken).ConfigureAwait(false);
-                var row = TaskGroups.ExactlyOne(rows, "send_signal_v2");
-                if (row.Text("status") == "conflict")
+                var statement = expectedHandlerVersion is null ? SqlCatalogue.SendSignalV2 : SqlCatalogue.SendInboxSignalV1;
+                NpgsqlParameter[] parameters = [Parameters.Uuid(taskId), Parameters.Text(name), Parameters.Json(document), Parameters.Text(idempotencyKey), Parameters.Text(requestedBy)];
+                if (expectedHandlerVersion is not null)
                 {
-                    throw new SignalIdempotencyConflictException(taskId, name, row.Json("payload"), row.Instant("delivered_at"), row.Text("delivered_by"));
+                    parameters = [.. parameters, Parameters.Text(expectedHandlerVersion)];
                 }
 
-                var status = Wire.Required<SignalStatus>("send_signal", row.Text("status"));
+                var rows = await Sql.RowsAsync(call.Connection, statement, parameters, cancellationToken).ConfigureAwait(false);
+                var row = TaskGroups.ExactlyOne(rows, statement.Name);
+                if (row.Text("status") == "conflict")
+                {
+                    throw expectedHandlerVersion is null
+                        ? new SignalIdempotencyConflictException(taskId, name, row.Json("payload"), row.Instant("delivered_at"), row.Text("delivered_by"))
+                        : new SignalIdempotencyConflictException(taskId, name);
+                }
+
+                var status = Wire.Required<TStatus>(expectedHandlerVersion is null ? "send_signal" : "send_inbox_signal", row.Text("status"));
                 if (_shared.Logger.IsEnabled(LogLevel.Information))
                 {
                     var statusText = Wire.Text(status);
                     ClientLog.SignalProcessed(_shared.Logger, taskId, name, statusText);
                 }
 
-                return new SignalDeliveryResult
-                {
-                    Status = status,
-                    TaskId = taskId,
-                    Name = name,
-                    Payload = row.Json("payload"),
-                    DeliveredAt = row.Instant("delivered_at"),
-                    DeliveredBy = row.Text("delivered_by"),
-                };
+                return result(row, status);
             },
             cancellationToken);
     }

@@ -619,6 +619,7 @@ run.workhorse.HandlerContext: public abstract run.workhorse.TaskProgress setProg
 run.workhorse.HandlerContext: public abstract void sleep(java.lang.String, java.time.Duration)
 run.workhorse.HandlerContext: public abstract void sleepUntil(java.lang.String, java.time.Instant)
 run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T checkpoint(java.lang.String, java.lang.reflect.Type, @Nullable run.workhorse.CheckpointOptions, run.workhorse.CheckpointPermit, java.util.concurrent.Callable<T>)
+run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T receiveSignal(java.lang.String, java.lang.String, java.lang.reflect.Type, @Nullable java.time.Duration)
 run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T runChildIn(java.lang.String, java.lang.String, java.lang.String, @Nullable java.lang.Object, run.workhorse.EnqueueOptions, java.lang.reflect.Type)
 run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, @Nullable java.lang.Object> runChildrenAllIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
 run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, run.workhorse.ChildOutcome> runChildrenIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
@@ -691,6 +692,15 @@ run.workhorse.Idempotency: public final java.lang.String toString()
 run.workhorse.Idempotency: public java.lang.String key()
 run.workhorse.Idempotency: public java.lang.String scope()
 run.workhorse.Idempotency: public java.time.Duration ttl()
+
+@NullMarked public enum run.workhorse.InboxSignalStatus
+run.workhorse.InboxSignalStatus: enum constant ACCEPTED
+run.workhorse.InboxSignalStatus: enum constant DUPLICATE
+run.workhorse.InboxSignalStatus: enum constant LIMIT_EXCEEDED
+run.workhorse.InboxSignalStatus: enum constant NOT_FOUND
+run.workhorse.InboxSignalStatus: enum constant STALE
+run.workhorse.InboxSignalStatus: public static run.workhorse.InboxSignalStatus valueOf(java.lang.String)
+run.workhorse.InboxSignalStatus: public static run.workhorse.InboxSignalStatus[] values()
 
 @NullMarked public final class run.workhorse.IsolationLevelException extends run.workhorse.DatabaseException
 run.workhorse.IsolationLevelException: public IsolationLevelException(java.lang.String, java.lang.String, java.lang.Throwable)
@@ -773,6 +783,8 @@ run.workhorse.Queue: public run.workhorse.EnqueueResult enqueue(java.sql.Connect
 run.workhorse.Queue: public run.workhorse.EnqueueResult enqueue(java.sql.Connection, java.lang.String, @Nullable java.lang.Object, run.workhorse.EnqueueOptions)
 run.workhorse.Queue: public run.workhorse.HumanWaitCompletionResult completeHumanWait(java.sql.Connection, java.util.UUID, java.lang.String, @Nullable java.lang.Object, java.lang.String, java.lang.String)
 run.workhorse.Queue: public run.workhorse.HumanWaitCompletionResult completeHumanWait(java.util.UUID, java.lang.String, @Nullable java.lang.Object, java.lang.String, java.lang.String)
+run.workhorse.Queue: public run.workhorse.InboxSignalStatus sendInboxSignal(java.sql.Connection, java.util.UUID, java.lang.String, @Nullable java.lang.Object, java.lang.String, java.lang.String, java.lang.String)
+run.workhorse.Queue: public run.workhorse.InboxSignalStatus sendInboxSignal(java.util.UUID, java.lang.String, @Nullable java.lang.Object, java.lang.String, java.lang.String, java.lang.String)
 run.workhorse.Queue: public run.workhorse.QueueHealth health()
 run.workhorse.Queue: public run.workhorse.QueueHealth health(java.sql.Connection)
 run.workhorse.Queue: public run.workhorse.SignalDeliveryResult sendSignal(java.sql.Connection, java.util.UUID, java.lang.String, @Nullable java.lang.Object, java.lang.String, java.lang.String)

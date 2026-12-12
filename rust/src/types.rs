@@ -113,6 +113,17 @@ string_enum!(
 );
 
 string_enum!(
+    #[non_exhaustive]
+    InboxSignalStatus {
+        Accepted => "accepted",
+        Duplicate => "duplicate",
+        Stale => "stale",
+        NotFound => "not_found",
+        LimitExceeded => "limit_exceeded",
+    }
+);
+
+string_enum!(
     /// PostgreSQL's disposition for a delivered signal.
     #[non_exhaustive]
     SignalDeliveryStatus {

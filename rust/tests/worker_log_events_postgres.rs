@@ -1878,3 +1878,30 @@ async fn a_polling_only_run_logs_its_warning() {
         ],
     );
 }
+
+#[tokio::test]
+async fn inbox_signal_logs_status_but_not_conflicts() {
+    let Some(database) = scratch_database("inbox_signal_log").await else { return };
+    let queue = Queue::connect(database.url(), "rust-inbox-log").await.unwrap();
+    let mut enqueue = EnqueueOptions::default();
+    enqueue.handler_version = Some("inbox-v1".into());
+    let task = queue.enqueue("inbox", &json!({}), enqueue).await.unwrap();
+    let events = Events::default();
+    let _subscriber = events.install();
+    let options = DeliveryOptions::new("delivery-key", "ops");
+    let status = queue
+        .send_inbox_signal(task.task_id, "approval", &json!(true), options.clone(), "inbox-v1")
+        .await
+        .unwrap();
+    let conflict =
+        queue.send_inbox_signal(task.task_id, "approval", &json!(false), options, "inbox-v1").await;
+    assert!(matches!(conflict, Err(workhorse::Error::SignalIdempotencyConflict { .. })));
+    events.one("workhorse.task.signal_processed").expect(
+        Level::INFO,
+        &[
+            ("workhorse.task.id", text(task.task_id)),
+            ("workhorse.signal.name", text("approval")),
+            ("workhorse.signal.status", text(status.as_str())),
+        ],
+    );
+}

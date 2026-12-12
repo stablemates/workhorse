@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SignalIdempotencyConflictError, SignalWaitLeaseLostError } from "../src/index.js";
 import { SQL_STATEMENTS } from "../src/queue/sql-catalogue.generated.js";
 import type { ClaimedTask } from "../src/types.js";
 import { readDashboardTaskDetail } from "../../dashboard-server/src/server/read-model.js";
@@ -37,6 +38,13 @@ async function start() {
 async function completeChild(result: number | string) {
   const child = await queue.claim("child", { queue: "children" });
   expect(await queue.complete(child!, "child", result)).toBe(true);
+}
+
+async function deliveries(id: string) {
+  const timeline = await admin.getTaskTimeline(id);
+  return timeline.items.filter(
+    (item) => item.kind === "event" && item.eventType === "signal_received",
+  );
 }
 
 async function prune() {
@@ -111,6 +119,320 @@ async function startWithSelectedSibling() {
 }
 
 describe("named child joins", () => {
+  const childRoute = { handlerVersion: "green", cancelWithParent: true };
+  const joinEstimate = (task: ClaimedTask) => single(task, "estimate", member.name, 1, childRoute);
+  const receipt = { idempotencyKey: "key", requestedBy: "reviewer" };
+  const send = (id: string, key = "key") =>
+    queue.sendInboxSignal(id, "review", 1, { ...receipt, idempotencyKey: key }, "green");
+  const claimChild = async () => {
+    const task = await queue.claim("child", {
+      queue: "children",
+      handlerVersions: { calculate: childRoute.handlerVersion },
+    });
+    if (!task) throw new Error("The child is not ready");
+    return task;
+  };
+
+  it.each(["cancel", "purge"])(
+    "keeps a wake that commits before child cancellation delivery after parent %s",
+    async (operation) => {
+      const parent = await start();
+      const created = await set(parent, "estimate", "settled", [
+        { ...member, request: { ...request, ...childRoute } },
+        { name: "keep", request: { ...request, queue: "other", handlerVersion: "green" } },
+      ]);
+      const keep = created.children.find(
+        (child: { name: string }) => child.name === "keep",
+      ).childTaskId;
+      const first = await claimChild();
+      const outcome =
+        operation === "cancel"
+          ? (await queue.cancel(parent.id)).status
+          : await admin.purgeQueue("parents", adminAudit());
+      expect(outcome).toBe(operation === "cancel" ? "canceled" : 1);
+      expect(await pending()).toEqual([first.id]);
+      expect(await queue.receiveSignal(first, "child", "review", "answer")).toMatchObject({
+        status: "waiting",
+      });
+      const sender = await pool.connect();
+      try {
+        await sender.query("BEGIN");
+        const sent = await sender.query(
+          "SELECT status FROM workhorse.send_inbox_signal_v1($1,'review','1','key','reviewer','green')",
+          [first.id],
+        );
+        expect(sent.rows).toEqual([{ status: "accepted" }]);
+        await queue.tick();
+        expect(await pending()).toEqual([first.id]);
+        await sender.query("COMMIT");
+      } finally {
+        await sender.query("ROLLBACK");
+        sender.release();
+      }
+      expect((await claimLegacy("children")).rows).toEqual([]);
+      const resumed = await claimChild();
+      expect(resumed.id).toBe(first.id);
+      expect(await queue.receiveSignal(resumed, "child", "review", "answer")).toEqual({
+        status: "delivered",
+        payload: 1,
+      });
+      await queue.tick();
+      expect(await pending()).toEqual([]);
+      expect(await send(first.id)).toBe("duplicate");
+      expect(await send(first.id, "new")).toBe("stale");
+      for (const [payload, actor] of [
+        [2, "reviewer"],
+        [1, "other"],
+      ] as const) {
+        await expect(
+          queue.sendInboxSignal(
+            first.id,
+            "review",
+            payload,
+            { ...receipt, requestedBy: actor },
+            "green",
+          ),
+        ).rejects.toBeInstanceOf(SignalIdempotencyConflictError);
+      }
+      await expect(queue.receiveSignal(resumed, "child", "review", "new")).rejects.toBeInstanceOf(
+        SignalWaitLeaseLostError,
+      );
+      expect(await queue.acknowledgeCancel(resumed, "child")).toBe(true);
+      expect(await send(first.id)).toBe("stale");
+      expect(await send(keep)).toBe("accepted");
+      expect(await admin.getTask(first.id)).toMatchObject({ state: "canceled" });
+    },
+  );
+
+  it.each(["send", "receive"])(
+    "refuses a child %s blocked behind cancellation delivery",
+    async (operation) => {
+      const parent = await start();
+      await joinEstimate(parent);
+      const child = await claimChild();
+      const initial =
+        operation === "send"
+          ? (await queue.receiveSignal(child, "child", "review", "answer")).status
+          : await send(child.id);
+      expect(initial).toBe(operation === "send" ? "waiting" : "accepted");
+      await queue.cancel(parent.id);
+      expect(await pending()).toEqual([child.id]);
+      const delivery = await pool.connect();
+      const caller = await pool.connect();
+      try {
+        await delivery.query("BEGIN");
+        await delivery.query("SELECT workhorse.deliver_child_cancellations_internal_v1(32)");
+        const pid = (await caller.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        const blocked =
+          operation === "send"
+            ? caller.query(
+                "SELECT status FROM workhorse.send_inbox_signal_v1($1,'review','1','key','reviewer','green')",
+                [child.id],
+              )
+            : caller.query(
+                "SELECT status FROM workhorse.receive_signal_v1($1,'child',$2,'review','answer')",
+                [child.id, child.fenceToken],
+              );
+        await waitForDatabaseCondition(
+          async () =>
+            (
+              await delivery.query(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS waiting",
+                [pid],
+              )
+            ).rows[0].waiting,
+        );
+        await delivery.query("COMMIT");
+        expect((await blocked).rows).toEqual([{ status: "stale" }]);
+      } finally {
+        await delivery.query("ROLLBACK");
+        caller.release();
+        delivery.release();
+      }
+      if (operation === "receive") await queue.acknowledgeCancel(child, "child");
+      expect(
+        (
+          await pool.query(
+            "SELECT receive_id, sent_at IS NULL AS reserved FROM workhorse.task_signal_inbox WHERE task_id=$1",
+            [child.id],
+          )
+        ).rows,
+      ).toEqual([
+        { receive_id: operation === "send" ? "answer" : null, reserved: operation === "send" },
+      ]);
+      expect(await admin.getTask(child.id)).toMatchObject({ state: "canceled" });
+      expect(await send(child.id)).toBe("stale");
+      expect(await pending()).toEqual([]);
+    },
+  );
+
+  it.each([1, 2, 3])(
+    "keeps the parent attempt during a v%i join but not after a retry",
+    async (version) => {
+      const parent = await start();
+      const created =
+        version === 3
+          ? await set(parent, "estimate")
+          : (
+              await pool.query(
+                `SELECT status FROM workhorse.create_child_v${version}($1, 'worker', $2, 'calculate', $3::jsonb)`,
+                [parent.id, parent.fenceToken.toString(), JSON.stringify(request)],
+              )
+            ).rows[0];
+      expect(created.status).toBe("created");
+      const post = async (name: string) => {
+        expect(await queue.sendInboxSignal(parent.id, name, 1, receipt, "parent-blue")).toBe(
+          "accepted",
+        );
+      };
+      await pool.query("DELETE FROM workhorse.task_event WHERE task_id = $1", [parent.id]);
+      await pool.query(
+        "UPDATE workhorse.task_runtime SET execution_used_ms = 0 WHERE task_id = $1",
+        [parent.id],
+      );
+      await post("blocked");
+      await completeChild(10);
+      await post("released");
+      const resumed = await claimParent();
+      expect(resumed.attempt).toBe(1);
+      expect(await queue.fail(resumed, "worker", new Error("before replay"), 0)).toBe("ready");
+      await post("before-retry");
+      expect((await claimParent()).attempt).toBe(2);
+      expect(await deliveries(parent.id)).toMatchObject([
+        { attempt: null, details: { name: "before-retry" } },
+        { attempt: 1, details: { name: "released" } },
+        { attempt: 1, details: { name: "blocked" } },
+      ]);
+    },
+  );
+
+  it.each(["timeout", "lease expiry"])(
+    "records the next child wait against the new attempt after %s",
+    async (reason) => {
+      const id = await queue.enqueue("invoice", null, {
+        queue: "parents",
+        maxAttempts: 2,
+        handlerVersion: "parent-blue",
+        executionTimeoutMs: 60_000,
+      });
+      expect(await single(await claimParent(), "first")).toMatchObject({ status: "created" });
+      await completeChild(10);
+      const resumed = await claimParent();
+      if (reason === "timeout") {
+        await pool.query(
+          "UPDATE workhorse.task_runtime SET attempt_timeout_at = clock_timestamp() WHERE task_id = $1",
+          [id],
+        );
+        await pool.query("SELECT workhorse.timeout_owned_v1($1, 'worker', $2)", [
+          id,
+          resumed.fenceToken,
+        ]);
+      } else {
+        await pool.query(
+          "UPDATE workhorse.task_runtime SET expires_at = clock_timestamp() WHERE task_id = $1",
+          [id],
+        );
+        await queue.recoverExpired(1, 0);
+      }
+      expect(await queue.sendInboxSignal(id, "gap", 1, receipt, "parent-blue")).toBe("accepted");
+      const retry = await claimParent();
+      expect(retry.attempt).toBe(2);
+      expect(await single(retry, "first")).toMatchObject({ result: 10 });
+      expect(await single(retry, "second")).toMatchObject({ status: "created" });
+      expect(await queue.sendInboxSignal(id, "blocked", 1, receipt, "parent-blue")).toBe(
+        "accepted",
+      );
+      expect(await deliveries(id)).toMatchObject([
+        { attempt: 2, details: { name: "blocked" } },
+        { attempt: null, details: { name: "gap" } },
+      ]);
+    },
+  );
+
+  it("does not count an enqueue prerequisite as a parent attempt", async () => {
+    const prerequisite = await queue.enqueue("calculate", 1, { queue: "children" });
+    const id = await queue.enqueue("invoice", null, {
+      queue: "parents",
+      handlerVersion: "parent-blue",
+      dependencies: {
+        prerequisiteTaskIds: [prerequisite],
+        onSuccess: "release",
+        onFailure: "fail",
+        onCancellation: "cancel",
+      },
+    });
+    expect(await queue.sendInboxSignal(id, "blocked", 1, receipt, "parent-blue")).toBe("accepted");
+    await completeChild(10);
+    expect(await queue.sendInboxSignal(id, "released", 1, receipt, "parent-blue")).toBe("accepted");
+    expect((await claimParent()).id).toBe(id);
+    expect(await deliveries(id)).toMatchObject([{ attempt: null }, { attempt: null }]);
+  });
+
+  it("keeps parent mail separate from a named join and replays both after a wake", async () => {
+    const parent = await start();
+    const post = (key: string) =>
+      queue.sendInboxSignal(
+        parent.id,
+        "estimate",
+        key,
+        { ...receipt, idempotencyKey: key },
+        "parent-blue",
+      );
+    const [created, sent] = await Promise.all([joinEstimate(parent), post("one")]);
+    expect(created.status).toBe("created");
+    expect(sent).toBe("accepted");
+    await expect(queue.receiveSignal(parent, "worker", "estimate", "first")).rejects.toBeInstanceOf(
+      SignalWaitLeaseLostError,
+    );
+    expect(
+      await queue.claim("worker", {
+        queue: "parents",
+        handlerVersions: { invoice: "parent-blue" },
+      }),
+    ).toBeNull();
+    expect(await send(created.child_task_id)).toBe("accepted");
+    const child = await claimChild();
+    expect(await queue.receiveSignal(child, "child", "review", "first")).toMatchObject({
+      payload: 1,
+    });
+    expect(await queue.complete(child, "child", 10)).toBe(true);
+    const next = await claimParent();
+    expect(await joinEstimate(next)).toMatchObject({ result: 10 });
+    expect(await queue.receiveSignal(next, "worker", "estimate", "first")).toMatchObject({
+      payload: "one",
+    });
+    expect(await queue.receiveSignal(next, "worker", "estimate", "estimate")).toMatchObject({
+      status: "waiting",
+    });
+    expect(await joinEstimate(next)).toMatchObject({ status: "stale" });
+    expect(await post("two")).toBe("accepted");
+    const resumed = await claimParent();
+    const [replayed, message] = await Promise.all([
+      joinEstimate(resumed),
+      queue.receiveSignal(resumed, "worker", "estimate", "estimate"),
+    ]);
+    expect(replayed).toMatchObject({ result: 10 });
+    expect(message).toMatchObject({ payload: "two" });
+    expect(await queue.receiveSignal(resumed, "worker", "estimate", "first")).toMatchObject({
+      payload: "one",
+    });
+    expect(await queue.complete(resumed, "worker", null)).toBe(true);
+    const ids = [parent.id, child.id];
+    await pool.query("DELETE FROM workhorse.task_event WHERE task_id = ANY($1::uuid[])", [ids]);
+    await pool.query("DELETE FROM workhorse.attempt_history WHERE task_id = ANY($1::uuid[])", [
+      ids,
+    ]);
+    expect((await prune()) + (await prune())).toBe(2);
+    expect(
+      (
+        await pool.query(
+          "SELECT FROM workhorse.task_signal_inbox WHERE task_id = ANY($1::uuid[])",
+          [ids],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
   it("refuses a creation that waits for a concurrent cancellation to commit", async () => {
     const parent = await start();
     const canceler = await pool.connect();
@@ -290,6 +612,14 @@ describe("named child joins", () => {
     expect(await single(parent, "estimate")).toMatchObject({ status: "conflict" });
     expect(await set(parent, "confirm")).toMatchObject({ status: "conflict" });
     expect(await snapshot()).toEqual(before);
+    await pool.query(
+      "SELECT * FROM workhorse.create_child_v2($1, 'worker', $2, 'calculate', $3::jsonb)",
+      [parent.id, parent.fenceToken, JSON.stringify(request)],
+    );
+    expect((await snapshot())[0].runtime).toMatchObject({
+      state: "blocked",
+      child_wait_attempt: null,
+    });
   });
 
   it("keeps each child route independent and part of its replay identity", async () => {

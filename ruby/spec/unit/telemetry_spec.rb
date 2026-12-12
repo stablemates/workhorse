@@ -349,10 +349,23 @@ RSpec.describe "The worker log events" do
       ])
     end
 
+    it "writes the inbox signal status without the payload or the handler version" do
+      queue(logger) { [{"status" => "accepted"}] }.send_inbox_signal(task, "updates", {"secret" => 1},
+        idempotency_key: "k", requested_by: "ops", expected_handler_version: "inbox-v1")
+      expect(logger.records).to eq([
+        [:info, "workhorse.task.signal_processed", "Task signal processed",
+          {"workhorse.task.id" => task, "workhorse.signal.name" => "updates", "workhorse.signal.status" => "accepted"}]
+      ])
+    end
+
     it "writes no signal or human wait event for an idempotency conflict" do
       subject = queue(logger) { [{"status" => "conflict"}] }
       expect { subject.send_signal(task, "go", {}, idempotency_key: "k", requested_by: "ops") }
         .to raise_error(W::SignalIdempotencyConflictError)
+      expect {
+        subject.send_inbox_signal(task, "go", {}, idempotency_key: "k", requested_by: "ops",
+          expected_handler_version: "inbox-v1")
+      }.to raise_error(W::SignalIdempotencyConflictError)
       expect { subject.complete_human_wait(task, "review", {}, idempotency_key: "k", requested_by: "ann") }
         .to raise_error(W::HumanWaitIdempotencyConflictError)
       expect(logger.records).to be_empty

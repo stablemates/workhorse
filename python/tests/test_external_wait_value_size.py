@@ -55,6 +55,21 @@ def test_refuses_a_signal_payload_whose_jsonb_text_exceeds_the_limit() -> None:
     assert connection.statements == 0
 
 
+@pytest.mark.parametrize("version", ["", "v\0", "é" * 129])
+def test_inbox_requires_a_bounded_handler_version_before_a_statement_runs(version: str) -> None:
+    connection = _RefusingConnection()
+    with pytest.raises(ValueError, match="handler version"):
+        Queue(connection).send_inbox_signal(
+            TASK_ID,
+            "updates",
+            {},
+            idempotency_key="first",
+            requested_by="service",
+            expected_handler_version=version,
+        )
+    assert connection.statements == 0
+
+
 def test_refuses_a_human_wait_result_whose_jsonb_text_exceeds_the_limit() -> None:
     connection = _RefusingConnection()
     with pytest.raises(ValueError, match="Human wait result must encode to at most 65536 bytes"):
@@ -72,6 +87,15 @@ def test_refuses_a_human_wait_result_whose_jsonb_text_exceeds_the_limit() -> Non
 async def test_the_async_queue_refuses_both_values_before_a_statement_runs() -> None:
     connection = _RefusingAsyncpgConnection()
     queue = AsyncQueue.from_asyncpg(connection)
+    with pytest.raises(ValueError, match="Signal payload must encode to at most 65536 bytes"):
+        await queue.send_inbox_signal(
+            TASK_ID,
+            "updates",
+            ZEROS,
+            idempotency_key="oversized",
+            requested_by="service",
+            expected_handler_version="inbox-v1",
+        )
     with pytest.raises(ValueError, match="Signal payload must encode to at most 65536 bytes"):
         await queue.send_signal(
             TASK_ID,

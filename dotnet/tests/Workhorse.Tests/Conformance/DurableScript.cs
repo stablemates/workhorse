@@ -36,7 +36,7 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
     /// <summary>The operations that can suspend the task.</summary>
     private static readonly HashSet<string> Suspending = new(StringComparer.Ordinal)
     {
-        "sleep", "sleepUntil", "waitForSignal", "waitForHuman", "runChild",
+        "sleep", "sleepUntil", "waitForSignal", "receiveSignal", "waitForHuman", "runChild",
     };
 
     internal async Task RunAsync(OrderedDictionary<string, object?> fixture, string phase)
@@ -334,6 +334,8 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
                 return null;
             case "waitForSignal":
                 return await context.WaitForSignalAsync<JsonElement>(name, null);
+            case "receiveSignal":
+                return await context.ReceiveSignalAsync<JsonElement>(name, Runner.Text(operation["key"]), null);
             case "waitForHuman":
                 return await context.WaitForHumanAsync<JsonElement, JsonElement>(name, Json.Element(operation["context"]), null);
             case "runChild":

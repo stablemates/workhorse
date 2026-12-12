@@ -818,6 +818,35 @@ impl core::marker::Sync for workhorse::HumanWaitCompletionStatus
 impl core::marker::Unpin for workhorse::HumanWaitCompletionStatus
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::HumanWaitCompletionStatus
 impl core::panic::unwind_safe::UnwindSafe for workhorse::HumanWaitCompletionStatus
+#[non_exhaustive] pub enum workhorse::InboxSignalStatus
+pub workhorse::InboxSignalStatus::Accepted
+pub workhorse::InboxSignalStatus::Duplicate
+pub workhorse::InboxSignalStatus::LimitExceeded
+pub workhorse::InboxSignalStatus::NotFound
+pub workhorse::InboxSignalStatus::Stale
+impl workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::clone(&self) -> workhorse::InboxSignalStatus
+impl core::cmp::Eq for workhorse::InboxSignalStatus
+impl core::cmp::PartialEq for workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::eq(&self, other: &workhorse::InboxSignalStatus) -> bool
+impl core::fmt::Debug for workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::InboxSignalStatus
+impl core::marker::StructuralPartialEq for workhorse::InboxSignalStatus
+impl serde_core::ser::Serialize for workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::InboxSignalStatus
+pub fn workhorse::InboxSignalStatus::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::InboxSignalStatus
+impl core::marker::Send for workhorse::InboxSignalStatus
+impl core::marker::Sync for workhorse::InboxSignalStatus
+impl core::marker::Unpin for workhorse::InboxSignalStatus
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::InboxSignalStatus
+impl core::panic::unwind_safe::UnwindSafe for workhorse::InboxSignalStatus
 #[non_exhaustive] pub enum workhorse::Operation
 pub workhorse::Operation::AddToTaskGroup
 pub workhorse::Operation::Cancel
@@ -832,11 +861,13 @@ pub workhorse::Operation::Health
 pub workhorse::Operation::Heartbeat
 pub workhorse::Operation::Maintenance
 pub workhorse::Operation::Progress
+pub workhorse::Operation::ReceiveSignal
 pub workhorse::Operation::Redrive
 pub workhorse::Operation::RegisterWorker
 pub workhorse::Operation::Release
 pub workhorse::Operation::RunChild
 pub workhorse::Operation::RunChildren
+pub workhorse::Operation::SendInboxSignal
 pub workhorse::Operation::SendSignal
 pub workhorse::Operation::Sleep
 pub workhorse::Operation::SyncContracts
@@ -2005,17 +2036,18 @@ impl workhorse::HandlerContext
 pub async fn workhorse::HandlerContext::checkpoint_with_input_and_permit<T, I, F, Fut>(&self, name: &str, input: &I, permit: workhorse::CheckpointPermit, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, I: serde_core::ser::Serialize + ?core::marker::Sized, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
 pub async fn workhorse::HandlerContext::checkpoint_with_permit<T, F, Fut>(&self, name: &str, permit: workhorse::CheckpointPermit, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
 impl workhorse::HandlerContext
+pub async fn workhorse::HandlerContext::receive_signal<T: serde_core::de::DeserializeOwned>(&self, name: &str, receive_id: &str, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<T, workhorse::Error>
+pub async fn workhorse::HandlerContext::sleep(&self, name: &str, duration: core::time::Duration) -> core::result::Result<(), workhorse::Error>
+pub async fn workhorse::HandlerContext::sleep_until(&self, name: &str, wake_at: chrono::datetime::DateTime<chrono::offset::utc::Utc>) -> core::result::Result<(), workhorse::Error>
+pub async fn workhorse::HandlerContext::wait_for_human<C: serde_core::ser::Serialize, T: serde_core::de::DeserializeOwned>(&self, name: &str, context: &C, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<workhorse::HumanOutcome<T>, workhorse::Error>
+pub async fn workhorse::HandlerContext::wait_for_signal<T: serde_core::de::DeserializeOwned>(&self, name: &str, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<workhorse::SignalOutcome<T>, workhorse::Error>
+impl workhorse::HandlerContext
 pub async fn workhorse::HandlerContext::run_child<P: serde_core::ser::Serialize, R: serde_core::de::DeserializeOwned>(&self, name: &str, task_type: &str, payload: &P, options: workhorse::EnqueueOptions) -> core::result::Result<R, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_child_in<P: serde_core::ser::Serialize, R: serde_core::de::DeserializeOwned>(&self, join_name: &str, name: &str, task_type: &str, payload: &P, options: workhorse::EnqueueOptions) -> core::result::Result<R, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_children(&self, children: alloc::vec::Vec<workhorse::ChildTaskRequest>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, workhorse::ChildOutcome>, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_children_all(&self, children: alloc::vec::Vec<workhorse::ChildTaskRequest>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_children_all_in(&self, join_name: &str, children: alloc::vec::Vec<workhorse::ChildTaskRequest>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_children_in(&self, join_name: &str, children: alloc::vec::Vec<workhorse::ChildTaskRequest>) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, workhorse::ChildOutcome>, workhorse::Error>
-impl workhorse::HandlerContext
-pub async fn workhorse::HandlerContext::sleep(&self, name: &str, duration: core::time::Duration) -> core::result::Result<(), workhorse::Error>
-pub async fn workhorse::HandlerContext::sleep_until(&self, name: &str, wake_at: chrono::datetime::DateTime<chrono::offset::utc::Utc>) -> core::result::Result<(), workhorse::Error>
-pub async fn workhorse::HandlerContext::wait_for_human<C: serde_core::ser::Serialize, T: serde_core::de::DeserializeOwned>(&self, name: &str, context: &C, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<workhorse::HumanOutcome<T>, workhorse::Error>
-pub async fn workhorse::HandlerContext::wait_for_signal<T: serde_core::de::DeserializeOwned>(&self, name: &str, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<workhorse::SignalOutcome<T>, workhorse::Error>
 impl workhorse::HandlerContext
 pub fn workhorse::HandlerContext::task_group(&self) -> workhorse::TaskGroupContext<'_>
 impl core::clone::Clone for workhorse::HandlerContext
@@ -2240,6 +2272,7 @@ pub async fn workhorse::Queue<E>::list_budgets(&self, names: &[&str]) -> core::r
 pub async fn workhorse::Queue<E>::list_concurrency_policies(&self, queues: &[&str]) -> core::result::Result<alloc::vec::Vec<workhorse::policies::ConcurrencyPolicy>, workhorse::Error>
 pub async fn workhorse::Queue<E>::list_rate_limit_policies(&self, queues: &[&str]) -> core::result::Result<alloc::vec::Vec<workhorse::policies::RateLimitPolicy>, workhorse::Error>
 pub fn workhorse::Queue<E>::new(executor: E, default_queue: impl core::convert::Into<alloc::string::String>) -> Self
+pub async fn workhorse::Queue<E>::send_inbox_signal<P: serde_core::ser::Serialize + ?core::marker::Sized>(&self, task_id: uuid::Uuid, name: &str, payload: &P, options: workhorse::DeliveryOptions, expected_handler_version: &str) -> core::result::Result<workhorse::InboxSignalStatus, workhorse::Error>
 pub async fn workhorse::Queue<E>::send_signal<P: serde_core::ser::Serialize + ?core::marker::Sized>(&self, task_id: uuid::Uuid, name: &str, payload: &P, options: workhorse::DeliveryOptions) -> core::result::Result<workhorse::SignalDeliveryResult, workhorse::Error>
 pub async fn workhorse::Queue<E>::sync_budgets(&self, namespace: &str, definitions: &[workhorse::policies::BudgetDefinition], prune: bool) -> core::result::Result<alloc::vec::Vec<workhorse::policies::Budget>, workhorse::Error>
 pub async fn workhorse::Queue<E>::sync_concurrency_policies(&self, namespace: &str, definitions: &[workhorse::policies::ConcurrencyPolicyDefinition], prune: bool) -> core::result::Result<alloc::vec::Vec<workhorse::policies::ConcurrencyPolicy>, workhorse::Error>

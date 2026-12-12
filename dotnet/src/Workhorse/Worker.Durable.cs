@@ -304,30 +304,40 @@ public sealed partial class Worker
         // -----------------------------------------------------------------------------------------
         // External waits
 
-        private protected override async Task<T> WaitForSignalCoreAsync<T>(string name, TimeSpan? timeout)
+        private protected override async Task<T> WaitForSignalCoreAsync<T>(string name, string? receiveId, TimeSpan? timeout)
         {
             ExternalName(name, "signal");
+            if (receiveId is not null)
+            {
+                ExternalName(receiveId, "receive ID");
+            }
+
             var timeoutMs = ExternalTimeout(timeout, "signal");
             await DurableAsync("signal waits").ConfigureAwait(false);
+            var operation = receiveId is null ? "waitForSignal" : "receiveSignal";
+            var identity = receiveId ?? name;
             var text = (string)(await OnceAsync(
-                "waitForSignal",
+                operation,
+                identity,
                 name,
-                null,
-                name,
+                identity,
                 null,
                 async () =>
                 {
-                    Live("waitForSignal");
-                    var row = await FencedAsync(SqlCatalogue.WaitForSignalV1, Parameters.Text(name), Parameters.Bigint(timeoutMs)).ConfigureAwait(false);
+                    Live(operation);
+                    var row = receiveId is null
+                        ? await FencedAsync(SqlCatalogue.WaitForSignalV1, Parameters.Text(name), Parameters.Bigint(timeoutMs)).ConfigureAwait(false)
+                        : await FencedAsync(SqlCatalogue.ReceiveSignalV1, Parameters.Text(name), Parameters.Text(receiveId), Parameters.Bigint(timeoutMs)).ConfigureAwait(false);
                     var status = row.Text("status");
                     return status switch
                     {
-                        "stale" => throw new LeaseLostException(Task.Id, "waitForSignal"),
-                        "already_waiting" => throw new AlreadyWaitingException("waitForSignal", name),
-                        "limit_exceeded" => throw new LimitExceededException("waitForSignal", name),
+                        "stale" => throw new LeaseLostException(Task.Id, operation),
+                        "already_waiting" => throw new AlreadyWaitingException(operation, name),
+                        "limit_exceeded" => throw new LimitExceededException(operation, name),
+                        "conflict" => throw new ConflictException(operation, identity),
                         "waiting" => throw Suspend(Outcome.SuspendedForWait),
                         "delivered" => (object)JsonText(row, "payload"),
-                        _ => throw new UnexpectedStatusException("waitForSignal", status),
+                        _ => throw new UnexpectedStatusException(operation, status),
                     };
                 }).ConfigureAwait(false))!;
             return Decode<T>(text);

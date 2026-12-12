@@ -300,6 +300,7 @@ class Stablemates::Workhorse::HandlerContext
   def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress
+  def receive_signal(name, receive_id, timeout: nil)
   def run_child(name, task_type, payload, cancel_with_parent: false, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
   def run_child_in(join_name, name, task_type, payload, cancel_with_parent: false, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
   def run_children(children)
@@ -385,6 +386,7 @@ class Stablemates::Workhorse::Queue
   def list_rate_limit_policies(queues: nil)
   def list_task_group_members(group_id, after: 0, limit: 100)
   def seal_task_group(group_id)
+  def send_inbox_signal(task_id, name, payload, idempotency_key:, requested_by:, expected_handler_version:)
   def send_signal(task_id, name, payload, idempotency_key:, requested_by:)
   def sync_budgets(namespace, definitions, prune: true)
   def sync_concurrency_policies(namespace, definitions, prune: true)

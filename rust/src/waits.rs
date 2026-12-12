@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::context::{status, validate_name};
+use crate::queue::validate_delivery_name;
 use crate::sql_catalogue_generated as sql;
 use crate::value_size::jsonb_text_bytes;
 use crate::{Error, HandlerContext, Operation};
@@ -103,26 +104,60 @@ impl HandlerContext {
         name: &str,
         timeout: Option<Duration>,
     ) -> Result<SignalOutcome<T>, Error> {
+        Ok(SignalOutcome { payload: self.signal_value(name, None, timeout).await? })
+    }
+
+    pub async fn receive_signal<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        receive_id: &str,
+        timeout: Option<Duration>,
+    ) -> Result<T, Error> {
+        self.signal_value(name, Some(receive_id), timeout).await
+    }
+
+    async fn signal_value<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        receive_id: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<T, Error> {
         self.fast_tier_guard("signal waits")?;
-        validate_wait_name(name, "signal")?;
+        if let Some(id) = receive_id {
+            validate_delivery_name(name, "signal")?;
+            validate_delivery_name(id, "signal receive ID")?;
+        } else {
+            validate_wait_name(name, "signal")?;
+        }
         let timeout = wait_timeout(timeout)?;
-        let key = format!("signal:{name}");
+        let (operation, key, request) = if let Some(id) = receive_id {
+            (Operation::ReceiveSignal, format!("receive:{id}"), name.to_owned())
+        } else {
+            (Operation::WaitForSignal, format!("signal:{name}"), format!("{timeout:?}"))
+        };
         let value = self
-            .shared(Operation::WaitForSignal, &key, format!("{timeout:?}"), || async {
-                self.check(Operation::WaitForSignal)?;
-                let row = self
-                    .call(sql::WAIT_FOR_SIGNAL_V1, "wait_for_signal_v1", &[&name, &timeout])
-                    .await?;
+            .shared(operation, &key, request, || async {
+                self.check(operation)?;
+                let row = if let Some(id) = receive_id {
+                    self.call(sql::RECEIVE_SIGNAL_V1, "receive_signal_v1", &[&name, &id, &timeout])
+                        .await?
+                } else {
+                    self.call(sql::WAIT_FOR_SIGNAL_V1, "wait_for_signal_v1", &[&name, &timeout])
+                        .await?
+                };
                 match status(&row)?.as_str() {
                     "delivered" => {
                         Ok(row.try_get::<_, Option<Value>>("payload")?.unwrap_or_default())
                     }
                     "waiting" => Err(self.suspend()),
-                    other => Err(self.refusal(Operation::WaitForSignal, name, other)),
+                    "conflict" => {
+                        Err(self.refusal(operation, receive_id.unwrap_or(name), "conflict"))
+                    }
+                    other => Err(self.refusal(operation, name, other)),
                 }
             })
             .await?;
-        Ok(SignalOutcome { payload: serde_json::from_value(value)? })
+        Ok(serde_json::from_value(value)?)
     }
 
     /// Shows `context` to a person and returns their result, suspending until they complete it.

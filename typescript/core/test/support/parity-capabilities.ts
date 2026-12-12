@@ -1239,6 +1239,31 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "external_waits_test.go", pattern: "ignal" },
   },
   {
+    capability: "Durable signal inbox",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTests.cs",
+      test: "AnInboxReceiveReplaysWithinAndAcrossHandlerRuns",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "anInboxReceiveReplaysWithinAndAcrossHandlerRuns",
+    },
+    ruby: {
+      file: "integration/worker_spec.rb",
+      example: "replays inbox signals by receive ID across a suspension",
+    },
+    rust: {
+      file: "durable_postgres.rs",
+      test: "inbox_signals_replay_by_receive_id_before_and_after_suspension",
+    },
+    typescript: { file: "integration-signals.test.ts", pattern: "signal inbox" },
+    python: {
+      file: "test_worker_external_waits.py",
+      pattern: "test_signal_inbox_replays_by_receive_id_across_suspension",
+    },
+    go: { file: "external_waits_test.go", pattern: "TestInboxSignalSuspendsAndReplaysByReceiveID" },
+  },
+  {
     capability: "Linked child fan-out and result join",
     dotnet: {
       file: "Workhorse.Tests/Durable/DurableContextTests.cs",
@@ -1978,6 +2003,7 @@ export const ACTIVE_JOB_PARITY_ROWS: readonly ActiveJobParityRow[] = [
     "Checkpoint permits",
     "Durable timers (`sleep` / `sleepUntil`)",
     "Signal and human-decision waits",
+    "Durable signal inbox",
     "Linked child fan-out and result join",
     "Sequential named child joins",
     "Shared cooldown for a named budget",

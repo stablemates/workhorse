@@ -21,6 +21,7 @@ import run.workhorse.EnqueueOptions
 import run.workhorse.EnqueueRequest
 import run.workhorse.EnqueueResult
 import run.workhorse.HumanWaitCompletionResult
+import run.workhorse.InboxSignalStatus
 import run.workhorse.Queue
 import run.workhorse.QueueHealth
 import run.workhorse.RateLimitPolicy
@@ -195,6 +196,31 @@ public suspend fun Queue.sendSignalSuspend(
   client(connection) {
     if (connection == null) sendSignal(taskId, name, payload, idempotencyKey, requestedBy)
     else sendSignal(connection, taskId, name, payload, idempotencyKey, requestedBy)
+  }
+
+/** Sends [payload] to mailbox [name] of the task [taskId], even before the task waits. */
+public suspend fun Queue.sendInboxSignalSuspend(
+  taskId: UUID,
+  name: String,
+  payload: Any?,
+  idempotencyKey: String,
+  requestedBy: String,
+  expectedHandlerVersion: String,
+  connection: Connection? = null,
+): InboxSignalStatus =
+  client(connection) {
+    if (connection == null)
+      sendInboxSignal(taskId, name, payload, idempotencyKey, requestedBy, expectedHandlerVersion)
+    else
+      sendInboxSignal(
+        connection,
+        taskId,
+        name,
+        payload,
+        idempotencyKey,
+        requestedBy,
+        expectedHandlerVersion,
+      )
   }
 
 /** Records the decision [result] for the human wait [name] of the task [taskId]. */

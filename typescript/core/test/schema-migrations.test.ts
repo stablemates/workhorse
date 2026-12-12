@@ -72,6 +72,21 @@ async function migrateThroughContracts(database: Queryable): Promise<void> {
   }
 }
 
+async function installBeforeInbox() {
+  const database = releaseDatabase.pool;
+  await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+  await database.query(
+    await readFile(path.join(repository, "sql", "releases", "0112.sql"), "utf8"),
+  );
+  await applySchemaMigrationPlan(database, {
+    baselineVersion: WORKHORSE_SCHEMA_BASELINE_VERSION,
+    currentVersion: 131,
+    steps: SCHEMA_MIGRATIONS.filter((step) => step.toVersion <= 131),
+    readStep: (file) => readFile(path.join(repository, "sql", "migrations", file), "utf8"),
+  });
+  return database;
+}
+
 const contractDatabase = createDatabaseTestHarness(new URL("?contract", import.meta.url).href, {
   schemaProvisioning: "install",
 });
@@ -1323,6 +1338,168 @@ describe("schema migrations", () => {
     await migrateSchema(releaseDatabase.pool);
 
     await expect(readWorkerClientProtocols(releaseDatabase.pool)).resolves.toEqual([]);
+  });
+
+  it("keeps prepared claims and leaves old child waits unattributed until the next claim", async () => {
+    const database = await installBeforeInbox();
+    const worker = await database.connect();
+    try {
+      const claim = (queue: string) =>
+        worker.query({
+          name: "claim-before-inbox",
+          text: `SELECT * FROM workhorse.claim_many_v3($1,'owner',1,30000,NULL,'{"invoice":"blue"}')`,
+          values: [queue],
+        });
+      const createParent = async (queue: string) => {
+        await worker.query("SELECT * FROM workhorse.enqueue_many_v2($1)", [
+          JSON.stringify([{ queue, type: "invoice", payload: {}, handlerVersion: "blue" }]),
+        ]);
+        const parent = (await claim(queue)).rows[0];
+        const child = await worker.query({
+          name: "join-before-inbox",
+          text: `SELECT * FROM workhorse.create_child_v3($1,'owner',$2,'calculate',$3,'estimate')`,
+          values: [
+            parent.task_id,
+            parent.fence_token,
+            JSON.stringify({ queue: "children", type: "calculate", payload: 1 }),
+          ],
+        });
+        expect(child.rows[0].status).toBe("created");
+        return parent.task_id;
+      };
+      const finishChild = async () => {
+        const child = (await claim("children")).rows[0];
+        const result = await worker.query("SELECT workhorse.complete_v1($1,'owner',$2) AS done", [
+          child.task_id,
+          child.fence_token,
+        ]);
+        expect(result.rows).toEqual([{ done: true }]);
+      };
+      const send = async (id: string, name: string, attempt: number | null) => {
+        const result = await worker.query(
+          "SELECT status FROM workhorse.send_inbox_signal_v1($1,$2,'1','key','sender','blue')",
+          [id, name],
+        );
+        expect(result.rows).toEqual([{ status: "accepted" }]);
+        const events = await worker.query(
+          `SELECT attempt FROM workhorse.task_event
+            WHERE task_id = $1 AND event_type = 'signal_received' AND details->>'name' = $2`,
+          [id, name],
+        );
+        expect(events.rows).toEqual([{ attempt }]);
+      };
+      const storage = () =>
+        worker.query("SELECT pg_relation_filenode('workhorse.task_runtime') AS storage");
+      const released = await createParent("released");
+      await finishChild();
+      const blocked = await createParent("blocked");
+      const before = await storage();
+      await migrateSchema(database);
+      expect((await storage()).rows).toEqual(before.rows);
+      await send(released, "released", null);
+      await send(blocked, "blocked", null);
+      await finishChild();
+      await send(blocked, "released", null);
+      for (const [queue, id] of [
+        ["released", released],
+        ["blocked", blocked],
+      ]) {
+        expect((await claim(queue)).rows[0]).toMatchObject({ task_id: id, attempt: 1 });
+        await send(id, "active", 1);
+      }
+      const fresh = await createParent("fresh");
+      await send(fresh, "blocked", 1);
+      await finishChild();
+      await send(fresh, "released", 1);
+    } finally {
+      worker.release();
+    }
+  });
+
+  it("keeps a legacy signal and a named child with queued cancellation during the inbox upgrade", async () => {
+    const database = await installBeforeInbox();
+    await database.query(`SELECT * FROM workhorse.enqueue_many_v2(
+      '[{"queue":"upgrade","type":"approval","payload":{},"handlerVersion":"inbox-v1"}]')`);
+    const claim = await database.query<{ task_id: string; fence_token: string }>(
+      `SELECT task_id,fence_token FROM workhorse.claim_many_v3('upgrade','old',1,30000,NULL,'{"approval":"inbox-v1"}')`,
+    );
+    const { task_id: id, fence_token: fence } = claim.rows[0]!;
+    await database.query("SELECT * FROM workhorse.wait_for_signal_v1($1, 'old', $2, 'approval')", [
+      id,
+      fence,
+    ]);
+    await database.query(`SELECT * FROM workhorse.enqueue_many_v2(
+      '[{"queue":"parents","type":"invoice","payload":{},"handlerVersion":"blue"}]')`);
+    const parent = (
+      await database.query(
+        `SELECT task_id,fence_token FROM workhorse.claim_many_v3('parents','owner',1,30000,NULL,'{"invoice":"blue"}')`,
+      )
+    ).rows[0];
+    const request = {
+      queue: "children",
+      type: "calculate",
+      payload: 1,
+      handlerVersion: "green",
+      cancelWithParent: true,
+    };
+    const child = (
+      await database.query(
+        "SELECT child_task_id FROM workhorse.create_child_v3($1,'owner',$2,'calculate',$3::jsonb,'estimate')",
+        [parent.task_id, parent.fence_token, JSON.stringify(request)],
+      )
+    ).rows[0].child_task_id;
+    await database.query("SELECT * FROM workhorse.cancel_v1($1)", [parent.task_id]);
+    await migrateSchema(database);
+    expect(
+      (
+        await database.query(
+          `SELECT edge.join_name, edge.request_fingerprint, edge.cancel_with_parent, runtime.handler_route
+         FROM workhorse.task_child edge JOIN workhorse.pending_child_cancellation USING (child_task_id)
+         JOIN workhorse.task_runtime runtime ON runtime.task_id = edge.child_task_id
+        WHERE edge.child_task_id = $1`,
+          [child],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        join_name: "estimate",
+        request_fingerprint: request,
+        cancel_with_parent: true,
+        handler_route: ["calculate", "green"],
+      },
+    ]);
+    const send = () =>
+      database.query(
+        "SELECT status FROM workhorse.send_inbox_signal_v1($1,'review','1','key','sender','green')",
+        [child],
+      );
+    expect((await send()).rows).toEqual([{ status: "accepted" }]);
+    await database.query("SELECT workhorse.deliver_child_cancellations_internal_v1(32)");
+    expect((await send()).rows).toEqual([{ status: "stale" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT status FROM workhorse.send_inbox_signal_v1($1,'other','1','key','sender','inbox-v1')",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ status: "accepted" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT status FROM workhorse.send_inbox_signal_v1($1,'approval','1','key','sender','inbox-v1')",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ status: "stale" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT status FROM workhorse.send_signal_v2($1,'approval','1','key','sender')",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ status: "delivered" }]);
   });
 
   it("carries the row retention budget and its override to the terminal cleanup backlog budget", async () => {

@@ -111,6 +111,21 @@ public interface HandlerContext {
   <T extends @Nullable Object> T waitForSignal(String name, Type type, @Nullable Duration timeout);
 
   /**
+   * Returns the next payload from mailbox {@code name}. An empty mailbox suspends the attempt.
+   * Calls with the same {@code receiveId} on this task return the same payload.
+   *
+   * @param receiveId the identity of this receive, with the same limits as the signal name
+   * @param timeout from 1 millisecond to 7 days, or {@code null} for the default
+   * @throws ConflictException if the ID belongs to another mailbox or the name has a signal wait
+   */
+  @SuppressWarnings("TypeParameterUnusedInFormals")
+  default <T extends @Nullable Object> T receiveSignal(
+      String name, String receiveId, Type type, @Nullable Duration timeout) {
+    throw new UnsupportedOperationException(
+        "This handler context does not support the signal inbox");
+  }
+
+  /**
    * Returns the decision that a person recorded for the wait {@code name}, decoded as {@code type}.
    * The call suspends the attempt until a decision arrives.
    *

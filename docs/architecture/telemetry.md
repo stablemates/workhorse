@@ -615,7 +615,9 @@ the query:
 
 The three `workhorse.wait.*` gauges have `workhorse.queue.name` and the bounded `workhorse.wait.kind`
 values `signal` and `human`. [External wait health](lifecycle.md#external-wait-health) describes
-the same waits in queue health.
+the same waits in queue health. A pending inbox receive counts as `signal`. A buffered signal
+does not count as a wait. An inbox refusal adds no rejection event, so it does not increase
+`workhorse.wait.delivery.rejected`.
 
 #### Worker query
 

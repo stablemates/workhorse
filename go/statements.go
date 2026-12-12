@@ -132,6 +132,8 @@ const (
 	scheduleWaitStatementName            = "schedule_wait_v2"
 	waitForSignalStatementName           = "wait_for_signal_v1"
 	sendSignalStatementName              = "send_signal_v2"
+	receiveSignalStatementName           = "receive_signal_v1"
+	sendInboxSignalStatementName         = "send_inbox_signal_v1"
 	waitForHumanStatementName            = "wait_for_human_v1"
 	completeHumanWaitStatementName       = "complete_human_wait_v1"
 	createChildrenStatementName          = "create_children_v2"
@@ -303,6 +305,8 @@ const (
 	externalAlreadyCompletedValue                  = "already_completed"
 	externalNotFoundValue                          = "not_found"
 	signalLabelValue                               = "signal"
+	signalReceiveLabelValue                        = "signal receive ID"
+	inboxAcceptedValue                             = "accepted"
 	signalPayloadLabelValue                        = "signal payload"
 	humanWaitLabelValue                            = "human wait"
 	humanWaitContextLabelValue                     = "human wait context"
@@ -770,6 +774,7 @@ const (
 	externalWaitActorRangeFormat        = "%s requested by must contain between 1 and 200 characters"
 	signalWaitLeaseLostErrorFormat      = "signal wait %s for task %s cannot be recorded because the lease is stale or expired"
 	signalWaitConflictErrorFormat       = "signal wait %s for task %s is already waiting for delivery"
+	signalReceiveConflictErrorFormat    = "signal receive ID %s for task %s conflicts with the handler version or a prior signal call"
 	signalWaitLimitExceededErrorFormat  = "task %s already has the maximum number of signal waits"
 	signalIdempotencyConflictFormat     = "signal %s for task %s received a different request for a retained idempotency key"
 	invalidHumanWaitResultMessage       = "PostgreSQL returned an invalid human wait result"
@@ -793,6 +798,7 @@ const (
 	childLimitExceededErrorName       = "ChildLimitExceededError"
 	childResultLimitExceededErrorName = "ChildResultLimitExceededError"
 	humanWaitConflictErrorName        = "HumanWaitConflictError"
+	signalReceiveConflictErrorName    = "SignalReceiveConflictError"
 )
 
 const (

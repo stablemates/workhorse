@@ -445,6 +445,54 @@ RSpec.describe "Worker against PostgreSQL" do
     end
   end
 
+  it "rejects inbox signals without delivery when the task lacks the exact handler version" do
+    [nil, "inbox-V1"].each do |version|
+      task_id = queue.enqueue("inbox", {}, handler_version: version).task_id
+      result = queue.send_inbox_signal(task_id, "updates", "ready", idempotency_key: "one", requested_by: "spec",
+        expected_handler_version: "inbox-v1")
+      expect(result).to eq(:stale)
+      expect(@connection.exec_params("SELECT 1 FROM workhorse.task_signal_inbox WHERE task_id = $1", [task_id]).values)
+        .to be_empty
+    end
+  end
+
+  it "replays inbox signals by receive ID across a suspension" do
+    task_id = queue.enqueue("inbox", {}, handler_version: "inbox-v1").task_id
+    send_update = lambda do |key, value|
+      queue.send_inbox_signal(task_id, "updates", {"value" => value}, idempotency_key: key, requested_by: "spec",
+        expected_handler_version: "inbox-v1")
+    end
+    expect(send_update.call("one", 1)).to eq(:accepted)
+    expect(send_update.call("one", 1)).to eq(:duplicate)
+    expect { send_update.call("one", 9) }.to raise_error(W::SignalIdempotencyConflictError)
+    expect(send_update.call("two", 2)).to eq(:accepted)
+
+    subject = worker.handle_versioned("inbox", "inbox-v1") do |_payload, context|
+      %w[first first second third].map { |id| context.receive_signal("updates", id, timeout: 60) }
+    end
+    subject.run_once
+    expect(status(task_id)["state"]).to eq("scheduled")
+    expect(send_update.call("three", 3)).to eq(:accepted)
+    subject.run_once
+    row = status(task_id)
+    expect([row["state"], row["attempt"]]).to eq(["succeeded", "1"])
+    expect(JSON.parse(row["result"])).to eq([1, 1, 2, 3].map { |value| {"value" => value} })
+    expect(send_update.call("four", 4)).to eq(:stale)
+  end
+
+  it "fails without a retry when a receive ID changes mailbox" do
+    task_id = queue.enqueue("inbox", {}, max_attempts: 3, handler_version: "inbox-v1").task_id
+    queue.send_inbox_signal(task_id, "updates", "ready", idempotency_key: "one", requested_by: "spec",
+      expected_handler_version: "inbox-v1")
+    worker.handle_versioned("inbox", "inbox-v1") do |_payload, context|
+      context.receive_signal("updates", "first")
+      context.receive_signal("other", "first")
+    end.run_once
+    row = status(task_id)
+    expect([row["state"], row["attempt"]]).to eq(["failed", "1"])
+    expect(JSON.parse(row["error"])["name"]).to eq(W::ConflictError.name)
+  end
+
   it "resumes a signal wait and a human wait with what was delivered" do
     task_id = queue.enqueue("review", {}).task_id
     subject = worker.handle("review") do |_payload, context|

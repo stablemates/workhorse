@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 130
-	maximumSchemaVersion   = 131
+	minimumSchemaVersion   = 132
+	maximumSchemaVersion   = 132
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -471,11 +471,11 @@ var internalStatementRegistry = map[string]string{
           CROSS JOIN LATERAL (
             SELECT
               (SELECT count(*)::text FROM (
-                SELECT 1 FROM workhorse.task_signal_wait signal
+                SELECT 1 FROM workhorse.pending_signal_internal_v1 signal
                  JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id
                 WHERE runtime.queue_name = depth.queue_name
                   AND runtime.state = 'scheduled' AND runtime.wait_name = signal.signal_name
-                  AND runtime.current_attempt = signal.attempt AND signal.delivered_at IS NULL
+                  AND runtime.current_attempt = signal.attempt
                 LIMIT 10001
               ) sampled) AS pending_signal_waits,
               (SELECT count(*)::text FROM (
@@ -488,11 +488,11 @@ var internalStatementRegistry = map[string]string{
                 LIMIT 10001
               ) sampled) AS pending_human_waits,
               (SELECT count(*)::text FROM (
-                SELECT 1 FROM workhorse.task_signal_wait signal
+                SELECT 1 FROM workhorse.pending_signal_internal_v1 signal
                  JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id
                 WHERE runtime.queue_name = depth.queue_name
                   AND runtime.state = 'scheduled' AND runtime.wait_name = signal.signal_name
-                  AND runtime.current_attempt = signal.attempt AND signal.delivered_at IS NULL
+                  AND runtime.current_attempt = signal.attempt
                   AND runtime.deadline_at <= clock_timestamp()
                 LIMIT 10001
               ) sampled) AS overdue_signal_waits,
@@ -884,6 +884,8 @@ var protocolStatementRegistry = map[string]string{
 	"save_checkpoint_v3":           `SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint, value_bytes, max_bytes FROM workhorse.save_checkpoint_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)`,
 	"schedule_wait_v1":             `SELECT status, wait_name, mode, duration_ms::text, requested_wake_at, wake_at, attempt, fence_token::text, worker_id, created_at FROM workhorse.schedule_wait_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::bigint, $6::timestamptz)`,
 	"schedule_wait_v2":             `SELECT status, wait_name, mode, duration_ms::text, requested_wake_at, wake_at, attempt, fence_token::text, worker_id, created_at FROM workhorse.schedule_wait_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::bigint, $6::timestamptz)`,
+	"receive_signal_v1":            `SELECT status, payload FROM workhorse.receive_signal_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::bigint)`,
+	"send_inbox_signal_v1":         `SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text, $6::text)`,
 	"send_signal_v1":               `SELECT status, payload, delivered_at, delivered_by FROM workhorse.send_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text)`,
 	"send_signal_v2":               `SELECT status, payload, delivered_at, delivered_by FROM workhorse.send_signal_v2($1::uuid, $2::text, $3::jsonb, $4::text, $5::text)`,
 	"sync_contract_definitions_v1": `SELECT workhorse.sync_contract_definitions_v1($1::jsonb)`,

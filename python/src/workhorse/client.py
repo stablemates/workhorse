@@ -5,7 +5,7 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast, get_args
 
 from ._compatibility import (
     AsyncCachedCompatibilityCheck as _AsyncCachedCompatibilityCheck,
@@ -37,6 +37,7 @@ from ._fenced_write import (
     fenced_write_rows as _fenced_write_rows,
 )
 from ._protocol import (
+    check_handler_version as _check_handler_version,
     encode_request_values as _encode_request_values,
     serialize_request as _serialize_request,
     serialize_schedules as _serialize_schedules,
@@ -87,6 +88,7 @@ from .types import (
     EnqueueRequest,
     EnqueueResult,
     HumanWaitCompletionResult,
+    InboxSignalStatus,
     Json,
     QueueHealth,
     RateLimit,
@@ -386,6 +388,26 @@ class Queue:
             "workhorse.send_signal_v2",
         )
         return _signal_result(row, task_id, name)
+
+    def send_inbox_signal(
+        self,
+        task_id: str,
+        name: str,
+        payload: Json,
+        *,
+        idempotency_key: str,
+        requested_by: str,
+        expected_handler_version: str,
+    ) -> InboxSignalStatus:
+        parameters = _inbox_signal_parameters(
+            task_id, name, payload, idempotency_key, requested_by, expected_handler_version
+        )
+        self._compatibility.assert_compatible()
+        row = _one_row(
+            self._executor.rows(_STATEMENTS.send_inbox_signal, parameters),
+            "workhorse.send_inbox_signal_v1",
+        )
+        return cast(InboxSignalStatus, _signal_status(row, task_id, name, inbox=True))
 
     def complete_human_wait(
         self,
@@ -830,6 +852,26 @@ class AsyncQueue:
             "workhorse.send_signal_v2",
         )
         return _signal_result(row, task_id, name)
+
+    async def send_inbox_signal(
+        self,
+        task_id: str,
+        name: str,
+        payload: Json,
+        *,
+        idempotency_key: str,
+        requested_by: str,
+        expected_handler_version: str,
+    ) -> InboxSignalStatus:
+        parameters = _inbox_signal_parameters(
+            task_id, name, payload, idempotency_key, requested_by, expected_handler_version
+        )
+        await self._compatibility.assert_compatible()
+        row = _one_row(
+            await self._executor.rows(_STATEMENTS.send_inbox_signal, parameters),
+            "workhorse.send_inbox_signal_v1",
+        )
+        return cast(InboxSignalStatus, _signal_status(row, task_id, name, inbox=True))
 
     async def complete_human_wait(
         self,
@@ -1326,8 +1368,20 @@ def _signal_parameters(
     )
 
 
+def _inbox_signal_parameters(
+    task_id: str,
+    name: str,
+    payload: Json,
+    idempotency_key: str,
+    requested_by: str,
+    expected_handler_version: str,
+) -> tuple[object, ...]:
+    parameters = _signal_parameters(task_id, name, payload, idempotency_key, requested_by)
+    return (*parameters, _check_handler_version(expected_handler_version))
+
+
 def _log_signal_processed(task_id: str, name: str, status: str) -> None:
-    """Log the send_signal_v2 result of one task. The dashboard backend writes the same record."""
+    """Log a signal result for one task. The dashboard backend writes the same record."""
     if not _log_enabled("INFO"):
         return
     _emit_log(
@@ -1358,12 +1412,19 @@ def _log_human_wait_processed(task_id: str, name: str, status: str) -> None:
     )
 
 
-def _signal_result(row: _Row, task_id: str, name: str) -> SignalDeliveryResult:
-    if row["status"] == "conflict":
+def _signal_status(row: _Row, task_id: str, name: str, *, inbox: bool = False) -> str:
+    status = str(row["status"])
+    if status == "conflict":
         raise SignalIdempotencyConflictError(task_id, name)
-    _log_signal_processed(task_id, name, str(row["status"]))
+    if inbox and status not in get_args(InboxSignalStatus.__value__):
+        raise RuntimeError(f"PostgreSQL returned unknown inbox signal status {status!r}")
+    _log_signal_processed(task_id, name, status)
+    return status
+
+
+def _signal_result(row: _Row, task_id: str, name: str) -> SignalDeliveryResult:
     return SignalDeliveryResult(
-        status=cast(Any, row["status"]),
+        status=cast(Any, _signal_status(row, task_id, name)),
         task_id=task_id,
         name=name,
         payload=cast(Json, row["payload"]),

@@ -32,6 +32,7 @@ module Stablemates
       CANCEL_STATUSES = %i[canceled cancel_requested already_terminal not_found].freeze
       TASK_STATES = %i[blocked scheduled ready active succeeded failed canceled].freeze
       SIGNAL_STATUSES = %i[delivered duplicate not_waiting already_delivered stale not_found].freeze
+      INBOX_SIGNAL_STATUSES = %i[accepted duplicate stale not_found limit_exceeded].freeze
       HUMAN_WAIT_STATUSES = %i[completed duplicate not_waiting already_completed stale not_found].freeze
       # The protocol's bounds, checked here so an invalid request raises before any statement.
       MAX_DURATION_MS = 31_536_000_000
@@ -50,7 +51,7 @@ module Stablemates
       private_constant :DEFAULT_MAX_ATTEMPTS, :DEFAULT_IDEMPOTENCY_TTL_MS, :MAX_TASK_DEPENDENCIES,
         :MAX_EXTERNAL_VALUE_BYTES, :OUTCOMES, :OUTCOME_EVENTS, :NON_REPLACEABLE_REASONS, :DEPENDENCY_POLICIES,
         :DEBOUNCE_SCHEDULES, :CATCHUP_POLICIES, :CANCEL_STATUSES, :TASK_STATES,
-        :SIGNAL_STATUSES, :HUMAN_WAIT_STATUSES, :MAX_DURATION_MS,
+        :SIGNAL_STATUSES, :INBOX_SIGNAL_STATUSES, :HUMAN_WAIT_STATUSES, :MAX_DURATION_MS,
         :MAX_RATE_INTERVAL_MS, :MAX_POLICY_VALUE, :MAX_POLICY_DEFINITIONS, :MAX_NAME_BYTES,
         :MAX_KEY_BYTES, :MAX_TAGS, :MAX_TAG_LENGTH, :RETRY_POLICY_FIELDS
 
@@ -233,20 +234,22 @@ module Stablemates
         document = validate_delivery("signal", "signal payload", name, payload, idempotency_key, requested_by)
         row = deliver(SqlCatalogue::SEND_SIGNAL_V2, "send_signal_v2", task_id, name, document, idempotency_key,
           requested_by)
-        raise SignalIdempotencyConflictError.new(task_id, name) if row.fetch("status") == "conflict"
-
-        delivery = status(:send_signal, row.fetch("status"), SIGNAL_STATUSES)
-        log(:info, "workhorse.task.signal_processed", "Task signal processed") do
-          {"workhorse.task.id" => task_id, "workhorse.signal.name" => name, "workhorse.signal.status" => delivery.to_s}
-        end
         SignalDeliveryResult.new(
-          status: delivery,
+          status: signal_status(:send_signal, row, task_id, name, SIGNAL_STATUSES),
           task_id: task_id,
           name: name,
           payload: Values.parse_json(row.fetch("payload")),
           delivered_at: Values.parse_time(row.fetch("delivered_at")),
           delivered_by: row.fetch("delivered_by")
         )
+      end
+
+      def send_inbox_signal(task_id, name, payload, idempotency_key:, requested_by:, expected_handler_version:)
+        task_id = Values.task_id(task_id)
+        document = validate_delivery("signal", "signal payload", name, payload, idempotency_key, requested_by)
+        row = deliver(SqlCatalogue::SEND_INBOX_SIGNAL_V1, "send_inbox_signal_v1", task_id, name, document,
+          idempotency_key, requested_by, Values.handler_version(expected_handler_version))
+        signal_status(:send_inbox_signal, row, task_id, name, INBOX_SIGNAL_STATUSES)
       end
 
       # Records a human decision for a task waiting on it.
@@ -813,9 +816,19 @@ module Stablemates
         document
       end
 
-      def deliver(statement, function, task_id, name, document, idempotency_key, requested_by)
+      def signal_status(operation, row, task_id, name, known)
+        raise SignalIdempotencyConflictError.new(task_id, name) if row.fetch("status") == "conflict"
+
+        delivery = status(operation, row.fetch("status"), known)
+        log(:info, "workhorse.task.signal_processed", "Task signal processed") do
+          {"workhorse.task.id" => task_id, "workhorse.signal.name" => name, "workhorse.signal.status" => delivery.to_s}
+        end
+        delivery
+      end
+
+      def deliver(statement, function, *parameters)
         assert_compatible
-        exactly_one(@executor.rows(statement, [task_id, name, document, idempotency_key, requested_by]), function)
+        exactly_one(@executor.rows(statement, parameters), function)
       end
 
       # The JSON array a policy sync sends, one object per definition the block encodes. Each

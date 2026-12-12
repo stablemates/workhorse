@@ -63,7 +63,8 @@ final class DurableScript {
 
   /** The operations that can suspend the task. */
   private static final java.util.Set<String> SUSPENDING =
-      java.util.Set.of("sleep", "sleepUntil", "waitForSignal", "waitForHuman", "runChild");
+      java.util.Set.of(
+          "sleep", "sleepUntil", "waitForSignal", "receiveSignal", "waitForHuman", "runChild");
 
   DurableScript(Connections.Opener opener, Connection connection) {
     this.opener = opener;
@@ -386,6 +387,8 @@ final class DurableScript {
         yield null;
       }
       case "waitForSignal" -> context.waitForSignal(name, Object.class, null);
+      case "receiveSignal" ->
+          context.receiveSignal(name, String.valueOf(operation.get("key")), Object.class, null);
       case "waitForHuman" ->
           context.waitForHuman(name, operation.get("context"), Object.class, null);
       case "runChild" -> {

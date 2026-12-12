@@ -15,6 +15,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import run.workhorse.ChildRequest
 import run.workhorse.ConnectionSource
 import run.workhorse.EnqueueOptions
+import run.workhorse.InboxSignalStatus
 import run.workhorse.Queue
 import run.workhorse.Worker
 import run.workhorse.testing.ScratchDataSource
@@ -95,6 +96,33 @@ class NonNullTypeDatabaseTest {
 
     assertEquals("succeeded", state(taskId))
     assertEquals("value=null", outcomes["nullable"], "a nullable type receives null")
+    assertEquals("rejected", outcomes["strict"])
+  }
+
+  @Test
+  fun replaysANullInboxPayloadOnlyForANullableType() {
+    val taskId = enqueue("inbox", null, "inbox-v1")
+    val sent = runBlocking {
+      queue.sendInboxSignalSuspend(taskId, "updates", null, "key", "test", "inbox-v1")
+    }
+    assertEquals(InboxSignalStatus.ACCEPTED, sent)
+    val outcomes = ConcurrentHashMap<String, String>()
+    val worker = worker {
+      handleVersioned<Any?>("inbox", "inbox-v1") { ctx, _ ->
+        val first = ctx.receiveSignal<String?>("updates", "first")
+        outcomes["nullable"] = "value=$first"
+        outcomes["strict"] =
+          try {
+            val replay = ctx.receiveSignal<String>("updates", "first")
+            "length=${replay.length}"
+          } catch (rejected: IllegalArgumentException) {
+            "rejected"
+          }
+        "done"
+      }
+    }
+    drive(worker, taskId)
+    assertEquals("value=null", outcomes["nullable"])
     assertEquals("rejected", outcomes["strict"])
   }
 

@@ -211,6 +211,7 @@ def test_worker_runs_fast_tasks_within_its_concurrency(
         ("progress", lambda context: context.set_progress({"done": 1})),
         ("durable waits", lambda context: context.sleep("pause", 10)),
         ("signal waits", lambda context: context.wait_for_signal("go", timeout_ms=1_000)),
+        ("signal waits", lambda context: context.receive_signal("go", "first")),
         ("child tasks", lambda context: context.run_child("child", "leaf", {})),
     ],
 )

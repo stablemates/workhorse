@@ -237,14 +237,21 @@ module Stablemates
         once(:wait_for_signal, name) do
           live!(:wait_for_signal)
           row = write(SqlCatalogue::WAIT_FOR_SIGNAL_V1, name, timeout_ms)
-          case row.fetch("status")
-          when "stale" then raise LeaseLostError.new(@task.id, :wait_for_signal)
-          when "already_waiting" then raise AlreadyWaitingError.new(:wait_for_signal, name)
-          when "limit_exceeded" then raise LimitExceededError.new(:wait_for_signal, name)
-          when "waiting" then suspend(:suspended_for_wait)
-          when "delivered" then Values.parse_json(row["payload"])
-          else raise UnexpectedStatusError.new(:wait_for_signal, row.fetch("status"))
-          end
+          signal_result(:wait_for_signal, name, row)
+        end
+      end
+
+      def receive_signal(name, receive_id, timeout: nil)
+        external_name(name, "signal")
+        external_name(receive_id, "signal receive ID")
+        durable!("signal waits")
+        timeout_ms = external_timeout(timeout, "signal")
+        once(:receive_signal, receive_id, name) do
+          live!(:receive_signal)
+          row = write(SqlCatalogue::RECEIVE_SIGNAL_V1, name, receive_id, timeout_ms)
+          raise ConflictError.new(:receive_signal, receive_id) if row.fetch("status") == "conflict"
+
+          signal_result(:receive_signal, name, row)
         end
       end
 
@@ -844,6 +851,17 @@ module Stablemates
           attempt: Values.parse_integer(row["attempt"]), fence_token: Values.parse_integer(row["fence_token"]),
           worker_id: row["worker_id"], created_at: Values.parse_time(row["created_at"])
         )
+      end
+
+      def signal_result(operation, name, row)
+        case row.fetch("status")
+        when "stale" then raise LeaseLostError.new(@task.id, operation)
+        when "already_waiting" then raise AlreadyWaitingError.new(operation, name)
+        when "limit_exceeded" then raise LimitExceededError.new(operation, name)
+        when "waiting" then suspend(:suspended_for_wait)
+        when "delivered" then Values.parse_json(row["payload"])
+        else raise UnexpectedStatusError.new(operation, row.fetch("status"))
+        end
       end
 
       def external_name(name, label)

@@ -34,6 +34,7 @@ var durableWriteStatements = map[string]bool{
 	protocolStatementRegistry[createChildrenStatementName]:   true,
 	protocolStatementRegistry[createChildInStatementName]:    true,
 	protocolStatementRegistry[createChildrenInStatementName]: true,
+	protocolStatementRegistry[receiveSignalStatementName]:    true,
 }
 
 func (executor *panickingDurableExecutor) Query(_ context.Context, statement string, _ ...any) ([]Row, error) {
@@ -95,7 +96,18 @@ var durableCallCases = []durableCallCase{
 	}, func(handler *HandlerContext) int {
 		handler.signal.Lock()
 		defer handler.signal.Unlock()
-		if pending := handler.signals["approval"]; pending != nil {
+		if pending := handler.signals[signalCallKey{waitName: "approval"}]; pending != nil {
+			return pending.joiners
+		}
+		return 0
+	}},
+	{"ReceiveSignal", func(handler *HandlerContext) error {
+		_, err := handler.ReceiveSignal("approval", "first")
+		return err
+	}, func(handler *HandlerContext) int {
+		handler.signal.Lock()
+		defer handler.signal.Unlock()
+		if pending := handler.signals[signalCallKey{receiveID: "first"}]; pending != nil {
 			return pending.joiners
 		}
 		return 0

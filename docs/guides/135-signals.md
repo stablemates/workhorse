@@ -115,7 +115,7 @@ Thus, the first accepted delivery resumes the task, and later deliveries do not 
 idempotency key identifies one request. If the service sends `review-77` again with a different
 payload or actor, Workhorse refuses the request with a conflict error.
 
-Workhorse does not keep a signal that arrives too early. If the handler did not call
+`Queue.sendSignal` does not keep a signal that arrives too early. If the handler did not call
 `waitForSignal` yet, the delivery returns `not_waiting`. The sender can try again after the handler
 starts the wait. If another transition closed the wait, the delivery returns `stale`. The stored
 outcome does not change.
@@ -208,6 +208,60 @@ authorization before it calls `Queue.sendSignal`.
   ended.
 
 More detail: [Data model: Dashboard waits](../architecture/data-model.md#dashboard-waits) and [Dashboard: Signal delivery](../architecture/dashboard.md#signal-delivery).
+
+</details>
+
+## Receive more than one signal
+
+**Example.** The review service sends two changes to the same order. The first change can
+arrive before the handler starts.
+
+1. The service calls `Queue.sendInboxSignal` with a mailbox name, an idempotency key, the sender and the expected handler version.
+2. The handler calls `ctx.receiveSignal` with that mailbox name and a stable receive ID. It gets the first change.
+3. The handler uses a different receive ID for the second change. If the mailbox is empty, Workhorse releases the worker.
+4. When the second change arrives, the handler starts again. The first ID returns the first change. The second ID returns the second change.
+
+A mailbox holds signals for one task. Workhorse gives each receive ID the oldest signal that has no ID yet.
+To retry a send, keep the same key, sender and payload. For a new signal, use a new key.
+Set a dedicated handler version when you enqueue the full-tier task or request a named child.
+The child does not inherit the parent version. Register the version only on workers that
+understand the mailbox. Each sender must use the task's exact version from trusted data.
+A worker without that version skips the task, including after a send wakes it.
+Do not use the same name for a mailbox and a signal wait.
+The first accepted send or wait selects the mode. A call to `Queue.sendSignal` never puts a signal in a mailbox.
+If you call `waitForSignal` on a mailbox, TypeScript raises `SignalWaitConflictError` with the text
+`already waiting for delivery`. The worker retries an uncaught error up to `maxAttempts`.
+An uncaught conflict from `receiveSignal` fails the task without a retry.
+
+A child can receive signals until a tick delivers a cancellation request from its parent.
+After delivery, a live task refuses a new key. A retained key still gives `duplicate` for the
+same sender and payload, or a conflict if either changes. After the deadline or a terminal
+state, even a repeat gives `stale`. After task removal the result is `not_found`.
+
+<details>
+<summary>Reference: signal inbox</summary>
+
+| Item         | Rule                                                                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Send         | `queue.sendInboxSignal(taskId, name, payload, { idempotencyKey, requestedBy }, expectedHandlerVersion)`                                                                             |
+| Receive      | `ctx.receiveSignal(name, receiveId, { timeoutMs })` returns the payload, including JSON `null`.                                                                                     |
+| Names        | A mailbox name and a receive ID each have 1 to 200 characters. Do not use leading or trailing whitespace.                                                                           |
+| Capacity     | 1,000 rows per task across all mailboxes. Each payload can use at most 65,536 bytes. A pending receive reserves a row. Consumed rows stay until task removal.                       |
+| Route        | Set `handlerVersion` at enqueue. A send to a task without that version returns `stale` before the key check. A receive on an unversioned task with a valid lease raises a conflict. |
+| Send results | `accepted`, `duplicate`, `limit_exceeded`, `stale` or `not_found`. A different request for a retained key causes an error.                                                          |
+| Timeout      | 1 to 604,800,000 ms. The default is 604,800,000 ms. An earlier task deadline takes precedence.                                                                                      |
+
+| SDK             | Receive method       | Timeout                                         |
+| --------------- | -------------------- | ----------------------------------------------- |
+| TypeScript      | `receiveSignal`      | Milliseconds                                    |
+| Python          | `receive_signal`     | Milliseconds                                    |
+| Go              | `ReceiveSignal`      | `ExternalWaitOptions.Timeout` (`time.Duration`) |
+| Rust            | `receive_signal`     | `Duration`                                      |
+| Ruby            | `receive_signal`     | Seconds                                         |
+| Java and Kotlin | `receiveSignal`      | `Duration`                                      |
+| C#              | `ReceiveSignalAsync` | `TimeSpan`                                      |
+
+More detail: [Data model: Signal inbox](../architecture/data-model.md#signal-inbox).
 
 </details>
 

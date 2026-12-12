@@ -399,24 +399,62 @@ impl<E: Executor> Queue<E> {
         payload: &P,
         options: DeliveryOptions,
     ) -> Result<SignalDeliveryResult, Error> {
-        let payload = crate::context::finite_json(payload, "signal payload")?;
-        validate_delivery("signal", "signal payload", name, &payload, &options)?;
-        let row = self
-            .deliver(sql::SEND_SIGNAL_V2, "send_signal_v2", task_id, name, &payload, &options)
-            .await?;
-        let status: &str = row.try_get("status")?;
-        if status == "conflict" {
-            return Err(Error::SignalIdempotencyConflict { task_id, name: name.into() });
-        }
-        log_signal_processed(task_id, name, status);
+        let row = self.deliver_signal(task_id, name, payload, &options, None).await?;
         Ok(SignalDeliveryResult {
-            status: parse_status(Operation::SendSignal, status)?,
+            status: parse_status(Operation::SendSignal, row.try_get("status")?)?,
             task_id,
             name: name.into(),
             payload: row.try_get("payload")?,
             delivered_at: row.try_get("delivered_at")?,
             delivered_by: row.try_get("delivered_by")?,
         })
+    }
+
+    pub async fn send_inbox_signal<P: Serialize + ?Sized>(
+        &self,
+        task_id: Uuid,
+        name: &str,
+        payload: &P,
+        options: DeliveryOptions,
+        expected_handler_version: &str,
+    ) -> Result<InboxSignalStatus, Error> {
+        crate::names::check_handler_version(expected_handler_version).map_err(Error::invalid)?;
+        let row = self
+            .deliver_signal(task_id, name, payload, &options, Some(expected_handler_version))
+            .await?;
+        let status: InboxSignalStatus =
+            parse_status(Operation::SendInboxSignal, row.try_get("status")?)?;
+        log_signal_processed(task_id, name, status.as_str());
+        Ok(status)
+    }
+
+    async fn deliver_signal<P: Serialize + ?Sized>(
+        &self,
+        task_id: Uuid,
+        name: &str,
+        payload: &P,
+        options: &DeliveryOptions,
+        expected_handler_version: Option<&str>,
+    ) -> Result<Row, Error> {
+        let payload = crate::context::finite_json(payload, "signal payload")?;
+        validate_delivery("signal", "signal payload", name, &payload, options)?;
+        let mut params: Vec<&(dyn ToSql + Sync)> =
+            vec![&task_id, &name, &payload, &options.idempotency_key, &options.requested_by];
+        let (statement, function) = if expected_handler_version.is_some() {
+            params.push(&expected_handler_version);
+            (sql::SEND_INBOX_SIGNAL_V1, "send_inbox_signal_v1")
+        } else {
+            (sql::SEND_SIGNAL_V2, "send_signal_v2")
+        };
+        let row = self.deliver(statement, function, &params).await?;
+        let status: &str = row.try_get("status")?;
+        if status == "conflict" {
+            return Err(Error::SignalIdempotencyConflict { task_id, name: name.into() });
+        }
+        if expected_handler_version.is_none() {
+            log_signal_processed(task_id, name, status);
+        }
+        Ok(row)
     }
 
     /// Records a human decision for a task waiting on it.
@@ -433,10 +471,7 @@ impl<E: Executor> Queue<E> {
             .deliver(
                 sql::COMPLETE_HUMAN_WAIT_V1,
                 "complete_human_wait_v1",
-                task_id,
-                name,
-                &result,
-                &options,
+                &[&task_id, &name, &result, &options.idempotency_key, &options.requested_by],
             )
             .await?;
         let status: &str = row.try_get("status")?;
@@ -458,19 +493,10 @@ impl<E: Executor> Queue<E> {
         &self,
         statement: &str,
         function: &str,
-        task_id: Uuid,
-        name: &str,
-        value: &Value,
-        options: &DeliveryOptions,
+        params: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, Error> {
         self.assert_compatible().await?;
-        let mut rows = self
-            .executor
-            .rows(
-                statement,
-                &[&task_id, &name, value, &options.idempotency_key, &options.requested_by],
-            )
-            .await?;
+        let mut rows = self.executor.rows(statement, params).await?;
         exactly_one(&rows, function)?;
         Ok(rows.remove(0))
     }
@@ -723,6 +749,15 @@ pub(crate) fn validate_common_options(options: &EnqueueOptions) -> Result<(), &'
     Ok(())
 }
 
+pub(crate) fn validate_delivery_name(name: &str, label: &str) -> Result<(), Error> {
+    if name.trim() != name || !(1..=200).contains(&name.chars().count()) {
+        return Err(Error::invalid(format!(
+            "{label} name must contain between 1 and 200 characters without surrounding whitespace"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_delivery(
     label: &str,
     value_label: &str,
@@ -730,12 +765,7 @@ fn validate_delivery(
     value: &Value,
     options: &DeliveryOptions,
 ) -> Result<(), Error> {
-    let characters = |text: &str| text.chars().count();
-    if name.trim() != name || !(1..=200).contains(&characters(name)) {
-        return Err(Error::invalid(format!(
-            "{label} name must contain between 1 and 200 characters without surrounding whitespace"
-        )));
-    }
+    validate_delivery_name(name, label)?;
     // PostgreSQL bounds the value with `octet_length(value::jsonb::text)`, which can be longer
     // than the compact JSON, so the client measures the same text.
     if jsonb_text_bytes(value) > MAX_EXTERNAL_VALUE_BYTES {
@@ -746,7 +776,7 @@ fn validate_delivery(
             "{label} idempotency key must contain between 1 and 512 UTF-8 bytes"
         )));
     }
-    if !(1..=200).contains(&characters(&options.requested_by)) {
+    if !(1..=200).contains(&options.requested_by.chars().count()) {
         return Err(Error::invalid(format!(
             "{label} requested by must contain between 1 and 200 characters"
         )));
@@ -883,7 +913,7 @@ pub(crate) fn log_cancellation_processed(task_id: Uuid, state: Option<&str>, sta
     );
 }
 
-/// Writes the record of one `send_signal_v2` result that is not a conflict.
+/// Writes the record of one signal delivery that is not a conflict.
 pub(crate) fn log_signal_processed(task_id: Uuid, name: &str, status: &str) {
     crate::telemetry::log_event!(
         info,

@@ -17,7 +17,7 @@ module Conformance
     # SDK can claim more than one task, so a step names the work that ends, not a count of claims.
     MAXIMUM_DRAIN_PASSES = 20
     # The operations that can suspend the task.
-    SUSPENDING = %w[sleep sleepUntil waitForSignal waitForHuman runChild].freeze
+    SUSPENDING = %w[sleep sleepUntil waitForSignal receiveSignal waitForHuman runChild].freeze
 
     # Counts handler runs, checkpoint operations, and caught suspensions across handler threads.
     class Counters
@@ -224,6 +224,7 @@ module Conformance
         context.sleep_until(operation["name"], payload_time(payload, operation["wakeAtField"]))
         nil
       when "waitForSignal" then context.wait_for_signal(operation["name"])
+      when "receiveSignal" then context.receive_signal(operation["name"], operation["key"])
       when "waitForHuman" then context.wait_for_human(operation["name"], operation["context"])
       when "runChild"
         arguments = [operation["name"], @fixture["childTaskType"], operation["payload"]]

@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 131,
-    "minimumVersion": 130,
-    "maximumVersion": 131,
+    "installedVersion": 132,
+    "minimumVersion": 132,
+    "maximumVersion": 132,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -110,6 +110,8 @@
     "shutdown-cancellation-completion",
     "shutdown-cancellation-panic",
     "signal-wait-replay",
+    "signal-inbox-replay",
+    "signal-inbox-conflict",
     "human-wait-replay",
     "child-join-replay",
     "child-set-join-replay",
@@ -308,6 +310,16 @@
       "name": "create_child_v3",
       "arity": 6,
       "contract": "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)"
+    },
+    {
+      "name": "receive_signal_v1",
+      "arity": 6,
+      "contract": "SELECT status, payload FROM workhorse.receive_signal_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::bigint)"
+    },
+    {
+      "name": "send_inbox_signal_v1",
+      "arity": 6,
+      "contract": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text, $6::text)"
     },
     {
       "name": "wait_for_signal_v1",
@@ -782,6 +794,20 @@
       "arity": 0,
       "contract": "SELECT version FROM workhorse.schema_version ORDER BY version",
       "catalogues": ["internal"]
+    },
+    {
+      "name": "receive_signal_v1",
+      "pythonBinding": "receive_signal",
+      "arity": 6,
+      "contract": "SELECT status, payload FROM workhorse.receive_signal_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::bigint)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "send_inbox_signal_v1",
+      "pythonBinding": "send_inbox_signal",
+      "arity": 6,
+      "contract": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text, $6::text)",
+      "catalogues": ["protocol"]
     },
     {
       "name": "send_signal_v1",
@@ -1412,7 +1438,7 @@
     {
       "name": "metrics_observer",
       "arity": 1,
-      "contract": "\n        WITH queue_names AS (\n          SELECT queue_name FROM workhorse.task_runtime\n          UNION\n          SELECT queue_name FROM workhorse.fast_task_runtime\n          UNION\n          SELECT queue_name FROM workhorse.queue_control\n        ), depth AS (\n          SELECT names.queue_name,\n         count(runtime.task_id) FILTER (WHERE runtime.state = 'scheduled')::text AS scheduled,\n         count(runtime.task_id) FILTER (WHERE runtime.state = 'ready')::text AS ready,\n         count(runtime.task_id) FILTER (WHERE runtime.state = 'active')::text AS active,\n         extract(epoch FROM clock_timestamp() - min(runtime.ready_at) FILTER (\n       WHERE runtime.state = 'ready'\n     )) * 1000 AS oldest_ready_age_ms,\n         count(runtime.task_id) FILTER (\n       WHERE runtime.state = 'active' AND runtime.expires_at <= clock_timestamp()\n     )::text AS expired,\n         count(runtime.task_id) FILTER (\n       WHERE runtime.deadline_at IS NOT NULL AND runtime.deadline_at <= clock_timestamp()\n     )::text AS overdue_deadlines,\n         count(runtime.task_id) FILTER (\n       WHERE runtime.state = 'active' AND runtime.attempt_timeout_at <= clock_timestamp()\n     )::text AS overdue_execution_timeouts\n      FROM queue_names names\n      LEFT JOIN (\n        SELECT task_id, queue_name, state, ready_at, expires_at, deadline_at, attempt_timeout_at\n          FROM workhorse.task_runtime\n        UNION ALL\n        SELECT task_id, queue_name,\n               CASE WHEN state = 'ready' AND run_at > clock_timestamp() THEN 'scheduled'\n                    ELSE state END,\n               CASE WHEN state = 'ready' THEN run_at END, expires_at, deadline_at,\n               attempt_timeout_at\n          FROM workhorse.fast_task_runtime\n      ) runtime\n        ON runtime.queue_name = names.queue_name\n     GROUP BY names.queue_name\n        )\n        SELECT depth.*, coalesce(control.paused, false) AS paused,\n               waits.pending_signal_waits, waits.pending_human_waits,\n               waits.overdue_signal_waits, waits.overdue_human_waits,\n               waits.rejected_signals, waits.rejected_human_waits\n          FROM depth\n          LEFT JOIN workhorse.queue_control control USING (queue_name)\n          CROSS JOIN LATERAL (\n            SELECT\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_signal_wait signal\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = signal.signal_name\n                  AND runtime.current_attempt = signal.attempt AND signal.delivered_at IS NULL\n                LIMIT 10001\n              ) sampled) AS pending_signal_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_human_wait human_wait\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = human_wait.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = human_wait.token_name\n                  AND runtime.current_attempt = human_wait.attempt\n                  AND human_wait.completed_at IS NULL\n                LIMIT 10001\n              ) sampled) AS pending_human_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_signal_wait signal\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = signal.signal_name\n                  AND runtime.current_attempt = signal.attempt AND signal.delivered_at IS NULL\n                  AND runtime.deadline_at <= clock_timestamp()\n                LIMIT 10001\n              ) sampled) AS overdue_signal_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_human_wait human_wait\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = human_wait.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = human_wait.token_name\n                  AND runtime.current_attempt = human_wait.attempt\n                  AND human_wait.completed_at IS NULL\n                  AND runtime.deadline_at <= clock_timestamp()\n                LIMIT 10001\n              ) sampled) AS overdue_human_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_event event\n                 JOIN workhorse.task task ON task.id = event.task_id\n                WHERE task.queue_name = depth.queue_name AND event.event_type = 'signal_rejected'\n                  AND event.occurred_at >= $1::timestamptz\n                LIMIT 10001\n              ) sampled) AS rejected_signals,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_event event\n                 JOIN workhorse.task task ON task.id = event.task_id\n                WHERE task.queue_name = depth.queue_name\n                  AND event.event_type = 'human_wait_rejected'\n                  AND event.occurred_at >= $1::timestamptz\n                LIMIT 10001\n              ) sampled) AS rejected_human_waits\n          ) waits\n         ORDER BY depth.queue_name",
+      "contract": "\n        WITH queue_names AS (\n          SELECT queue_name FROM workhorse.task_runtime\n          UNION\n          SELECT queue_name FROM workhorse.fast_task_runtime\n          UNION\n          SELECT queue_name FROM workhorse.queue_control\n        ), depth AS (\n          SELECT names.queue_name,\n         count(runtime.task_id) FILTER (WHERE runtime.state = 'scheduled')::text AS scheduled,\n         count(runtime.task_id) FILTER (WHERE runtime.state = 'ready')::text AS ready,\n         count(runtime.task_id) FILTER (WHERE runtime.state = 'active')::text AS active,\n         extract(epoch FROM clock_timestamp() - min(runtime.ready_at) FILTER (\n       WHERE runtime.state = 'ready'\n     )) * 1000 AS oldest_ready_age_ms,\n         count(runtime.task_id) FILTER (\n       WHERE runtime.state = 'active' AND runtime.expires_at <= clock_timestamp()\n     )::text AS expired,\n         count(runtime.task_id) FILTER (\n       WHERE runtime.deadline_at IS NOT NULL AND runtime.deadline_at <= clock_timestamp()\n     )::text AS overdue_deadlines,\n         count(runtime.task_id) FILTER (\n       WHERE runtime.state = 'active' AND runtime.attempt_timeout_at <= clock_timestamp()\n     )::text AS overdue_execution_timeouts\n      FROM queue_names names\n      LEFT JOIN (\n        SELECT task_id, queue_name, state, ready_at, expires_at, deadline_at, attempt_timeout_at\n          FROM workhorse.task_runtime\n        UNION ALL\n        SELECT task_id, queue_name,\n               CASE WHEN state = 'ready' AND run_at > clock_timestamp() THEN 'scheduled'\n                    ELSE state END,\n               CASE WHEN state = 'ready' THEN run_at END, expires_at, deadline_at,\n               attempt_timeout_at\n          FROM workhorse.fast_task_runtime\n      ) runtime\n        ON runtime.queue_name = names.queue_name\n     GROUP BY names.queue_name\n        )\n        SELECT depth.*, coalesce(control.paused, false) AS paused,\n               waits.pending_signal_waits, waits.pending_human_waits,\n               waits.overdue_signal_waits, waits.overdue_human_waits,\n               waits.rejected_signals, waits.rejected_human_waits\n          FROM depth\n          LEFT JOIN workhorse.queue_control control USING (queue_name)\n          CROSS JOIN LATERAL (\n            SELECT\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.pending_signal_internal_v1 signal\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = signal.signal_name\n                  AND runtime.current_attempt = signal.attempt\n                LIMIT 10001\n              ) sampled) AS pending_signal_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_human_wait human_wait\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = human_wait.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = human_wait.token_name\n                  AND runtime.current_attempt = human_wait.attempt\n                  AND human_wait.completed_at IS NULL\n                LIMIT 10001\n              ) sampled) AS pending_human_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.pending_signal_internal_v1 signal\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = signal.signal_name\n                  AND runtime.current_attempt = signal.attempt\n                  AND runtime.deadline_at <= clock_timestamp()\n                LIMIT 10001\n              ) sampled) AS overdue_signal_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_human_wait human_wait\n                 JOIN workhorse.task_runtime runtime ON runtime.task_id = human_wait.task_id\n                WHERE runtime.queue_name = depth.queue_name\n                  AND runtime.state = 'scheduled' AND runtime.wait_name = human_wait.token_name\n                  AND runtime.current_attempt = human_wait.attempt\n                  AND human_wait.completed_at IS NULL\n                  AND runtime.deadline_at <= clock_timestamp()\n                LIMIT 10001\n              ) sampled) AS overdue_human_waits,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_event event\n                 JOIN workhorse.task task ON task.id = event.task_id\n                WHERE task.queue_name = depth.queue_name AND event.event_type = 'signal_rejected'\n                  AND event.occurred_at >= $1::timestamptz\n                LIMIT 10001\n              ) sampled) AS rejected_signals,\n              (SELECT count(*)::text FROM (\n                SELECT 1 FROM workhorse.task_event event\n                 JOIN workhorse.task task ON task.id = event.task_id\n                WHERE task.queue_name = depth.queue_name\n                  AND event.event_type = 'human_wait_rejected'\n                  AND event.occurred_at >= $1::timestamptz\n                LIMIT 10001\n              ) sampled) AS rejected_human_waits\n          ) waits\n         ORDER BY depth.queue_name",
       "catalogues": ["internal"]
     },
     {

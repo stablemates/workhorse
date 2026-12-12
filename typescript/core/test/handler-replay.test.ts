@@ -11,6 +11,100 @@ import type { Handler } from "../src/worker.js";
 
 type Order = { orderId: string };
 
+it("keeps a receive ID separate from the order and names of child joins", async () => {
+  const childJoins = ["first", "second"].map((joinName) => ({
+    joinName,
+    children: {
+      calculate: {
+        name: "calculate",
+        type: "price",
+        payload: null,
+        outcome: { status: "succeeded" as const, result: joinName },
+      },
+    },
+  }));
+  const report = await replayHandler(
+    async (_, context) => [
+      await context.runChildIn("first", "calculate", "price", null),
+      await context.receiveSignal("calculate", "second"),
+      await context.runChildIn("second", "calculate", "price", null),
+    ],
+    null,
+    { childJoins, receives: { second: { mailbox: "calculate", payload: "approved" } } },
+  );
+  expect(report.outcome).toEqual({ status: "completed", result: ["first", "approved", "second"] });
+});
+
+it("replays a signal by receive ID and rejects a change of mailbox or mode", async () => {
+  const state = { receives: { first: { mailbox: "progress", payload: null } } };
+  const run = (name: string) =>
+    replayHandler(async (_, context) => context.receiveSignal(name, "first"), {}, state);
+  await expect(run("progress")).resolves.toMatchObject({
+    outcome: { status: "completed", result: null },
+  });
+  await expect(run("other")).rejects.toBeInstanceOf(HandlerReplayError);
+  await expect(
+    replayHandler(async (_, context) => context.waitForSignal("progress"), {}, state),
+  ).rejects.toBeInstanceOf(HandlerReplayError);
+  await expect(
+    replayHandler(
+      async (_, context) => context.receiveSignal("progress", "first"),
+      {},
+      { receives: { first: { mailbox: "progress", pending: true } } },
+    ),
+  ).resolves.toMatchObject({
+    outcome: { status: "suspended", at: { kind: "receive", name: "first" } },
+  });
+});
+
+describe("overlapping signal receives", () => {
+  const at = { kind: "receive", name: "r" };
+  const run = (state: DurableState, mailbox: string) =>
+    replayHandler(
+      async (_, context) =>
+        Promise.all([context.receiveSignal("a", at.name), context.receiveSignal(mailbox, at.name)]),
+      {},
+      state,
+    );
+
+  it.each([
+    { source: "pending", state: { receives: { r: { mailbox: "a", pending: true as const } } } },
+    { source: "new", state: {} },
+  ])("checks the mailbox even when the first receive is $source", async ({ state }) => {
+    await expect(run(state, "a")).resolves.toMatchObject({ outcome: { status: "suspended", at } });
+    await expect(run(state, "b")).rejects.toMatchObject({ problem: { reason: "conflict", at } });
+  });
+
+  it("replays one delivery twice only for the same mailbox", async () => {
+    const state = { receives: { r: { mailbox: "a", payload: 12 } } };
+    await expect(run(state, "a")).resolves.toMatchObject({
+      replayed: [at],
+      outcome: { status: "completed", result: [12, 12] },
+    });
+    await expect(run(state, "b")).rejects.toMatchObject({ problem: { reason: "conflict", at } });
+  });
+
+  it("reports a mailbox conflict even if the handler catches it", async () => {
+    const replay = replayHandler(
+      async (_, context) => {
+        await Promise.allSettled([
+          context.receiveSignal("a", at.name),
+          context.receiveSignal("b", at.name),
+        ]);
+      },
+      {},
+      {},
+    );
+    await expect(replay).rejects.toMatchObject({ problem: { reason: "conflict", at } });
+  });
+
+  it("keeps the first problem when the receive ID is missing before a stored name", async () => {
+    await expect(run({ signals: { other: { pending: true } } }, "b")).rejects.toMatchObject({
+      problem: { reason: "new_before_stored", at },
+    });
+  });
+});
+
 // The state that the old `order.ship` code stored: it reserved stock and waits for the payment.
 const waitingForPayment: DurableState = {
   checkpoints: { reserve: { value: { reservationId: "r-1" } } },

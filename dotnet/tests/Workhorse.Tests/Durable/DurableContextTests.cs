@@ -533,6 +533,10 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
                 () => context.SleepUntilAsync("nap", DateTimeOffset.UtcNow.AddDays(366)),
                 () => context.WaitForSignalAsync<object?>(" padded", null),
                 () => context.WaitForSignalAsync<object?>("approved", TimeSpan.FromDays(8)),
+                () => context.ReceiveSignalAsync<object?>(" padded", "first", null),
+                () => context.ReceiveSignalAsync<object?>("updates", " padded", null),
+                () => context.ReceiveSignalAsync<object?>("updates", tooLong, null),
+                () => context.ReceiveSignalAsync<object?>("updates", "first", TimeSpan.Zero),
                 () => context.WaitForHumanAsync<object?, object?>("review ", null, null),
                 () => context.RunChildAsync<object?, object?>(string.Empty, "child", null, new EnqueueOptions()),
                 () => context.RunChildInAsync<object?, object?>(string.Empty, "one", "child", null, new EnqueueOptions()),
@@ -561,7 +565,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
 
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(16, thrown);
+        Assert.Equal(20, thrown);
         Assert.Equal("succeeded", (await TaskAsync(DataSource, taskId)).Text("state"));
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_wait WHERE task_id = $1", taskId));
     }
@@ -645,6 +649,30 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         await new Queue(DataSource).SendSignalAsync(taskId, "approved", new Approval("ops"), "signal-1", "test", Token);
         var done = await DriveAsync(worker, taskId, "succeeded");
         Assert.Equal("""{"signal":{"by":"ops"}}""", Canonical(done.Json("result")));
+        Assert.Equal(1, done.RequiredInteger("current_attempt"));
+    }
+
+    [Fact]
+    public async Task AnInboxReceiveReplaysWithinAndAcrossHandlerRuns()
+    {
+        var queue = new Queue(DataSource);
+        var taskId = await EnqueueAsync("inbox", null, new EnqueueOptions { HandlerVersion = "inbox-v1" });
+        Assert.Equal(InboxSignalStatus.Accepted, await queue.SendInboxSignalAsync(taskId, "updates", "one", "send-1", "ops", "inbox-v1", Token));
+        await using var worker = Worker();
+        worker.HandleVersioned<object?, string[]>("inbox", "inbox-v1", async (context, _) =>
+        {
+            var first = await context.ReceiveSignalAsync<string>("updates", "first", null);
+            var replay = await context.ReceiveSignalAsync<string>("updates", "first", TimeSpan.FromHours(1));
+            await Assert.ThrowsAsync<ConflictException>(() => context.ReceiveSignalAsync<string>("other", "first", null));
+            var second = await context.ReceiveSignalAsync<string>("updates", "second", TimeSpan.FromHours(1));
+            return [first, replay, second];
+        });
+
+        Assert.True(await worker.RunOnceAsync(Token));
+        Assert.Equal("scheduled", (await TaskAsync(DataSource, taskId)).Text("state"));
+        Assert.Equal(InboxSignalStatus.Accepted, await queue.SendInboxSignalAsync(taskId, "updates", "two", "send-2", "ops", "inbox-v1", Token));
+        var done = await DriveAsync(worker, taskId, "succeeded");
+        Assert.Equal("""["one","one","two"]""", Canonical(done.Json("result")));
         Assert.Equal(1, done.RequiredInteger("current_attempt"));
     }
 
@@ -1287,6 +1315,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
                 () => context.CooldownAsync("vendor", TimeSpan.FromSeconds(1)),
                 () => context.SleepAsync("nap", TimeSpan.FromSeconds(1)),
                 () => context.WaitForSignalAsync<object?>("approved", null),
+                () => context.ReceiveSignalAsync<object?>("updates", "first", null),
             ];
             foreach (var call in calls)
             {
@@ -1302,7 +1331,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
 
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(["checkpoints", "checkpoint permits", "progress", "cooldown", "durable waits", "signal waits"], features);
+        Assert.Equal(["checkpoints", "checkpoint permits", "progress", "cooldown", "durable waits", "signal waits", "signal waits"], features);
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_checkpoint WHERE task_id = $1", taskId));
     }
 

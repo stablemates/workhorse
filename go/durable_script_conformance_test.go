@@ -357,7 +357,7 @@ func runDurableScript(
 // suspendingOperations are the operations that can suspend the task.
 var suspendingOperations = map[string]bool{
 	"sleep": true, "sleepUntil": true, "waitForSignal": true, "waitForHuman": true,
-	"runChild": true,
+	"runChild": true, "receiveSignal": true,
 }
 
 func runDurableScriptOperation(
@@ -405,6 +405,8 @@ func runDurableScriptOperationOnce(
 		return nil, handler.SleepUntil(operation.Name, wakeAt)
 	case "waitForSignal":
 		return handler.WaitForSignal(operation.Name)
+	case "receiveSignal":
+		return handler.ReceiveSignal(operation.Name, operation.Key)
 	case "waitForHuman":
 		return handler.WaitForHuman(operation.Name, decodeScriptJSON(operation.Context))
 	case "runChild":

@@ -1427,6 +1427,8 @@ mod tests {
         refused(context.sleep_until("pause", Utc::now()).await.unwrap_err(), "durable waits");
         let signal = context.wait_for_signal::<Value>("go", None).await.unwrap_err();
         refused(signal, "signal waits");
+        let inbox = context.receive_signal::<Value>("go", "first", None).await.unwrap_err();
+        refused(inbox, "signal waits");
         let human = context.wait_for_human::<_, Value>("review", &json!({}), None).await;
         refused(human.unwrap_err(), "human waits");
         let child_run = context

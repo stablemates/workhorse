@@ -105,6 +105,7 @@ import {
   validateQueueOptions,
   checkedOptions,
   checkQueueName,
+  validateHandlerVersion,
 } from "./queue/enqueue-contracts.js";
 import { copyOfEncoded, encodeStoredJson } from "./queue/stored-json.js";
 import type {
@@ -123,6 +124,8 @@ import {
 } from "./queue/child-tasks.js";
 import {
   SignalIdempotencyConflictError,
+  SignalReceiveConflictError,
+  type InboxSignalStatus,
   SignalWaitConflictError,
   SignalWaitLeaseLostError,
   SignalWaitLimitExceededError,
@@ -154,6 +157,7 @@ import type {
   ExternalWaitQuery,
   ExternalWaitOptions,
 } from "./queue/external-waits.js";
+import { validateExternalWaitName } from "./queue/external-waits.js";
 import {
   workerCheckpointsRead,
   workerCompletionPrepare,
@@ -223,6 +227,7 @@ export {
   WaitLeaseLostError,
   WaitLimitExceededError,
   SignalIdempotencyConflictError,
+  SignalReceiveConflictError,
   SignalWaitConflictError,
   SignalWaitLeaseLostError,
   SignalWaitLimitExceededError,
@@ -238,6 +243,7 @@ export type {
   ScheduleWaitRequest,
   ScheduleWaitResult,
   SendSignalRequest,
+  InboxSignalStatus,
   SignalDeliveryResult,
   SignalDeliveryStatus,
   SignalWait,
@@ -1197,6 +1203,37 @@ export class Queue {
   ): Promise<WaitForSignalResult<TPayload>> {
     await this.checkSchema();
     return this.modules.signals.waitForSignal<TPayload>(task, workerId, name, options);
+  }
+
+  async receiveSignal<TPayload extends Json = Json>(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    receiveId: string,
+    options: ExternalWaitOptions = {},
+  ): Promise<WaitForSignalResult<TPayload>> {
+    validateExternalWaitName(receiveId, "Signal receive");
+    await this.checkSchema();
+    return this.modules.signals.waitForSignal<TPayload>(task, workerId, name, options, receiveId);
+  }
+
+  async sendInboxSignal(
+    taskId: string,
+    name: string,
+    payload: Json,
+    request: SendSignalRequest,
+    expectedHandlerVersion: string,
+  ): Promise<InboxSignalStatus> {
+    const encoded = this.modules.signals.encodeSignal(taskId, name, payload, request);
+    validateHandlerVersion(expectedHandlerVersion);
+    await this.checkSchema();
+    return this.modules.signals.sendInboxSignal(
+      taskId,
+      name,
+      encoded,
+      request,
+      expectedHandlerVersion,
+    );
   }
 
   async sendSignal<TPayload extends Json>(
