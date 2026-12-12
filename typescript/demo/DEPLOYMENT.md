@@ -357,6 +357,11 @@ and the `budget-examples` schedule in `workhorse-demo`. The schedule repeats the
 five minutes even when `SEED_DEMO_DATA=false` skips the startup seed. Staging gets neither these
 budgets nor this schedule.
 
+The primary workspace adds seven [workflow examples](WORKFLOWS.md) once under the `durable-workflows-v1` marker.
+Existing databases need no reset. Startup adds seven hourly `workflow.*` schedules to `workhorse-demo`.
+With `SEED_DEMO_DATA=false`, startup skips the seed and removes only those seven schedules.
+It keeps existing tasks and markers. Staging uses the same handlers but gets neither the seed nor the schedules.
+
 Staging stays read-only in the dashboard but executes a smaller release-validation seed and one
 report every ten minutes. Its seed covers dependencies, retry recovery, durable timers, cancellation,
 scheduled work, and expired deadlines. Startup markers prevent repeated seed insertion. The primary workspace also runs a fast-tier seed step,

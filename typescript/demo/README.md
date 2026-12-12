@@ -121,6 +121,12 @@ newest unredriven dead letter on demand. See
 [`docs/demo-feature-coverage.md`](../../docs/demo-feature-coverage.md) for the complete mapping and the
 operational features intentionally represented outside task rows.
 
+The primary workspace also has [seven workflow examples](WORKFLOWS.md). In **All tasks**, select a **Task type** to find seeded and scheduled tasks.
+Open a [customs task](https://demo.workhorse.run/production/tasks?type=demo.workflow.customs) to check the clearance deadline.
+The seeded task waits up to one day. A new shipment starts at minute 19 of each hour and waits up to 10 minutes.
+Follow **Parent** to see which tasks wait for clearance.
+The TypeScript worker runs these examples. The enqueue menu does not list them.
+
 The dashboard is served without authentication by default. Set `WORKHORSE_DEMO_ADMIN_USERNAME` and
 `WORKHORSE_DEMO_ADMIN_PASSWORD_HASH` (an `scrypt-v1$<base64url-salt>$<base64url-digest>` hash, as
 accepted by the standalone `workhorse dashboard` command) to switch the demo host to the packaged
@@ -153,8 +159,8 @@ durable pipeline, durable timer, failure, and 20-second long-running paths, plus
 feature family — from durable waits and signals to keyed throttles and payload contracts. The dedicated Steps column shows
 **N/M** for durable rows, and their task drawer uses a Mantine Stepper to show saved, running, and pending
 restart boundaries. Each new operation in these pipelines takes two seconds so progress remains visible.
-Set `SEED_DEMO_DATA=false` to skip the startup seed steps. This does not remove existing tasks or
-stop recurring schedules, including `budget-examples`.
+Set `SEED_DEMO_DATA=false` to skip all startup seeds and remove the seven `workflow.*` schedules.
+This keeps existing tasks and all other schedules, including `budget-examples`.
 
 A separate seed step, marked `fast-tier-dashboard-v1`, moves `demo-fast`, `demo-python-fast`, and
 `demo-go-fast` to the fast tier before it enqueues their first tasks. The TypeScript queue records attempts

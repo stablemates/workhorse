@@ -52,6 +52,24 @@ In **All tasks**, select `budget-demo` in **Any tag**. See the
 [demo instructions](../typescript/demo/README.md#inspect-the-four-budget-examples) for the results
 and events to check. The short durable timer in `demo.durable-wait` does not change a budget.
 
+## Workflow examples
+
+The primary workspace adds seven root tasks separately from the seventeen families and the four budget examples.
+In **All tasks**, select a **Task type** to find seeded and scheduled tasks. For orders, check `scenario` in **Input** for `order` or `declined-order`.
+The [workflow checklist](../typescript/demo/WORKFLOWS.md#check-each-feature) gives the inputs, CLI commands and limits for each example.
+
+- [x] [Order](https://demo.workhorse.run/production/tasks?type=demo.workflow.order): check that only payment retries. If payment fails twice, check `release-stock` on the parent.
+- [x] [Customs](https://demo.workhorse.run/production/tasks?type=demo.workflow.customs): check the deadline and the result after clearance or timeout.
+      Follow three **Parent** links to the [shipment](https://demo.workhorse.run/production/tasks?type=demo.workflow.shipment).
+- [x] [Payment](https://demo.workhorse.run/production/tasks?type=demo.workflow.payment): check the `authorized` and `settled` signal boundaries. The test also checks early and duplicate deliveries.
+- [x] [Pipeline](https://demo.workhorse.run/production/tasks?type=demo.workflow.pipeline): inspect the `snapshot` and `render` checkpoints after publication fails.
+- [x] [Canceled order](https://demo.workhorse.run/production/tasks?type=demo.workflow.canceled-order): check that the receipt succeeds and the parent stays canceled.
+- [x] [Onboarding](https://demo.workhorse.run/production/tasks?type=demo.workflow.onboarding): inspect the human decision and the answer from **Approve**.
+
+`typescript/demo/test/workflow-scenarios.integration.test.ts` checks these results, upgrades, restarts and schedule retention.
+The TypeScript worker runs the handlers. `SEED_DEMO_DATA=false` skips the seed and removes the `workflow.*` schedules only.
+The [remaining checks](../typescript/demo/WORKFLOWS.md#connect-the-examples-to-the-demo) include the enqueue menu and operator access.
+
 ## Coverage of the feature matrix
 
 The seventeen families exercise immediate and delayed enqueue, tags, named queues, enqueue

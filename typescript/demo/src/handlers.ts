@@ -5,6 +5,7 @@ import {
   TaskContractValidationError,
   TaskValueSizeLimitError,
   MIN_PROGRESS_UPDATE_INTERVAL_MS,
+  type Admin,
   type ChildTaskRequest,
   type EnqueueRequest,
   type Handler,
@@ -34,6 +35,7 @@ import {
 } from "./feature-showcase.js";
 import { DEMO_CONTRACT_TASK_TYPE } from "./contracts.js";
 import { registerBudgetExamples } from "./budget-examples.js";
+import { registerWorkflowHandlers } from "./workflow-scenarios.js";
 import {
   CHILD_STEP_TASK_TYPE,
   DEMO_BATCH_LINGER_MS,
@@ -85,6 +87,7 @@ import type { DemoDatabase } from "./database.js";
  */
 export interface DemoHandlerDependencies {
   database: DemoDatabase;
+  admin: Admin;
   /**
    * Used by the showcase's deliberate self-cancellation and by the handler-driven families:
    * signal senders, recurring dependency chains, and the keyed-ingress and priority drivers.
@@ -262,6 +265,7 @@ function recurringPayload(
 export function registerDemoHandlers(worker: Worker, deps: DemoHandlerDependencies): Worker {
   const { database, queue } = deps;
   registerBudgetExamples(worker, queue);
+  registerWorkflowHandlers(worker, deps);
   const durableStepMs = deps.durableStepMs ?? DEMO_DURABLE_STEP_MS;
   const durableTimerWaitMs = deps.durableTimerWaitMs ?? DEMO_DURABLE_TIMER_WAIT_MS;
 

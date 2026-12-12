@@ -28,6 +28,7 @@ import {
 } from "../src/app.js";
 import { DEMO_QUEUE_OPTIONS } from "../src/contracts.js";
 import { BUDGET_EXAMPLES_SEED_NAME } from "../src/budget-examples.js";
+import { WORKFLOW_SEED_NAME } from "../src/workflow-seeds.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerDefinition } from "../src/worker-definition.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
@@ -50,6 +51,7 @@ const EXISTING_SEED_MARKERS = [
   RUBY_SEED_NAME,
   JVM_DOTNET_SEED_NAME,
   BUDGET_EXAMPLES_SEED_NAME,
+  WORKFLOW_SEED_NAME,
 ];
 
 const LANGUAGE_QUEUES = DEMO_TASK_GROUP_LANGUAGES.map((entry) => entry.queue);
@@ -236,7 +238,7 @@ describe("Workhorse demo task group seed", () => {
       {},
       { maxAttempts: 1 },
     );
-    const definition = createDemoWorkerDefinition(database, workhorse.queue, {
+    const definition = createDemoWorkerDefinition(database, workhorse, {
       concurrency: 1,
       workerName: "test-task-group-driver",
       pollMs: 20,

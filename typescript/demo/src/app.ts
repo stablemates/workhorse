@@ -52,6 +52,7 @@ import {
   seedBudgetExamples,
   syncBudgetExamples,
 } from "./budget-examples.js";
+import { seedWorkflows, workflowSchedules } from "./workflow-seeds.js";
 import type { DemoDatabase } from "./database.js";
 import { demoClientAddress } from "./operator-rate-limit.js";
 
@@ -1044,11 +1045,12 @@ export async function installDemoSchema(database: DemoDatabase): Promise<void> {
   `);
 }
 
-export async function syncDemoSchedules(database: Pool): Promise<void> {
+export async function syncDemoSchedules(database: Pool, seedEnabled = true): Promise<void> {
   const queue = new Queue(database, DEMO_QUEUE);
   await syncBudgetExamples(queue);
   await queue.syncSchedules(DEMO_SCHEDULE_NAMESPACE, [
     budgetExampleSchedule,
+    ...workflowSchedules(seedEnabled),
     heartbeatSchedule(true),
     languageWorkerSchedule(
       TYPESCRIPT_WORKER_SCHEDULE_NAME,
@@ -2485,7 +2487,8 @@ async function seedThrottledScenario(
   return [first.taskId];
 }
 
-export async function seedDemoData(database: DemoDatabase) {
+export async function seedDemoData(database: DemoDatabase, enabled = true) {
+  if (!enabled) return { seeded: false, taskIds: [], historicalTaskCount: 0 };
   const rateLimitTaskIds = await seedRateLimitDemoData(database);
   // These tasks are inserted first but start after a short grace period, so startup work is never
   // starved. Their handler only awaits a Node timer, occupying slots without burning CPU or memory.
@@ -2810,6 +2813,7 @@ export async function seedDemoData(database: DemoDatabase) {
   }
   const taskGroupTaskIds = await seedTaskGroupDemoData(database);
   const budgetTaskIds = await seedBudgetExamples(database);
+  const workflowTaskIds = await seedWorkflows(database);
   const taskIds = [
     ...rateLimitTaskIds,
     ...longRunningTaskIds,
@@ -2819,6 +2823,7 @@ export async function seedDemoData(database: DemoDatabase) {
     ...lateLanguageTaskIds,
     ...taskGroupTaskIds,
     ...budgetTaskIds,
+    ...workflowTaskIds,
   ];
   return {
     seeded: taskIds.length > 0 || historicalTaskCount > 0,

@@ -1,8 +1,4 @@
-import {
-  createWorkhorseAdapter,
-  type Queue,
-  type WorkerProcessWorkerDefinition,
-} from "@stablemates/workhorse";
+import { createWorkhorseAdapter, type WorkerProcessWorkerDefinition } from "@stablemates/workhorse";
 import type { Pool } from "pg";
 import {
   DEMO_BATCH_MAX_SIZE,
@@ -31,7 +27,7 @@ export function createDemoWorkerAdapter(pool: Pool, close?: () => Promise<void>)
 
 export interface DemoWorkerDefinitionOptions extends Omit<
   DemoHandlerDependencies,
-  "database" | "queue" | "batchMaxSize"
+  "database" | "queue" | "admin" | "batchMaxSize"
 > {
   concurrency: number;
   workerName?: string;
@@ -48,7 +44,7 @@ export interface DemoWorkerDefinitionOptions extends Omit<
 /** Build the one-Worker definition shared by every demo worker process and the test harness. */
 export function createDemoWorkerDefinition(
   database: DemoDatabase,
-  queue: Queue,
+  adapter: Pick<DemoHandlerDependencies, "queue" | "admin">,
   options: DemoWorkerDefinitionOptions,
 ): WorkerProcessWorkerDefinition {
   return {
@@ -70,7 +66,8 @@ export function createDemoWorkerDefinition(
     configure(worker) {
       registerDemoHandlers(worker, {
         database,
-        queue,
+        queue: adapter.queue,
+        admin: adapter.admin,
         // A batch cannot hold more members than the worker has execution slots.
         batchMaxSize: Math.min(DEMO_BATCH_MAX_SIZE, options.concurrency),
         durableStepMs: options.durableStepMs,
