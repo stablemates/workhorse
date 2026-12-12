@@ -8,7 +8,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { seedStagingData, syncStagingSchedules } from "../src/staging.js";
 import { Queue, type Json } from "@stablemates/workhorse";
-import { createDrizzleAdapter } from "@stablemates/workhorse-drizzle";
 import {
   DEMO_ANALYTICS_SCRIPT_PATH,
   assertDemoSchemaCompatible,
@@ -81,7 +80,6 @@ import {
   TYPESCRIPT_WORKER_SCHEDULE_NAME,
 } from "../src/app.js";
 import { DEMO_AUDIT_RETENTION_ROWS_PER_PASS, pruneDemoAudit } from "../src/audit-retention.js";
-import { DEMO_QUEUE_OPTIONS } from "../src/contracts.js";
 import { durableDemoScenarios } from "../src/durable-demo.js";
 import {
   DEMO_FEATURE_SHOWCASE_EXAMPLE_COUNT,
@@ -89,7 +87,7 @@ import {
   DEMO_FEATURE_SHOWCASE_SOURCE,
 } from "../src/feature-showcase.js";
 import { reportExportBurstRequests } from "../src/handlers.js";
-import { createDemoWorkerDefinition } from "../src/worker-definition.js";
+import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
 import {
   GENERATED_WORKER_ID,
   createDemoIntegrationSuite,
@@ -314,6 +312,13 @@ describe("Workhorse demo", () => {
     ).toMatchObject({
       rows: [
         {
+          schedule_name: "budget-examples",
+          cron_expression: "3-59/5 * * * *",
+          task_type: "demo.budget-examples",
+          queue_name: DEMO_QUEUE,
+          configured_enabled: true,
+        },
+        {
           schedule_name: LONG_RUNNING_SCHEDULE_NAME,
           cron_expression: "* * * * *",
           task_type: "demo.long-running",
@@ -443,10 +448,7 @@ describe("Workhorse demo", () => {
         )
       ).rows,
     ).toEqual([{ name: "staging.release-validation", cron_expression: "*/10 * * * *" }]);
-    const adapter = createDrizzleAdapter(database, {
-      defaultQueue: DEMO_QUEUE,
-      queueOptions: DEMO_QUEUE_OPTIONS,
-    });
+    const adapter = createDemoWorkerAdapter(pool);
     const definition = createDemoWorkerDefinition(database, adapter.queue, {
       concurrency: 2,
       workerName: "test-staging",
@@ -480,10 +482,7 @@ describe("Workhorse demo", () => {
 
   it("runs a traffic driver that fans a burst out to the shared queue", async () => {
     const tier = DEMO_TRAFFIC_TIERS[2];
-    const adapter = createDrizzleAdapter(database, {
-      defaultQueue: DEMO_QUEUE,
-      queueOptions: DEMO_QUEUE_OPTIONS,
-    });
+    const adapter = createDemoWorkerAdapter(pool);
     const driverId = await adapter.queue.enqueue(
       TRAFFIC_BURST_TASK_TYPE,
       { tier: tier.tier, minSize: tier.minSize, maxSize: tier.maxSize },
@@ -530,7 +529,7 @@ describe("Workhorse demo", () => {
 
     const seeded = await seedDemoData(database);
     expect(seeded).toMatchObject({ seeded: true, historicalTaskCount: 362 });
-    expect(seeded.taskIds).toHaveLength(136);
+    expect(seeded.taskIds).toHaveLength(143);
     expect(await seedDemoData(database)).toEqual({
       seeded: false,
       taskIds: [],
@@ -549,6 +548,7 @@ describe("Workhorse demo", () => {
                  AND task_type NOT IN ('demo.long-running', 'demo.keyed-throttle')
                  AND NOT 'fast-tier' = ANY(tags)
                  AND NOT 'task-group' = ANY(tags)
+                 AND NOT 'budget-demo' = ANY(tags)
                  AND queue_name NOT IN ('demo-rust', 'demo-ruby', 'demo-jvm', 'demo-dotnet')
              UNION ALL SELECT xmin::text FROM public.workhorse_demo_order
             UNION ALL SELECT xmin::text FROM public.workhorse_demo_seed
@@ -566,7 +566,7 @@ describe("Workhorse demo", () => {
       {
         // The task group step adds 18 member tasks and the two callbacks of its canceled group. The
         // JVM and .NET step adds five tasks for each of its two languages.
-        rows: [{ count: 500 }],
+        rows: [{ count: 507 }],
       },
     );
     const blockedTasks = await dashboardClient(app).dashboard.tasks({
@@ -833,9 +833,9 @@ describe("Workhorse demo", () => {
     // the Rust and Ruby seeds each add one due full-tier task. The task group seed adds 13 due
     // members, one held member, and two callbacks of its canceled group.
     await expect(client.dashboard.taskCounts()).resolves.toMatchObject({
-      all: 500,
+      all: 507,
       scheduled: 18,
-      queued: 102,
+      queued: 109,
       completed: 350,
       discarded: 21,
       retried: 22,
@@ -876,11 +876,11 @@ describe("Workhorse demo", () => {
     });
     await expect(
       client.dashboard.tasks({ filter: "all", page: 1, pageSize: 25, count: "exact" }),
-    ).resolves.toMatchObject({ count: "exact", total: 500 });
+    ).resolves.toMatchObject({ count: "exact", total: 507 });
     await expect(client.dashboard.taskCounts()).resolves.toMatchObject({
-      all: 500,
+      all: 507,
       scheduled: 18,
-      queued: 102,
+      queued: 109,
       completed: 350,
       discarded: 21,
     });
@@ -1312,6 +1312,10 @@ describe("Workhorse demo", () => {
     });
     const health = await new Queue(pool).health();
     expect(health.budgetPolicies.budgets).toEqual([
+      expect.objectContaining({ name: "catalog-pages" }),
+      expect.objectContaining({ name: "contact-imports" }),
+      expect.objectContaining({ name: "inventory-calls" }),
+      expect.objectContaining({ name: "provider-429" }),
       expect.objectContaining({ name: DEMO_BUDGET_NAME, maxActive: DEMO_BUDGET_MAX_ACTIVE }),
     ]);
   });
@@ -1407,10 +1411,7 @@ describe("Workhorse demo", () => {
     const taskId = seeded.rows[0]!.id;
     // Run one demo worker rather than the full seven-worker fleet on this file's four-connection
     // pool so maintenance, registration, and draining do not starve the timeout check under load.
-    const adapter = createDrizzleAdapter(database, {
-      defaultQueue: DEMO_QUEUE,
-      queueOptions: DEMO_QUEUE_OPTIONS,
-    });
+    const adapter = createDemoWorkerAdapter(pool);
     const definition = createDemoWorkerDefinition(database, adapter.queue, {
       concurrency: 6,
       workerName: "test-execution-timeout",

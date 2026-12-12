@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { defineWorkerProcess } from "@stablemates/workhorse";
-import { createDrizzleAdapter } from "@stablemates/workhorse-drizzle";
 import { Pool } from "pg";
 import {
   DEMO_FAST_QUEUE,
@@ -14,11 +13,10 @@ import {
   DEMO_WORKER_CONCURRENCY,
   DEMO_WORKER_POLL_MS,
 } from "./constants.js";
-import { DEMO_QUEUE_OPTIONS } from "./contracts.js";
 import { createDemoDatabase } from "./database.js";
 import { resolveDemoDatabaseUrl } from "./environment.js";
 import { demoLogger } from "./logger.js";
-import { createDemoWorkerDefinition } from "./worker-definition.js";
+import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "./worker-definition.js";
 
 /**
  * The demo's dedicated worker process.
@@ -44,11 +42,7 @@ const concurrency = staging ? 2 : DEMO_WORKER_CONCURRENCY[0];
 // dispatch loop, and the registry refresh.
 const pool = new Pool({ connectionString: databaseUrl, max: concurrency + 4 });
 const database = createDemoDatabase(pool);
-const adapter = createDrizzleAdapter(database, {
-  defaultQueue: DEMO_QUEUE,
-  queueOptions: DEMO_QUEUE_OPTIONS,
-  close: () => pool.end(),
-});
+const adapter = createDemoWorkerAdapter(pool, () => pool.end());
 
 export default defineWorkerProcess({
   adapter: () => adapter,

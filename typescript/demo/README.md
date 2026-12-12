@@ -2,8 +2,8 @@
 
 This is the end-to-end product demo for Workhorse. It lets you create test tasks from the operator dashboard, request cooperative cancellation, watch workers process them, inspect retries and terminal failures, and observe recurring work, retention health, and queue health.
 
-The demo uses Hono as its web server and Drizzle through Workhorse's ORM adapter. Seed data includes
-a transactionally created order and durable task, and worker-owned scheduling drives recurring work.
+The Hono application uses the Drizzle adapter to create an order and enqueue its task in one
+transaction. The TypeScript worker uses a root `pg.Pool` because checkpoint permits require it.
 
 **The demo runs each worker in a separate process.** The Hono server and TypeScript, Python, Go,
 Rust, Ruby, JVM, and .NET workers share nothing but PostgreSQL. Workers announce themselves in
@@ -31,8 +31,9 @@ The implementation findings and remaining product gaps are recorded in
 The demo installs the current schema, including daily retained history, split scheduled maintenance,
 a dedicated operator query projection with bounded payload controls and merged timelines,
 scoped enqueue idempotency, cooperative cancellation, absolute deadlines, and per-attempt execution
-timeouts. PostgreSQL also owns a fleet-wide demo dispatch budget with a queue cap and a per-key cap,
-plus one named budget that the main queue and the partner API queue share.
+timeouts. The seeded long-running tasks on `report-exports` and catalog tasks on `partner-api`
+share the `vendor-api` budget. The [four budget examples](#inspect-the-four-budget-examples) use
+separate budgets.
 One deterministic keyed seed exposes deduplication evidence without persisting or displaying the raw
 key. The operator menu also retains an explicit idempotent enqueue path.
 
@@ -151,9 +152,9 @@ System page shows current deadline pressure. Use the dashboard's **enqueue test 
 durable pipeline, durable timer, failure, and 20-second long-running paths, plus one live example of every showcased
 feature family — from durable waits and signals to keyed throttles and payload contracts. The dedicated Steps column shows
 **N/M** for durable rows, and their task drawer uses a Mantine Stepper to show saved, running, and pending
-restart boundaries. Each new durable operation takes two seconds so progress remains visible. Set
-`SEED_DEMO_DATA=false` to start empty instead. The versioned seed marker makes direct application restarts
-idempotent.
+restart boundaries. Each new operation in these pipelines takes two seconds so progress remains visible.
+Set `SEED_DEMO_DATA=false` to skip the startup seed steps. This does not remove existing tasks or
+stop recurring schedules, including `budget-examples`.
 
 A separate seed step, marked `fast-tier-dashboard-v1`, moves `demo-fast`, `demo-python-fast`, and
 `demo-go-fast` to the fast tier before it enqueues their first tasks. The TypeScript queue records attempts
@@ -311,3 +312,42 @@ startup. Maintenance runs through the workers themselves, so no external schedul
 extension is required.
 
 For what a deployment of the site and demo must do, see [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Inspect the four budget examples
+
+The TypeScript worker runs these examples in the primary workspace only. The examples make no
+external requests. The `budget-examples-dashboard-v1` seed step adds seven tasks once, even on a
+database with all earlier markers. No reset is necessary. Separately, the `budget-examples`
+schedule enqueues `demo.budget-examples` every five minutes, starting at minute 3 of each hour.
+This task enqueues another set. After a gap, the schedule keeps only the latest missed occurrence.
+
+1. In **All tasks**, select `budget-demo` in **Any tag**.
+2. To isolate one example, select its **Task type** or use its specific tag instead.
+3. Open a task to see **Input**, **Task history** and, after success, the result in **Outcome**.
+4. On **Queues**, find the budget in **Budgets**. **Start rate** shows tokens. **Blocked** counts
+   sampled ready tasks, not suspended checkpoints.
+
+The rates limit when work can start. They do not guarantee exact start times.
+
+- **Claim spacing** (`claim-spacing`). Compare the **Claimed** events for three
+  `demo.spaced-catalog-page` tasks with the same `run` in **Input**. `catalog-pages` holds one
+  token and refills one token every 15 seconds. Each claim uses one token.
+- **Weighted claims** (`weighted-cost`). `contact-imports` holds four tokens and refills four per
+  minute. The two `demo.weighted-import` tasks import 200 and 400 contacts. Their `budgetCost`
+  values are 2 and 4. After the first claim spends two tokens, the larger import must wait for
+  all four, even when three are available.
+- **Shared cooldown** (`shared-cooldown`). `demo.provider-429` simulates HTTP 429 and stops refill
+  of `provider-429` for 45 seconds. It enqueues one `demo.provider-follow-up` on `demo` and one on
+  `report-exports`. Both wait. Refill starts from zero at `cooldownUntil`, then takes 15 seconds
+  per token. The caller succeeds without a retry. Its result gives the deadline and both task IDs.
+- **Checkpoint permits** (`checkpoint-permit`). `demo.permitted-sync` needs a permit for each
+  checkpoint, not for the task claim. `inventory-calls` supplies one token every 45 seconds.
+  If sets overlap, even `read-stock` can wait. After `read-stock` uses a token, `publish-stock`
+  needs another. If none is available, Workhorse suspends the task and releases its lease.
+  **Suspension** shows the budget and wake time. On the next claim, the handler reuses the saved
+  `read-stock` result without a charge and checks the permit again.
+
+  In **Task history**, look for **Permit pending** and **Permit check due**. The claims stay on
+  attempt 1. A retry would start a new attempt. Compare **Interim results** with **Outcome**.
+  Each operation key has the form `<task-id>:<checkpoint-name>`. The saved `stock` keeps its first
+  `fence`, while `publication` shows the new claim's `fence`.

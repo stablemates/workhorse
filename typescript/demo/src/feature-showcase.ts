@@ -289,10 +289,10 @@ export const DEMO_FEATURE_SHOWCASE_FAMILIES: readonly DemoFeatureShowcaseFamily[
     examples: [
       {
         scenario: "short-provider-wait",
-        label: "Short provider cooldown",
+        label: "Short durable timer",
         behavior: "wait",
         waitMs: 2_000,
-        tags: ["durable-wait", "cooldown"],
+        tags: ["durable-wait", "timer"],
       },
       {
         scenario: "longer-embargo",

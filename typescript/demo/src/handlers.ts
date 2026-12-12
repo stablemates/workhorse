@@ -33,6 +33,7 @@ import {
   type DemoFeaturePayload,
 } from "./feature-showcase.js";
 import { DEMO_CONTRACT_TASK_TYPE } from "./contracts.js";
+import { registerBudgetExamples } from "./budget-examples.js";
 import {
   CHILD_STEP_TASK_TYPE,
   DEMO_BATCH_LINGER_MS,
@@ -260,6 +261,7 @@ function recurringPayload(
 /** Register every demo task handler on one worker. */
 export function registerDemoHandlers(worker: Worker, deps: DemoHandlerDependencies): Worker {
   const { database, queue } = deps;
+  registerBudgetExamples(worker, queue);
   const durableStepMs = deps.durableStepMs ?? DEMO_DURABLE_STEP_MS;
   const durableTimerWaitMs = deps.durableTimerWaitMs ?? DEMO_DURABLE_TIMER_WAIT_MS;
 

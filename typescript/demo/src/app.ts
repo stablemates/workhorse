@@ -47,6 +47,11 @@ import {
   type DemoFeatureShowcaseFamily,
 } from "./feature-showcase.js";
 import { DEMO_QUEUE_OPTIONS } from "./contracts.js";
+import {
+  budgetExampleSchedule,
+  seedBudgetExamples,
+  syncBudgetExamples,
+} from "./budget-examples.js";
 import type { DemoDatabase } from "./database.js";
 import { demoClientAddress } from "./operator-rate-limit.js";
 
@@ -1041,7 +1046,9 @@ export async function installDemoSchema(database: DemoDatabase): Promise<void> {
 
 export async function syncDemoSchedules(database: Pool): Promise<void> {
   const queue = new Queue(database, DEMO_QUEUE);
+  await syncBudgetExamples(queue);
   await queue.syncSchedules(DEMO_SCHEDULE_NAMESPACE, [
+    budgetExampleSchedule,
     heartbeatSchedule(true),
     languageWorkerSchedule(
       TYPESCRIPT_WORKER_SCHEDULE_NAME,
@@ -2802,6 +2809,7 @@ export async function seedDemoData(database: DemoDatabase) {
     lateLanguageTaskIds.push(...(await seedLateLanguageDemoData(database, index)));
   }
   const taskGroupTaskIds = await seedTaskGroupDemoData(database);
+  const budgetTaskIds = await seedBudgetExamples(database);
   const taskIds = [
     ...rateLimitTaskIds,
     ...longRunningTaskIds,
@@ -2810,6 +2818,7 @@ export async function seedDemoData(database: DemoDatabase) {
     ...fastTierTaskIds,
     ...lateLanguageTaskIds,
     ...taskGroupTaskIds,
+    ...budgetTaskIds,
   ];
   return {
     seeded: taskIds.length > 0 || historicalTaskCount > 0,
