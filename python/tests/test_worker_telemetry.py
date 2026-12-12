@@ -2037,7 +2037,6 @@ class _RegistryExecutor:
         self.paused = False
         self.fail = False
         self.registrations = 0
-        self.routines: list[dict[str, object]] = []
 
     def rows(self, statement: Any, _parameters: Any = ()) -> list[dict[str, object]]:
         if statement is workhorse.worker._STATEMENTS.register_worker:
@@ -2045,8 +2044,6 @@ class _RegistryExecutor:
             if self.fail:
                 raise RuntimeError("never-log-this")
             return [{"paused": self.paused}]
-        if statement is workhorse.worker._STATEMENTS.run_maintenance:
-            return self.routines
         if statement is workhorse.worker._STATEMENTS.deregister_worker:
             return [{"deregistered": True}]
         raise AssertionError(f"unexpected statement {statement}")
@@ -2148,8 +2145,7 @@ def test_a_remote_pause_and_resume_log_the_worker_queues() -> None:
 
 
 def test_the_background_routines_log_each_phase_that_changed_rows() -> None:
-    executor = _RegistryExecutor()
-    executor.routines = [
+    routines = [
         {
             "phase": "history_retention",
             "rows_affected": 4,
@@ -2172,10 +2168,10 @@ def test_the_background_routines_log_each_phase_that_changed_rows() -> None:
             "error": "never-log-this",
         },
     ]
-    worker = _registry_worker(executor)
+    worker = _maintenance_worker(_MaintenanceExecutor(routines=routines))
     LOG_EXPORTER.clear()
 
-    worker._run_due_maintenance(monotonic(), tick_due=False, routines_due=True)
+    worker._run_maintenance_if_due()
 
     assert [
         (record.severity_text, record.body, dict(record.attributes or {}))
@@ -2377,6 +2373,11 @@ def test_a_failed_maintenance_statement_marks_the_spans_that_it_leaves(
 
     with pytest.raises(psycopg.OperationalError):
         worker._run_maintenance_if_due()
+
+    assert worker._last_maintenance_at == float("-inf")
+    assert worker._last_routine_offer_at == (
+        float("-inf") if failed_statement == "tick" else 1_000.0
+    )
 
     # The recovery span of a tick pass also covers the routines of that pass.
     for name in ("workhorse.recovery", "workhorse.maintenance"):
@@ -2692,7 +2693,7 @@ def test_the_schedule_lag_reads_the_clock_after_fire_due_schedules_returns(
         return _fired(_PLANNED_AT)
 
     worker = _maintenance_worker(_MaintenanceExecutor(fire))
-    worker._run_due_maintenance(monotonic(), tick_due=True, routines_due=False)
+    worker._run_due_maintenance(monotonic(), routines_due=False)
 
     assert len(lag.records) == 1
     amount, attributes = lag.records[0]
@@ -2711,9 +2712,7 @@ def test_an_occurrence_after_the_clock_reading_records_a_zero_schedule_lag(
     _scripted_wall_clock(monkeypatch, _PLANNED_AT)
     executor = _MaintenanceExecutor(lambda: _fired(_PLANNED_AT + timedelta(seconds=1)))
 
-    _maintenance_worker(executor)._run_due_maintenance(
-        monotonic(), tick_due=True, routines_due=False
-    )
+    _maintenance_worker(executor)._run_due_maintenance(monotonic(), routines_due=False)
 
     assert [amount for amount, _ in lag.records] == [0.0]
 

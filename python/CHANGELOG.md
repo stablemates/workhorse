@@ -72,6 +72,11 @@ No schema change is necessary.
 - Migration 0117 moves the schema to version 116. During a retry or a durable wait, the dashboard
   activity chart now uses the same worker as the task list.
 
+### The worker checks background routines only on tick passes
+
+If the routine interval ends between ticks, the worker offers the routines on the next tick pass.
+A failed tick no longer starts the next routine interval. No schema change or upgrade step is necessary.
+
 ### The queues reject invalid enqueue results
 
 Before, Python could return `"None"` as a task ID or return too few or too many results.

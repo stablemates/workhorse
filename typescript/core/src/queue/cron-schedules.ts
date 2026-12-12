@@ -186,11 +186,12 @@ export class CronSchedulesModule extends QueueModule {
       catchupLimit,
       evaluationWindowMs,
     ]);
+    const observedAtMs = Date.now();
     for (const row of result.rows) {
       if (row.task_id !== null) {
         const occurrenceAt =
           row.occurrence_at instanceof Date ? row.occurrence_at : new Date(row.occurrence_at);
-        recordScheduleFired(row.namespace, row.schedule_name, occurrenceAt);
+        recordScheduleFired(row.namespace, row.schedule_name, occurrenceAt, observedAtMs);
         writeLog(sink, "info", "workhorse.schedule.fired", "Recurring schedule fired", {
           "workhorse.schedule.namespace": row.namespace,
           "workhorse.schedule.name": row.schedule_name,

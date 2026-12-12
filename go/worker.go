@@ -381,12 +381,10 @@ type Worker struct {
 	maintenanceInterval  time.Duration
 	// maintenanceRoutineInterval and lastRoutineOffer gate the slow routines. RunOnce and the
 	// maintenance loop both offer them, so the last offer is shared state. lastRoutineOffer holds
-	// the routineClock reading at the start of the last pass whose routine statement succeeded, in
-	// nanoseconds, and 0 before it.
+	// the start of the last pass that offered the routines, in nanoseconds, and 0 before it.
 	maintenanceRoutineInterval time.Duration
 	lastRoutineOffer           atomic.Int64
-	// lastTickStart holds the routineClock reading at the start of the last pass whose tick
-	// statement succeeded, and 0 before it. The drift of the tick loop starts from it.
+	// lastTickStart holds the start of the last pass whose tick and due routines succeeded.
 	lastTickStart atomic.Int64
 	// routineClock measures the routine cadence. It is sinceMonotonicEpoch, so a step of the wall
 	// clock does not change the cadence. Tests replace it.
@@ -1990,9 +1988,8 @@ func (worker *Worker) runMaintenance(ctx context.Context) error {
 // runMaintenanceOn runs one maintenance pass on executor. A test gives it the rows of tick_v1.
 func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) error {
 	defer worker.warnWhenSlow(ctx, maintenanceStatementKind)()
-	// One clock reading for each loop of the pass, as in the other SDKs. The drift of the tick loop
-	// comes before the tick statement, as in TypeScript.
 	passStart := worker.routineClock()
+	due, lastOffer := worker.dueForMaintenanceRoutines(passStart)
 	worker.metrics.recordMaintenanceDrift(
 		ctx,
 		maintenanceTickOperation,
@@ -2000,6 +1997,15 @@ func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) e
 		time.Duration(worker.lastTickStart.Load()),
 		worker.maintenanceInterval,
 	)
+	if due {
+		worker.metrics.recordMaintenanceDrift(
+			ctx,
+			maintenanceRoutinesOperation,
+			passStart,
+			lastOffer,
+			worker.maintenanceRoutineInterval,
+		)
+	}
 	rows, err := executor.Query(
 		ctx,
 		internalStatementRegistry[tickStatementName],
@@ -2042,25 +2048,20 @@ func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) e
 			worker.recordRecovery(ctx, row)
 		}
 	}
-	// The tick statement succeeded, so the next tick drift starts at this pass, as in TypeScript.
-	worker.lastTickStart.Store(int64(passStart))
-	if len(worker.scheduleNamespaces) > 0 {
-		if err := worker.fireDueSchedules(ctx, executor); err != nil {
+	if due {
+		worker.lastRoutineOffer.Store(int64(passStart))
+		if err := worker.runMaintenanceRoutines(ctx, executor); err != nil {
 			return err
 		}
 	}
-	due, lastOffer := worker.dueForMaintenanceRoutines(passStart)
-	if !due {
-		return nil
+	worker.lastTickStart.Store(int64(passStart))
+	if len(worker.scheduleNamespaces) > 0 {
+		return worker.fireDueSchedules(ctx, executor)
 	}
-	// The drift of the routine loop comes before the routine statement, as in TypeScript.
-	worker.metrics.recordMaintenanceDrift(
-		ctx,
-		maintenanceRoutinesOperation,
-		passStart,
-		lastOffer,
-		worker.maintenanceRoutineInterval,
-	)
+	return nil
+}
+
+func (worker *Worker) runMaintenanceRoutines(ctx context.Context, executor Executor) error {
 	// Maintenance writes shared due times and retention cutoffs, so the database clock chooses its
 	// time. pgx sends a string in text format, and PostgreSQL resolves "now" at the start of this
 	// autocommit statement.
@@ -2084,9 +2085,6 @@ func (worker *Worker) runMaintenanceOn(ctx context.Context, executor Executor) e
 		worker.metrics.recordMaintenance(ctx, maintenanceRoutinesOperation, phase, skipped, row)
 		worker.logMaintenancePhase(ctx, maintenanceRoutinesOperation, phase, skipped, row)
 	}
-	// The routine statement succeeded, so the next offer and the next routine drift start at this
-	// pass, as in TypeScript. After a failed statement, the next pass offers the routines again.
-	worker.lastRoutineOffer.Store(int64(passStart))
 	return nil
 }
 
@@ -2128,11 +2126,8 @@ func (worker *Worker) logMaintenancePhase(ctx context.Context, operation, phase 
 }
 
 // dueForMaintenanceRoutines reports whether the pass that started at now offers the slow routines.
-// It also returns the routineClock reading of the last successful offer, 0 before the first one.
-// The pass stores its own reading only after the routine statement succeeds. Run and RunOnce hold
-// the run permit, so two passes never run at the same time. The tick runs every second to bound
-// dispatch latency, but ADR 0011 puts the routines on their own cadence because PostgreSQL decides
-// which phase is due.
+// It also returns the routineClock reading of the last offer, 0 before the first one.
+// Run and RunOnce hold the run permit, so two passes never run at the same time.
 func (worker *Worker) dueForMaintenanceRoutines(now time.Duration) (bool, time.Duration) {
 	last := worker.lastRoutineOffer.Load()
 	return last == 0 || int64(now)-last >= int64(worker.maintenanceRoutineInterval), time.Duration(last)

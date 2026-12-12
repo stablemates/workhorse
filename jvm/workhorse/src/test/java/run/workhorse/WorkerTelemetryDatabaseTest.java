@@ -89,6 +89,32 @@ class WorkerTelemetryDatabaseTest {
     return EnqueueOptions.builder().queue(queueName).build();
   }
 
+  @Test
+  void recordsTheSameLagForTwoSchedulesDueAtTheSameTime() throws Exception {
+    String namespace = "schedule-lag";
+    ScheduledTask task = new ScheduledTask("cron", Map.of(), queueName, 0, null, null, null);
+    queue.syncSchedules(
+        namespace,
+        List.of(
+            new ScheduleDefinition("first", "* * * * *", task, "UTC", CatchupPolicy.LATEST, true),
+            new ScheduleDefinition(
+                "second", "* * * * *", task, "UTC", CatchupPolicy.LATEST, true)));
+    execute(
+        "UPDATE workhorse.schedule_definition"
+            + " SET last_evaluated_at = clock_timestamp() - interval '2 minutes'"
+            + " WHERE namespace = 'schedule-lag'");
+
+    Worker worker =
+        worker()
+            .scheduleNamespaces(namespace)
+            .handle("cron", Object.class, (ctx, payload) -> null)
+            .build();
+    assertTrue(worker.runOnce());
+    var points = List.copyOf(metric("workhorse.schedule.lag").getHistogramData().getPoints());
+    assertEquals(2, points.size());
+    assertEquals(points.get(0).getSum(), points.get(1).getSum());
+  }
+
   private static String text(SpanData span, String key) {
     return span.getAttributes().get(AttributeKey.stringKey(key));
   }

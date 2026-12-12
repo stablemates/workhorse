@@ -1410,19 +1410,18 @@ def test_run_once_runs_maintenance_before_it_claims(monkeypatch: pytest.MonkeyPa
     ]
 
 
-def test_maintenance_routines_keep_their_own_shorter_cadence() -> None:
-    claims = RecordedMaintenance([task_row(0, HANDLED)])
-    executions = Executions(claims)
+def test_due_routines_wait_for_the_next_tick(monkeypatch: pytest.MonkeyPatch) -> None:
+    claims = RecordedMaintenance()
     worker = scripted_worker(
         claims, concurrency=1, maintenance_interval_ms=60_000, maintenance_routine_poll_ms=100
     )
 
-    def routine_offers() -> int:
-        with claims._lock:
-            return claims.statements.count(STATEMENTS.run_maintenance)
-
-    with running(worker, executions) as errors:
-        wait_for(lambda: executions.running() == 1, "the worker did not fill its slot")
-        wait_for(lambda: routine_offers() >= 4, "the routines waited for the tick interval")
-        assert len(claims.ticks) == 1
-    assert errors == []
+    now = 100.0
+    monkeypatch.setattr(worker_module, "monotonic", lambda: now)
+    assert worker._run_maintenance_if_due()
+    now += 1
+    assert worker._seconds_until_maintenance_due() == 59
+    assert not worker._run_maintenance_if_due()
+    now += 59
+    assert worker._run_maintenance_if_due()
+    assert claims.statements == [STATEMENTS.tick, STATEMENTS.run_maintenance] * 2

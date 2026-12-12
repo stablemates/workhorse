@@ -22,6 +22,12 @@ has no rate limit, Java returns `Optional.empty()` and a Kotlin suspend handler 
 Migration 0118 moves the schema to version 117. The SDK requires version 117.
 Run `workhorse schema migrate` before you deploy this release.
 
+### The worker reads the clock once for each schedule result
+
+The worker reads the clock once after `fire_due_schedules_v2` returns. Time to process earlier
+rows no longer increases `workhorse.schedule.lag` for later rows. No schema change or upgrade step
+is necessary.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write

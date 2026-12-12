@@ -77,6 +77,14 @@ than one byte, so count bytes, not characters.
   this limit. The dashboard still reads stored rows with longer names. A new redrive of a failed
   task with a longer task type is an error.
 
+### The worker records drift before the tick and offers routines before schedules
+
+The worker records drift for both due loops before the tick. It offers due routines after the tick
+and before schedule evaluation. Slow routines can increase schedule lag. If the routine statement
+fails, the worker skips schedules for that pass. The next `RunOnce` runs the tick but waits for
+the routine interval before it offers the routines again. No schema change or upgrade step is
+necessary.
+
 ### The worker records the maintenance and schedule metrics, and the queue the enqueue counters
 
 Before, the Go worker wrote only log records for its maintenance passes and schedule firing. An

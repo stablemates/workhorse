@@ -975,6 +975,69 @@ describe("Workhorse OpenTelemetry metrics", () => {
     }
   });
 
+  it("checks routines only on ticks and records both drifts before a failed tick", async () => {
+    const { Worker } = await import("../src/worker.js");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const tick = vi.fn<WorkerQueueApi["tick"]>(async () => []);
+    const runMaintenance = vi.fn<WorkerQueueApi["runMaintenance"]>(async () => []);
+    const worker = new Worker(workerQueue({ tick, runMaintenance }), {
+      maintenanceIntervalMs: 1_000,
+      maintenanceRoutinePollMs: 100,
+      registryIntervalMs: 0,
+    });
+    try {
+      await worker.runOnce();
+      clock.mockReturnValue(200);
+      await worker.runOnce();
+      expect(runMaintenance).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(1_200);
+      tick.mockRejectedValueOnce(new Error("tick failed"));
+      await expect(worker.runOnce()).rejects.toThrow("tick failed");
+      await collect();
+      expect(metric("workhorse.maintenance.drift")?.dataPoints).toEqual([
+        expect.objectContaining({ value: expect.objectContaining({ sum: 200 }) }),
+        expect.objectContaining({ value: expect.objectContaining({ sum: 1_100 }) }),
+      ]);
+      runMaintenance.mockRejectedValueOnce(new Error("routine failed"));
+      await expect(worker.runOnce()).rejects.toThrow("routine failed");
+      await worker.runOnce();
+      expect(tick).toHaveBeenCalledTimes(4);
+      expect(runMaintenance).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps both markers when schedule evaluation fails after the routines", async () => {
+    const { Worker } = await import("../src/worker.js");
+    const tick = vi.fn<WorkerQueueApi["tick"]>(async () => []);
+    const runMaintenance = vi.fn<WorkerQueueApi["runMaintenance"]>(async () => []);
+    const fireDueSchedules = vi
+      .fn<WorkerQueueApi["fireDueSchedules"]>()
+      .mockRejectedValueOnce(new Error("schedule failed"))
+      .mockResolvedValue(undefined);
+    const worker = new Worker(workerQueue({ tick, runMaintenance, fireDueSchedules }), {
+      maintenanceIntervalMs: 1_000,
+      maintenanceRoutinePollMs: 60_000,
+      scheduleNamespaces: ["billing"],
+      registryIntervalMs: 0,
+    });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      await expect(worker.runOnce()).rejects.toThrow("schedule failed");
+      expect(tick).toHaveBeenCalledBefore(runMaintenance);
+      expect(runMaintenance).toHaveBeenCalledBefore(fireDueSchedules);
+      await worker.runOnce();
+      expect(tick).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(1_000);
+      await worker.runOnce();
+      expect(tick).toHaveBeenCalledTimes(2);
+      expect(runMaintenance).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("records SQL-owned maintenance work and duration", async () => {
     const { Worker } = await import("../src/worker.js");
     const queue = workerQueue({
@@ -1088,6 +1151,37 @@ describe("Workhorse OpenTelemetry metrics", () => {
         value: 1,
       }),
     ]);
+  });
+
+  it("uses one clock reading after the statement for all schedule lags", async () => {
+    const { Queue } = await import("../src/queue.js");
+    let now = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const database: Queryable = {
+      query: async <R extends QueryResultRow>() => {
+        now = 5_000;
+        return queryResult(
+          [1, 2].map((id) => ({
+            namespace: "billing",
+            schedule_name: "invoice",
+            task_id: String(id),
+            get occurrence_at() {
+              now += 1_000;
+              return new Date(0);
+            },
+          })) as unknown as R[],
+        );
+      },
+    };
+    try {
+      await new Queue(answerSchemaCheck(database)).fireDueSchedules(["billing"], null, 2, 1_000);
+      await collect();
+      expect(metric("workhorse.schedule.lag")?.dataPoints).toEqual([
+        expect.objectContaining({ value: expect.objectContaining({ count: 2, sum: 10 }) }),
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("counts fired schedules and records their firing lag", async () => {

@@ -128,15 +128,12 @@ differences](../parity.md#span-and-instrument-differences) records why these uni
 `workhorse.schedule.lag` is the time from the planned occurrence to a reading of the host clock.
 Each SDK reads the clock after the statement returns:
 
-- Each of the seven workers reads the clock after `fire_due_schedules_v2` returns. Thus if an
-  occurrence was due before the statement, its lag includes the time of the statement.
+- Each worker reads the clock once after `fire_due_schedules_v2` returns, before it processes any
+  row. It uses that reading for all occurrences with a new task ID. Thus the lag includes the time
+  of the statement but not the time to process earlier rows.
 - Each worker records zero for an occurrence after that reading. No worker records a negative lag.
-- The Python, Go, Rust, Ruby, and .NET workers read the clock one time for all the rows of the
-  statement.
-- The TypeScript and JVM workers read the clock again for each lag value. Thus in these two SDKs,
-  the work on earlier rows can increase a lag value.
-- The TypeScript `Queue.fireSchedule` call also records `workhorse.schedule.fired` and
-  `workhorse.schedule.lag`, with a clock reading after the statement returns.
+- Direct calls to TypeScript `Queue.fireDueSchedules` and `Queue.fireSchedule` also record
+  `workhorse.schedule.fired` and `workhorse.schedule.lag` after the statement returns.
 
 The Go and Rust workers record the schedule metrics since
 [SM-2107](https://linear.app/stablemates/issue/SM-2107).
@@ -144,55 +141,34 @@ The Go and Rust workers record the schedule metrics since
 #### Maintenance drift observations
 
 `workhorse.maintenance.drift` shows when a worker cannot keep the cadence of a maintenance loop. A
-worker has two loops. The `tick` loop runs at the maintenance interval, and the
-`background_routines` loop runs at the routine poll interval. Each of the seven workers records the
-histogram in the same way:
+worker has two loops. The maintenance interval sets the target cadence of `tick`. The routine poll
+interval sets the target cadence of `background_routines`. The wait between passes can differ by
+SDK. Each of the seven workers records the histogram in the same way:
 
 - The worker reads the monotonic clock one time when a maintenance pass starts. It uses this reading
   for each loop of the pass.
-- The worker stores a cadence marker for each loop. The marker holds the start time of a pass. The
-  worker stores it at a point of the pass that the SDK sets, as the list below states. Thus a
-  marker can move although the statement of the loop failed or did not run.
+- The worker stores a cadence marker for each loop. The marker holds the start time of a pass.
 - For each loop that is due, the value is the time since the marker, minus the cadence of the loop,
-  in milliseconds. A loop that runs before its cadence records zero.
+  in milliseconds. A loop that runs on time records zero. An early tick records no value.
 - The worker records no value for a loop until the loop has a marker. Thus the first pass of a loop
   records no value.
 - The only attribute is `workhorse.maintenance.loop`, with the value `tick` or
   `background_routines`.
 
-The SDKs record the value at different points of the pass:
+Each worker uses this order:
 
-- The Python, Ruby, JVM, and .NET workers record the value of each due loop before the first
-  statement of the pass.
-- The TypeScript, Go, and Rust workers record the `tick` value before the tick statement. They
-  record the `background_routines` value after the tick and the schedule firing, before the routine
-  statement.
+1. Only on a tick pass, the worker checks whether the background routines are due. Their drift
+   includes the wait for that pass. [Maintenance timing](../parity.md#maintenance-timing) describes
+   early ticks and dispatch waits that can delay a pass.
+2. Before `tick_v1`, the worker records the drift of each due loop that has a marker, tick first.
+3. If `tick_v1` succeeds and the routines are due, the worker stores the `background_routines`
+   marker before it calls `run_maintenance_v1`.
+4. After `tick_v1` and any due `run_maintenance_v1` succeed, the worker stores the `tick` marker.
+   Then it calls `fire_due_schedules_v2` if it has schedule namespaces.
 
-The SDKs also check the two loops at different points:
-
-- The TypeScript and Python workers check each loop on its own. A pass can run only the
-  `background_routines` loop.
-- The Go, Rust, Ruby, JVM, and .NET workers check the `background_routines` loop only in a pass of
-  the `tick` loop. Thus a due routine run waits for the next tick pass, and its drift includes that
-  wait. In Go and Rust, each pass runs the tick statement, also each `RunOnce` or `run_once`
-  call. A pass that comes before the tick cadence records no tick drift, so the histogram counts
-  only due passes, as in the other SDKs. The next drift value starts from that pass.
-
-The SDKs store the cadence markers at different points of the pass:
-
-- The TypeScript, Go, and Rust workers store the marker of each loop after the statement of that
-  loop succeeds. Thus after a failed routine statement, the next pass offers the routines again.
-  This applies to the next `RunOnce` or `run_once` call in Go and Rust, because a failed statement
-  ends a `Run` or `run` call.
-- The Python worker stores the `background_routines` marker when the pass starts, before the tick
-  statement. Thus if the tick statement fails, the marker moves, but the routine statement does not
-  run.
-- The Ruby, JVM, and .NET workers store the `background_routines` marker after the tick statement
-  and before the routine statement.
-- The Python, Ruby, JVM, and .NET workers store the `tick` marker after the tick and routine
-  statements succeed. They store it before the schedule firing.
-
-Thus after a failed statement, the next drift value of a loop can differ between these SDKs.
+A failed tick statement moves neither marker. A failed routine statement moves only the routine
+marker. Thus the next tick can run before the next routine offer. A failed schedule statement does
+not undo either change. A phase error in a result row is not a failed statement.
 
 If the meter fails at a drift, phase, recovery, or schedule value, each of the seven workers
 discards that value, and the pass continues ([Metric failures](#metric-failures)).
@@ -1064,8 +1040,7 @@ These cases have a different result:
 4. The Python, Ruby, JVM, and .NET `workhorse.recovery` span also covers the background routines of
    its pass, as [Span and instrument differences](../parity.md#span-and-instrument-differences)
    states. Thus a failed `run_maintenance_v1` marks the recovery span and the maintenance span of
-   the pass. A Python pass that runs only the routines has no recovery span, so it marks only the
-   maintenance span. A failed TypeScript `runMaintenance` marks only its own maintenance span.
+   the pass. A failed TypeScript `runMaintenance` marks only its own maintenance span.
 5. The Go `workhorse.retry` span gets the same error status and `exception` event. The Go worker
    emits none of the other four spans.
 6. The Rust `workhorse.retry` span gets the error status and a status description, and no
@@ -1130,11 +1105,10 @@ record and in `workhorse.worker.heartbeat.failure`.
 
 The worker emits one `workhorse.maintenance` span for each maintenance pass, with
 `workhorse.maintenance.operation` set to `tick`. If the background routines are due, they run in
-the same pass and in the same span. The span gets no `background_routines` operation. If the tick
-is due, a `workhorse.recovery` child span covers the tick and also the routines of that pass. A pass
-that runs only the routines has no recovery span. A `workhorse.maintenance.completed` log record of
-a routine phase carries the operation `background_routines`, but only if the phase changed rows or
-returned an error.
+the same pass and in the same span. The span gets no `background_routines` operation. A
+`workhorse.recovery` child span covers the tick and also the routines of that pass. A
+`workhorse.maintenance.completed` log record of a routine phase carries the operation
+`background_routines`, but only if the phase changed rows or returned an error.
 
 The Python queue emits no span. Thus it does not emit `workhorse.enqueue`: `Queue.enqueue_many`
 and `AsyncQueue.enqueue_many` store the context of the caller, as [Trace context

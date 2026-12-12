@@ -484,14 +484,19 @@ export function recordRedrive(status: RedriveStatus, count = 1): void {
   if (count > 0) telemetryMetrics.redrives.add(count, { "workhorse.redrive.status": status });
 }
 
-export function recordScheduleFired(namespace: string, name: string, occurrenceAt: Date): void {
+export function recordScheduleFired(
+  namespace: string,
+  name: string,
+  occurrenceAt: Date,
+  observedAtMs = Date.now(),
+): void {
   const attributes = {
     "workhorse.schedule.namespace": namespace,
     "workhorse.schedule.name": name,
   };
   telemetryMetrics.schedulesFired.add(1, attributes);
   telemetryMetrics.scheduleLag.record(
-    Math.max(0, Date.now() - occurrenceAt.getTime()) / 1_000,
+    Math.max(0, observedAtMs - occurrenceAt.getTime()) / 1_000,
     attributes,
   );
 }
