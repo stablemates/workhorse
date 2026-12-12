@@ -4911,30 +4911,40 @@ describe("retention maintenance", () => {
       await useOneDayRowWindows();
       await heldRowsBefore(1500, 0);
       const expiresAt = (
-        await pool.query<{ expires_at: Date }>(
-          `UPDATE workhorse.enqueue_idempotency SET expires_at = clock_timestamp() + interval '5 seconds'
+        await pool.query<{ expires_at: string }>(
+          `UPDATE workhorse.enqueue_idempotency SET expires_at = statement_timestamp() + interval '24 hours'
             WHERE task_id = (
               SELECT id FROM workhorse.task WHERE queue_name = 'retention-walk'
                ORDER BY created_at, id OFFSET 4 LIMIT 1
             )
-           RETURNING expires_at`,
+           RETURNING expires_at::text`,
         )
       ).rows[0]!.expires_at;
       await pollReads();
       await pollReads();
       expect(await pollReads()).toBeLessThan(100);
       expect(await rowLag()).toEqual([null, null]);
-      // The key of the fifth row expires. That row is behind the stored start, and health must
-      // count it from the expiry.
-      for (let attempt = 0; attempt < 200; attempt += 1) {
-        const passed = await pool.query<{ passed: boolean }>(
-          "SELECT clock_timestamp() > $1::timestamptz AS passed",
-          [expiresAt],
-        );
-        if (passed.rows[0]!.passed) break;
-        await sleep(50);
+      const starts = await pool.query<{ valid_until: Date }>(
+        `WITH expired AS (
+           UPDATE workhorse.enqueue_idempotency
+              SET expires_at = date_trunc('milliseconds', statement_timestamp()) - interval '1 hour'
+            WHERE expires_at = $1
+           RETURNING expires_at
+         )
+         UPDATE workhorse.terminal_retention_walk_start
+            SET valid_until = expired.expires_at FROM expired
+          WHERE valid_until = $1
+         RETURNING valid_until`,
+        [expiresAt],
+      );
+      expect(starts.rowCount).toBe(2);
+      const { capturedAt, retentionLagMs } = await queue.health();
+      const expectedMs = capturedAt.getTime() - starts.rows[0]!.valid_until.getTime();
+      for (const lag of [retentionLagMs.taskIdentity, retentionLagMs.terminalOutcome]) {
+        expect(lag).not.toBeNull();
+        expect(lag).toBeGreaterThanOrEqual(expectedMs);
+        expect(lag).toBeLessThan(expectedMs + 1);
       }
-      expectRowLagNear(await rowLag(), 0);
     });
 
     it.each([
