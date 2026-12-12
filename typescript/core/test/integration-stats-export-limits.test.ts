@@ -324,7 +324,7 @@ describe("statistics export live workers", () => {
          queue_names, last_heartbeat_at
        )
        SELECT id, gen_random_uuid(), 'host', 1, 'tie-q', 2, 30000 + position::integer, 10000, 1000,
-              1000, 1000, 5000, ARRAY['tie-q'], date_trunc('second', clock_timestamp())
+              1000, 1000, 5000, ARRAY['tie-q'], statement_timestamp()
          FROM unnest($1::text[]) WITH ORDINALITY ids(id, position)`,
       [shuffled],
     );
