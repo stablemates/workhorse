@@ -9,9 +9,14 @@ import type { DashboardWorkspaceLink } from "@stablemates/workhorse-dashboard-se
 // oxlint-disable-next-line import/no-unassigned-import -- Browser entrypoint owns the complete package stylesheet.
 import "./styles.css";
 import { WorkhorseThemeProvider } from "./theme.js";
+import { useWinterMark } from "./winter-mark.js";
 
-const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-if (favicon) favicon.href = new URL("./assets/workhorse-favicon.svg", import.meta.url).href;
+const favicon = new URL("./assets/workhorse-favicon.svg", import.meta.url).href;
+
+function DashboardIcon() {
+  const winter = useWinterMark();
+  return <link rel="icon" href={winter?.icon ?? favicon} />;
+}
 
 export interface WorkhorseDashboardRuntimeConfig {
   basePath: string;
@@ -39,6 +44,7 @@ const client = createDashboardClient(config.rpcUrl, {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
+    <DashboardIcon />
     <WorkhorseThemeProvider>
       <Dashboard
         client={client}

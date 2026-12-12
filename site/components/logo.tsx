@@ -1,3 +1,5 @@
+import { useWinterMark } from "../../dashboard/app/src/winter-mark";
+
 /**
  * Canonical Workhorse brand assets, copied from `@stablemates/workhorse-dashboard` so the
  * site, the operator dashboard, and the demo all present one identity.
@@ -13,6 +15,29 @@ export function WorkhorseMark({
   size?: number;
   className?: string;
 }) {
+  const winter = useWinterMark();
+  if (winter) {
+    return (
+      <>
+        <img
+          src={winter.light}
+          alt=""
+          aria-hidden
+          width={size}
+          height={size}
+          className={`${className} dark:hidden`}
+        />
+        <img
+          src={winter.dark}
+          alt=""
+          aria-hidden
+          width={size}
+          height={size}
+          className={`${className} hidden dark:block`}
+        />
+      </>
+    );
+  }
   return (
     <img
       src="/brand/workhorse-mark.svg"
