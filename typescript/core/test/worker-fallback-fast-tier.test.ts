@@ -142,6 +142,7 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
 
   it.each([
     ["setProgress", "progress", (context: HandlerContext) => context.setProgress({ step: 1 })],
+    ["cooldown", "cooldown", (context: HandlerContext) => context.cooldown("account", 1_000)],
     ["sleep", "durable waits", (context: HandlerContext) => context.sleep("nap", 1_000)],
     [
       "sleepUntil",

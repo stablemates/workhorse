@@ -333,6 +333,7 @@ export interface BudgetStatus extends Budget {
   saturated: boolean;
   /** Sampled ready rows naming a saturated budget. Zero when the budget has capacity. */
   blockedReady: number;
+  cooldownUntil: Date | null;
   nextEligibleAt: Date | null;
   sampleCapped: boolean;
   budgetSetCapped: boolean;

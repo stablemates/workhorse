@@ -30,14 +30,21 @@ The rate has one token per interval and a burst of one.
 A retry needs another token. The interval separates claims, not handler starts or HTTP requests.
 No schema change is necessary.
 
+### Cooldown for a named budget
+
+Full-tier handlers, including batch handlers, can call `handler.Cooldown(budgetName, delay)`.
+The `time.Duration` must round to 1 through 86,400,000 milliseconds, half up. The call returns
+the `*time.Time` when refill starts again, or `nil` if the budget does not exist or has no rate limit.
+
+Migration 0118 moves the schema to version 117. The SDK requires version 117.
+Run `workhorse schema migrate` before you deploy this release.
+
 ### Schedule catch-up and the dashboard activity chart
 
 - Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects
   the greatest due instant, even if its wall-clock time comes earlier.
 - Migration 0117 moves the schema to version 116. During a retry or a durable wait, the dashboard
   activity chart now uses the same worker as the task list.
-
-The minimum schema version for the SDK remains 114.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
@@ -51,8 +58,7 @@ than one byte, so count bytes, not characters.
 - Migration 0115 moves the schema to version 114 and changes no stored row. `enqueue_batch_v1`,
   `enqueue_debounce_v1`, `enqueue_throttle_v1`, `sync_schedule_definitions_internal_v1`,
   `sync_contract_definitions_v1`, `register_worker_v1`, and `redrive_v1` refuse a longer name
-  with SQLSTATE `P0001`. The SDK schema floor rises to 114. Run `workhorse schema migrate` before
-  you roll out this release.
+  with SQLSTATE `P0001`.
 - The Go SDK returns `*NameSizeLimitError` (with `Kind`, `ActualBytes`, and `MaxBytes`) before any
   statement. An enqueue, a task group callback or member, the queue of a child task, `SyncSchedules`,
   `SyncContracts`, and `NewWorker` return it. A longer default queue returns it at the first call

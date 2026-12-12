@@ -363,6 +363,7 @@ class Replay {
         };
       },
       getProgress: async <TValue extends Json>() => this.progress as TaskProgress<TValue> | null,
+      cooldown: () => Promise.reject(new TypeError("A handler replay does not support cooldown")),
       setProgress: async <TValue extends Json>(value: TValue) => {
         this.stop();
         const revision = (this.progress?.revision ?? 0n) + 1n;

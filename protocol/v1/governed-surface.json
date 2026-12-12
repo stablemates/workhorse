@@ -487,6 +487,16 @@
       },
       "returns": "boolean"
     },
+    "cooldown_v1": {
+      "arguments": ["uuid", "text", "bigint", "text", "integer"],
+      "argumentNames": ["p_task_id", "p_worker_id", "p_fence_token", "p_budget_name", "p_delay_ms"],
+      "returnsColumnOrder": ["status", "cooldown_until"],
+      "returns": "table",
+      "returnsColumns": {
+        "cooldown_until": "timestamptz",
+        "status": "text"
+      }
+    },
     "create_child_v1": {
       "arguments": ["uuid", "text", "bigint", "text", "jsonb"],
       "argumentNames": [

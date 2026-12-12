@@ -59,6 +59,9 @@ class SyncCheckpoints:
     def set_progress(self, _value: Json) -> Any:
         return None
 
+    def cooldown(self, _budget_name: str, _delay_ms: int) -> None:
+        return None
+
 
 def other_tasks() -> set[asyncio.Task[Any]]:
     return {task for task in asyncio.all_tasks() if task is not asyncio.current_task()}

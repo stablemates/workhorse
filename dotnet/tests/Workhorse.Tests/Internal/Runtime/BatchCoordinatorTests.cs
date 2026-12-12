@@ -61,6 +61,8 @@ public sealed class BatchCoordinatorTests
         private protected override Task<TaskProgress?> GetProgressCoreAsync() => throw new NotSupportedException();
 
         private protected override Task<TaskProgress> SetProgressCoreAsync<T>(T progress) => throw new NotSupportedException();
+
+        private protected override Task<DateTimeOffset?> CooldownCoreAsync(string budgetName, TimeSpan delay) => throw new NotSupportedException();
     }
 
     private static Context NewContext(Host host, Guid? id = null, long fenceToken = 1, int priority = 0)

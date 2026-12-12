@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 114
-MAXIMUM_SCHEMA_VERSION = 116
+MINIMUM_SCHEMA_VERSION = 117
+MAXIMUM_SCHEMA_VERSION = 117
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -314,6 +314,10 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "tick_v1": (
         "SELECT * FROM workhorse.tick_v1(%s::integer, %s::integer)",
         "SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)",
+    ),
+    "cooldown_v1": (
+        "SELECT status, cooldown_until FROM workhorse.cooldown_v1(%s::uuid, %s::text, %s::bigint, %s::text, %s::integer)",
+        "SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
     ),
     "update_progress_v1": (
         "SELECT status, progress_value, revision::text, attempt, fence_token::text, worker_id, created_at, updated_at, retry_after_ms::text FROM workhorse.update_progress_v1(%s::uuid, %s::text, %s::bigint, %s::jsonb)",
@@ -789,6 +793,7 @@ class StatementRegistry:
     list_budgets: DriverStatement
     sync_schedules: DriverStatement
     tick: DriverStatement
+    cooldown: DriverStatement
     update_progress: DriverStatement
     wait_for_human: DriverStatement
     wait_for_signal: DriverStatement
@@ -834,6 +839,7 @@ STATEMENTS = StatementRegistry(
     list_budgets=_statement("list_budgets"),
     sync_schedules=_statement("sync_schedule_definitions_v2"),
     tick=_statement("tick_v1"),
+    cooldown=_statement("cooldown_v1"),
     update_progress=_statement("update_progress_v1"),
     wait_for_human=_statement("wait_for_human_v1"),
     wait_for_signal=_statement("wait_for_signal_v1"),

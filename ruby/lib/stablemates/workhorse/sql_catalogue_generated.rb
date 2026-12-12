@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 114
-      MAXIMUM_SCHEMA_VERSION = 116
+      MINIMUM_SCHEMA_VERSION = 117
+      MAXIMUM_SCHEMA_VERSION = 117
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -337,6 +337,9 @@ module Stablemates
 
       # `tick_v1` (internal)
       TICK_V1 = 'SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)'
+
+      # `cooldown_v1` (protocol)
+      COOLDOWN_V1 = 'SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)'
 
       # `update_progress_v1` (protocol)
       UPDATE_PROGRESS_V1 = 'SELECT status, progress_value, revision::text, attempt, fence_token::text, worker_id, created_at, updated_at, retry_after_ms::text FROM workhorse.update_progress_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)'

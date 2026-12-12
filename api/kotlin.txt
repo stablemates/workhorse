@@ -141,6 +141,7 @@ run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> runChild(name: String, taskType: String, payload: Any?, options: run.workhorse.EnqueueOptions, resultType: java.lang.reflect.Type): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> waitForHuman(name: String, context: Any?, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> waitForSignal(name: String, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
+run.workhorse.kotlin.SuspendHandlerContext: public suspend fun cooldown(budgetName: String, delay: java.time.Duration): java.time.Instant?
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun getCheckpoint(name: String): run.workhorse.TaskCheckpoint?
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun getProgress(): run.workhorse.TaskProgress?
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun runChildren(children: List<run.workhorse.ChildRequest>): Map<String, run.workhorse.ChildOutcome>

@@ -61,6 +61,7 @@ class Stablemates::Workhorse::AlreadyWaitingError
 class Stablemates::Workhorse::BatchHandlerContext
   def cancellation
   def checkpoint(name, input: HandlerContext::NO_INPUT, &)
+  def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress
   def set_progress(progress)
@@ -276,6 +277,7 @@ class Stablemates::Workhorse::FastTierUnsupportedError
 class Stablemates::Workhorse::HandlerContext
   def cancellation
   def checkpoint(name, input: NO_INPUT, &block)
+  def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress
   def run_child(name, task_type, payload, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:

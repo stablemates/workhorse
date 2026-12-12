@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{ser, Serialize};
 use serde_json::Value;
@@ -255,6 +256,31 @@ impl HandlerContext {
         })
     }
 
+    /// Empties the named budget and returns the instant when it starts to refill. If the budget
+    /// has no rate limit or does not exist, the call returns `None`. The task need not use this budget.
+    /// The name must be 1 through 256 UTF-8 bytes without NUL. The delay must round half up to
+    /// 1 through 86,400,000 milliseconds.
+    pub async fn cooldown(
+        &self,
+        budget_name: &str,
+        delay: Duration,
+    ) -> Result<Option<DateTime<Utc>>, Error> {
+        self.fast_tier_guard("cooldown")?;
+        if !(1..=256).contains(&budget_name.len()) || budget_name.contains('\0') {
+            return Err(Error::invalid(
+                "budget_name must be 1 through 256 UTF-8 bytes without NUL",
+            ));
+        }
+        let delay_ms = cooldown_millis(delay)?;
+        self.check(Operation::Cooldown)?;
+        let row = self.call(sql::COOLDOWN_V1, "cooldown_v1", &[&budget_name, &delay_ms]).await?;
+        match status(&row)?.as_str() {
+            "applied" => Ok(Some(row.try_get("cooldown_until")?)),
+            "not_configured" => Ok(None),
+            other => Err(self.refusal(Operation::Cooldown, budget_name, other)),
+        }
+    }
+
     /// The task's latest progress, or `None` when no attempt has reported any.
     pub async fn get_progress<T: DeserializeOwned>(&self) -> Result<Option<T>, Error> {
         let rows = self.pool().rows(sql::LIST_PROGRESS, &[&self.inner.task.id]).await?;
@@ -427,6 +453,15 @@ impl BatchHandlerContext {
         Fut: Future<Output = Result<T, HandlerError>>,
     {
         self.0.checkpoint_with_input(name, input, op).await
+    }
+
+    /// See [`HandlerContext::cooldown`]. Uses this member's lease.
+    pub async fn cooldown(
+        &self,
+        budget_name: &str,
+        delay: Duration,
+    ) -> Result<Option<DateTime<Utc>>, Error> {
+        self.0.cooldown(budget_name, delay).await
     }
 
     /// See [`HandlerContext::get_progress`].
@@ -963,6 +998,14 @@ impl ser::Serializer for FiniteKeySerializer {
     }
 }
 
+fn cooldown_millis(delay: Duration) -> Result<i32, Error> {
+    let millis = (delay.as_nanos() + 500_000) / 1_000_000;
+    i32::try_from(millis)
+        .ok()
+        .filter(|value| (1..=86_400_000).contains(value))
+        .ok_or_else(|| Error::invalid("delay must round to 1 through 86400000 ms"))
+}
+
 pub(crate) fn status(row: &Row) -> Result<String, Error> {
     Ok(row.try_get::<_, Option<String>>("status")?.unwrap_or_default())
 }
@@ -1104,7 +1147,6 @@ pub(crate) fn second_child_set_limit() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use serde_json::json;
 
     use super::*;
@@ -1188,6 +1230,45 @@ mod tests {
             }
             other => panic!("expected a fast-tier refusal for {expected}, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cooldown_rounds_half_up_before_checking_the_range() {
+        let day = Duration::from_secs(86_400);
+        assert_eq!(cooldown_millis(Duration::from_micros(500)).unwrap(), 1);
+        assert_eq!(cooldown_millis(Duration::from_micros(2_500)).unwrap(), 3);
+        assert_eq!(cooldown_millis(day + Duration::from_micros(499)).unwrap(), 86_400_000);
+        for delay in [
+            Duration::ZERO,
+            Duration::from_micros(499),
+            day + Duration::from_micros(500),
+            Duration::MAX,
+        ] {
+            assert!(matches!(cooldown_millis(delay), Err(Error::InvalidArgument(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn cooldown_refuses_invalid_names_and_lost_leases_before_a_round_trip() {
+        let delay = Duration::from_secs(1);
+        let full = context(false, CancellationToken::default(), unreachable_pool());
+        let name = "é".repeat(128);
+        for invalid in ["", "a\0b", &format!("{name}x")] {
+            assert!(matches!(full.cooldown(invalid, delay).await, Err(Error::InvalidArgument(_))));
+        }
+        full.cancellation().cancel(CancelReason::LeaseLost);
+        let batch = BatchHandlerContext::new(full);
+        assert!(matches!(
+            batch.cooldown(&name, delay).await,
+            Err(Error::LeaseLost { operation: Operation::Cooldown, .. })
+        ));
+        let cancelled = context(false, CancellationToken::default(), unreachable_pool());
+        cancelled.cancellation().cancel(CancelReason::Requested);
+        assert!(matches!(
+            cancelled.cooldown("budget", delay).await,
+            Err(Error::Cancelled(CancelReason::Requested))
+        ));
+        refused(fast_context().cooldown("budget", delay).await.unwrap_err(), "cooldown");
     }
 
     // Each refusal must come before a round trip: a call that reached the unreachable pool would

@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 114;
-    internal const int MaximumSchemaVersion = 116;
+    internal const int MinimumSchemaVersion = 117;
+    internal const int MaximumSchemaVersion = 117;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -461,6 +461,12 @@ internal static class SqlCatalogue
         "tick_v1",
         "SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)",
         2);
+
+    /// <summary><c>cooldown_v1</c> (protocol).</summary>
+    internal static readonly Statement CooldownV1 = new(
+        "cooldown_v1",
+        "SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
+        5);
 
     /// <summary><c>update_progress_v1</c> (protocol).</summary>
     internal static readonly Statement UpdateProgressV1 = new(
@@ -1179,6 +1185,7 @@ internal static class SqlCatalogue
         BudgetStatusV1,
         SyncScheduleDefinitionsV2,
         TickV1,
+        CooldownV1,
         UpdateProgressV1,
         WaitForHumanV1,
         WaitForSignalV1,

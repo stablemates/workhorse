@@ -2613,8 +2613,8 @@ Ruby, the JVM, and .NET check the interval before they send the synchronization 
 They reject negative durations, round to the nearest millisecond, half up, and check the result
 against 1 through 86,400,000 ms. Ruby also rejects a nonfinite number of seconds.
 
-Ruby uses the same conversion for `RateLimit.every` and `RateLimit.new`. As for the retry delay
-in [ADR 0111](../decisions/0111-define-one-retry-delay-override-range.md), an `Integer`, a
+Ruby uses the same conversion for `RateLimit.every`, `RateLimit.new` and `cooldown`. As for the
+retry delay in [ADR 0111](../decisions/0111-define-one-retry-delay-override-range.md), an `Integer`, a
 `Rational`, or a `BigDecimal` keeps its exact value until rounding. A `Float` uses floating-point
 multiplication by 1,000 before rounding. For example, `Rational(1001, 2000)` and `BigDecimal("0.5005")`
 give 501 ms. The `Float` value `0.5005` gives a product just below 500.5 and thus gives 500 ms.
@@ -2960,6 +2960,49 @@ lock.
 `budget_bucket` holds one row per budget with the refill arithmetic of `rate_limit_bucket_v1`.
 Deleting a budget cascades its bucket.
 
+#### Shared cooldown
+
+A cooldown stops refill of one named budget across all queues. A full-tier handler or batch
+member can report a provider limit for any account, even if the task names a different budget.
+The application chooses the account. Workhorse does not read HTTP responses or retry the request.
+
+| SDK        | Handler call                                                             | No rate or no budget |
+| ---------- | ------------------------------------------------------------------------ | -------------------- |
+| TypeScript | `await context.cooldown(budgetName, delayMs)`                            | `null`               |
+| Python     | `context.cooldown(budget_name, delay_ms)` (await it in an async handler) | `None`               |
+| Go         | `handler.Cooldown(budgetName, delay)`                                    | `nil, nil`           |
+| Rust       | `context.cooldown(budget_name, delay).await`                             | `Ok(None)`           |
+| Ruby       | `context.cooldown(budget_name, delay)` (seconds)                         | `nil`                |
+| Java       | `context.cooldown(budgetName, delay)`                                    | `Optional.empty()`   |
+| Kotlin     | `context.cooldown(budgetName, delay)` in a suspend handler               | `null`               |
+| C#         | `await context.CooldownAsync(budgetName, delay)`                         | `null`               |
+
+The name must have 1 through 256 UTF-8 bytes without NUL. The delay is 1 through 86,400,000 ms.
+TypeScript and Python require integer milliseconds. Other SDKs round durations to the nearest
+millisecond, half up, then check the range. For `cooldown`, Ruby keeps `Integer`, `Rational` and
+`BigDecimal` seconds exact until rounding. For a `Float`, multiplication by 1,000 can lose
+precision before rounding. No SDK clamps the delay.
+
+For HTTP 429, use the `Retry-After` field only if it gives a valid delay or HTTP date. Multiply
+whole seconds by 1,000. For a date, subtract the current UTC time and round a positive difference
+up to whole milliseconds. Skip missing, invalid, past, zero and out-of-range values.
+
+`cooldown_v1(task_id, worker_id, fence_token, budget_name, delay_ms)` requires read committed.
+It takes the budget advisory lock, locks the active runtime row and locks the bucket if present.
+It then reads `clock_timestamp()` and returns one row:
+
+- `stale`, with a null `cooldown_until`, if the worker or fence does not match, or the lease has
+  expired. A cancellation request, due deadline or due execution timeout gives the same result.
+  The SDK reports lease loss. A fast-tier context refuses the call before the write.
+- `not_configured`, with a null `cooldown_until`, if the budget or rate does not exist.
+- `applied`, with the effective `cooldown_until`. PostgreSQL sets `tokens` to zero and sets
+  `refilled_at` to the later of the old baseline and the database time plus the delay.
+
+Only `applied` writes a bucket. The write creates a missing bucket. Active tasks continue.
+The first token needs one token interval after the deadline. Workers find new capacity when they
+poll. A rate change keeps a future baseline. Removal and restoration of a rate starts a full
+bucket, as does deletion and recreation of a budget.
+
 #### Capacity notification
 
 `notify_budget_capacity_v1` fires when an active row naming a budget leaves the active state.
@@ -2985,7 +3028,13 @@ budget. Each row reports:
 
 Consumers:
 
-- `Queue.budgetStatuses(budgetNames)` returns those rows.
+- In TypeScript, `Queue.budgetStatuses(budgetNames)` and `Queue.health()` also report `cooldownUntil`.
+  When the available balance is zero, `nextEligibleAt` is the refill baseline plus one token interval,
+  rounded up to whole milliseconds. TypeScript subtracts that interval to get `cooldownUntil`.
+  Otherwise `cooldownUntil` is null. A clock that moves back can also delay refill of an empty
+  bucket. The field reports the effective delay, not its cause. PostgreSQL keeps microsecond
+  precision. TypeScript returns `Date` values with millisecond precision for both `cooldown` and
+  the status fields.
 - `queue_health_v1` carries them as `budget_policies`. `QueueHealth.budgetPolicies` sets `capped`
   when either limit applies.
 - `evaluate_queue_health_v1` emits `budget-blocked` with `budgetName` when `blocked_ready` is

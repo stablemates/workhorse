@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 116,
+    "installedSchemaVersion": 117,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,11 +16,20 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 116,
+    "installedSchemaVersion": 117,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
+  },
+  {
+    "id": "schema-before-cooldown",
+    "installedSchemaVersion": 116,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: schema 116 does not have cooldown_v1."
   },
   {
     "id": "schema-before-the-name-limit",
@@ -211,7 +220,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 116,
+    "installedSchemaVersion": 117,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -230,7 +239,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 116,
+    "installedSchemaVersion": 117,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -239,7 +248,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 116,
+    "installedSchemaVersion": 117,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -249,7 +258,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 116,
+    "installedSchemaVersion": 117,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

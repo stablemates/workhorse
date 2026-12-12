@@ -47,6 +47,7 @@ export type WorkerOperationName = (typeof WORKER_OPERATIONS)[number];
 /** Package-internal Queue capabilities used to build one handler activation snapshot. */
 export const workerCheckpointsRead = Symbol("workhorse.worker.checkpoints-read");
 export const workerProgressRead = Symbol("workhorse.worker.progress-read");
+export const workerCooldown = Symbol("workhorse.worker.cooldown");
 export const workerWaitsRead = Symbol("workhorse.worker.waits-read");
 
 /**

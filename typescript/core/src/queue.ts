@@ -75,6 +75,7 @@ import {
   CheckpointInputConflictError,
   CheckpointLeaseLostError,
   CheckpointValueSizeLimitError,
+  CooldownLeaseLostError,
   ProgressLeaseLostError,
   ProgressRateLimitError,
   WaitConflictError,
@@ -157,6 +158,7 @@ import {
   workerStatementPoolCapacity,
   workerListenerPoolMaxSize,
   workerProgressRead,
+  workerCooldown,
   workerQueueTierRead,
   workerSchemaCheck,
   workerWaitsRead,
@@ -201,6 +203,7 @@ export {
   ChildLeaseLostError,
   ChildLimitExceededError,
   ChildResultLimitExceededError,
+  CooldownLeaseLostError,
   DependencyCycleError,
   DependencyLimitExceededError,
   EnqueueIdempotencyConflictError,
@@ -1080,6 +1083,16 @@ export class Queue {
   ): Promise<TaskProgress<TValue> | null> {
     await this.checkSchema();
     return this.modules.checkpointsProgressWaits.getProgress<TValue>(taskId);
+  }
+
+  async [workerCooldown](
+    task: ClaimedTask,
+    workerId: string,
+    budgetName: string,
+    delayMs: number,
+  ): Promise<Date | null> {
+    await this.checkSchema();
+    return this.modules.checkpointsProgressWaits.cooldown(task, workerId, budgetName, delayMs);
   }
 
   updateProgress<TValue extends Json>(

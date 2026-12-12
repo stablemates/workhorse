@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from threading import Event, Lock
-from typing import Any, Literal, Self, TypedDict, TypeVar, cast
+from typing import Any, Literal, Never, Self, TypedDict, TypeVar, cast
 
 type Json = bool | int | float | str | list["Json"] | dict[str, "Json"] | None
 type QueueHealth = dict[str, Json]
@@ -629,6 +629,10 @@ async def _async_task_groups_unsupported(*_arguments: object) -> Any:
     raise TypeError("This handler context does not support task groups")
 
 
+def _cooldown_unsupported(*_arguments: object) -> Never:
+    raise TypeError("This handler context does not support cooldown")
+
+
 @dataclass(frozen=True)
 class HandlerContext:
     task: ClaimedTask
@@ -653,6 +657,9 @@ class HandlerContext:
     _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = field(
         default=_task_groups_unsupported, repr=False
     )
+    _cooldown: Callable[[str, int], datetime | None] = field(
+        default=_cooldown_unsupported, repr=False
+    )
 
     @property
     def task_group(self) -> TaskGroupContext:
@@ -670,6 +677,9 @@ class HandlerContext:
 
     def set_progress(self, value: Json) -> TaskProgress:
         return self._set_progress(value)
+
+    def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
+        return self._cooldown(budget_name, delay_ms)
 
     def checkpoint(
         self,
@@ -725,6 +735,7 @@ class HandlerContext:
             self._checkpoint,
             self._get_task_group,
             self._add_to_task_group,
+            self._cooldown,
         )
 
 
@@ -758,6 +769,9 @@ class AsyncHandlerContext:
     _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = (
         field(default=_async_task_groups_unsupported, repr=False)
     )
+    _cooldown: Callable[[str, int], Awaitable[datetime | None]] = field(
+        default=_cooldown_unsupported, repr=False
+    )
 
     @property
     def task_group(self) -> AsyncTaskGroupContext:
@@ -775,6 +789,9 @@ class AsyncHandlerContext:
 
     async def set_progress(self, value: Json) -> TaskProgress:
         return await self._set_progress(value)
+
+    async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
+        return await self._cooldown(budget_name, delay_ms)
 
     async def checkpoint(
         self,
@@ -839,6 +856,9 @@ class BatchHandlerContext:
     _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = field(
         default=_task_groups_unsupported, repr=False
     )
+    _cooldown: Callable[[str, int], datetime | None] = field(
+        default=_cooldown_unsupported, repr=False
+    )
 
     @property
     def task_group(self) -> TaskGroupContext:
@@ -853,6 +873,9 @@ class BatchHandlerContext:
 
     def set_progress(self, value: Json) -> TaskProgress:
         return self._set_progress(value)
+
+    def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
+        return self._cooldown(budget_name, delay_ms)
 
     def checkpoint(
         self,
@@ -896,6 +919,9 @@ class AsyncBatchHandlerContext:
     _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = (
         field(default=_async_task_groups_unsupported, repr=False)
     )
+    _cooldown: Callable[[str, int], Awaitable[datetime | None]] = field(
+        default=_cooldown_unsupported, repr=False
+    )
 
     @property
     def task_group(self) -> AsyncTaskGroupContext:
@@ -910,6 +936,9 @@ class AsyncBatchHandlerContext:
 
     async def set_progress(self, value: Json) -> TaskProgress:
         return await self._set_progress(value)
+
+    async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
+        return await self._cooldown(budget_name, delay_ms)
 
     async def checkpoint(
         self,

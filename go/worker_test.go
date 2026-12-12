@@ -508,6 +508,47 @@ func TestHandlerContextReturnsTypedFenceErrorsForCheckpointAndWait(t *testing.T)
 	}
 }
 
+func TestHandlerContextCooldownForAnUnrelatedBudget(t *testing.T) {
+	ctx := t.Context()
+	pool := outcomeTestPool(t, "worker-cooldown")
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "default")
+	limit := 1
+	if _, err := queue.SyncBudgets(ctx, "provider", []workhorse.BudgetDefinition{
+		{Name: "account", Rate: &workhorse.RateLimit{Limit: 1, IntervalMS: 1000, Burst: 1}},
+		{Name: "cap", MaxActive: &limit},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Enqueue(ctx, "report", nil); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerID: "go-cooldown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen *time.Time
+	worker.Handle("report", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		for _, name := range []string{"cap", "unknown"} {
+			if until, err := handler.Cooldown(name, time.Second); err != nil || until != nil {
+				return nil, fmt.Errorf("Cooldown(%s) = %v, %v", name, until, err)
+			}
+		}
+		until, err := handler.Cooldown("account", time.Second)
+		seen = until
+		return nil, err
+	})
+	if processed, err := worker.RunOnce(ctx); err != nil || !processed || seen == nil {
+		t.Fatalf("cooldown run: processed=%t until=%v err=%v", processed, seen, err)
+	}
+	var stored time.Time
+	if err := pool.QueryRow(ctx, "SELECT refilled_at FROM workhorse.budget_bucket WHERE budget_name = 'account'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !seen.Equal(stored) {
+		t.Fatalf("Cooldown returned %v, stored %v", seen, stored)
+	}
+}
+
 func TestHandlerContextReportsAndReadsLatestProgress(t *testing.T) {
 	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "worker-progress")
 	ctx := context.Background()

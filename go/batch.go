@@ -53,6 +53,10 @@ func (handler *BatchHandlerContext) SetProgress(value any) (*TaskProgress, error
 	return handler.handler.SetProgress(value)
 }
 
+func (handler *BatchHandlerContext) Cooldown(budgetName string, delay time.Duration) (*time.Time, error) {
+	return handler.handler.Cooldown(budgetName, delay)
+}
+
 // GetTaskGroup reads the group this task in the batch is a member of, or whose callback it is. It
 // returns nil for a task with no group.
 func (handler *BatchHandlerContext) GetTaskGroup() (*TaskGroupLink, error) {

@@ -98,16 +98,15 @@ public sealed class BatchFailed : BatchHandlerOutcome
 /// </summary>
 /// <remarks>
 /// <para>
-/// Each call reads or writes only the durable state of this member, and each write carries the
-/// member's own fence token. So a retry replays its checkpoints whatever batch it lands in. Each call
-/// goes to the member's own <see cref="HandlerContext"/>, with the same rules.
+/// Each write carries the member's own fence token. A retry replays the member's checkpoints
+/// whatever batch it lands in. Each call goes to the member's own <see cref="HandlerContext"/>,
+/// with the same rules.
 /// </para>
 /// <para>
 /// The context has no member that suspends a task or creates a child, because one handler call runs
 /// every member (ADR 0030). A member on a fast-tier queue has no durable execution state (ADR 0077),
-/// so <see cref="CheckpointAsync{T}(string, Func{CancellationToken, Task{T}})"/> and
-/// <see cref="SetProgressAsync{T}(T)"/> throw <see cref="FastTierUnsupportedException"/> before any
-/// write. Only the SDK creates the context, so it can gain members without a breaking change.
+/// so each write throws <see cref="FastTierUnsupportedException"/> on this tier. Only the SDK
+/// creates the context, so it can gain members without a breaking change.
 /// </para>
 /// </remarks>
 public sealed class BatchHandlerContext
@@ -144,4 +143,7 @@ public sealed class BatchHandlerContext
 
     /// <summary>As <see cref="HandlerContext.SetProgressAsync{T}(T)"/>, for this member.</summary>
     public Task<TaskProgress> SetProgressAsync<T>(T progress) => _context.SetProgressAsync(progress);
+
+    /// <summary>As <see cref="HandlerContext.CooldownAsync"/>, under this member's lease.</summary>
+    public Task<DateTimeOffset?> CooldownAsync(string budgetName, TimeSpan delay) => _context.CooldownAsync(budgetName, delay);
 }

@@ -69,10 +69,17 @@ RSpec.describe W::BatchHandlerContext do
     ])
   end
 
+  it "uses the member's fence for cooldown" do
+    executor = FakeExecutor.new { [{"status" => "applied", "cooldown_until" => "2026-12-12 00:00:00+00"}] }
+    expect(member(executor).cooldown("account", 1)).to eq(Time.utc(2026, 12, 12))
+    expect(executor.statements).to eq([[W::SqlCatalogue::COOLDOWN_V1, [task.id, "w", 7, "account", 1000]]])
+  end
+
   it "raises LeaseLostError once the member's lease is lost" do
     context = member(FakeExecutor.new)
     token.cancel(:lease_lost)
     expect { context.set_progress(1) }.to raise_error(W::LeaseLostError)
+    expect { context.cooldown("account", 1) }.to raise_error(W::LeaseLostError)
   end
 
   it "rejects a fast-tier member's durable writes before any statement runs" do

@@ -72,6 +72,7 @@ Workhorse.BatchFailed: public System.Exception Error { get; }
 
 public sealed class Workhorse.BatchHandlerContext
 Workhorse.BatchHandlerContext: public System.Threading.CancellationToken CancellationToken { get; }
+Workhorse.BatchHandlerContext: public System.Threading.Tasks.Task<System.DateTimeOffset?> CooldownAsync(string budgetName, System.TimeSpan delay)
 Workhorse.BatchHandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.BatchHandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions options, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.BatchHandlerContext: public System.Threading.Tasks.Task<Workhorse.TaskCheckpoint?> GetCheckpointAsync(string name)
@@ -401,6 +402,7 @@ Workhorse.HandlerContext: public System.Threading.Tasks.Task SleepAsync(string n
 Workhorse.HandlerContext: public System.Threading.Tasks.Task SleepUntilAsync(string name, System.DateTimeOffset time)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string, System.Text.Json.JsonElement>> RunChildrenAllAsync(System.Collections.Generic.IReadOnlyList<Workhorse.ChildRequest> children)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string, Workhorse.ChildOutcome>> RunChildrenAsync(System.Collections.Generic.IReadOnlyList<Workhorse.ChildRequest> children)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.DateTimeOffset?> CooldownAsync(string budgetName, System.TimeSpan delay)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions options, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RunChildAsync<TPayload, T>(string name, string taskType, TPayload payload, Workhorse.EnqueueOptions options)

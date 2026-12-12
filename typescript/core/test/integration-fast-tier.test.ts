@@ -361,6 +361,7 @@ describe("fast task tier", () => {
   it.each([
     ["checkpoints", (context: CheckpointContext) => context.checkpoint("step", () => 1)],
     ["progress", (context: CheckpointContext) => context.setProgress({ done: 1 })],
+    ["cooldown", (context: CheckpointContext) => context.cooldown("account", 1_000)],
     ["durable waits", (context: CheckpointContext) => context.sleep("pause", 10)],
     [
       "child tasks",

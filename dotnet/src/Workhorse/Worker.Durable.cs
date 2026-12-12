@@ -598,6 +598,22 @@ public sealed partial class Worker
         private static JsonElement? Member(JsonElement element, string name) =>
             element.TryGetProperty(name, out var member) && member.ValueKind != JsonValueKind.Null ? member.Clone() : null;
 
+        private protected override async Task<DateTimeOffset?> CooldownCoreAsync(string budgetName, TimeSpan delay)
+        {
+            await DurableAsync("cooldown").ConfigureAwait(false);
+            if (string.IsNullOrEmpty(budgetName) || budgetName.Contains('\0', StringComparison.Ordinal)
+                || Values.Bytes(budgetName) > 256 || Utf16.HasLoneSurrogate(budgetName))
+            {
+                throw new ArgumentException("budgetName must be 1 through 256 UTF-8 bytes without NUL", nameof(budgetName));
+            }
+
+            var delayMs = (int)Values.Milliseconds(delay, "delay", 1, 86_400_000);
+            Live("cooldown");
+            var row = await FencedAsync(SqlCatalogue.CooldownV1, Parameters.Text(budgetName), Parameters.Integer(delayMs)).ConfigureAwait(false);
+            var status = Expect("cooldown", row, budgetName, "applied", "not_configured");
+            return status == "applied" ? row.RequiredInstant("cooldown_until") : null;
+        }
+
         // -----------------------------------------------------------------------------------------
         // Progress
 

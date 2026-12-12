@@ -5,6 +5,7 @@ import contextvars
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from contextlib import suppress
+from datetime import datetime
 from functools import partial
 from itertools import count
 from queue import Empty, SimpleQueue
@@ -284,6 +285,8 @@ class _CheckpointContext(Protocol):
 
     def set_progress(self, value: Json) -> TaskProgress: ...
 
+    def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None: ...
+
 
 class _AsyncCheckpointAdapter:
     def __init__(
@@ -364,6 +367,9 @@ class _AsyncCheckpointAdapter:
     async def set_progress(self, value: Json) -> TaskProgress:
         return await self._call(self._checkpoint_context.set_progress, value)
 
+    async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
+        return await self._call(self._checkpoint_context.cooldown, budget_name, delay_ms)
+
 
 class _AsyncContextAdapter(_AsyncCheckpointAdapter):
     def __init__(
@@ -393,6 +399,7 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
             self.run_children_all,
             self.get_task_group,
             self.add_to_task_group,
+            self.cooldown,
         )
 
     async def get_task_group(self) -> TaskGroupLink | None:
@@ -448,6 +455,7 @@ class _AsyncBatchContextAdapter(_AsyncCheckpointAdapter):
                 self.checkpoint,
                 self.get_task_group,
                 self.add_to_task_group,
+                self.cooldown,
             ),
         )
 

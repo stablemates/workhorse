@@ -2,7 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-09-15
-- **Amended by:** SM-800 (admission takes one advisory lock per budget name; see below)
+- **Amended by:** SM-800 (admission takes one advisory lock per budget name; see below),
+  [ADR 0134](0134-let-a-handler-stop-refill-of-a-named-budget.md)
 - **Related:** SM-738, [ADR 0053](0053-start-migrations-at-0-1-0-and-keep-them-additive.md),
   [ADR 0054](0054-define-what-1-0-0-promises.md),
   [ADR 0056](0056-set-the-1-0-0-exit-criteria.md)

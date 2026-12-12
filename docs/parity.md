@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 116. It owns one question: which language can use which capability today. What each
+version 117. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -140,6 +140,7 @@ telemetry, and graceful shutdown.
 | Signal and human-decision waits                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Linked child fan-out and result join                        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task group reads and adds from a handler                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Shared cooldown for a named budget                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Latest-value progress reporting                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Batch handler delivery                                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Schedule firing (database cron evaluation)                  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -604,6 +605,7 @@ and carries one JSON `Hash`, so any SDK can enqueue or handle it.
 | Durable timers (`sleep` / `sleepUntil`)      | Native only | Native only             |
 | Signal and human-decision waits              | Native only | Native only             |
 | Linked child fan-out and result join         | Native only | Native only             |
+| Shared cooldown for a named budget           | Native only | Native only             |
 | Latest-value progress reporting              | Native only | Native only             |
 | Batch handler delivery                       | Native only | Native only             |
 
@@ -746,6 +748,36 @@ A worker just ran that member task, so a worker serves its queue. The queue of a
 agrees for the same reason. If a child task request names no queue, all seven SDKs put the child in
 the queue of the parent task. [ADR
 0097](decisions/0097-put-work-that-a-handler-creates-on-the-queue-of-its-task.md) records the rule.
+
+A full-tier handler or batch member in every SDK can stop refill of a named budget. TypeScript and
+Python take integer milliseconds. Go, Rust, Ruby, Java, Kotlin and C# take a duration. The call
+returns the time that refill starts again, or no value for a missing budget or rate.
+[Shared cooldown](architecture/data-model.md#shared-cooldown) gives the method names and limits.
+
+Kotlin suspend handlers get an `Instant?`. Kotlin batch handlers use the Java `BatchHandlerContext`
+and get an `Optional<Instant>`. Only TypeScript has `replayHandler` for offline replay. It rejects
+`cooldown` with a `TypeError` because there is no live lease.
+
+Only TypeScript derives `cooldownUntil` for the typed budget rows in `Queue.budgetStatuses()` and
+`Queue.health()`. It is the time when an empty bucket starts to refill, not the time of the first
+token. The other SDKs keep the SQL health fields. During a cooldown, `next_eligible_at` includes
+both the wait for refill to start and the time to earn the first token. There is no separate
+cooldown field in that response. PostgreSQL keeps microseconds. TypeScript `Date` values have
+millisecond precision for the call result and both status fields.
+
+Each SDK keeps its usual lease and cancellation errors. The table shows the error when PostgreSQL
+returns `stale`, and the order of local checks on the full tier. If both local checks fail, the
+first one determines the error. A local cancellation can stop the call before PostgreSQL sees it.
+
+| SDK             | Error for `stale`        | First local check      | Second local check     |
+| --------------- | ------------------------ | ---------------------- | ---------------------- |
+| TypeScript      | `CooldownLeaseLostError` | Lease and abort signal | Arguments              |
+| Python          | `StaleLeaseError`        | Arguments              | Cancellation           |
+| Go              | `ErrLeaseLost`           | Arguments              | Context cancellation   |
+| Rust            | `Error::LeaseLost`       | Arguments              | Lease and cancellation |
+| Ruby            | `LeaseLostError`         | Arguments              | Lease and cancellation |
+| Java and Kotlin | `LeaseLostException`     | Arguments              | Lease and cancellation |
+| .NET            | `LeaseLostException`     | Arguments              | Lease and cancellation |
 
 The retry delay override sends one attempt's delay to `fail_v1` in place of the persisted policy's
 choice. All seven SDKs carry it and all seven leave it unset, so the persisted retry policy chooses

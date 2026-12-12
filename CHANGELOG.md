@@ -24,6 +24,17 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Stop refill of a named budget across queues
+
+A full-tier handler or batch member can call `await context.cooldown(budgetName, delayMs)`.
+Use 1 through 86,400,000 integer milliseconds. The call returns the time that refill starts again,
+or `null` if the budget or rate does not exist. Active tasks continue. A shorter delay cannot
+reduce the deadline. `Queue.budgetStatuses` and `Queue.health()` report `cooldownUntil` separately
+from `nextEligibleAt`. See [rate limits](docs/guides/250-rate-limits.md#respond-to-a-provider-limit).
+
+Migration 0118 adds `cooldown_v1`. The SDK requires schema version 117 and SQL protocol 5.
+Run `workhorse schema migrate` before you roll out this release.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write
@@ -36,8 +47,7 @@ than one byte, so count bytes, not characters.
 - Migration 0115 moves the schema to version 114 and changes no stored row. `enqueue_batch_v1`,
   `enqueue_debounce_v1`, `enqueue_throttle_v1`, `sync_schedule_definitions_internal_v1`,
   `sync_contract_definitions_v1`, `register_worker_v1`, and `redrive_v1` refuse a longer name
-  with SQLSTATE `P0001`. The SDK schema floor rises to 114. Run `workhorse schema migrate` before
-  you roll out this release.
+  with SQLSTATE `P0001`.
 - The TypeScript SDK throws `NameSizeLimitError` (a `WorkhorseError`, with `kind`, `actualBytes`,
   and `maxBytes`) before any statement. `enqueue`, `enqueueMany`, task group callbacks and members,
   the queue of a child task, `syncSchedules`, the `contracts` queue option, the default queue of `Queue`, and the
@@ -76,8 +86,7 @@ No schema change is necessary.
 Before, a worker filter could hide a task in the activity chart during a retry or a durable wait.
 The chart put the task in `unassigned` even when the task lists showed a worker. The chart now
 uses the current worker, then the worker of the named wait, then the latest recorded attempt.
-Migration 0117 changes only `dashboard_activity_v1`. It moves the schema to version 116 and
-keeps the SDK schema floor at 114.
+Migration 0117 changes only `dashboard_activity_v1`. It moves the schema to version 116.
 
 ### A `latest` schedule fires the greatest instant across a daylight-saving gap
 
@@ -89,8 +98,7 @@ the gap, so it can have a later instant than a later wall-clock time. In `Austra
 
 Now `cron_occurrences_v1` without a position returns the greatest instant at or before `now`, and
 the pass at 17:00Z fires 15:50Z. The `skip` policy reads the newest skipped occurrence with the same
-lookup. Migration 0116 moves the schema to version 115 and changes only that function body. It
-keeps the SDK schema floor at 114.
+lookup. Migration 0116 moves the schema to version 115 and changes only that function body.
 
 ### A withdrawn claim and a fused completion that gets `P1007` leave their spans unmarked
 

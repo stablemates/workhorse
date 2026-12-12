@@ -847,6 +847,10 @@ describe("schema installation", () => {
         version: 116,
         description: "use the task list worker in the dashboard activity chart",
       },
+      {
+        version: 117,
+        description: "let a handler stop refill of a named budget",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

@@ -841,6 +841,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "use the task list worker in the dashboard activity chart",
     kind: "additive",
   },
+  {
+    fromVersion: 116,
+    toVersion: 117,
+    file: "0118-stop-refill-of-a-named-budget.sql",
+    description: "let a handler stop refill of a named budget",
+    kind: "additive",
+  },
 ];
 
 /**

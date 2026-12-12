@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 116,
-    "minimumVersion": 114,
-    "maximumVersion": 116,
+    "installedVersion": 117,
+    "minimumVersion": 117,
+    "maximumVersion": 117,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -234,6 +234,11 @@
       "name": "save_checkpoint_v3",
       "arity": 6,
       "contract": "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint, value_bytes, max_bytes FROM workhorse.save_checkpoint_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)"
+    },
+    {
+      "name": "cooldown_v1",
+      "arity": 5,
+      "contract": "SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)"
     },
     {
       "name": "update_progress_v1",
@@ -775,6 +780,13 @@
       "arity": 2,
       "contract": "SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)",
       "catalogues": ["internal"]
+    },
+    {
+      "name": "cooldown_v1",
+      "pythonBinding": "cooldown",
+      "arity": 5,
+      "contract": "SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
+      "catalogues": ["protocol"]
     },
     {
       "name": "update_progress_v1",

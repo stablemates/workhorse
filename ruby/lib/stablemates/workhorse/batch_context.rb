@@ -35,6 +35,8 @@ module Stablemates
 
       # Persists the member's +progress+, a JSON value, and returns the stored TaskProgress.
       def set_progress(progress) = @context.set_progress(progress)
+
+      def cooldown(budget_name, delay) = @context.cooldown(budget_name, delay)
     end
   end
 end

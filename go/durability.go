@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -278,6 +279,45 @@ func (handler *HandlerContext) rejectOnFastTier(feature string) error {
 		return nil
 	}
 	return &FastTierUnsupportedError{Queue: handler.Task.Queue, Feature: feature}
+}
+
+func (handler *HandlerContext) Cooldown(budgetName string, delay time.Duration) (*time.Time, error) {
+	if err := handler.rejectOnFastTier(fastTierCooldownFeature); err != nil {
+		return nil, err
+	}
+	if len(budgetName) < 1 || len(budgetName) > maxNameBytes || !utf8.ValidString(budgetName) || strings.ContainsRune(budgetName, 0) {
+		return nil, errors.New(invalidCooldownBudgetMessage)
+	}
+	delayMS := delay.Round(time.Millisecond).Milliseconds()
+	if delayMS < 1 || delayMS > 86_400_000 {
+		return nil, errors.New(invalidCooldownDelayMessage)
+	}
+	if err := context.Cause(handler.context); err != nil {
+		return nil, err
+	}
+	rows, err := queryFencedWrite(
+		handler.context, handler.executor, protocolStatementRegistry[cooldownStatementName],
+		handler.Task.ID, handler.workerID, handler.Task.FenceToken, budgetName, delayMS,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 1 {
+		return nil, errors.New(invalidCooldownResultMessage)
+	}
+	switch rows[0][rowStatusField] {
+	case durableStaleValue:
+		return nil, ErrLeaseLost
+	case cooldownNotConfiguredValue:
+		if until, ok := rows[0][rowCooldownUntilField]; ok && until == nil {
+			return nil, nil
+		}
+	case cooldownAppliedValue:
+		if until, ok := rows[0][rowCooldownUntilField].(time.Time); ok {
+			return &until, nil
+		}
+	}
+	return nil, errors.New(invalidCooldownResultMessage)
 }
 
 // SetProgress replaces the latest progress under this handler's fenced lease.

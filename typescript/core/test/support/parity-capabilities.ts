@@ -1220,6 +1220,28 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "task_groups_test.go", pattern: "handler.AddToTaskGroup" },
   },
   {
+    capability: "Shared cooldown for a named budget",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTests.cs",
+      test: "CooldownReturnsTheEffectiveEndOnlyForARateBudget",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "cooldownReturnsTheEffectiveEndOnlyForARateBudget",
+    },
+    ruby: {
+      file: "integration/worker_spec.rb",
+      example: "returns the cooldown instant for an unrelated budget with a rate",
+    },
+    rust: {
+      file: "durable_postgres.rs",
+      test: "cooldown_returns_the_effective_end_only_for_a_rate_budget",
+    },
+    typescript: { file: "integration-cooldown.test.ts", pattern: "context.cooldown" },
+    python: { file: "test_cooldown.py", pattern: "handler.cooldown" },
+    go: { file: "worker_test.go", pattern: "handler.Cooldown" },
+  },
+  {
     capability: "Latest-value progress reporting",
     dotnet: {
       file: "Workhorse.Tests/Durable/DurableContextTests.cs",
@@ -1871,6 +1893,7 @@ export const ACTIVE_JOB_PARITY_ROWS: readonly ActiveJobParityRow[] = [
     "Durable timers (`sleep` / `sleepUntil`)",
     "Signal and human-decision waits",
     "Linked child fan-out and result join",
+    "Shared cooldown for a named budget",
     "Latest-value progress reporting",
     "Batch handler delivery",
   ].map((capability) => ({ capability, defaultJob: noContext, typedJob: noContext })),
