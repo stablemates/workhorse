@@ -4,7 +4,6 @@ import { createORPCClient } from "@orpc/client";
 import { RPCLink } from "@orpc/client/fetch";
 import type { RouterClient } from "@orpc/server";
 import { Admin, Queue, type Json, type Worker } from "@stablemates/workhorse";
-import { createDrizzleAdapter } from "@stablemates/workhorse-drizzle";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { assertLocalDatabasePurpose } from "../../../core/src/local-database.js";
 import { createDatabaseTestHarness } from "../../../core/test/support/db.js";
@@ -14,7 +13,6 @@ import {
   createLocalOperator,
   DEMO_MAINTENANCE_INTERVAL_MS,
   DEMO_MAINTENANCE_ROUTINE_POLL_MS,
-  DEMO_QUEUE,
   DEMO_RATE_LIMIT_QUEUE,
   DEMO_WORKER_CONCURRENCY,
   DEMO_WORKER_POLL_MS,
@@ -22,7 +20,6 @@ import {
 } from "../../src/app.js";
 import type { CreateDemoApplicationOptions } from "../../src/app.js";
 import type { DashboardRouter } from "@stablemates/workhorse-dashboard-server/server";
-import { DEMO_QUEUE_OPTIONS } from "../../src/contracts.js";
 import { durableDemoScenarios } from "../../src/durable-demo.js";
 import {
   DEMO_FEATURE_SHOWCASE_SOURCE,
@@ -31,7 +28,10 @@ import {
   type DemoFeaturePayload,
 } from "../../src/feature-showcase.js";
 import type { DashboardWorkerRow } from "@stablemates/workhorse-dashboard-server/wire";
-import { createDemoWorkerDefinition } from "../../src/worker-definition.js";
+import {
+  createDemoWorkerAdapter,
+  createDemoWorkerDefinition,
+} from "../../src/worker-definition.js";
 
 /**
  * These tests exercise the demo application, but they must never run against the demo database.
@@ -275,10 +275,7 @@ export function createDemoIntegrationSuite(fileUrl: string) {
 
   function createTestWorkerRuntime(options: DemoTestRuntimeOptions) {
     // The worker runtime shares the demo's queue options so contracted task types stay completable.
-    const adapter = createDrizzleAdapter(database, {
-      defaultQueue: DEMO_QUEUE,
-      queueOptions: DEMO_QUEUE_OPTIONS,
-    });
+    const adapter = createDemoWorkerAdapter(pool);
     const workers: Worker[] = [];
     const runs: Promise<void>[] = [];
     let started = false;

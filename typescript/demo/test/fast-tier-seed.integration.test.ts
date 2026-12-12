@@ -23,6 +23,7 @@ import {
   TASK_GROUP_SEED_NAME,
 } from "../src/app.js";
 import { DEMO_QUEUE_OPTIONS } from "../src/contracts.js";
+import { BUDGET_EXAMPLES_SEED_NAME } from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerDefinition } from "../src/worker-definition.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
@@ -54,6 +55,7 @@ async function markExistingSeedSteps() {
       RUBY_SEED_NAME,
       JVM_DOTNET_SEED_NAME,
       TASK_GROUP_SEED_NAME,
+      BUDGET_EXAMPLES_SEED_NAME,
     ],
   ]);
 }
@@ -109,6 +111,7 @@ describe("Workhorse demo fast-tier seed", () => {
         RUBY_SEED_NAME,
         JVM_DOTNET_SEED_NAME,
         TASK_GROUP_SEED_NAME,
+        BUDGET_EXAMPLES_SEED_NAME,
         FAST_TIER_SEED_NAME,
       ].toSorted(),
     );

@@ -18,6 +18,7 @@ import {
   TASK_GROUP_SEED_NAME,
 } from "../src/app.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
+import { BUDGET_EXAMPLES_SEED_NAME } from "../src/budget-examples.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { database, pool, waitFor } = createDemoIntegrationSuite(import.meta.url);
@@ -33,6 +34,7 @@ const OTHER_SEED_MARKERS = [
   RUBY_SEED_NAME,
   JVM_DOTNET_SEED_NAME,
   TASK_GROUP_SEED_NAME,
+  BUDGET_EXAMPLES_SEED_NAME,
 ];
 
 async function seedWaitsForTaskEventLock(): Promise<boolean> {

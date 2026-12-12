@@ -1,4 +1,9 @@
-import type { Queue, WorkerProcessWorkerDefinition } from "@stablemates/workhorse";
+import {
+  createWorkhorseAdapter,
+  type Queue,
+  type WorkerProcessWorkerDefinition,
+} from "@stablemates/workhorse";
+import type { Pool } from "pg";
 import {
   DEMO_BATCH_MAX_SIZE,
   DEMO_MAINTENANCE_INTERVAL_MS,
@@ -11,7 +16,18 @@ import {
   DEMO_WORKER_POLL_MS,
 } from "./constants.js";
 import type { DemoDatabase } from "./database.js";
+import { DEMO_QUEUE_OPTIONS } from "./contracts.js";
 import { registerDemoHandlers, type DemoHandlerDependencies } from "./handlers.js";
+
+export function createDemoWorkerAdapter(pool: Pool, close?: () => Promise<void>) {
+  return createWorkhorseAdapter({
+    database: pool,
+    adaptTransaction: (transaction) => transaction,
+    defaultQueue: DEMO_QUEUE,
+    queueOptions: DEMO_QUEUE_OPTIONS,
+    close,
+  });
+}
 
 export interface DemoWorkerDefinitionOptions extends Omit<
   DemoHandlerDependencies,

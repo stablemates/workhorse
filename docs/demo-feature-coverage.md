@@ -10,7 +10,7 @@ capability is a task outcome.
 | Ingress and routing      | `demo.ingress-routing`     | immediate tagged work, future delivery, idempotent acceptance               | success, retry/recovery, or terminal failure            |
 | Retry policies           | `demo.retry-policy`        | fixed recovery, exponential recovery, jitter exhaustion                     | success, recovery, or exhausted retry budget            |
 | Durable checkpoints      | `demo.durable-checkpoint`  | single artifact, replay after retry, three-stage work                       | one to three checkpoints plus mixed outcomes            |
-| Durable waits            | `demo.durable-wait`        | short relative cooldown, absolute-target embargo, wait then retry           | different wait durations plus mixed outcomes            |
+| Durable waits            | `demo.durable-wait`        | short durable timer, absolute-target embargo, wait then retry               | different wait durations plus mixed outcomes            |
 | Progress                 | `demo.progress-reporting`  | successful progress, progress through retry, progress before failure        | latest progress ending in success, recovery, or failure |
 | Timing controls          | `demo.timing-control`      | expired deadline, execution timeout, completion within both budgets         | varied execution duration and outcome                   |
 | Cancellation             | `demo.cancellation`        | ready cancellation, scheduled cancellation, cooperative active cancellation | success, cooperative cancellation, or failure           |
@@ -29,6 +29,23 @@ The seventeen definitions are staggered across a seventeen-minute cycle, one fam
 stable task identity selects a stable variant for that occurrence, so retries preserve one scenario
 while later occurrences rotate through different results. Schedule occurrence deduplication still
 guarantees one accepted task per definition and second.
+
+## Named budgets
+
+Four examples run separately from the seventeen families. The primary workspace seeds them once
+and repeats them through the `budget-examples` schedule every five minutes. The TypeScript worker
+runs the handlers in `typescript/demo/src/budget-examples.ts` without external requests.
+
+| Tag                 | Budget            | What to check                                                                                                |
+| ------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| `claim-spacing`     | `catalog-pages`   | Each of three `demo.spaced-catalog-page` claims uses one token. Refill takes 15 seconds.                     |
+| `weighted-cost`     | `contact-imports` | Each `demo.weighted-import` claim needs its full cost of two or four tokens.                                 |
+| `shared-cooldown`   | `provider-429`    | A simulated 429 in `demo.provider-429` holds `demo.provider-follow-up` tasks on `demo` and `report-exports`. |
+| `checkpoint-permit` | `inventory-calls` | `demo.permitted-sync` suspends at `publish-stock` and reuses `read-stock` on the same attempt.               |
+
+In **All tasks**, select `budget-demo` in **Any tag**. See the
+[demo instructions](../typescript/demo/README.md#inspect-the-four-budget-examples) for the results
+and events to check. The short durable timer in `demo.durable-wait` does not change a budget.
 
 ## Coverage of the feature matrix
 
@@ -60,8 +77,8 @@ Operational capabilities are demonstrated through their own surfaces rather than
   its key. The Queues page then shows a saturated key and `blockedReady` exports, while the exports
   of `customer-acme`, `customer-globex`, and `customer-initech` still run;
 - the `partner-api` queue consumes its initial queue and per-key token bursts, leaving a visible
-  throttled backlog with a PostgreSQL-calculated next eligibility time; its dedicated worker drains
-  that backlog only as tokens refill;
+  throttled backlog with a PostgreSQL-calculated next eligibility time. The TypeScript worker serves
+  this queue. Its seeded tasks share `vendor-api` with the seeded long-running tasks on `report-exports`;
 - retention, partition preparation, cleanup, and health remain deterministic on System;
 - Drizzle transactional enqueue and generic dashboard embedding remain application-level proofs;
 - indexes, notification hints, dedicated worker CLI behavior, bounds, and validation remain integration-test

@@ -351,6 +351,12 @@ seeded long-running tasks on that queue. A primary database that carries the ear
 `long-running-dashboard-v2` runs this step once, with no migration and no reset. Its earlier
 long-running tasks stay on `demo`.
 
+The primary workspace adds seven tasks once under the `budget-examples-dashboard-v1` marker.
+An existing database needs no reset. Startup syncs four budgets in `workhorse-demo-budget-examples`
+and the `budget-examples` schedule in `workhorse-demo`. The schedule repeats the examples every
+five minutes even when `SEED_DEMO_DATA=false` skips the startup seed. Staging gets neither these
+budgets nor this schedule.
+
 Staging stays read-only in the dashboard but executes a smaller release-validation seed and one
 report every ten minutes. Its seed covers dependencies, retry recovery, durable timers, cancellation,
 scheduled work, and expired deadlines. Startup markers prevent repeated seed insertion. The primary workspace also runs a fast-tier seed step,
