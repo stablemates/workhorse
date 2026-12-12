@@ -886,14 +886,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
             this.recordClaimStatement(span, sent.claimed, batch.queue, startedAt);
             return { sent };
           } catch (error) {
-            // Only the answer that the worker completes through complete_v1 stays unmarked. The
-            // worker reads the same feature, so any other error ends the span with the error status.
-            if (
-              !(error instanceof FastTierUnsupportedError) ||
-              error.feature !== "batched completion"
-            ) {
-              throw error;
-            }
+            if (!(error instanceof FastTierUnsupportedError)) throw error;
             return { rejection: error };
           }
         },

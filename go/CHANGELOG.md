@@ -11,6 +11,11 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### The worker uses `complete_v1` after any `P1007` on a fused completion
+
+If PostgreSQL refuses a fused completion with `P1007`, the worker now uses `complete_v1` even if
+the error names another feature or has no detail (SM-2134). The worker uses the same handler result.
+
 ### Schedule catch-up and the dashboard activity chart
 
 - Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects

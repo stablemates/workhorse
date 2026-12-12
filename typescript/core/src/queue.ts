@@ -1466,14 +1466,7 @@ export class Queue {
             )
           : await replacedCompleteAndClaim(claim, copyOfEncoded(encoded));
       } catch (error) {
-        // The queue left the fast tier after this worker last claimed from it. complete_v1 settles
-        // an attempt on either tier.
-        if (
-          !(error instanceof FastTierUnsupportedError) ||
-          error.feature !== "batched completion"
-        ) {
-          throw error;
-        }
+        if (!(error instanceof FastTierUnsupportedError)) throw error;
         return complete();
       }
     };
