@@ -18,6 +18,7 @@ import { QueueModule, type QueueModuleContext } from "./module-context.js";
 import type { EnqueueContractsModule } from "./enqueue-contracts.js";
 import {
   encodePayload,
+  enqueueQueueName,
   executionTimeoutValue,
   maxAttemptsValue,
   serializedRequest,
@@ -205,7 +206,7 @@ export class ChildTasksModule extends QueueModule {
       {
         // A request with no queue goes to the queue of the parent task. A replay keeps the queue of
         // the stored child, so a child created before that rule does not conflict.
-        queue: options.queue ?? storedQueue ?? parent.queue,
+        queue: enqueueQueueName(options.queue, storedQueue ?? parent.queue),
         type,
         priority: validateTaskPriority(options.priority),
         ...acceptance,

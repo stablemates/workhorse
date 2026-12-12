@@ -598,7 +598,7 @@ export class TaskGroupsModule extends QueueModule {
     // A request with no queue goes to the queue of the member task that adds it.
     const queued = requests.map(({ request, payload }) => ({
       request:
-        request.options?.queue === undefined
+        request.options?.queue === undefined || request.options.queue === ""
           ? { ...request, options: { ...request.options, queue: task.queue } }
           : request,
       payload,

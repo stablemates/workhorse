@@ -105,10 +105,10 @@ describe("Workhorse OpenTelemetry metrics", () => {
           { ordinal: 2, task_id: "task-2", outcome: "accepted" },
         ] as unknown as R[]),
     };
-    const queue = new Queue(answerSchemaCheck(database));
+    const queue = new Queue(answerSchemaCheck(database), "mail");
 
     await queue.enqueueMany([
-      { type: "email.send", payload: null, options: { queue: "mail" } },
+      { type: "email.send", payload: null, options: { queue: "" } },
       { type: "email.send", payload: null, options: { queue: "mail" } },
     ]);
     await collect();

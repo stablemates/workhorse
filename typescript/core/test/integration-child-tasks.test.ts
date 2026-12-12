@@ -229,6 +229,7 @@ describe("child tasks", () => {
       context.runChildren([
         // The request names no queue, so the child goes to the queue of the parent task.
         { name: "unnamed", type: "default-child", payload: null, options: { maxAttempts: 1 } },
+        { name: "empty", type: "default-child", payload: null, options: { queue: "" } },
         {
           name: "named",
           type: "default-child",
@@ -248,6 +249,7 @@ describe("child tasks", () => {
     );
     expect(Object.fromEntries(queues)).toEqual({
       unnamed: "default-child-parents",
+      empty: "default-child-parents",
       named: "default-child-named",
     });
   });
@@ -360,9 +362,14 @@ describe("child tasks", () => {
     await expect(context.runChildren(nullRunAt)).rejects.toThrow(TypeError);
   });
 
-  it.each([false, true])(
-    "replays a child request without a queue against a stored child on another queue (set=%s)",
-    async (set) => {
+  it.each([
+    [false, {}],
+    [true, {}],
+    [false, { queue: "" }],
+    [true, { queue: "" }],
+  ] as const)(
+    "keeps the stored queue on child replay (set=%s, options=%j)",
+    async (set, queueOption) => {
       // An earlier SDK put a child with no queue on the queue `default`.
       const parentQueue = `legacy-child-parents-${set}`;
       const parentId = await queue.enqueue("legacy-child-parent", null, { queue: parentQueue });
@@ -388,7 +395,7 @@ describe("child tasks", () => {
       const worker = new Worker(queue, { queue: parentQueue, workerId: "legacy-parent-worker" });
       worker.handle("legacy-child-parent", async (_payload, context) => {
         // The replay names no queue. It keeps the queue of the stored child.
-        const options = { maxAttempts: 1 };
+        const options = { maxAttempts: 1, ...queueOption };
         if (set) {
           return context.runChildren([
             { name: "charge", type: "legacy-child", payload: null, options },

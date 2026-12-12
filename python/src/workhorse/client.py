@@ -5,7 +5,7 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from ._compatibility import (
     AsyncCachedCompatibilityCheck as _AsyncCachedCompatibilityCheck,
@@ -175,11 +175,9 @@ class Queue:
             return []
         if len(requests) > _MAX_BATCH_SIZE:
             raise ValueError(f"enqueue_many accepts at most {_MAX_BATCH_SIZE} requests")
-        return _results(
-            self._submit_requests(
-                requests,
-                lambda encoded, _values: self._executor.rows(_STATEMENTS.enqueue_many, (encoded,)),
-            )
+        return self._submit_requests(
+            requests,
+            lambda encoded, _values: self._executor.rows(_STATEMENTS.enqueue_many, (encoded,)),
         )
 
     def _submit_requests(
@@ -187,8 +185,10 @@ class Queue:
         requests: Sequence[EnqueueRequest],
         submit: Callable[[str, list[dict[str, Json]]], list[_Row]],
         log_sink: _WorkerLogSink | None = None,
-    ) -> list[_Row]:
-        """Serialize ``requests`` under their contracts, submit them, and return the rows.
+        *,
+        callback_count: int = 0,
+    ) -> list[EnqueueResult]:
+        """Submit the requests and return one result per task, excluding group callbacks.
 
         ``submit`` receives the encoded batch and the serialized values. On a contract mismatch,
         PostgreSQL enqueued nothing: the client reloads the named contracts and submits once more.
@@ -242,9 +242,9 @@ class Queue:
             if stale_types is None:
                 # Check every result first, as TypeScript does, so a batch whose answer is invalid
                 # writes no record and counts nothing.
-                _results([row for row in rows if row.get("ordinal") is not None])
-                _log_enqueue_outcomes(rows, requests, self.default_queue, log_sink)
-                return rows
+                results = _results(rows, len(requests) - callback_count)
+                _log_enqueue_outcomes(results, requests, self.default_queue, log_sink)
+                return results
             for task_type in stale_types:
                 loaded.add(task_type)
                 definitions[task_type] = self._reload_contract(task_type)
@@ -472,14 +472,18 @@ class Queue:
 
         # A contract mismatch of a member or a callback creates nothing, and the retry serializes
         # the callbacks again under the contract versions the mismatch refreshed.
-        rows = self._submit_requests([*requests, *(request for _key, request in requested)], submit)
+        results = self._submit_requests(
+            [*requests, *(request for _key, request in requested)],
+            submit,
+            callback_count=len(requested),
+        )
         if not group_ids or group_ids[0] is None:
             raise RuntimeError("PostgreSQL created no task group")
         group_id = str(group_ids[0])
         group = self.get_task_group(group_id)
         if group is None:
             raise RuntimeError(f"Task group {group_id} disappeared after its creation")
-        return group, _results([row for row in rows if row["ordinal"] is not None])
+        return group, results
 
     def add_to_task_group(
         self, group_id: str, requests: Sequence[EnqueueRequest]
@@ -504,14 +508,12 @@ class Queue:
         if not requests:
             return []
         task_id, worker_id, fence_token = member or (None, None, None)
-        return _results(
-            self._submit_requests(
-                requests,
-                lambda encoded, _values: self._executor.rows(
-                    _ADD_TASK_GROUP_MEMBERS, (group_id, encoded, task_id, worker_id, fence_token)
-                ),
-                log_sink,
-            )
+        return self._submit_requests(
+            requests,
+            lambda encoded, _values: self._executor.rows(
+                _ADD_TASK_GROUP_MEMBERS, (group_id, encoded, task_id, worker_id, fence_token)
+            ),
+            log_sink,
         )
 
     def seal_task_group(self, group_id: str) -> TaskGroup:
@@ -614,19 +616,19 @@ class AsyncQueue:
             return []
         if len(requests) > _MAX_BATCH_SIZE:
             raise ValueError(f"enqueue_many accepts at most {_MAX_BATCH_SIZE} requests")
-        return _results(
-            await self._submit_requests(
-                requests,
-                lambda encoded, _values: self._executor.rows(_STATEMENTS.enqueue_many, (encoded,)),
-            )
+        return await self._submit_requests(
+            requests,
+            lambda encoded, _values: self._executor.rows(_STATEMENTS.enqueue_many, (encoded,)),
         )
 
     async def _submit_requests(
         self,
         requests: Sequence[EnqueueRequest],
         submit: Callable[[str, list[dict[str, Json]]], Awaitable[list[_Row]]],
-    ) -> list[_Row]:
-        """Serialize ``requests`` under their contracts, submit them, and return the rows.
+        *,
+        callback_count: int = 0,
+    ) -> list[EnqueueResult]:
+        """Submit the requests and return one result per task, excluding group callbacks.
 
         ``submit`` receives the encoded batch and the serialized values. On a contract mismatch,
         PostgreSQL enqueued nothing: the client reloads the named contracts and submits once more.
@@ -678,9 +680,9 @@ class AsyncQueue:
             if stale_types is None:
                 # Check every result first, as TypeScript does, so a batch whose answer is invalid
                 # writes no record and counts nothing.
-                _results([row for row in rows if row.get("ordinal") is not None])
-                _log_enqueue_outcomes(rows, requests, self.default_queue)
-                return rows
+                results = _results(rows, len(requests) - callback_count)
+                _log_enqueue_outcomes(results, requests, self.default_queue)
+                return results
             for task_type in stale_types:
                 loaded.add(task_type)
                 definitions[task_type] = await self._reload_contract(task_type)
@@ -914,8 +916,10 @@ class AsyncQueue:
 
         # A contract mismatch of a member or a callback creates nothing, and the retry serializes
         # the callbacks again under the contract versions the mismatch refreshed.
-        rows = await self._submit_requests(
-            [*requests, *(request for _key, request in requested)], submit
+        results = await self._submit_requests(
+            [*requests, *(request for _key, request in requested)],
+            submit,
+            callback_count=len(requested),
         )
         if not group_ids or group_ids[0] is None:
             raise RuntimeError("PostgreSQL created no task group")
@@ -923,7 +927,7 @@ class AsyncQueue:
         group = await self.get_task_group(group_id)
         if group is None:
             raise RuntimeError(f"Task group {group_id} disappeared after its creation")
-        return group, _results([row for row in rows if row["ordinal"] is not None])
+        return group, results
 
     async def add_to_task_group(
         self, group_id: str, requests: Sequence[EnqueueRequest]
@@ -944,13 +948,11 @@ class AsyncQueue:
         if not requests:
             return []
         task_id, worker_id, fence_token = member or (None, None, None)
-        return _results(
-            await self._submit_requests(
-                requests,
-                lambda encoded, _values: self._executor.rows(
-                    _ADD_TASK_GROUP_MEMBERS, (group_id, encoded, task_id, worker_id, fence_token)
-                ),
-            )
+        return await self._submit_requests(
+            requests,
+            lambda encoded, _values: self._executor.rows(
+                _ADD_TASK_GROUP_MEMBERS, (group_id, encoded, task_id, worker_id, fence_token)
+            ),
         )
 
     async def seal_task_group(self, group_id: str) -> TaskGroup:
@@ -1110,41 +1112,33 @@ _ENQUEUE_LOGS: dict[str, tuple[_WorkhorseLogEvent, str]] = {
 
 
 def _log_enqueue_outcomes(
-    rows: Sequence[_Row],
+    results: Sequence[EnqueueResult],
     requests: Sequence[EnqueueRequest],
     default_queue: str,
     log_sink: _WorkerLogSink | None = None,
 ) -> None:
     """Count each enqueue request that PostgreSQL answered, and write one debug record for it.
 
-    The enqueue counters count each answer, as in TypeScript (SM-2106). A row without an ordinal
-    is a task group callback, so it counts nothing and writes no record. With ``log_sink``, each
+    The results follow request order. Task group callbacks come last in ``requests`` and have
+    no results, so they count nothing and write no record. With ``log_sink``, each
     record is a worker record and goes to that sink. Else it goes to ``emit_log``.
     """
     emit = _emit_log if log_sink is None else log_sink.emit
     logs = log_sink is not None or _log_enabled("DEBUG")
-    for row in rows:
-        ordinal = row.get("ordinal")
-        task_id = row.get("task_id")
-        outcome = cast(str, row.get("outcome"))
-        log = _ENQUEUE_LOGS.get(outcome)
-        if ordinal is None or task_id is None or log is None:
-            continue
-        index = int(cast(int, ordinal)) - 1
-        if not 0 <= index < len(requests):
-            continue
+    for index, result in enumerate(results):
         request = requests[index]
         # An empty queue name goes to the default queue, as the serialized request does.
         queue = request.options.queue or default_queue
-        _record_enqueue(queue, request.type, outcome)
+        _record_enqueue(queue, request.type, result.outcome)
         if not logs:
             continue
+        log = _ENQUEUE_LOGS[result.outcome]
         emit(
             "DEBUG",
             log[0],
             log[1],
             {
-                "workhorse.task.id": str(task_id),
+                "workhorse.task.id": result.task_id,
                 "workhorse.task.type": request.type,
                 "workhorse.queue.name": queue,
             },
@@ -1162,32 +1156,40 @@ def _log_schedules_synchronized(namespace: str, count: int) -> None:
     )
 
 
-def _results(rows: Sequence[_Row]) -> list[EnqueueResult]:
-    results: list[EnqueueResult] = []
+def _results(rows: Sequence[_Row], expected_count: int) -> list[EnqueueResult]:
+    """Return one result per request in ordinal order. An empty group returns only its ID."""
+    if (
+        expected_count == 0
+        and len(rows) == 1
+        and rows[0]["ordinal"] is None
+        and rows[0]["task_id"] is None
+        and rows[0]["outcome"] is None
+    ):
+        return []
+    invalid = "PostgreSQL returned an invalid enqueue result"
+    if len(rows) != expected_count:
+        raise RuntimeError(invalid)
+    results: dict[int, EnqueueResult] = {}
     for row in rows:
-        outcome = cast(
-            Literal["accepted", "replayed", "replaced", "non_replaceable", "coalesced"],
-            row["outcome"],
-        )
+        ordinal = row.get("ordinal")
+        task_id = row.get("task_id")
+        outcome = row.get("outcome")
+        if (
+            type(ordinal) is not int
+            or not 1 <= ordinal <= expected_count
+            or ordinal in results
+            or task_id is None
+            or outcome not in ("accepted", "replayed", "replaced", "non_replaceable", "coalesced")
+        ):
+            raise RuntimeError(invalid)
         reason = row.get("reason")
-        if outcome == "non_replaceable" and reason not in {
-            "incompatible_key_mode",
-            "not_pending",
-            "window_elapsed_pending",
-        }:
-            raise RuntimeError("PostgreSQL returned non_replaceable without a valid reason")
-        results.append(
-            EnqueueResult(
-                task_id=str(row["task_id"]),
-                outcome=outcome,
-                reason=cast(
-                    Literal["incompatible_key_mode", "not_pending", "window_elapsed_pending"]
-                    | None,
-                    reason,
-                ),
-            )
-        )
-    return results
+        if outcome == "non_replaceable":
+            if reason not in ("incompatible_key_mode", "not_pending", "window_elapsed_pending"):
+                raise RuntimeError("PostgreSQL returned non_replaceable without a valid reason")
+        elif reason is not None:
+            raise RuntimeError(invalid)
+        results[ordinal] = EnqueueResult(task_id=str(task_id), outcome=outcome, reason=reason)
+    return [results[ordinal] for ordinal in range(1, expected_count + 1)]
 
 
 def _one_row(rows: Sequence[_Row], operation: str) -> _Row:
