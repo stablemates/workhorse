@@ -32,8 +32,11 @@ repeated hour and fires nothing in the second pass. In `America/New_York` on 202
 local hour 01:00, from `06:00Z` to `06:59Z`, gets no instant. Use `UTC` for an interval schedule
 that must not have this gap. Occurrences have
 one-second precision. If several wall-clock fields normalize to the same instant, PostgreSQL emits
-that instant once. A new evaluator can return the latest occurrence at or before `now`; an
-evaluator with a durable position returns occurrences strictly after that position and at or
+that instant once. A new evaluator can return the latest occurrence at or before `now`: the
+greatest instant, which across a gap is not always the last wall-clock time. In
+`Australia/Lord_Howe` on 2026-10-04, 02:20 falls in the half-hour gap and resolves to `15:50Z`,
+and 02:40 resolves to `15:40Z`. At `17:00Z` the latest occurrence is `15:50Z`. An evaluator
+with a durable position returns occurrences strictly after that position and at or
 before `now`. A schedule's catch-up policy selects the position and result: `skip` returns the
 occurrences after the position that are not older than `now` minus the supported delay,
 `GREATEST(60 seconds, 2 × evaluation_window_ms)`, capped by the supplied catch-up limit. It records

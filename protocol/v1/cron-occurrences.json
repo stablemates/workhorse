@@ -237,6 +237,33 @@
     "expected": ["2026-10-03T15:30:00Z", "2026-10-03T15:50:00Z", "2026-10-03T15:40:00Z"]
   },
   {
+    "id": "half-hour-gap-latest-before-a-gap-instant",
+    "expression": "0 0,20,40 2 * * *",
+    "timezone": "Australia/Lord_Howe",
+    "lastOccurrenceAt": null,
+    "now": "2026-10-03T15:45:00Z",
+    "limit": 1,
+    "expected": ["2026-10-03T15:40:00Z"]
+  },
+  {
+    "id": "half-hour-gap-latest-takes-the-greatest-instant",
+    "expression": "0 0,20,40 2 * * *",
+    "timezone": "Australia/Lord_Howe",
+    "lastOccurrenceAt": null,
+    "now": "2026-10-03T17:00:00Z",
+    "limit": 1,
+    "expected": ["2026-10-03T15:50:00Z"]
+  },
+  {
+    "id": "half-hour-gap-latest-after-a-gap-instant",
+    "expression": "0 0,20,40 2 * * *",
+    "timezone": "Australia/Lord_Howe",
+    "lastOccurrenceAt": null,
+    "now": "2026-10-03T15:55:00Z",
+    "limit": 1,
+    "expected": ["2026-10-03T15:50:00Z"]
+  },
+  {
     "id": "question-mark-day-of-week-with-wildcard-day-of-month",
     "expression": "0 12 * * ?",
     "timezone": "UTC",

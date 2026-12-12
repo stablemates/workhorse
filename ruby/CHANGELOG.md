@@ -34,6 +34,15 @@ than one byte, so count bytes, not characters.
   limit. A stored row with a longer name stays, and the dashboard still reads it. A redrive of a
   failed task with a longer task type is an error.
 
+### Schedule catch-up and the dashboard activity chart
+
+- Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects
+  the greatest due instant, even if its wall-clock time comes earlier.
+- Migration 0117 moves the schema to version 116. During a retry or a durable wait, the dashboard
+  activity chart now uses the same worker as the task list.
+
+The minimum schema version for the SDK remains 114.
+
 ### The queue records the enqueue counters
 
 The queue now records `workhorse.tasks.enqueue.outcomes`, by queue and outcome, and

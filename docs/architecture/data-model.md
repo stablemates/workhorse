@@ -4318,6 +4318,12 @@ Time behavior and bounds:
   `07:00Z` (02:00 EST). The local hour from 01:00 EST to 01:59 EST gets no occurrence. A
   definition in `UTC` has no repeated hour.
 - If several wall-clock fields normalize to one instant, it returns that instant once.
+- Without `last_occurrence_at`, it returns the greatest instant at or before `now`. A wall-clock
+  time in a gap resolves with the offset before the gap, so it can get a later instant than a later
+  wall-clock time. In `Australia/Lord_Howe` on 2026-10-04, 02:20 resolves to `15:50Z` and 02:40
+  resolves to `15:40Z`, so at `17:00Z` the result is `15:50Z`. Before schema version 115, the
+  result was the first match in reverse wall-clock order, `15:40Z`.
+- With `last_occurrence_at`, it returns the instants in wall-clock order.
 - It searches at most 128 years and accepts limits from 1 through 10,000.
 
 Evaluation cost:
@@ -4329,6 +4335,12 @@ Evaluation cost:
   the window. It resolves only the matching wall-clock times inside these bounds.
 - A window of a few seconds thus resolves a few wall-clock times, not the 86,400 seconds of a day.
   A window across a daylight-saving gap also resolves the wall-clock times of the gap.
+- Without a position, it walks back in wall-clock order from the upper bound. After a match, it
+  continues down to the lower bound that a position at that match gives, and each later match
+  raises that bound. Far from a transition, the bound is the wall-clock time of the match, so the
+  walk stops after the match. Within 32 hours of an offset change, the walk can also resolve the
+  wall-clock times of the change below the match: up to 3,600 more for an every-second schedule
+  and a change of one hour.
 - With a durable position, it stops when the candidates outside a gap reach the limit. It then
   keeps the first wall-clock position of each instant with one `GROUP BY`. Thus duplicate removal
   is not quadratic, and the result keeps the wall-clock order.

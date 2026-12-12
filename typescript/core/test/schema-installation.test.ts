@@ -839,6 +839,14 @@ describe("schema installation", () => {
         version: 114,
         description: "limit a task type and each queue name of a worker to 256 UTF-8 bytes",
       },
+      {
+        version: 115,
+        description: "return the greatest instant as the latest occurrence of a schedule",
+      },
+      {
+        version: 116,
+        description: "use the task list worker in the dashboard activity chart",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

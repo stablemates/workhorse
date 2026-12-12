@@ -52,6 +52,27 @@ than one byte, so count bytes, not characters.
   limit. A stored row with a longer name stays, and the dashboard still reads it. A redrive of a
   failed task with a longer task type is an error.
 
+### The activity chart and the task lists use the same worker
+
+Before, a worker filter could hide a task in the activity chart during a retry or a durable wait.
+The chart put the task in `unassigned` even when the task lists showed a worker. The chart now
+uses the current worker, then the worker of the named wait, then the latest recorded attempt.
+Migration 0117 changes only `dashboard_activity_v1`. It moves the schema to version 116 and
+keeps the SDK schema floor at 114.
+
+### A `latest` schedule fires the greatest instant across a daylight-saving gap
+
+A `latest` schedule fires the most recent occurrence that it missed. Before, the lookup took the
+first match in reverse wall-clock order. A wall-clock time in a gap resolves with the offset before
+the gap, so it can have a later instant than a later wall-clock time. In `Australia/Lord_Howe` on
+2026-10-04, `0 0,20,40 2 * * *` gives 15:50Z for 02:20 and 15:40Z for 02:40. A pass at 15:45Z fired
+15:40Z, and a pass at 17:00Z fired nothing, so 15:50Z never fired.
+
+Now `cron_occurrences_v1` without a position returns the greatest instant at or before `now`, and
+the pass at 17:00Z fires 15:50Z. The `skip` policy reads the newest skipped occurrence with the same
+lookup. Migration 0116 moves the schema to version 115 and changes only that function body. It
+keeps the SDK schema floor at 114.
+
 ### A withdrawn claim and a full-tier completion leave their span unmarked
 
 If the heartbeat connection closes the claim gate after a worker claim took its connection, the

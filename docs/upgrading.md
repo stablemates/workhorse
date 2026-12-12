@@ -18,12 +18,12 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    for each queue name of a worker. A schedule name does not have this limit. A name of at most 256
    bytes does not change. A redrive of a failed task with a longer task type is also an error.
 2. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0115 and leaves the schema at
-   version 114. The SDK schema floor rises from 112 to 114. A process of the next release refuses every
+   release starts. The command applies migrations 0114 through 0117 and leaves the schema at
+   version 116. The SDK schema floor rises from 112 to 114. A process of the next release refuses every
    mutation on a schema below version 114. Every dashboard host and the admin CLI call
    `dashboard_stats_export_v1`, and version 114 makes the database refuse a longer name from every
    writer.
-3. Roll out the new processes in any order. A 1.3.x process keeps working on schema 114 for each
+3. Roll out the new processes in any order. A 1.3.x process keeps working on schema 116 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. The process gets that plain database error, not the typed error of the
    next release
@@ -33,10 +33,18 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | --------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0114-export-statistics-and-settings.sql`                       | 113            | Adds `dashboard_stats_export_v1`, the statistics export, and the internal `stats_export_text_internal_v1`, `stats_export_label_key_internal_v1` and `stats_export_worker_queues_internal_v1` |
 | `0115-limit-task-types-and-worker-queue-names-to-256-bytes.sql` | 114            | Refuses a task type and each queue name of a worker of more than 256 UTF-8 bytes in seven existing functions                                                                                 |
+| `0116-return-the-greatest-instant-as-the-latest-occurrence.sql` | 115            | Changes the body of `cron_occurrences_v1`, so a lookup without a position returns the greatest instant at or before `now`                                                                    |
+| `0117-use-the-task-list-worker-in-dashboard-activity.sql`       | 116            | Changes `dashboard_activity_v1` to use the same worker as the task lists for a retry or a durable wait                                                                                       |
 
 Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
-their names. Neither migration changes stored rows. A stored row that has a longer name stays, and
-the dashboard keeps reading it.
+their names. Migrations 0116 and 0117 each change one function body. None of these migrations
+changes stored rows. A stored row that has a longer name stays, and the dashboard keeps reading it.
+
+After migration 0116, a `latest` schedule can fire an occurrence that it did not fire before. Across
+a daylight-saving gap, a wall-clock time in the gap can have a later instant than a later wall-clock
+time. In `Australia/Lord_Howe` on 2026-10-04, 02:20 resolves to 15:50Z and 02:40 resolves to 15:40Z.
+Before, a pass at 17:00Z returned 15:40Z, so a schedule that fired 15:40Z in an earlier pass never
+fired 15:50Z.
 
 Each dashboard host now reads each request number as `JSON.parse` reads it
 ([ADR 0132](decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md)).

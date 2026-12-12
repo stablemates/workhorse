@@ -52,3 +52,18 @@ row. The count stops at 10,000.
 `fire_due_schedules_v2` keeps its signature and its result shape. The worker still supplies its
 maintenance interval as the evaluation window. A pause or an outage longer than the supported delay
 still does not make a backlog.
+
+## Amendment: `latest` fires the greatest instant (2026-12-11)
+
+`latest` reads the most recent occurrence with `cron_occurrences_v1` and no position. Until schema
+version 115, that lookup returned the first match in reverse wall-clock order. Across a
+daylight-saving gap, a wall-clock time in the gap resolves with the offset before the gap. Thus it
+can get a later instant than a later wall-clock time. In `Australia/Lord_Howe` on 2026-10-04, 02:20
+resolves to 15:50Z and 02:40 resolves to 15:40Z. A pass at 15:45Z fired 15:40Z, and a pass at 17:00Z
+found 15:40Z again and fired nothing. 15:50Z never fired.
+
+From schema version 115, the lookup returns the greatest instant at or before `now`, so the pass at
+17:00Z fires 15:50Z. The walk with a position keeps its wall-clock order. The lookup continues its
+reverse walk only down to the lower bound of the walk with a position. Thus it uses no new
+assumption about the time zone data. The `skip` policy reads the newest skipped occurrence with the
+same lookup.
