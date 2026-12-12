@@ -184,6 +184,14 @@ public abstract class HandlerContext
     /// <exception cref="ProgressRateLimitedException">The task reports progress too often.</exception>
     public Task<TaskProgress> SetProgressAsync<T>(T progress) => SetProgressCoreAsync(progress);
 
+    /// <summary>
+    /// Empties the named budget and returns the instant when it starts to refill. If the budget has
+    /// no rate limit or does not exist, the call returns <c>null</c>. The task need not use this budget.
+    /// </summary>
+    /// <exception cref="ArgumentException">The name contains NUL or is not 1 through 256 UTF-8 bytes,
+    /// or the delay does not round half up to 1 through 86,400,000 milliseconds.</exception>
+    public Task<DateTimeOffset?> CooldownAsync(string budgetName, TimeSpan delay) => CooldownCoreAsync(budgetName, delay);
+
     private protected abstract Task<TaskCheckpoint?> GetCheckpointCoreAsync(string name);
 
     private protected abstract Task<T> CheckpointCoreAsync<T>(string name, CheckpointOptions? options, Func<CancellationToken, Task<T>> operation);
@@ -203,4 +211,6 @@ public abstract class HandlerContext
     private protected abstract Task<TaskProgress?> GetProgressCoreAsync();
 
     private protected abstract Task<TaskProgress> SetProgressCoreAsync<T>(T progress);
+
+    private protected abstract Task<DateTimeOffset?> CooldownCoreAsync(string budgetName, TimeSpan delay);
 }

@@ -95,6 +95,7 @@ import {
   workerStatementPoolCapacity,
   workerListenerPoolMaxSize,
   workerProgressRead,
+  workerCooldown,
   workerQueueTierRead,
   workerSchemaCheck,
   workerWaitsRead,
@@ -218,6 +219,7 @@ export interface HandlerContext<TPayload extends Json = Json> {
   getProgress<TValue extends Json = Json>(): Promise<TaskProgress<TValue> | null>;
   /** Replace the latest mutable progress under the current fenced lease. */
   setProgress<TValue extends Json>(value: TValue): Promise<TaskProgress<TValue>>;
+  cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
   /**
    * Return the persisted value when this name already exists. Otherwise run the operation and
    * immutably persist its JSON result under the current fenced lease.
@@ -402,6 +404,12 @@ export interface WorkerQueueApi {
     options?: SaveCheckpointOptions,
   ): Promise<TaskCheckpoint<TValue>>;
   getProgress(taskId: string): Promise<TaskProgress | null>;
+  cooldown?(
+    task: ClaimedTask,
+    workerId: string,
+    budgetName: string,
+    delayMs: number,
+  ): Promise<Date | null>;
   updateProgress<TValue extends Json>(
     task: ClaimedTask,
     workerId: string,
@@ -705,6 +713,7 @@ function queueAsWorkerApi(queue: Queue, sink: WorkerLogSink): WorkerQueueApi {
     get(target, property) {
       if (property === "listCheckpoints") return target[workerCheckpointsRead].bind(target);
       if (property === "getProgress") return target[workerProgressRead].bind(target);
+      if (property === "cooldown") return target[workerCooldown].bind(target);
       if (property === "listWaits") return target[workerWaitsRead].bind(target);
       const value: unknown = Reflect.get(target, property, target);
       if (

@@ -81,9 +81,10 @@ class AsyncAdmin(_AdminOperations)
 type AsyncBatchHandler = Callable[[Sequence[AsyncBatchHandlerItem]], Awaitable[Sequence[BatchHandlerOutcome]]]
 
 class AsyncBatchHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>) -> None
   cancellation: AsyncCancellationToken
   async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
   async def set_progress(self, value: Json) -> TaskProgress
@@ -105,9 +106,10 @@ class AsyncCancellationToken
 type AsyncHandler = Callable[[Any, AsyncHandlerContext], Awaitable[Json]]
 
 class AsyncHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>) -> None
   cancellation: AsyncCancellationToken
   async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
   async def get_wait(self, name: str) -> TaskWait | None
@@ -193,9 +195,10 @@ class BatchFailed(dict)
 type BatchHandler = Callable[[Sequence[BatchHandlerItem]], Sequence[BatchHandlerOutcome]]
 
 class BatchHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>) -> None
   cancellation: CancellationToken
   def checkpoint(self, name: str, operation: Callable[[], _TJson], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
   def set_progress(self, value: Json) -> TaskProgress
@@ -570,9 +573,10 @@ class FastTierUnsupportedError(WorkhorseError)
 type Handler = Callable[[Any, HandlerContext], Json]
 
 class HandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>) -> None
   cancellation: CancellationToken
   def checkpoint(self, name: str, operation: Callable[[], _TJson], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
   def get_wait(self, name: str) -> TaskWait | None
@@ -7132,9 +7136,10 @@ def migrate_schema(database: str | psycopg.Connection[Any], *, lock_timeout_ms: 
 ## workhorse.types
 
 class AsyncBatchHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>) -> None
   cancellation: AsyncCancellationToken
   async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
   async def set_progress(self, value: Json) -> TaskProgress
@@ -7154,9 +7159,10 @@ class AsyncCancellationToken
   async def wait(self, timeout: float | None = None) -> bool
 
 class AsyncHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>) -> None
   cancellation: AsyncCancellationToken
   async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
   async def get_wait(self, name: str) -> TaskWait | None
@@ -7194,9 +7200,10 @@ class BatchFailed(dict)
   def values(...)
 
 class BatchHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>) -> None
   cancellation: CancellationToken
   def checkpoint(self, name: str, operation: Callable[[], _TJson], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
   def set_progress(self, value: Json) -> TaskProgress
@@ -7407,9 +7414,10 @@ class EnqueueResult
   task_id: str
 
 class HandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>) -> None
   cancellation: CancellationToken
   def checkpoint(self, name: str, operation: Callable[[], _TJson], *, input: Json | _NoInput = <_NoInput>) -> _TJson
+  def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
   def get_wait(self, name: str) -> TaskWait | None

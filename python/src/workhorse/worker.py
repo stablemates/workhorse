@@ -79,6 +79,7 @@ from ._pool_hub import (
     require_pool as _require_pool,
 )
 from ._protocol import (
+    MAX_NAME_BYTES as _MAX_NAME_BYTES,
     check_queue_name as _check_queue_name,
     serialize_child_request as _serialize_child_request,
 )
@@ -804,6 +805,7 @@ class _HandlerDurability:
             self.run_children_all,
             self.get_task_group,
             self.add_to_task_group,
+            self.cooldown,
         )
 
     def _fast_tier_context(self) -> HandlerContext:
@@ -839,6 +841,7 @@ class _HandlerDurability:
             # never a member, so an add fails as it does for any task without a group.
             self.get_task_group,
             self.add_to_task_group,
+            reject("cooldown"),
         )
 
     def _load_checkpoints(self) -> dict[str, TaskCheckpoint]:
@@ -937,6 +940,33 @@ class _HandlerDurability:
             if self._progress_load_error is not None:
                 raise self._progress_load_error
             return self._progress
+
+    def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
+        if not isinstance(budget_name, str):
+            raise TypeError("Budget name must be a string")
+        if "\x00" in budget_name or not 1 <= len(budget_name.encode()) <= _MAX_NAME_BYTES:
+            raise ValueError("Budget name must contain 1 through 256 UTF-8 bytes without NUL")
+        if isinstance(delay_ms, bool) or not isinstance(delay_ms, int):
+            raise TypeError("Cooldown delay_ms must be an integer number of milliseconds")
+        if not 1 <= delay_ms <= 86_400_000:
+            raise ValueError("Cooldown delay_ms must be between 1 and 86400000")
+        self._cancellation.raise_if_cancelled()
+        row = _require_lifecycle_row(
+            _fenced_write_rows(
+                self._executor,
+                _STATEMENTS.cooldown,
+                (self._task.id, self._worker_id, self._task.fence_token, budget_name, delay_ms),
+            )
+        )
+        status = row["status"]
+        if status == "stale":
+            raise StaleLeaseError(self._task.id)
+        until = row["cooldown_until"]
+        if status == "not_configured" and until is None:
+            return None
+        if status == "applied" and isinstance(until, datetime):
+            return until
+        raise RuntimeError("PostgreSQL returned an invalid cooldown result")
 
     def set_progress(self, value: Json) -> TaskProgress:
         encoded = json.dumps(value, separators=(",", ":"), allow_nan=False)

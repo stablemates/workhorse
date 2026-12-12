@@ -330,7 +330,32 @@ module Stablemates
         saved
       end
 
+      def cooldown(budget_name, delay)
+        durable!("cooldown")
+        name = cooldown_budget_name(budget_name)
+        delay_ms = Values.milliseconds(delay, "cooldown delay", 1..86_400_000, exact: true)
+        live!(:cooldown)
+        row = write(SqlCatalogue::COOLDOWN_V1, name, delay_ms)
+        status = row.fetch("status")
+        case status
+        when "stale" then raise LeaseLostError.new(@task.id, :cooldown)
+        when "not_configured" then return nil if row.fetch("cooldown_until").nil?
+        when "applied" then return Values.parse_time(row.fetch("cooldown_until")) if row["cooldown_until"]
+        else raise UnexpectedStatusError.new(:cooldown, status)
+        end
+        raise Error, "PostgreSQL returned an invalid cooldown result"
+      end
+
       private
+
+      def cooldown_budget_name(value)
+        name = value.encode(Encoding::UTF_8) if value.is_a?(String)
+        return name if name&.valid_encoding? && name.bytesize.between?(1, 256) && !name.include?("\0")
+
+        raise ArgumentError, "budget name must contain 1 through 256 UTF-8 bytes without NUL"
+      rescue EncodingError
+        raise ArgumentError, "budget name must be valid UTF-8"
+      end
 
       # Relative sleeps under one name share the first write, whatever their durations. An absolute
       # sleep shares only with the same wake time.

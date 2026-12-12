@@ -243,6 +243,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         var taskId = await EnqueueAsync("swallowing", null);
         Exception? caught = null;
         Exception? refused = null;
+        Exception? cooldownRefused = null;
         var logs = new RecordingLoggerFactory();
         await using var worker = Worker(configure: options => options.LoggerFactory = logs);
         worker.Handle<object?, string>("swallowing", async (context, _) =>
@@ -265,6 +266,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
                 refused = error;
             }
 
+            cooldownRefused = await Record.ExceptionAsync(() => context.CooldownAsync("vendor", TimeSpan.FromSeconds(1)));
             return "ignored";
         });
 
@@ -273,6 +275,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         var cancelled = Assert.IsAssignableFrom<OperationCanceledException>(caught);
         Assert.True(cancelled.CancellationToken.IsCancellationRequested);
         Assert.Equal(CancelReason.Suspended, Assert.IsType<CancelledException>(refused).Reason);
+        Assert.Equal(CancelReason.Suspended, Assert.IsType<CancelledException>(cooldownRefused).Reason);
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_progress WHERE task_id = $1", taskId));
         // SM-2016: the warning is the only record that the handler swallowed its suspension.
         var swallowed = Assert.Single(logs.Records, record => record.Event == "workhorse.handler.signal_swallowed");
@@ -941,6 +944,61 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         Assert.Equal(written.Revision, done.Json("result")!.Value.GetInt64());
     }
 
+    [Fact]
+    public async Task CooldownReturnsTheEffectiveEndOnlyForARateBudget()
+    {
+        await ScalarAsync(
+            DataSource,
+            """
+            SELECT count(*) FROM workhorse.sync_budgets_v1('test', '[
+              {"name":"vendor","rate":{"limit":1,"intervalMs":1000,"burst":1}},
+              {"name":"slots","maxActive":1}]')
+            """);
+        var taskId = await EnqueueAsync("cooldown", null);
+        var day = TimeSpan.FromDays(1);
+        DateTimeOffset? until = null;
+        await using var worker = Worker();
+        worker.Handle<object?>("cooldown", async (context, _) =>
+        {
+            var limit = new string('é', 128);
+            Assert.Null(await context.CooldownAsync(limit, TimeSpan.FromTicks(5_000)));
+            Assert.Null(await context.CooldownAsync("slots", day));
+            foreach (var name in new[] { "", "a\0b", limit + "x", "\ud800" })
+            {
+                await Assert.ThrowsAsync<ArgumentException>(() => context.CooldownAsync(name, day));
+            }
+
+            foreach (var delay in new[] { TimeSpan.FromTicks(-1), TimeSpan.Zero, TimeSpan.FromTicks(4_999), day + TimeSpan.FromTicks(5_000) })
+            {
+                await Assert.ThrowsAsync<ArgumentException>(() => context.CooldownAsync("vendor", delay));
+            }
+
+            until = await context.CooldownAsync("vendor", day + TimeSpan.FromTicks(4_999));
+            var member = new BatchHandlerContext(context);
+            Assert.Equal(until, await member.CooldownAsync("vendor", TimeSpan.FromMilliseconds(1)));
+        });
+
+        await DriveAsync(worker, taskId, "succeeded");
+        Assert.NotNull(until);
+        Assert.Equal(until.Value.UtcDateTime, await ScalarAsync(DataSource, "SELECT refilled_at FROM workhorse.budget_bucket WHERE budget_name = 'vendor'"));
+    }
+
+    [Fact]
+    public async Task CooldownRefusesAStaleFenceEvenForAMissingBudget()
+    {
+        var taskId = await EnqueueAsync("cooldown", null);
+        Exception? refused = null;
+        await using var worker = Worker();
+        worker.Handle<object?>("cooldown", async (context, _) =>
+        {
+            await ScalarAsync(DataSource, "UPDATE workhorse.task_runtime SET fence_token = fence_token + 1 WHERE task_id = $1", taskId);
+            refused = await Record.ExceptionAsync(() => context.CooldownAsync("missing", TimeSpan.FromSeconds(1)));
+        });
+
+        await worker.RunOnceAsync(Token);
+        Assert.Equal("cooldown", Assert.IsType<LeaseLostException>(refused).Operation);
+    }
+
     // ---------------------------------------------------------------------------------------------
     // The fast tier
 
@@ -965,6 +1023,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
             [
                 () => context.CheckpointAsync("step", _ => Task.FromResult(1)),
                 () => context.SetProgressAsync(1),
+                () => context.CooldownAsync("vendor", TimeSpan.FromSeconds(1)),
                 () => context.SleepAsync("nap", TimeSpan.FromSeconds(1)),
                 () => context.WaitForSignalAsync<object?>("approved", null),
             ];
@@ -982,7 +1041,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
 
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(["checkpoints", "progress", "durable waits", "signal waits"], features);
+        Assert.Equal(["checkpoints", "progress", "cooldown", "durable waits", "signal waits"], features);
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_checkpoint WHERE task_id = $1", taskId));
     }
 

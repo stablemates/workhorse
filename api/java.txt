@@ -114,6 +114,7 @@ run.workhorse.BatchHandlerContext: public abstract run.workhorse.CancellationTok
 run.workhorse.BatchHandlerContext: public abstract run.workhorse.ClaimedTask task()
 run.workhorse.BatchHandlerContext: public abstract run.workhorse.TaskGroupContext taskGroup()
 run.workhorse.BatchHandlerContext: public abstract run.workhorse.TaskProgress setProgress(@Nullable java.lang.Object)
+run.workhorse.BatchHandlerContext: public default java.util.Optional<java.time.Instant> cooldown(java.lang.String, java.time.Duration)
 
 @NullMarked public record run.workhorse.BatchHandlerItem<P extends @Nullable java.lang.Object>(P payload, run.workhorse.BatchHandlerContext context)
 run.workhorse.BatchHandlerItem: public BatchHandlerItem(P, run.workhorse.BatchHandlerContext)
@@ -584,6 +585,7 @@ run.workhorse.HandlerContext: public abstract run.workhorse.TaskGroupContext tas
 run.workhorse.HandlerContext: public abstract run.workhorse.TaskProgress setProgress(@Nullable java.lang.Object)
 run.workhorse.HandlerContext: public abstract void sleep(java.lang.String, java.time.Duration)
 run.workhorse.HandlerContext: public abstract void sleepUntil(java.lang.String, java.time.Instant)
+run.workhorse.HandlerContext: public default java.util.Optional<java.time.Instant> cooldown(java.lang.String, java.time.Duration)
 
 @NullMarked public record run.workhorse.HumanWait(java.util.UUID taskId, java.lang.String queue, java.lang.String taskType, java.lang.String name, int attempt, java.time.Instant createdAt, java.time.Instant deadlineAt, @Nullable java.lang.Object context)
 run.workhorse.HumanWait: public @Nullable java.lang.Object context()

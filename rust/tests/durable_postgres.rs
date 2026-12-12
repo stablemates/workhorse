@@ -764,6 +764,49 @@ async fn identical_replayed_calls_share_one_call_across_a_contract_change() {
 }
 
 #[tokio::test]
+async fn cooldown_returns_the_effective_end_only_for_a_rate_budget() {
+    let Some(harness) = harness("durable_cooldown").await else { return };
+    let client = harness.database.connect().await;
+    client
+        .batch_execute(
+            r#"SELECT * FROM workhorse.sync_budgets_v1('test', '[
+                {"name":"vendor","rate":{"limit":1,"intervalMs":1000,"burst":1}},
+                {"name":"slots","maxActive":1}]')"#,
+        )
+        .await
+        .unwrap();
+    let task = harness.enqueue("report", Value::Null).await;
+    let (send, mut receive) = mpsc::unbounded_channel();
+    harness.worker.handle("report", move |_: Value, context: HandlerContext| {
+        let send = send.clone();
+        async move {
+            assert_eq!(context.cooldown("missing", HOUR).await?, None);
+            assert_eq!(context.cooldown("slots", HOUR).await?, None);
+            let until = context.cooldown("vendor", HOUR).await?.unwrap();
+            assert_eq!(context.cooldown("vendor", Duration::from_micros(500)).await?, Some(until));
+            send.send(context).unwrap();
+            Ok(until)
+        }
+    });
+    harness.run_once().await;
+    assert_eq!(harness.state(task).await, TaskState::Succeeded);
+    let stored: chrono::DateTime<Utc> = client
+        .query_one(
+            "SELECT refilled_at FROM workhorse.budget_bucket WHERE budget_name = 'vendor'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(harness.result(task).await, Some(json!(stored)));
+    let expired = receive.try_recv().unwrap();
+    assert!(matches!(
+        expired.cooldown("vendor", HOUR).await,
+        Err(Error::LeaseLost { operation: Operation::Cooldown, .. })
+    ));
+}
+
+#[tokio::test]
 async fn progress_round_trips_and_a_quick_change_is_rate_limited() {
     let Some(harness) = harness("durable_progress").await else { return };
     let task = harness.enqueue("report", Value::Null).await;

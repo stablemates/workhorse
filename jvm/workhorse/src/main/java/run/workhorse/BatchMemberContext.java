@@ -1,6 +1,8 @@
 package run.workhorse;
 
 import java.lang.reflect.Type;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import org.jspecify.annotations.Nullable;
@@ -51,6 +53,11 @@ final class BatchMemberContext implements BatchHandlerContext {
   @Override
   public TaskProgress setProgress(@Nullable Object progress) {
     return context.setProgress(progress);
+  }
+
+  @Override
+  public Optional<Instant> cooldown(String budgetName, Duration delay) {
+    return context.cooldown(budgetName, delay);
   }
 
   @Override

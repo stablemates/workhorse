@@ -3,9 +3,9 @@ export const PROTOCOL_VERSION = 5;
 export const MINIMUM_PROTOCOL_VERSION = 5;
 export const MAXIMUM_PROTOCOL_VERSION = 5;
 export const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
-export const WORKHORSE_SCHEMA_VERSION = 116;
-export const MINIMUM_SCHEMA_VERSION = 114;
-export const MAXIMUM_SCHEMA_VERSION = 116;
+export const WORKHORSE_SCHEMA_VERSION = 117;
+export const MINIMUM_SCHEMA_VERSION = 117;
+export const MAXIMUM_SCHEMA_VERSION = 117;
 export const DEFAULT_TASK_VALUE_MAX_BYTES = 1048576;
 export const MAX_ENQUEUE_BATCH_SIZE = 1000;
 
@@ -142,6 +142,8 @@ export const SQL_STATEMENTS = {
   sync_schedule_definitions_v2:
     "SELECT workhorse.sync_schedule_definitions_v2($1::text, $2::jsonb, $3::boolean)",
   tick_v1: "SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)",
+  cooldown_v1:
+    "SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
   update_progress_v1:
     "SELECT status, progress_value, revision::text, attempt, fence_token::text, worker_id, created_at, updated_at, retry_after_ms::text FROM workhorse.update_progress_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)",
   wait_for_human_v1:

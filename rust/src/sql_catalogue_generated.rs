@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 114;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 116;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 117;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 117;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -352,6 +352,9 @@ pub const SYNC_SCHEDULE_DEFINITIONS_V2: &str =
 
 /// `tick_v1` (internal)
 pub const TICK_V1: &str = r#"SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)"#;
+
+/// `cooldown_v1` (protocol)
+pub const COOLDOWN_V1: &str = r#"SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)"#;
 
 /// `update_progress_v1` (protocol)
 pub const UPDATE_PROGRESS_V1: &str = r#"SELECT status, progress_value, revision::text, attempt, fence_token::text, worker_id, created_at, updated_at, retry_after_ms::text FROM workhorse.update_progress_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)"#;

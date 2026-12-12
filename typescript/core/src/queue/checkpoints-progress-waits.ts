@@ -1,5 +1,6 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
 import { queryFencedWrite } from "./fenced-write.js";
+import { rowTimestamp } from "./row-mapping.js";
 import { expectOneRow, WorkhorseError } from "../errors.js";
 import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import { taskSpanAttributes } from "../telemetry.js";
@@ -130,6 +131,13 @@ export class CheckpointLeaseLostError extends WorkhorseError {
       `Cannot save checkpoint ${checkpointName} for task ${taskId} because the lease is stale or expired`,
     );
     this.name = "CheckpointLeaseLostError";
+  }
+}
+
+export class CooldownLeaseLostError extends WorkhorseError {
+  constructor(taskId: string) {
+    super(`Cannot set a cooldown for task ${taskId} because the lease is stale or expired`);
+    this.name = "CooldownLeaseLostError";
   }
 }
 
@@ -311,6 +319,26 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
       "workhorse.worker.id": workerId,
     });
     return checkpointRecord<TValue>({ ...row, task_id: task.id, checkpoint_name: name });
+  }
+
+  async cooldown(
+    task: ClaimedTask,
+    workerId: string,
+    budgetName: string,
+    delayMs: number,
+  ): Promise<Date | null> {
+    const result = await queryFencedWrite<{ status: string; cooldown_until: Date | string | null }>(
+      this.context.database,
+      SQL_STATEMENTS["cooldown_v1"],
+      [task.id, workerId, task.fenceToken.toString(), budgetName, delayMs],
+    );
+    const row = expectOneRow(result, "workhorse.cooldown_v1");
+    if (row.status === "stale") throw new CooldownLeaseLostError(task.id);
+    if (row.status === "not_configured") return null;
+    if (row.status !== "applied" || row.cooldown_until === null) {
+      throw new Error(`Unexpected cooldown result: ${row.status}`);
+    }
+    return rowTimestamp(row.cooldown_until, "cooldown_until");
   }
 
   async getProgress<TValue extends Json = Json>(

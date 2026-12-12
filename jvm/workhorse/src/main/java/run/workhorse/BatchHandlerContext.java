@@ -1,6 +1,8 @@
 package run.workhorse;
 
 import java.lang.reflect.Type;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import org.jspecify.annotations.Nullable;
@@ -9,13 +11,12 @@ import org.jspecify.annotations.Nullable;
  * What a batch handler receives for one member. The counterpart of Ruby's {@code
  * BatchHandlerContext} (ADR 0103, "Durable handler context").
  *
- * <p>Each call reads or writes only the durable state of this member, and each write carries the
- * member's own fence token. So a retry replays its checkpoints whatever batch it lands in. The
- * context has no call that suspends a task or creates a child, because one handler call runs every
- * member (ADR 0030).
+ * <p>Each write carries the member's own fence token. A retry replays the member's checkpoints
+ * whatever batch it lands in. The context has no call that suspends a task or creates a child,
+ * because one handler call runs every member (ADR 0030).
  *
- * <p>A member on a fast-tier queue has no durable execution state (ADR 0077). {@link #checkpoint}
- * and {@link #setProgress} then throw {@link FastTierUnsupportedException} before any write.
+ * <p>A member on a fast-tier queue has no durable execution state (ADR 0077). Each write throws
+ * {@link FastTierUnsupportedException} on this tier.
  */
 public interface BatchHandlerContext {
   /** The member's task. */
@@ -42,6 +43,11 @@ public interface BatchHandlerContext {
 
   /** As {@link HandlerContext#setProgress}, for this member. */
   TaskProgress setProgress(@Nullable Object progress);
+
+  /** As {@link HandlerContext#cooldown}, under this member's lease. */
+  default Optional<Instant> cooldown(String budgetName, Duration delay) {
+    throw new UnsupportedOperationException("This batch context does not support cooldown");
+  }
 
   /** The task group operations of this member. */
   TaskGroupContext taskGroup();

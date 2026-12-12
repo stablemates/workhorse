@@ -210,6 +210,11 @@ internal constructor(
     java.setProgress(progress)
   }
 
+  /** Empties [budgetName]. Returns the start of refill, or `null` for no rate limit. */
+  public suspend fun cooldown(budgetName: String, delay: Duration): Instant? = durable {
+    java.cooldown(budgetName, delay).orElse(null)
+  }
+
   /** The task group operations of this activation. */
   public val taskGroup: SuspendTaskGroupContext
     get() = SuspendTaskGroupContext(java.taskGroup())

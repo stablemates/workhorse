@@ -438,6 +438,18 @@
         }
       },
       {
+        "id": "cooldown-without-a-budget",
+        "sql": "SELECT jsonb_build_object('status', status, 'until', cooldown_until) AS value FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
+        "parameters": [
+          { "$ref": "successfulTask" },
+          "protocol-success",
+          { "$ref": "successfulFence" },
+          "provider",
+          5000
+        ],
+        "expect": { "rows": [{ "value": { "status": "not_configured", "until": null } }] }
+      },
+      {
         "id": "update-progress",
         "sql": "SELECT jsonb_build_object('status', status, 'value', progress_value, 'revision', revision, 'attempt', attempt, 'fenceToken', fence_token, 'workerId', worker_id) AS value FROM workhorse.update_progress_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)",
         "parameters": [
@@ -2795,7 +2807,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 116,
+                "schemaVersion": 117,
                 "terminalCleanupBacklogMs": 21600000
               }
             }

@@ -114,6 +114,7 @@ export function createHandlerContext(
 
   return {
     ...context,
+    cooldown: guard("cooldown", context.cooldown),
     setProgress: checked("progress", context.setProgress, (value: Json) => [
       checkedCopy(value, `Progress of task type ${task.type}`),
     ]),
@@ -470,6 +471,23 @@ function createDurableHandlerContext(
     getWait,
     getProgress,
     setProgress,
+    async cooldown(budgetName, delayMs) {
+      attempt.requireLease();
+      if (
+        typeof budgetName !== "string" ||
+        !budgetName ||
+        budgetName.includes("\0") ||
+        /[\uD800-\uDFFF]/u.test(budgetName) ||
+        Buffer.byteLength(budgetName) > 256
+      ) {
+        throw new TypeError("Budget name must contain 1 through 256 UTF-8 bytes without NUL");
+      }
+      if (!Number.isInteger(delayMs) || delayMs < 1 || delayMs > 86_400_000) {
+        throw new RangeError("Cooldown delay must be an integer from 1 through 86400000 ms");
+      }
+      if (!queue.cooldown) throw new TypeError("This worker queue does not support cooldown");
+      return queue.cooldown(task, workerId, budgetName, delayMs);
+    },
     checkpoint: checkpoint as HandlerContext["checkpoint"],
     sleep: durableSleep,
     sleepUntil,

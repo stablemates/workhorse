@@ -355,6 +355,9 @@ class DurableContextDatabaseTest {
                     caught.set(error);
                   }
                   assertThrows(CancelledException.class, () -> ctx.setProgress(1));
+                  assertThrows(
+                      CancelledException.class,
+                      () -> ctx.cooldown("vendor", Duration.ofSeconds(1)));
                   return "ignored";
                 })
             .build();
@@ -1054,6 +1057,57 @@ class DurableContextDatabaseTest {
     assertEquals(1L, done.result);
   }
 
+  @Test
+  void cooldownReturnsTheEffectiveEndOnlyForARateBudget() throws SQLException {
+    execute(
+        """
+        SELECT * FROM workhorse.sync_budgets_v1('test', '[
+          {"name":"vendor","rate":{"limit":1,"intervalMs":1000,"burst":1}},
+          {"name":"slots","maxActive":1}]')
+        """,
+        null);
+    UUID taskId = enqueue("cooldown", null);
+    AtomicReference<HandlerContext> saved = new AtomicReference<>();
+    Duration day = Duration.ofDays(1);
+    Worker worker =
+        worker()
+            .handle(
+                "cooldown",
+                Object.class,
+                (ctx, payload) -> {
+                  saved.set(ctx);
+                  String limit = "é".repeat(128);
+                  assertTrue(ctx.cooldown(limit, Duration.ofNanos(500_000)).isEmpty());
+                  assertTrue(ctx.cooldown("slots", day).isEmpty());
+                  for (String name : List.of("", "a\0b", limit + "x", "\ud800")) {
+                    assertThrows(IllegalArgumentException.class, () -> ctx.cooldown(name, day));
+                  }
+                  for (Duration delay :
+                      List.of(
+                          Duration.ofNanos(-1),
+                          Duration.ZERO,
+                          Duration.ofNanos(499_999),
+                          day.plusNanos(500_000))) {
+                    assertThrows(
+                        IllegalArgumentException.class, () -> ctx.cooldown("vendor", delay));
+                  }
+                  Instant until = ctx.cooldown("vendor", day.plusNanos(499_999)).orElseThrow();
+                  BatchHandlerContext member = new BatchMemberContext(ctx);
+                  assertEquals(
+                      until, member.cooldown("vendor", Duration.ofMillis(1)).orElseThrow());
+                  return until.toString();
+                })
+            .build();
+    State done = drive(worker, taskId, "succeeded");
+    assertEquals(
+        1,
+        count(
+            "SELECT count(*) FROM workhorse.budget_bucket"
+                + " WHERE budget_name = 'vendor' AND refilled_at = ?::timestamptz",
+            (String) done.result));
+    assertThrows(LeaseLostException.class, () -> saved.get().cooldown("vendor", day));
+  }
+
   // The fast tier.
 
   @Test
@@ -1074,6 +1128,7 @@ class DurableContextDatabaseTest {
                       List.of(
                           () -> ctx.checkpoint("step", Object.class, () -> 1),
                           () -> ctx.setProgress(1),
+                          () -> ctx.cooldown("vendor", Duration.ofSeconds(1)),
                           () -> ctx.sleep("nap", Duration.ofSeconds(1)),
                           () -> ctx.waitForSignal("approved", Object.class, null));
                   for (Runnable call : calls) {
@@ -1087,7 +1142,8 @@ class DurableContextDatabaseTest {
                 })
             .build();
     assertTrue(worker.runOnce());
-    assertEquals(List.of("checkpoints", "progress", "durable waits", "signal waits"), features);
+    assertEquals(
+        List.of("checkpoints", "progress", "cooldown", "durable waits", "signal waits"), features);
     assertEquals(
         0,
         count(

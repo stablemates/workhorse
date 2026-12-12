@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 114;
-  public static final int MAXIMUM_SCHEMA_VERSION = 116;
+  public static final int MINIMUM_SCHEMA_VERSION = 117;
+  public static final int MAXIMUM_SCHEMA_VERSION = 117;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -652,6 +652,14 @@ public final class SqlCatalogue {
           "SELECT * FROM workhorse.tick_v1(?::integer, ?::integer)",
           2,
           new int[] {1, 2});
+
+  /** {@code cooldown_v1} (protocol). */
+  public static final Statement COOLDOWN_V1 =
+      new Statement(
+          "cooldown_v1",
+          "SELECT status, cooldown_until FROM workhorse.cooldown_v1(?::uuid, ?::text, ?::bigint, ?::text, ?::integer)",
+          5,
+          new int[] {1, 2, 3, 4, 5});
 
   /** {@code update_progress_v1} (protocol). */
   public static final Statement UPDATE_PROGRESS_V1 =
@@ -1584,6 +1592,7 @@ public final class SqlCatalogue {
           BUDGET_STATUS_V1,
           SYNC_SCHEDULE_DEFINITIONS_V2,
           TICK_V1,
+          COOLDOWN_V1,
           UPDATE_PROGRESS_V1,
           WAIT_FOR_HUMAN_V1,
           WAIT_FOR_SIGNAL_V1,

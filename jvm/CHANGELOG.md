@@ -12,6 +12,16 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Cooldown for a named budget
+
+Full-tier handlers, including batch handlers, can call `context.cooldown(budgetName, delay)`.
+The SDK rounds the `Duration` to the nearest millisecond, half up. Use 1 through 86,400,000 ms.
+The call returns the `Instant` when the budget starts to refill. If the budget does not exist or
+has no rate limit, Java returns `Optional.empty()` and a Kotlin suspend handler gets `null`.
+
+Migration 0118 moves the schema to version 117. The SDK requires version 117.
+Run `workhorse schema migrate` before you deploy this release.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write
@@ -24,8 +34,7 @@ than one byte, so count bytes, not characters.
 - Migration 0115 moves the schema to version 114 and changes no stored row. `enqueue_batch_v1`,
   `enqueue_debounce_v1`, `enqueue_throttle_v1`, `sync_schedule_definitions_internal_v1`,
   `sync_contract_definitions_v1`, `register_worker_v1`, and `redrive_v1` refuse a longer name
-  with SQLSTATE `P0001`. The SDK schema floor rises to 114. Run `workhorse schema migrate` before
-  you roll out this release.
+  with SQLSTATE `P0001`.
 - The JVM SDK throws `run.workhorse.NameSizeLimitException` (a `WorkhorseException`, with
   `kind()`, `actualBytes()`, and `maxBytes()`) before any statement. An enqueue, a task group
   callback or member, the queue of a child task, `syncSchedules`, `syncContracts`, `QueueOptions` with a longer
@@ -60,8 +69,6 @@ No schema change is necessary.
   the greatest due instant, even if its wall-clock time comes earlier.
 - Migration 0117 moves the schema to version 116. During a retry or a durable wait, the dashboard
   activity chart now uses the same worker as the task list.
-
-The minimum schema version for the SDK remains 114.
 
 ### The failure record gets the context of the retry span
 

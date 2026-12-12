@@ -449,6 +449,22 @@ RSpec.describe "Worker against PostgreSQL" do
     expect(status(task_id)["state"]).to eq("succeeded")
   end
 
+  it "returns the cooldown instant for an unrelated budget with a rate" do
+    rate = W::RateLimit.new(limit: 1, interval: 1, burst: 1)
+    queue.sync_budgets("provider", [W::BudgetDefinition.new(name: "account", rate: rate),
+      W::BudgetDefinition.new(name: "cap", max_active: 1)])
+    task_id = queue.enqueue("report", {}).task_id
+    seen = nil
+    worker.handle("report") { |_payload, context|
+      seen = %w[account cap unknown].map { |name| context.cooldown(name, 1) }
+      {}
+    }.run_once
+
+    expect(status(task_id)["state"]).to eq("succeeded")
+    row = @connection.exec("SELECT refilled_at FROM workhorse.budget_bucket WHERE budget_name = 'account'").first
+    expect(seen).to eq([W::Values.parse_time(row.fetch("refilled_at")), nil, nil])
+  end
+
   it "cancels the handler and keeps the task when the lease is taken over" do
     task_id = queue.enqueue("slow", {}).task_id
     reason = nil

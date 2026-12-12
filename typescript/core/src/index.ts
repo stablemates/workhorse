@@ -110,6 +110,7 @@ export {
   ChildLeaseLostError,
   ChildLimitExceededError,
   ChildResultLimitExceededError,
+  CooldownLeaseLostError,
   DependencyCycleError,
   DependencyLimitExceededError,
   EnqueueIdempotencyConflictError,

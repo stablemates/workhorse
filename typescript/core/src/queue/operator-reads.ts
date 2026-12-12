@@ -553,13 +553,20 @@ export function budget(row: BudgetRow): Budget {
 }
 
 function budgetStatus(row: BudgetStatusRow): BudgetStatus {
+  const availableTokens = row.available_tokens === null ? null : Number(row.available_tokens);
+  const nextEligibleAt = nullableRowTimestamp(row.next_eligible_at, "next_eligible_at");
+  const cooldownUntil =
+    availableTokens === 0 && nextEligibleAt && row.rate_interval_ms && row.rate_limit
+      ? new Date(nextEligibleAt.getTime() - Math.ceil(row.rate_interval_ms / row.rate_limit))
+      : null;
   return {
     ...budget(row),
     active: Number(row.active),
-    availableTokens: row.available_tokens === null ? null : Number(row.available_tokens),
+    availableTokens,
     saturated: row.saturated,
     blockedReady: Number(row.blocked_ready),
-    nextEligibleAt: nullableRowTimestamp(row.next_eligible_at, "next_eligible_at"),
+    cooldownUntil,
+    nextEligibleAt,
     sampleCapped: row.sample_capped,
     budgetSetCapped: row.budget_set_capped,
   };

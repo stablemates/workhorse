@@ -430,6 +430,39 @@ More detail: [Data model: Synchronization](https://github.com/stablemates/workho
 
 </details>
 
+## Respond to a provider limit
+
+**Example.** The provider limits the account that `invoices` and `refunds` share.
+
+1. An `invoices` handler gets HTTP 429 with `Retry-After: 30`.
+2. It calls `await context.cooldown("provider", 30_000)`.
+3. Workers stop new starts that name `provider` on both queues. Active tasks continue.
+4. After the cooldown, the empty bucket starts to refill. The next start needs a whole token.
+
+Use the budget of the account that the provider limits. It can differ from the budget of this
+task. A shorter delay cannot reduce the deadline. The call does not retry the request or the task.
+Handle the task result separately.
+
+Read `Retry-After` with your HTTP client. Convert whole seconds to milliseconds. For an HTTP date,
+subtract the current UTC time and round a positive difference up to whole milliseconds. Skip a
+missing or invalid value, a past date, zero, or a delay outside the accepted range.
+
+<details>
+<summary>Reference: shared cooldown</summary>
+
+- Full-tier handlers and batch members can call `cooldown`. TypeScript and Python take integer
+  milliseconds from 1 through 86,400,000. Other SDKs round durations to whole milliseconds, half up.
+  In Ruby, a `Float` can lose precision before rounding.
+- The result is the time that refill starts again. If the budget does not exist or has no rate
+  limit, every SDK returns no value. TypeScript returns `null` in this case. A stale lease is an error.
+- In TypeScript, `Queue.budgetStatuses` and `Queue.health()` report `cooldownUntil` and `nextEligibleAt`.
+  The latter includes the time to refill one token. TypeScript `Date` values have millisecond
+  precision. PostgreSQL keeps microseconds.
+
+More detail: [Data model: Shared cooldown](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#shared-cooldown) and [Data model: Status and telemetry](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#status-and-telemetry-1).
+
+</details>
+
 ## Share one bucket between many workers
 
 Many workers can claim tasks from one queue at the same time. If each claim locked one shared

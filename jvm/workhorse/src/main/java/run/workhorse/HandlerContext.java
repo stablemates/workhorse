@@ -146,6 +146,17 @@ public interface HandlerContext {
    */
   TaskProgress setProgress(@Nullable Object progress);
 
+  /**
+   * Empties the named budget and returns the instant when it starts to refill. If the budget has no
+   * rate limit or does not exist, the call returns empty. The task need not use this budget.
+   *
+   * @throws IllegalArgumentException if the name contains NUL or is not 1 through 256 UTF-8 bytes,
+   *     or if the delay does not round half up to 1 through 86,400,000 milliseconds
+   */
+  default Optional<Instant> cooldown(String budgetName, Duration delay) {
+    throw new UnsupportedOperationException("This handler context does not support cooldown");
+  }
+
   /** The task group operations of this activation. */
   TaskGroupContext taskGroup();
 }

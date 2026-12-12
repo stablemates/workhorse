@@ -216,6 +216,27 @@ class SuspendWorkerDatabaseTest {
   }
 
   @Test
+  fun cooldownReturnsNullOnlyWhenTheBudgetHasNoRateLimit() {
+    execute(
+      """SELECT * FROM workhorse.sync_budgets_v1('test', '[
+          {"name":"vendor","rate":{"limit":1,"intervalMs":1000,"burst":1}}]')""",
+      null,
+    )
+    val taskId = enqueue("cooldown", null)
+    val worker =
+      worker("kotlin-cooldown") {
+        handle<Any?>("cooldown") { ctx, _ ->
+          val delay = Duration.ofSeconds(1)
+          assertNull(ctx.cooldown("missing", delay))
+          ctx.cooldown("vendor", delay) != null
+        }
+      }
+
+    assertTrue(worker.runOnce())
+    assertEquals("true", state(taskId).result)
+  }
+
+  @Test
   fun suspendsAHandlerThatCatchesTheSuspensionWithRunCatching() {
     val taskId = enqueue("swallow", null)
     val caught = AtomicReference<Throwable?>()

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "bigdecimal"
 require "spec_helper"
 
 RSpec.describe W::HandlerContext do
@@ -248,6 +249,7 @@ RSpec.describe W::HandlerContext do
     {
       "checkpoints" => -> { fast.checkpoint("c") { raise "the block must not run" } },
       "progress" => -> { fast.set_progress(1) },
+      "cooldown" => -> { fast.cooldown("account", 1) },
       "durable waits" => -> { fast.sleep("s", 1) },
       "signal waits" => -> { fast.wait_for_signal("s") },
       "human waits" => -> { fast.wait_for_human("h", {}) },
@@ -265,6 +267,40 @@ RSpec.describe W::HandlerContext do
     expect(fast.get_progress).to be_nil
     expect(token.cancelled?).to be(false)
     expect(arbiter.outcome).to be_nil
+  end
+
+  it "rounds cooldown delays half up before the range check" do
+    executor = FakeExecutor.new { [{"status" => "not_configured", "cooldown_until" => nil}] }
+    handler = context(executor)
+    name = "é" * 128
+    [0.0005, 0.0015, Rational(1001, 2000), BigDecimal("86400.0004999999")].each do |delay|
+      expect(handler.cooldown(name, delay)).to be_nil
+    end
+    expect(executor.statements).to eq([1, 2, 501, 86_400_000].map { |ms|
+      [W::SqlCatalogue::COOLDOWN_V1, [task.id, "w", 7, name, ms]]
+    })
+  end
+
+  it "refuses invalid cooldown arguments and cancellation before any statement" do
+    executor = FakeExecutor.new
+    handler = context(executor)
+    [nil, "", "é" * 128 + "a", "a\0b", "\xff"].each do |name|
+      expect { handler.cooldown(name, 1) }.to raise_error(ArgumentError, /budget name/)
+    end
+    [nil, "1", -1, 0, 0.000499, Float::NAN, Float::INFINITY, BigDecimal("86400.0005")].each do |delay|
+      expect { handler.cooldown("account", delay) }.to raise_error(ArgumentError, /cooldown delay/)
+    end
+    token.cancel(:requested)
+    expect { handler.cooldown("account", 1) }.to raise_error(W::CancelledError)
+    expect(executor.statements).to be_empty
+  end
+
+  it "reports a stale cooldown and refuses an invalid result" do
+    stale = FakeExecutor.new { [{"status" => "stale", "cooldown_until" => nil}] }
+    expect { context(stale).cooldown("account", 1) }.to raise_error(W::LeaseLostError)
+    invalid = FakeExecutor.new { [{"status" => "applied", "cooldown_until" => nil}] }
+    expect { context(invalid).cooldown("account", 1) }.to raise_error(W::Error, /invalid cooldown/)
+    expect { context(FakeExecutor.new).cooldown("account", 1) }.to raise_error(W::Error, /exactly one row/)
   end
 
   it "validates external wait names and timeouts before any statement runs" do

@@ -69,6 +69,7 @@ interface ConcurrencyPolicy
 interface ConcurrencyPolicyDefinition
 interface ConnectionPool
 interface ContractSchemaOptions
+class CooldownLeaseLostError
 type CreateChildResult
 type CreateChildrenResult
 const DEFAULT_IDEMPOTENCY_SCOPE
@@ -1146,6 +1147,7 @@ interface BudgetStatus extends Budget {
   saturated: boolean;
   /** Sampled ready rows naming a saturated budget. Zero when the budget has capacity. */
   blockedReady: number;
+  cooldownUntil: Date | null;
   nextEligibleAt: Date | null;
   sampleCapped: boolean;
   budgetSetCapped: boolean;
@@ -1425,6 +1427,10 @@ interface ContractSchemaOptions {
   confirmed?: boolean;
   /** Same bound {@link MigrateSchemaOptions.lockTimeoutMs} gives the additive path. */
   lockTimeoutMs?: number;
+}
+
+class CooldownLeaseLostError extends WorkhorseError {
+  constructor(taskId: string);
 }
 
 type CreateChildResult<TResult extends Json = Json> = {
@@ -3813,6 +3819,7 @@ interface HandlerContext<TPayload extends Json = Json> {
   getProgress<TValue extends Json = Json>(): Promise<TaskProgress<TValue> | null>;
   /** Replace the latest mutable progress under the current fenced lease. */
   setProgress<TValue extends Json>(value: TValue): Promise<TaskProgress<TValue>>;
+  cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
   /**
   * Return the persisted value when this name already exists. Otherwise run the operation and
   * immutably persist its JSON result under the current fenced lease.
@@ -3997,7 +4004,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 116;
+const MAXIMUM_SCHEMA_VERSION = 117;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4079,7 +4086,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 114;
+const MINIMUM_SCHEMA_VERSION = 117;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4478,6 +4485,7 @@ class Queue {
   [workerCheckpointsRead]<TValue extends Json = Json>(taskId: string): Promise<TaskCheckpoint<TValue>[]>;
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   [workerProgressRead]<TValue extends Json = Json>(taskId: string): Promise<TaskProgress<TValue> | null>;
+  [workerCooldown](task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
   updateProgress<TValue extends Json>(task: ClaimedTask, workerId: string, value: TValue): Promise<TaskProgress<TValue>>;
   [workerWaitsRead](taskId: string): Promise<TaskWait[]>;
   scheduleWait(task: ClaimedTask, workerId: string, name: string, request: ScheduleWaitRequest): Promise<ScheduleWaitResult>;
@@ -6006,7 +6014,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 116;
+const WORKHORSE_SCHEMA_VERSION = 117;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6332,6 +6340,7 @@ interface WorkerQueueApi {
   listCheckpoints(taskId: string): Promise<TaskCheckpoint[]>;
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   getProgress(taskId: string): Promise<TaskProgress | null>;
+  cooldown?(task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
   updateProgress<TValue extends Json>(task: ClaimedTask, workerId: string, value: TValue): Promise<TaskProgress<TValue>>;
   listWaits(taskId: string): Promise<TaskWait[]>;
   scheduleWait(task: ClaimedTask, workerId: string, name: string, request: ScheduleWaitRequest): Promise<ScheduleWaitResult>;

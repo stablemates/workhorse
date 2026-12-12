@@ -1,6 +1,7 @@
 package run.workhorse;
 
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -688,6 +689,25 @@ final class TaskContext implements HandlerContext {
       joined.put(name, new ChildOutcome(status, outcome.get("result"), outcome.get("error")));
     }
     return joined;
+  }
+
+  @Override
+  public Optional<Instant> cooldown(String budgetName, Duration delay) {
+    durable("cooldown");
+    if (budgetName.isEmpty()
+        || budgetName.indexOf('\0') >= 0
+        || budgetName.getBytes(StandardCharsets.UTF_8).length > 256
+        || !StandardCharsets.UTF_8.newEncoder().canEncode(budgetName)) {
+      throw new IllegalArgumentException(
+          "budgetName must be 1 through 256 UTF-8 bytes without NUL");
+    }
+    long delayMs = Values.milliseconds(delay, "delay", 1, 86_400_000);
+    live("cooldown");
+    Row row = worker.fencedRow(SqlCatalogue.COOLDOWN_V1, task, budgetName, Long.toString(delayMs));
+    String status = expect("cooldown", row, Set.of("applied", "not_configured"), budgetName);
+    return status.equals("applied")
+        ? Optional.of(row.requiredInstant("cooldown_until"))
+        : Optional.empty();
   }
 
   // ---------------------------------------------------------------------------------------------
