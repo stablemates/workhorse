@@ -1143,11 +1143,16 @@ interface BudgetStatus extends Budget {
   active: number;
   /** Refilled tokens, or null when the budget has no rate limit. */
   availableTokens: number | null;
-  /** True when the next start naming this budget would be refused right now. */
+  /** True when this budget cannot admit a start that costs one token. */
   saturated: boolean;
-  /** Sampled ready rows naming a saturated budget. Zero when the budget has capacity. */
+  /** Sampled ready tasks blocked by this budget, including tasks that cost more than the burst. */
   blockedReady: number;
+  /** Sampled ready tasks that fit the burst but need more tokens than are available. */
+  waitingForTokens?: number;
+  /** Sampled ready tasks that cost more than the current burst. */
+  aboveBurst?: number;
   cooldownUntil: Date | null;
+  /** When one token can be available, not when a task with a higher cost can start. */
   nextEligibleAt: Date | null;
   sampleCapped: boolean;
   budgetSetCapped: boolean;
@@ -3649,6 +3654,8 @@ interface EnqueueBaseOptions {
   concurrencyKey?: string;
   /** Named budget shared across queues. A name with no synchronized budget imposes no limit. */
   budget?: string;
+  /** Tokens per start from the named budget only. Requires `budget`. An integer from 1 (default) through 1,000,000. */
+  budgetCost?: number;
   runAt?: Date;
   /** Absolute wall-clock deadline. Reaching it is terminal even when retry budget remains. */
   deadline?: Date;
@@ -4008,7 +4015,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 118;
+const MAXIMUM_SCHEMA_VERSION = 120;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4090,7 +4097,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 118;
+const MINIMUM_SCHEMA_VERSION = 120;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4752,7 +4759,7 @@ interface QueueHealthReason {
   budget: number;
   /** Present on per-queue codes: `concurrency-blocked` and `rate-limit-throttled`. */
   queue?: string;
-  /** Present on `budget-blocked`, naming the saturated budget. */
+  /** Present on `budget-blocked`, naming the budget that blocks ready tasks. */
   budgetName?: string;
   /** Present on `maintenance-failing`, naming the routine. */
   routine?: string;
@@ -4816,7 +4823,7 @@ type QueueRateLimitPolicy = Awaited<ReturnType<Queue["health"]>>["rateLimitPolic
 type QueueTier = "fast" | "full";
 
 interface RateLimit {
-  /** Tokens added during each interval. One token admits one task start. */
+  /** Tokens added during each interval. Only a named budget can charge more than one token per start. */
   limit: number;
   intervalMs: number;
   /** Maximum tokens retained after idle time. */
@@ -5842,6 +5849,10 @@ interface TaskSnapshot<TResult extends Json = Json> {
   queue: string;
   type: string;
   concurrencyKey: string | null;
+  /** The budget named by this task, if any. */
+  budget?: string;
+  /** Tokens per start, including a default of 1 when the task names a budget. */
+  budgetCost?: number;
   priority: number;
   payload: Json;
   contractVersion: string | null;
@@ -6020,7 +6031,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 118;
+const WORKHORSE_SCHEMA_VERSION = 120;
 
 const WORKHORSE_VERSION = "1.3.0";
 

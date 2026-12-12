@@ -281,6 +281,43 @@ RSpec.describe Stablemates::Workhorse::Queue do
     expect(executor.statements.last.last.first).to include('"retryPolicy":{"type":"exponential","initialDelayMs":1000.0')
   end
 
+  it "sends a budget cost only above one for an enqueue and a child replay" do
+    executor = FakeExecutor.new do
+      [{"ordinal" => "1", "task_id" => task, "outcome" => "accepted", "reason" => nil}]
+    end
+    queue = described_class.new(executor)
+    parent = Struct.new(:queue, :trace_context).new("parents", nil)
+    [nil, 1, 2, 1_000_000].each do |cost|
+      options = {budget: "vendor"}
+      options[:budget_cost] = cost if cost
+      queue.enqueue("call", {}, **options)
+      root = JSON.parse(executor.statements.last.last.first).first
+      child = queue.serialize_child_request(parent, "call.child", {}, options, version: nil)
+      [root, child].each do |input|
+        expect(input.fetch("budget")).to eq("vendor")
+        if cost && cost > 1
+          expect(input.fetch("budgetCost")).to eq(cost)
+        else
+          expect(input).not_to have_key("budgetCost")
+        end
+      end
+    end
+  end
+
+  it "refuses an invalid budget cost before an enqueue or a child contract read" do
+    executor = RecordingExecutor.new
+    queue = described_class.new(executor)
+    parent = Struct.new(:queue, :trace_context).new("parents", nil)
+    invalid = [0, -1, 1_000_001, true, 1.0, 1.5, "2"].map { |cost| {budget: "vendor", budget_cost: cost} }
+    invalid.push({budget_cost: 1}, {budget: "", budget_cost: 2})
+    expect(refusal(budget_cost: 0)).to include("budget_cost requires a named budget")
+    invalid.each do |options|
+      expect(refusal(**options)).to include("budget_cost")
+      expect { queue.check_child_request(parent, "child", {}, options) }.to raise_error(ArgumentError, /budget_cost/)
+    end
+    expect(executor.statements).to be_empty
+  end
+
   it "converts durations in seconds to whole milliseconds" do
     executor = FakeExecutor.new { [] }
     expect { described_class.new(executor).enqueue("t", {}, execution_timeout: 1.5) }.to raise_error(ArgumentError)

@@ -18,7 +18,7 @@ use crate::contracts::{
 use crate::names::{check_enqueue_names, check_queue_name};
 use crate::queue::Rows as _;
 use crate::queue::{
-    default_scope, non_empty, stamp_contract, task_input, timestamp, trace_context,
+    default_scope, insert_budget, stamp_contract, task_input, timestamp, trace_context,
     validate_options, Executor,
 };
 use crate::sql_catalogue_generated as sql;
@@ -357,7 +357,7 @@ impl EnqueueClient {
             input.insert("runAt".into(), timestamp(options.run_at.unwrap_or(now)));
         }
         input.insert("deadline".into(), options.deadline.map_or(Value::Null, timestamp));
-        input.insert("budget".into(), non_empty(options.budget.as_deref()));
+        insert_budget(&mut input, options);
         input.insert(
             "executionTimeoutMs".into(),
             options.execution_timeout_ms.filter(|value| *value != 0).into(),

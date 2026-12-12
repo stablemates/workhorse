@@ -9,6 +9,13 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.3.x to the next release
 
+Go adds `BudgetCost *int` to `EnqueueOptions`. If a literal sets fields by position, name each
+field before you upgrade. Keyed literals still compile.
+
+Java adds `budgetCost` as the last component of the `EnqueueOptions` record. If you use a record
+pattern to deconstruct `EnqueueOptions`, add a final component pattern before you recompile.
+The earlier constructor still works.
+
 The next release adds the statistics export. It also refuses a task type and each queue name of a
 worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error. The
 upgrade is a rolling deployment: migrate first, then roll out the new processes.
@@ -40,11 +47,12 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
 5. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0119 and leaves the schema at
-   version 118. The SDK schema floor rises from 112 to 118. A process of the next release refuses
-   mutations below version 118. Versions 114 through 117 enforce the size limit but cannot identify
-   the blocked source or refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 118 for each
+   release starts. The command applies migrations 0114 through 0121 and leaves the schema at
+   version 120. The SDK schema floor rises from 112 to 120. SQL protocol 5 does not change.
+   A process of the next release refuses every mutation on a schema below version 120.
+   Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
+   refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 120 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -59,11 +67,19 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0117-use-the-task-list-worker-in-dashboard-activity.sql`       | 116            | Changes `dashboard_activity_v1` to use the same worker as the task lists for a retry or a durable wait                                                                                       |
 | `0118-stop-refill-of-a-named-budget.sql`                        | 117            | Adds `cooldown_v1` for a full-tier handler to stop refill of a named budget                                                                                                                  |
 | `0119-report-the-source-of-a-redrive-task-type-refusal.sql`     | 118            | Checks the task type in a bulk dry run and identifies the source of a redrive refusal                                                                                                        |
+| `0120-charge-the-full-cost-of-a-named-budget-at-claim.sql`      | 119            | Adds `budget_cost` to `task` and `task_runtime`, checks new writes, charges the full cost at claim and adds `budget_status_v2`                                                               |
+| `0121-validate-the-budget-cost-of-each-task.sql`                | 120            | Validates `task_budget_cost_check` and `task_runtime_budget_cost_check` without an exclusive table lock                                                                                      |
 
 Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
 their names. Migrations 0116 and 0117 each change one function body. Migration 0118 adds
 `cooldown_v1`. Migration 0119 changes `redrive_v1` and `redrive_many_v1`. None of these migrations
 changes stored rows. A stored row that has a longer name stays, and the dashboard keeps reading it.
+
+Migration 0120 leaves the cost null on existing rows. A task that names a budget still costs one
+token per start. A request without `budgetCost` and a request with a cost of 1 keep the same
+fingerprint. Before you set a higher cost, check the burst of the
+[named budget](guides/250-rate-limits.md#charge-a-different-cost-for-each-start). The burst must
+cover the full cost. Migration 0121 checks existing rows in a separate step.
 
 After migration 0116, a `latest` schedule can fire an occurrence that it did not fire before. Across
 a daylight-saving gap, a wall-clock time in the gap can have a later instant than a later wall-clock

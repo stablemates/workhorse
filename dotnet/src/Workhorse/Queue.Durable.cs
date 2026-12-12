@@ -133,7 +133,7 @@ public sealed partial class Queue
         }
 
         input["deadline"] = options.Deadline is { } deadline ? Values.Timestamp(deadline) : null;
-        input["budget"] = OptionalBytes(options.Budget, MaxNameBytes, "budget");
+        SetBudget(input, options);
         input["executionTimeoutMs"] = ExecutionTimeout(options.ExecutionTimeout);
         input["prerequisiteTaskId"] = null;
         input["dependencies"] = null;

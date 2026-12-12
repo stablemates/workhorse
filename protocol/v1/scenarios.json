@@ -1440,6 +1440,149 @@
     ]
   },
   {
+    "id": "named-budget-cost",
+    "steps": [
+      {
+        "id": "old-unit-and-explicit-unit",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-cost",
+              "type": "send",
+              "payload": null,
+              "budget": "provider",
+              "idempotency": {
+                "key": "unit",
+                "scope": "cost",
+                "ttlMs": 60000
+              }
+            },
+            {
+              "queue": "protocol-cost",
+              "type": "send",
+              "payload": null,
+              "budget": "provider",
+              "idempotency": {
+                "key": "unit",
+                "scope": "cost",
+                "ttlMs": 60000
+              },
+              "budgetCost": 1
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "outcome": "accepted"
+            },
+            {
+              "outcome": "replayed"
+            }
+          ]
+        }
+      },
+      {
+        "id": "stored-costs",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-cost",
+              "type": "send",
+              "payload": null,
+              "budget": "provider",
+              "idempotency": {
+                "key": "weighted",
+                "scope": "cost",
+                "ttlMs": 60000
+              },
+              "budgetCost": 7
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "outcome": "accepted"
+            }
+          ]
+        }
+      },
+      {
+        "id": "unit-fingerprint-stays-unchanged",
+        "sql": "SELECT request_fingerprint->'budgetCost' AS cost FROM workhorse.enqueue_idempotency WHERE idempotency_scope = 'cost' ORDER BY cost NULLS FIRST",
+        "expect": {
+          "rows": [
+            {
+              "cost": null
+            },
+            {
+              "cost": 7
+            }
+          ]
+        }
+      },
+      {
+        "id": "missing-budget",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-cost",
+              "type": "send",
+              "payload": null,
+              "budgetCost": 1
+            }
+          ]
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "budgetCost requires a named budget"
+        }
+      },
+      {
+        "id": "fractional-cost",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-cost",
+              "type": "send",
+              "payload": null,
+              "budget": "provider",
+              "budgetCost": 1.5
+            }
+          ]
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "budgetCost must be an integer between 1 and 1000000"
+        }
+      },
+      {
+        "id": "cost-past-limit",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-cost",
+              "type": "send",
+              "payload": null,
+              "budget": "provider",
+              "budgetCost": 1000001
+            }
+          ]
+        ],
+        "error": {
+          "code": "P0001",
+          "message": "budgetCost must be an integer between 1 and 1000000"
+        }
+      }
+    ]
+  },
+  {
     "id": "dependencies",
     "steps": [
       {
@@ -1586,6 +1729,7 @@
               "name": "accepted",
               "request": {
                 "queue": "protocol-child-success",
+                "budget": "child-provider",
                 "type": "protocol.child",
                 "payload": {
                   "value": 7
@@ -1772,6 +1916,8 @@
               "name": "accepted",
               "request": {
                 "queue": "protocol-child-success",
+                "budget": "child-provider",
+                "budgetCost": 1,
                 "type": "protocol.child",
                 "payload": {
                   "value": 7
@@ -1890,6 +2036,8 @@
               "name": "accepted",
               "request": {
                 "queue": "protocol-child-success",
+                "budget": "child-provider",
+                "budgetCost": null,
                 "type": "protocol.child",
                 "payload": {
                   "value": 7
@@ -1943,6 +2091,7 @@
               "name": "calculate",
               "request": {
                 "queue": "protocol-child-success",
+                "budget": "child-provider",
                 "type": "protocol.child",
                 "payload": {
                   "value": 9
@@ -2017,6 +2166,7 @@
               "name": "calculate",
               "request": {
                 "queue": "protocol-child-success",
+                "budget": "child-provider",
                 "type": "protocol.child",
                 "payload": {
                   "value": 9
@@ -2232,6 +2382,7 @@
           "only",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2325,6 +2476,7 @@
           "renamed",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2354,6 +2506,8 @@
           "only",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
+            "budgetCost": 1,
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2383,6 +2537,7 @@
           "second",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2412,6 +2567,7 @@
           "renamed",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2480,6 +2636,7 @@
           "renamed",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2509,6 +2666,8 @@
           "only",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
+            "budgetCost": null,
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2538,6 +2697,7 @@
           "second",
           {
             "queue": "protocol-single-child",
+            "budget": "child-provider",
             "type": "protocol.single-child",
             "payload": {
               "value": 8
@@ -2807,7 +2967,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 118,
+                "schemaVersion": 120,
                 "terminalCleanupBacklogMs": 21600000
               }
             }

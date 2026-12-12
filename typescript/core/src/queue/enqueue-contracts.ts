@@ -1,4 +1,5 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
+import { budgetCostValue } from "./budget-cost.js";
 import {
   databaseErrorDetails,
   fastTierRejection,
@@ -402,6 +403,7 @@ export function enqueueQueueName(queue: string | undefined, fallback: string): s
  */
 export function validateEnqueueOptions(options: EnqueueOptions): void {
   checkQueueName(options.queue);
+  budgetCostValue(options);
   const coalescingModes = [options.idempotency, options.debounce, options.throttle].filter(
     (mode) => mode !== undefined,
   );
@@ -1265,6 +1267,7 @@ export class EnqueueContractsModule extends QueueModule {
       deadline: options.deadline?.toISOString() ?? null,
       concurrencyKey: options.concurrencyKey ?? null,
       budget: options.budget ?? null,
+      budgetCost: budgetCostValue(options),
       executionTimeoutMs: executionTimeoutValue(options.executionTimeoutMs),
       maxAttempts: maxAttemptsValue(options.maxAttempts),
       retryPolicy: options.retryPolicy ?? null,

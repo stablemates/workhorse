@@ -227,6 +227,8 @@ pub struct EnqueueOptions {
     pub concurrency_key: Option<String>,
     /// Names a deployment-synchronized budget shared across queues.
     pub budget: Option<String>,
+    /// Tokens per start for `budget`, from 1 through 1,000,000. `None` means 1.
+    pub budget_cost: Option<i32>,
     /// `None` makes a task ready now, or lets a keyed mode choose its window.
     pub run_at: Option<DateTime<Utc>>,
     pub deadline: Option<DateTime<Utc>>,
@@ -248,6 +250,7 @@ impl Default for EnqueueOptions {
             priority: 0,
             concurrency_key: None,
             budget: None,
+            budget_cost: None,
             run_at: None,
             deadline: None,
             execution_timeout_ms: None,

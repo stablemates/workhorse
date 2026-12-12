@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 120,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 119,
+    "installedSchemaVersion": 121,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,11 +16,29 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 120,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
+  },
+  {
+    "id": "schema-before-budget-cost",
+    "installedSchemaVersion": 118,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: schema 118 ignores budgetCost."
+  },
+  {
+    "id": "schema-before-budget-cost-validation",
+    "installedSchemaVersion": 119,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: schema 119 has not validated the budget cost checks."
   },
   {
     "id": "schema-before-the-redrive-type-refusal",
@@ -229,7 +247,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 120,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -248,7 +266,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 120,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -257,7 +275,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 120,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -267,7 +285,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 120,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

@@ -1,8 +1,44 @@
 package workhorse
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 )
+
+func TestChildBudgetCostPreservesRequestOnReplay(t *testing.T) {
+	handler := &HandlerContext{Task: ClaimedTask{Queue: "parent"}}
+	contracts := childContracts{{taskType: "invoice.create"}: nil}
+	for _, versions := range []childVersions{nil, {"invoice": {queue: "stored"}}} {
+		request := func(cost *int, want string) string {
+			t.Helper()
+			options := EnqueueOptions{Budget: "vendor", BudgetCost: cost}
+			input, err := handler.serializeChildRequest("invoice", "invoice.create", nil, options, versions, contracts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &document); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(document["budgetCost"]); got != want {
+				t.Fatalf("budgetCost = %q, want %q", got, want)
+			}
+			return string(encoded)
+		}
+		if request(new(1), "") != request(nil, "") {
+			t.Fatal("a cost of one changed the child request")
+		}
+		request(new(2), "2")
+	}
+	if err := validateChildOptions(EnqueueOptions{Budget: "vendor", BudgetCost: new(0)}); !errors.Is(err, ErrInvalidEnqueueOptions) {
+		t.Fatalf("expected invalid budget cost, got %v", err)
+	}
+}
 
 func TestOrderedChildResultsDecodesRawAndPreDecodedChildren(t *testing.T) {
 	raw := []byte(`[{"name":"a","result":{"ok":true},"outcome":{"status":"succeeded","result":{"ok":true}}},` +

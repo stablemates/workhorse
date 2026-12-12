@@ -13,7 +13,7 @@ requests in progress and how quickly new requests arrive.
 3. A worker has a free slot, but the queue has no token for a new start.
 4. When the queue has a token and capacity for another active task, the worker can claim the task.
 
-A token is permission for one claim. A token bucket adds tokens continuously up to a maximum, the
+By default, each claim costs one token per bucket. A bucket adds tokens continuously up to its
 burst. An active task uses concurrency capacity while its lease is valid. The table uses TypeScript
 option names. A scoped key combines an enqueue key with its scope. It is separate from the
 `concurrencyKey` that groups tasks for claim limits. Shared limits apply within one database.
@@ -30,6 +30,7 @@ option names. A scoped key combines an enqueue key with its scope. It is separat
 | Space claims: [minimum interval](250-rate-limits.md#limit-how-quickly-a-queue-starts-tasks)            | Claim, queue, key or budget              | Only one token can accumulate.                                      | Full          | Allow one claim every two seconds.                             | This does not space HTTP requests.                                 |
 | Control starts per tenant: [key rate limit](250-rate-limits.md)                                        | Claim, each key in a queue               | Each keyed task needs both a queue token and a key token.           | Full          | Add `perKey` to the queue rate policy.                         | Tasks without a key skip the key bucket.                           |
 | Share limits across queues: [named budget](240-concurrency-policies.md#share-one-budget-across-queues) | Claim, tasks that name the same `budget` | Tasks wait for shared capacity or tokens.                           | Full          | Share `maxActive`, `rate`, or both across imports and exports. | One budget per task. A missing definition imposes no budget limit. |
+| Count records: [weighted budget](250-rate-limits.md#charge-a-different-cost-for-each-start)            | Claim, one named rate across queues      | Each start waits for its full cost.                                 | Full          | Set `budgetCost: 4` for four records.                          | The burst must cover the cost.                                     |
 | Wait after HTTP 429: [shared cooldown](250-rate-limits.md#respond-to-a-provider-limit)                 | Handler, one named budget across queues  | Refill stops until the deadline. Then the bucket must earn a token. | Full          | Call `cooldown` for the provider account.                      | Requires a rate. Active tasks continue.                            |
 | Stop new claims: [queue pause](310-workers.md#pause-stop-and-drain-a-worker)                           | Claim, one queue                         | Ready tasks wait until resume.                                      | Full and fast | Pause imports during maintenance.                              | Enqueue continues. Active tasks can finish.                        |
 | Delay one task: [durable sleep](130-durable-waits.md)                                                  | During a handler, one task               | The task waits without a worker slot.                               | Full          | Call `ctx.sleep` before checking an order again.               | The handler restarts from the top.                                 |
@@ -81,6 +82,18 @@ Use [shared cooldown](250-rate-limits.md#respond-to-a-provider-limit) for the ac
 the request. To stop all claims on one queue for maintenance, use `Admin.pauseQueue` instead.
 Neither control interrupts active tasks.
 
+**Record quotas.** If a provider counts records instead of requests, set `budgetCost` to the
+record count when you enqueue the task. Use an integer from 1 through 1,000,000 and name a
+budget with a rate. A cost of four uses four tokens from that budget, one from each applicable
+queue and key bucket, and one slot per active limit. The default cost is one. For costs above
+one, set an explicit burst instead of using `RateLimit.every`, which holds only one token.
+
+In TypeScript, check [blocked starts](250-rate-limits.md#find-tasks-that-cannot-start) with `Queue.budgetStatuses`.
+Tasks in `waitingForTokens` can start after refill if other queues do not use the tokens first.
+Use separate budgets if the queues must make progress independently. Workhorse rejects new work
+above the burst. If a lower burst leaves tasks in `aboveBurst`, raise the burst or cancel those
+tasks. If they fill the 100 candidates, the claim cannot reach later work.
+
 **Multiple tenants.** Set `concurrencyKey` to the tenant ID on every enqueue. Use
 `Queue.syncConcurrencyPolicies` to set `maxActive` and `maxActivePerKey`. Add `perKey` to the rate
 policy if each tenant has a separate quota. The same key in another queue has separate limits.
@@ -95,7 +108,7 @@ If only the latest order state matters, debounce updates by order ID instead. If
 keep each distinct event and limit starts.
 
 **AI workloads.** If several queues use one model account, give them a named budget with both a
-rate and an active limit. A Workhorse token counts a claim, not a model token. Check input and
+rate and an active limit. Workhorse does not measure model usage. Check input and
 output quotas in the application, especially if one handler calls the model several times.
 
 Count [retries](110-retries.md) and claims after a wait when you size a rate limit. Failure, sleep,
@@ -106,7 +119,8 @@ return while the old handler still runs. A concurrency limit is not a lock. Make
 <details>
 <summary>Reference: token cost and lease expiry</summary>
 
-- Each admitted claim consumes 1 token from each applicable bucket. A `burst` of 1 leaves no stored token after admission.
+- Each claim consumes 1 token from each applicable queue and key bucket. Only the named rate uses `budgetCost`.
+- A `burst` of 1 can admit only a unit cost. A budget without a rate charges no tokens.
 - Refill adds `elapsed_ms * limit / interval_ms` tokens, up to `burst`. The database measures admission time, not handler start time.
 - Active limits count only unexpired leases. A stale handler can overlap a replacement.
 

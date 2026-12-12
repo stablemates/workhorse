@@ -677,6 +677,7 @@ fn enqueue_options(options: &serde_json::Map<String, Value>) -> Result<EnqueueOp
             "budget" => {
                 result.budget = Some(value.as_str().ok_or("budget is not a string")?.into())
             }
+            "budgetCost" => result.budget_cost = Some(integer(value, name)?),
             "maxAttempts" => result.max_attempts = integer(value, name)?,
             "retryPolicy" => result.retry_policy = retry_policy(value)?,
             "executionTimeoutMs" => result.execution_timeout_ms = Some(integer(value, name)?),

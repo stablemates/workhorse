@@ -44,9 +44,9 @@ export function describeBudgetRate(budget: DashboardBudgetSummary): {
       : ` · ${formatCount(Math.floor(budget.availableTokens))} tokens`;
   return {
     label: `${formatCount(budget.rate.limit)}/${intervalLabel(budget.rate.intervalMs)} · burst ${formatCount(budget.rate.burst)}${tokens}`,
-    title: `Workhorse admits ${formatCount(budget.rate.limit)} starts every ${intervalLabel(
+    title: `All queues that name this budget share the same bucket. Tokens per ${intervalLabel(
       budget.rate.intervalMs,
-    )} across every queue naming this budget, retaining up to ${formatCount(budget.rate.burst)} tokens after idle time.`,
+    )}: ${formatCount(budget.rate.limit)}. Maximum tokens: ${formatCount(budget.rate.burst)}.`,
   };
 }
 
@@ -56,14 +56,19 @@ export function describeBudgetBlocked(budget: DashboardBudgetSummary): {
   title: string;
   blocking: boolean;
 } {
-  if (!budget.saturated) {
-    return { label: "0", title: "This budget has capacity for the next start.", blocking: false };
+  if (budget.blockedReady === 0) {
+    return { label: "0", title: "No sampled ready task waits on this budget.", blocking: false };
   }
+  const requirements = [];
+  if (budget.maxActive !== null) requirements.push("a free concurrency slot");
+  if (budget.rate !== null) requirements.push("enough tokens to pay its full cost");
   const next =
-    budget.nextEligibleAt === null ? "the next lease release" : `${budget.nextEligibleAt}`;
+    budget.rate !== null && budget.nextEligibleAt !== null
+      ? ` One token is available at ${budget.nextEligibleAt}.`
+      : "";
   return {
     label: formatCount(budget.blockedReady),
-    title: `${formatCount(budget.blockedReady)} sampled ready tasks across queues wait on this budget. The earliest can start at ${next}.`,
-    blocking: budget.blockedReady > 0,
+    title: `Sampled ready tasks across queues that wait on this budget: ${formatCount(budget.blockedReady)}. Each start needs ${requirements.join(" and ")}.${next}`,
+    blocking: true,
   };
 }

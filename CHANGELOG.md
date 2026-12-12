@@ -31,9 +31,28 @@ adds. Breaking changes are always listed with upgrade steps.
 See [how to check the plan](docs/architecture/operations.md#planner-statistics-of-an-empty-task-table).
 No migration or upgrade step is necessary for this check.
 
+### Set the cost of a task for a named budget
+
+On the full tier, set `budgetCost` with `budget` when you enqueue a task. Use an integer from
+1 through 1,000,000. Each start needs the full cost in tokens from the named rate bucket only.
+Queue and key rates still count starts. Concurrency limits still count tasks.
+
+- An omitted cost and a cost of 1 keep the same idempotency fingerprint. A different cost
+  conflicts on `budget`. Redrive copies the name and cost. A dry run and execution both refuse
+  the page if a new copy costs more than the current burst.
+- Workhorse rejects new work above the configured burst. If you reduce the burst below the cost
+  of an existing task, raise it again or cancel the task. An exact enqueue replay still works.
+- `TaskSnapshot` shows the name and cost for a task that names a budget. The statistics export
+  adds `taskSettings.budgetCost`. `Queue.budgetStatuses` and `Queue.health()` report
+  `waitingForTokens` and `aboveBurst`. See [rate limits](docs/guides/250-rate-limits.md#charge-a-different-cost-for-each-start).
+
+Migration 0120 adds the cost and `budget_status_v2`. Migration 0121 validates the new checks.
+The SDK requires schema version 120 and SQL protocol 5. Run `workhorse schema migrate` before
+you roll out this release.
+
 ### Identify a failed task that blocks redrive (SM-2135)
 
-Migration 0119 moves the schema to version 118. This release requires schema 118 or later.
+Migration 0119 moves the schema to version 118.
 Run `workhorse schema migrate` before you roll out the new processes.
 If a new copy needs a task type above 256 UTF-8 bytes, a dry run and execution both refuse the
 page. The SDK reports `NameSizeLimitError`
@@ -53,8 +72,7 @@ or `null` if the budget or rate does not exist. Active tasks continue. A shorter
 reduce the deadline. `Queue.budgetStatuses` and `Queue.health()` report `cooldownUntil` separately
 from `nextEligibleAt`. See [rate limits](docs/guides/250-rate-limits.md#respond-to-a-provider-limit).
 
-Migration 0118 adds `cooldown_v1`. The SDK requires schema version 118 and SQL protocol 5.
-Run `workhorse schema migrate` before you roll out this release.
+Migration 0118 adds `cooldown_v1` at schema version 117.
 
 ### The worker checks background routines only on tick passes
 

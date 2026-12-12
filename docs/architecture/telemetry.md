@@ -2091,7 +2091,7 @@ not on an emission path.
 The registration also adds six observable gauges for shared
 [budgets](data-model.md#budget-and-budget_bucket). It adds them for each source, but a gauge gets
 observations only if the source has `budgetMetricSnapshot`, as `Queue` has.
-`Queue.budgetMetricSnapshot` reads `budget_status_v1`, which reports at most 100 budgets in the
+`Queue.budgetMetricSnapshot` reads `budget_status_v2`, which reports at most 100 budgets in the
 order of their names. Thus a database with more budgets gets no observations for the others. Each
 gauge has only the attribute `workhorse.budget.name`:
 
@@ -2099,7 +2099,8 @@ gauge has only the attribute `workhorse.budget.name`:
   with a concurrency limit
 - `workhorse.budget.rate_limit.configured` and `workhorse.budget.rate_limit.available_tokens`, only
   for a budget with a rate limit
-- `workhorse.budget.blocked_ready`, the bounded ready depth that waits on a saturated budget
+- `workhorse.budget.blocked_ready`, the sampled ready tasks that wait for capacity or tokens,
+  including tasks whose cost exceeds the burst
 - `workhorse.budget.next_eligible_delay`, in milliseconds, only when the budget status has a next
   eligible time
 

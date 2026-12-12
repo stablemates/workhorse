@@ -12,7 +12,7 @@ use crate::context::{status, validate_name};
 use crate::contracts::{load_contract, load_contract_version, PayloadContract};
 use crate::names::check_queue_name;
 use crate::queue::Rows as _;
-use crate::queue::{non_empty, stamp_contract, task_input, timestamp, validate_options};
+use crate::queue::{insert_budget, stamp_contract, task_input, timestamp, validate_options};
 use crate::sql_catalogue_generated as sql;
 use crate::{ClaimedTask, EnqueueOptions, Error, HandlerContext, Operation};
 
@@ -447,7 +447,7 @@ fn child_request(
         options.retry_policy.as_ref(),
     );
     input.insert("deadline".into(), options.deadline.map_or(Value::Null, timestamp));
-    input.insert("budget".into(), non_empty(options.budget.as_deref()));
+    insert_budget(&mut input, options);
     input.insert(
         "executionTimeoutMs".into(),
         options.execution_timeout_ms.filter(|value| *value != 0).into(),
@@ -500,6 +500,27 @@ mod tests {
             lease_expires_at: Utc::now(),
             claim_sent_at: tokio::time::Instant::now(),
             fast_tier: false,
+        }
+    }
+
+    #[test]
+    fn child_budget_cost_is_omitted_at_one_and_preserved_on_replay() {
+        let parent = parent();
+        for stored_queue in [None, Some("stored")] {
+            let request = |cost| {
+                let mut child =
+                    ChildTaskRequest::new("invoice", "invoice.create", &json!({})).unwrap();
+                child.options.budget = Some("vendor".into());
+                child.options.budget_cost = cost;
+                validate_child_options(&child.options)?;
+                child_request(&parent, &child, None, stored_queue)
+            };
+            let mut original = request(None).unwrap();
+            assert!(original.get("budgetCost").is_none());
+            assert_eq!(request(Some(1)).unwrap(), original);
+            original["budgetCost"] = json!(2);
+            assert_eq!(request(Some(2)).unwrap(), original);
+            assert!(matches!(request(Some(0)), Err(Error::InvalidArgument(_))));
         }
     }
 

@@ -23,6 +23,7 @@ const MaxTaskDependencies = 100
 const (
 	defaultMaxAttempts      = 25
 	maxAttemptsLimit        = 100
+	budgetCostLimit         = 1_000_000
 	defaultIdempotencyTTLMS = 86_400_000
 )
 
@@ -116,7 +117,9 @@ type EnqueueOptions struct {
 	Priority       int
 	ConcurrencyKey string
 	// Budget names a deployment-synchronized budget shared across queues. Empty means none.
-	Budget             string
+	Budget string
+	// BudgetCost sets the tokens per start for Budget. Use 1 through 1,000,000. Nil means 1.
+	BudgetCost         *int
 	RunAt              *time.Time
 	Deadline           *time.Time
 	ExecutionTimeoutMS int
@@ -1010,6 +1013,7 @@ type enqueueInput struct {
 	Deadline             *string           `json:"deadline"`
 	ConcurrencyKey       any               `json:"concurrencyKey"`
 	Budget               any               `json:"budget"`
+	BudgetCost           int               `json:"budgetCost,omitempty"`
 	ExecutionTimeoutMS   any               `json:"executionTimeoutMs"`
 	MaxAttempts          int               `json:"maxAttempts"`
 	RetryPolicy          any               `json:"retryPolicy"`
@@ -1068,6 +1072,7 @@ func serializeEnqueueRequest(request EnqueueRequest, defaultQueue string, now ti
 		SensitiveResultKeys:  []string{},
 		ConcurrencyKey:       nilIfEmpty(options.ConcurrencyKey),
 		Budget:               nilIfEmpty(options.Budget),
+		BudgetCost:           wireBudgetCost(options.BudgetCost),
 		ExecutionTimeoutMS:   nilIfZero(options.ExecutionTimeoutMS),
 		MaxAttempts:          maxAttempts,
 		RetryPolicy:          options.RetryPolicy,
@@ -1116,6 +1121,13 @@ func serializeEnqueueRequest(request EnqueueRequest, defaultQueue string, now ti
 	return value, nil
 }
 
+func wireBudgetCost(cost *int) int {
+	if cost != nil && *cost > 1 {
+		return *cost
+	}
+	return 0
+}
+
 func validateEnqueueOptions(options EnqueueOptions) error {
 	modes := 0
 	for _, present := range []bool{options.Idempotency != nil, options.Debounce != nil, options.Throttle != nil} {
@@ -1131,6 +1143,14 @@ func validateEnqueueOptions(options EnqueueOptions) error {
 	}
 	if options.MaxAttempts < 0 || options.MaxAttempts > maxAttemptsLimit {
 		return fmt.Errorf(maxAttemptsMessage, ErrInvalidEnqueueOptions)
+	}
+	if cost := options.BudgetCost; cost != nil {
+		if options.Budget == emptyString {
+			return fmt.Errorf(budgetCostRequiresBudgetMessage, ErrInvalidEnqueueOptions)
+		}
+		if *cost < 1 || *cost > budgetCostLimit {
+			return fmt.Errorf(budgetCostRangeMessage, ErrInvalidEnqueueOptions, budgetCostLimit)
+		}
 	}
 	if options.Debounce != nil && options.RunAt != nil {
 		return fmt.Errorf(debounceRunAtMessage, ErrInvalidEnqueueOptions)

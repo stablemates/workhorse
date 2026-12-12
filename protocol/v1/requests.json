@@ -58,6 +58,83 @@
     }
   },
   {
+    "id": "weighted-budget-request",
+    "application": {
+      "type": "protocol.minimal",
+      "payload": {
+        "message": "hello"
+      },
+      "options": {
+        "budget": "vendor-api",
+        "budgetCost": 7
+      }
+    },
+    "postgres": {
+      "queue": "default",
+      "type": "protocol.minimal",
+      "payload": {
+        "message": "hello"
+      },
+      "priority": 0,
+      "contractVersion": null,
+      "payloadMaxBytes": 1048576,
+      "resultMaxBytes": 1048576,
+      "sensitivePayloadKeys": [],
+      "sensitiveResultKeys": [],
+      "runAt": {
+        "$type": "timestamp"
+      },
+      "deadline": null,
+      "concurrencyKey": null,
+      "budget": "vendor-api",
+      "executionTimeoutMs": null,
+      "maxAttempts": 25,
+      "retryPolicy": null,
+      "prerequisiteTaskId": null,
+      "dependencies": null,
+      "tags": [],
+      "budgetCost": 7
+    }
+  },
+  {
+    "id": "unit-budget-request",
+    "application": {
+      "type": "protocol.minimal",
+      "payload": {
+        "message": "hello"
+      },
+      "options": {
+        "budget": "vendor-api",
+        "budgetCost": 1
+      }
+    },
+    "postgres": {
+      "queue": "default",
+      "type": "protocol.minimal",
+      "payload": {
+        "message": "hello"
+      },
+      "priority": 0,
+      "contractVersion": null,
+      "payloadMaxBytes": 1048576,
+      "resultMaxBytes": 1048576,
+      "sensitivePayloadKeys": [],
+      "sensitiveResultKeys": [],
+      "runAt": {
+        "$type": "timestamp"
+      },
+      "deadline": null,
+      "concurrencyKey": null,
+      "budget": "vendor-api",
+      "executionTimeoutMs": null,
+      "maxAttempts": 25,
+      "retryPolicy": null,
+      "prerequisiteTaskId": null,
+      "dependencies": null,
+      "tags": []
+    }
+  },
+  {
     "id": "minimal-enqueue-request",
     "application": {
       "type": "protocol.minimal",

@@ -51,7 +51,7 @@ export function BudgetsTable({ budgets }: { budgets: readonly DashboardBudgetSum
                   <span>Blocked</span>
                   <HelpButton
                     label="Blocked"
-                    help="Ready tasks in any queue that cannot start because this budget is at its cap or out of tokens. Workhorse samples a bounded window, so this is a lower bound."
+                    help="Ready tasks across queues that wait for a free slot or need more tokens than the budget holds. If the cost exceeds the burst, refill cannot help. The count is a lower bound."
                   />
                 </Group>
               </Table.Th>

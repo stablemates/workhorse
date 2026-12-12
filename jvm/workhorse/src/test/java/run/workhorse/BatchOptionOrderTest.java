@@ -1,16 +1,20 @@
 package run.workhorse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -80,6 +84,60 @@ class BatchOptionOrderTest {
         () -> {
           throw new AssertionError("the tier lookup must not run");
         });
+  }
+
+  @Test
+  void invalidBudgetCostsFailBeforeAStatement() {
+    for (EnqueueOptions options :
+        List.of(
+            EnqueueOptions.builder().budgetCost(0).build(),
+            EnqueueOptions.builder().budgetCost(1).build(),
+            EnqueueOptions.builder().budget("").budgetCost(2).build(),
+            EnqueueOptions.builder().budget("vendor").budgetCost(0).build(),
+            EnqueueOptions.builder().budget("vendor").budgetCost(1_000_001).build())) {
+      EnqueueRequest request = EnqueueRequest.of("invalid", null, options);
+      IllegalArgumentException error =
+          assertThrows(
+              IllegalArgumentException.class, () -> queue.enqueue("invalid", null, options));
+      if (options.budget() == null) {
+        assertTrue(error.getMessage().contains("requires a named budget"));
+      }
+      assertThrows(
+          IllegalArgumentException.class, () -> queue.enqueueMany(List.of(valid, request)));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> queue.checkChildRequest(sampleTask(), "invalid", options));
+    }
+    assertEquals(0, statements.get());
+  }
+
+  private Map<String, @Nullable Object> replayInput(EnqueueOptions options) {
+    return queue.serializeChildRequest(
+        refusingConnection(),
+        sampleTask(),
+        "child",
+        null,
+        options,
+        new HashMap<>(),
+        new Queue.ChildVersion(null, "stored"));
+  }
+
+  @Test
+  void onlyANonDefaultCostChangesTheChildRequestOnReplay() {
+    EnqueueOptions original =
+        new EnqueueOptions(
+            null, null, null, "vendor", null, null, null, null, null, List.of(), null, null, null,
+            null);
+    var expected = replayInput(original);
+    assertEquals("vendor", expected.get("budget"));
+    assertFalse(expected.containsKey("budgetCost"));
+    assertEquals(expected, replayInput(original.toBuilder().budgetCost(1).build()));
+    for (int cost : List.of(2, 1_000_000)) {
+      EnqueueOptions weighted = original.toBuilder().budgetCost(cost).build();
+      expected.put("budgetCost", cost);
+      assertEquals(expected, replayInput(weighted.toBuilder().build()));
+    }
+    assertEquals(0, statements.get());
   }
 
   @Test

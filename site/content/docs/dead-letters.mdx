@@ -254,7 +254,7 @@ For these lifecycles, see [dependencies](/docs/task-dependencies),
 `Admin.redrive(sourceTaskId, { actor, reason, requestId })` calls `redrive_v1`. It accepts only a
 retained failed source.
 
-**Copied:** queue, type, priority, concurrency key, budget name, payload, accepted contract version,
+**Copied:** queue, type, priority, concurrency key, budget name and cost, payload, accepted contract version,
 payload and result size limits, redaction keys, tags, `max_attempts`, retry policy, and execution
 timeout.
 
@@ -264,13 +264,13 @@ deliveries, attempts, results, and cancellation state.
 The target starts `ready` with `run_at` now and attempt 1. It takes the current tier of its queue. A
 fast-tier queue rejects a copy that has a concurrency key or a budget.
 
-| `status`     | When                                                                                      |
-| ------------ | ----------------------------------------------------------------------------------------- |
-| `redriven`   | Workhorse created a new target.                                                           |
-| `replayed`   | The same source and request ID already created a target.                                  |
-| `not_found`  | No retained task has this ID.                                                             |
-| `not_failed` | The source exists, but it is not `failed`.                                                |
-| `eligible`   | Bulk dry run only. The source passes the type limit or the request can replay its target. |
+| `status`     | When                                                                                    |
+| ------------ | --------------------------------------------------------------------------------------- |
+| `redriven`   | Workhorse created a new target.                                                         |
+| `replayed`   | The same source and request ID already created a target.                                |
+| `not_found`  | No retained task has this ID.                                                           |
+| `not_failed` | The source exists, but it is not `failed`.                                              |
+| `eligible`   | Bulk dry run only. The copy passes the type and burst checks or the request can replay. |
 
 **Events.** The source gets `redriven`, with the target ID. The target gets `redrive_created`, with
 the source ID. Both record the actor, the reason, the request ID preview and digest, and the request
@@ -509,6 +509,11 @@ already redrove return their existing new tasks.
 Use a dry run before you redrive a large backlog into a service that can still be unhealthy. A dry
 run does not reserve its tasks. Thus, the next request can select different tasks.
 
+Redrive copies the budget name and cost. If you reduced the burst below that cost, a dry run and
+execution both refuse the whole page for a new copy. Workhorse checks the task type first. A cost
+above the burst gives a database error, not a name size error. Raise the burst or select other
+tasks. An unchanged request that can replay its target skips both checks.
+
 A redriven task is one more at-least-once execution. Handlers that charge cards, send email, or call
 webhooks still need idempotency at the provider before an operator redrives them. Redrive makes the
 operation auditable. It does not make the operation run exactly once.
@@ -518,21 +523,23 @@ operation auditable. It does not make the operation run exactly once.
 
 `Admin.redriveMany(filter, audit, { limit, dryRun, cursor })` calls `redrive_many_v1`.
 
-| Option   | Rule                                                                            |
-| -------- | ------------------------------------------------------------------------------- |
-| `filter` | The dead-letter filter                                                          |
-| `limit`  | 1 through 1,000. Default 100.                                                   |
-| `dryRun` | Writes nothing. A type above the limit for a new copy prevents the entire page. |
-| `cursor` | `nextCursor` of the previous bulk page                                          |
+| Option   | Rule                                                                         |
+| -------- | ---------------------------------------------------------------------------- |
+| `filter` | The dead-letter filter                                                       |
+| `limit`  | 1 through 1,000. Default 100.                                                |
+| `dryRun` | Writes nothing. Checks the task type and the budget burst for each new copy. |
+| `cursor` | `nextCursor` of the previous bulk page                                       |
 
 - The order is oldest first: `finished_at, task_id`. The dead-letter listing pages newest first, so
   do not use its `nextCursor` for a bulk redrive.
 - Workhorse redrives each source in the page with the same actor, reason, and request ID.
+- A cost above the burst gives SQLSTATE `P0001` with `budgetCost exceeds the configured budget burst`.
+  Other database errors also use `P0001`. Do not use the code alone to identify this refusal.
 - `admin redrive-many --dry-run` writes nothing and needs no request ID. Execution requires an
   explicit `--request-id`.
 - The dashboard batch accepts a limit of 1 through 1,000. The default is 100.
 
-More detail: [Operations and CLI: Bulk redrive](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#bulk-redrive).
+More detail: [Operations and CLI: Bulk redrive](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#bulk-redrive) and [Data model: redrive_v1](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#redrive_v1).
 
 </details>
 

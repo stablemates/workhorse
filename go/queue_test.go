@@ -377,6 +377,8 @@ func goOptions(t *testing.T, input map[string]any) workhorse.EnqueueOptions {
 			options.ConcurrencyKey = value.(string)
 		case "budget":
 			options.Budget = value.(string)
+		case "budgetCost":
+			options.BudgetCost = new(fixtureInteger(t, value))
 		case "runAt":
 			parsed, err := time.Parse(time.RFC3339Nano, value.(string))
 			if err != nil {
@@ -505,6 +507,39 @@ func fixtureInteger(t *testing.T, value any) int {
 	return parsed
 }
 
+func TestQueueSendsOnlyBudgetCostsAboveOne(t *testing.T) {
+	executor := &queueExecutor{responses: [][]workhorse.Row{
+		{{"kind": "schema", "version": int64(testSchemaVersion)}, {"kind": "protocol", "version": int64(workhorse.ProtocolVersion)}},
+		{
+			{"ordinal": int32(1), "task_id": "default", "outcome": "accepted", "reason": nil},
+			{"ordinal": int32(2), "task_id": "one", "outcome": "accepted", "reason": nil},
+			{"ordinal": int32(3), "task_id": "debounced", "outcome": "replaced", "reason": nil},
+			{"ordinal": int32(4), "task_id": "throttled", "outcome": "accepted", "reason": nil},
+		},
+	}}
+	queue := workhorse.NewQueue(executor, "default")
+	requests := make([]workhorse.EnqueueRequest, 4)
+	for index, cost := range []*int{nil, new(1), new(2), new(1_000_000)} {
+		requests[index] = workhorse.EnqueueRequest{
+			Type: "task", Options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: cost},
+		}
+	}
+	requests[2].Options.Debounce = &workhorse.Debounce{Key: "debounce", WindowMS: 1000, Schedule: workhorse.DebounceReset}
+	requests[3].Options.Throttle = &workhorse.Throttle{Key: "throttle", WindowMS: 1000}
+	if _, err := queue.EnqueueMany(context.Background(), requests); err != nil {
+		t.Fatal(err)
+	}
+	var batch []map[string]json.RawMessage
+	if err := json.Unmarshal(executor.calls[1].arguments[0].([]byte), &batch); err != nil {
+		t.Fatal(err)
+	}
+	for index, want := range []string{"", "", "2", "1000000"} {
+		if got := string(batch[index]["budgetCost"]); got != want {
+			t.Fatalf("request %d: budgetCost = %q, want %q", index, got, want)
+		}
+	}
+}
+
 func TestQueueRejectsInvalidOptionCombinationsBeforeQuery(t *testing.T) {
 	now := time.Now()
 	tooManyDependencies := make([]string, workhorse.MaxTaskDependencies+1)
@@ -523,6 +558,12 @@ func TestQueueRejectsInvalidOptionCombinationsBeforeQuery(t *testing.T) {
 			},
 		},
 		{name: "priority outside range", options: workhorse.EnqueueOptions{Priority: 101}},
+		{name: "zero cost without budget", options: workhorse.EnqueueOptions{BudgetCost: new(0)}},
+		{name: "unit cost without budget", options: workhorse.EnqueueOptions{BudgetCost: new(1)}},
+		{name: "higher cost without budget", options: workhorse.EnqueueOptions{BudgetCost: new(2)}},
+		{name: "negative cost", options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: new(-1)}},
+		{name: "zero cost", options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: new(0)}},
+		{name: "cost above range", options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: new(1_000_001)}},
 		{name: "negative max attempts", options: workhorse.EnqueueOptions{MaxAttempts: -1}},
 		{name: "max attempts above range", options: workhorse.EnqueueOptions{MaxAttempts: 101}},
 		{
@@ -560,6 +601,9 @@ func TestQueueRejectsInvalidOptionCombinationsBeforeQuery(t *testing.T) {
 			_, err := queue.Enqueue(context.Background(), "email.send", nil, test.options)
 			if !errors.Is(err, workhorse.ErrInvalidEnqueueOptions) {
 				t.Fatalf("expected invalid options error, received %v", err)
+			}
+			if test.options.BudgetCost != nil && test.options.Budget == "" && !strings.Contains(err.Error(), "requires a named budget") {
+				t.Fatalf("expected missing budget error, received %v", err)
 			}
 			if len(executor.calls) != 0 {
 				t.Fatalf("invalid options queried PostgreSQL: %s", fmt.Sprint(executor.calls))

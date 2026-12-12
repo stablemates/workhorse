@@ -160,6 +160,13 @@ export interface ProductParityRow {
  * server, and the embedded backend must pass the shared `dashboard/v1` HTTP fixtures.
  */
 const pythonAdmin = { file: "test_admin.py", pattern: "admin." } as const;
+const weightedBudget = {
+  fixtures: [
+    "requests/weighted-budget-request",
+    "requests/unit-budget-request",
+    "scenarios/named-budget-cost",
+  ],
+} as const;
 
 export const PARITY_CLIENT_ROWS: readonly ParityRow[] = [
   {
@@ -574,6 +581,16 @@ export const PARITY_CLIENT_ROWS: readonly ParityRow[] = [
       file: "policies_test.go",
       patterns: ["SyncBudgets", "ListBudgets"],
     },
+  },
+  {
+    capability: "Weighted named budget admission",
+    dotnet: weightedBudget,
+    jvm: weightedBudget,
+    ruby: weightedBudget,
+    rust: weightedBudget,
+    typescript: { file: "integration-weighted-budgets.test.ts", pattern: "budgetCost" },
+    python: { file: "test_enqueue.py", pattern: "budget_cost" },
+    go: { file: "queue_test.go", pattern: "BudgetCost" },
   },
   {
     capability: "Recurring schedule definition sync",

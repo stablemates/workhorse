@@ -15,6 +15,9 @@ public sealed record EnqueueOptions
     /// <summary>The named budget, or <c>null</c>.</summary>
     public string? Budget { get; init; }
 
+    /// <summary>The cost against the named budget, 1 to 1,000,000, or <c>null</c> for 1.</summary>
+    public int? BudgetCost { get; init; }
+
     /// <summary>The earliest run time, or <c>null</c> for now.</summary>
     /// <remarks>
     /// C# converts a <see cref="DateTime"/> to a <see cref="DateTimeOffset"/> implicitly. If the

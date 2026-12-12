@@ -101,6 +101,15 @@ describe("Queue schema compatibility check", () => {
     expect(fake.otherStatements()).toEqual([]);
   });
 
+  it.each([117, 118, 119])("refuses a weighted enqueue on schema %i", async (version) => {
+    const fake = fakeDatabase(version, enqueueRow);
+    const queue = new Queue(fake.database);
+    await expect(
+      queue.enqueue("email.send", null, { budget: "provider", budgetCost: 3 }),
+    ).rejects.toBeInstanceOf(SchemaCompatibilityError);
+    expect(fake.otherStatements()).toEqual([]);
+  });
+
   it("checks once for each queue and keeps the answer", async () => {
     const fake = fakeDatabase(MINIMUM_SCHEMA_VERSION, enqueueRow);
     const queue = new Queue(fake.database);

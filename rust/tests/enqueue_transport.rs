@@ -16,8 +16,9 @@ use uuid::Uuid;
 use workhorse::compatibility::CompatibilityCode;
 use workhorse::contracts::{TaskContractVersion, TaskTypeContracts};
 use workhorse::{
-    EnqueueBind, EnqueueClient, EnqueueColumnType, EnqueueOptions, EnqueueOutcome, EnqueueQuery,
-    EnqueueRequest, EnqueueRow, EnqueueTransport, EnqueueValue, Error, Idempotency, Queue,
+    Debounce, DebounceSchedule, EnqueueBind, EnqueueClient, EnqueueColumnType, EnqueueOptions,
+    EnqueueOutcome, EnqueueQuery, EnqueueRequest, EnqueueRow, EnqueueTransport, EnqueueValue,
+    Error, Idempotency, Queue, Throttle,
 };
 
 fn assert_send<T: Future + Send>(future: T) -> T {
@@ -102,6 +103,26 @@ async fn mutable_non_sync_transport_restores_batch_order_and_prepares_values() {
 }
 
 #[tokio::test]
+async fn a_batch_sends_only_budget_costs_above_one() {
+    let client = EnqueueClient::new("default");
+    let rows = (1..=4).map(|ordinal| result(ordinal, Uuid::new_v4())).collect();
+    let mut transport = Scripted::new(vec![Ok(compatible()), Ok(rows)]);
+    let mut requests = vec![EnqueueRequest::new("task", json!({})); 4];
+    for (request, cost) in requests.iter_mut().zip([None, Some(1), Some(2), Some(1_000_000)]) {
+        request.options.budget = Some("vendor".into());
+        request.options.budget_cost = cost;
+    }
+    requests[2].options.debounce = Some(Debounce::new("debounce", 1000, DebounceSchedule::Reset));
+    requests[3].options.throttle = Some(Throttle::new("throttle", 1000));
+    client.enqueue_many(&mut transport, requests).await.unwrap();
+    let batch = &transport.documents[0];
+    assert!(batch[0].get("budgetCost").is_none());
+    assert_eq!(batch[0], batch[1]);
+    assert_eq!(batch[2]["budgetCost"], 2);
+    assert_eq!(batch[3]["budgetCost"], 1_000_000);
+}
+
+#[tokio::test]
 async fn shared_decoder_rejects_invalid_stale_and_incomplete_shapes() {
     let valid = result(1, Uuid::new_v4());
     let mut invalid = vec![vec![], vec![valid.clone(), valid.clone()]];
@@ -143,6 +164,23 @@ async fn invalid_options_and_empty_or_oversized_batches_never_touch_transport() 
     let client = EnqueueClient::new("invalid");
     let mut transport = Scripted::new(vec![]);
     assert!(client.enqueue_many(&mut transport, vec![]).await.unwrap().is_empty());
+    for (budget, cost) in [
+        (None, 0),
+        (None, 1),
+        (Some(""), 2),
+        (Some("vendor"), -1),
+        (Some("vendor"), 0),
+        (Some("vendor"), 1_000_001),
+    ] {
+        let mut options = EnqueueOptions::default();
+        options.budget = budget.map(Into::into);
+        options.budget_cost = Some(cost);
+        let error = client.enqueue(&mut transport, "task", &json!({}), options).await.unwrap_err();
+        assert!(matches!(&error, Error::InvalidArgument(_)));
+        if budget.is_none() {
+            assert!(error.to_string().contains("requires a named budget"));
+        }
+    }
     for max_attempts in [-1, 101] {
         let mut options = EnqueueOptions::default();
         options.max_attempts = max_attempts;

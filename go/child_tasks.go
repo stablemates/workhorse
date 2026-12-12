@@ -103,6 +103,7 @@ type childEnqueueInput struct {
 	Deadline             *string  `json:"deadline"`
 	ConcurrencyKey       any      `json:"concurrencyKey"`
 	Budget               any      `json:"budget"`
+	BudgetCost           int      `json:"budgetCost,omitempty"`
 	ExecutionTimeoutMS   any      `json:"executionTimeoutMs"`
 	MaxAttempts          int      `json:"maxAttempts"`
 	RetryPolicy          any      `json:"retryPolicy"`
@@ -654,6 +655,7 @@ func (handler *HandlerContext) serializeChildRequest(
 		SensitivePayloadKeys: []string{}, SensitiveResultKeys: []string{},
 		TraceContext: handler.Task.TraceContext, ConcurrencyKey: nilIfEmpty(options.ConcurrencyKey),
 		Budget:             nilIfEmpty(options.Budget),
+		BudgetCost:         wireBudgetCost(options.BudgetCost),
 		ExecutionTimeoutMS: nilIfZero(options.ExecutionTimeoutMS), MaxAttempts: maxAttempts,
 		RetryPolicy: options.RetryPolicy, Tags: append([]string{}, options.Tags...),
 	}

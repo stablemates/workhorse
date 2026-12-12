@@ -359,6 +359,7 @@ Workhorse.EnqueueOptions: public Workhorse.Dependencies? Dependencies { get; ini
 Workhorse.EnqueueOptions: public Workhorse.Idempotency? Idempotency { get; init; }
 Workhorse.EnqueueOptions: public Workhorse.RetryPolicy? RetryPolicy { get; init; }
 Workhorse.EnqueueOptions: public Workhorse.Throttle? Throttle { get; init; }
+Workhorse.EnqueueOptions: public int? BudgetCost { get; init; }
 Workhorse.EnqueueOptions: public int? MaxAttempts { get; init; }
 Workhorse.EnqueueOptions: public int? Priority { get; init; }
 Workhorse.EnqueueOptions: public string? Budget { get; init; }

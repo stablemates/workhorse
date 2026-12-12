@@ -179,6 +179,8 @@ interface EnqueueBaseOptions {
   concurrencyKey?: string;
   /** Named budget shared across queues. A name with no synchronized budget imposes no limit. */
   budget?: string;
+  /** Tokens per start from the named budget only. Requires `budget`. An integer from 1 (default) through 1,000,000. */
+  budgetCost?: number;
   runAt?: Date;
   /** Absolute wall-clock deadline. Reaching it is terminal even when retry budget remains. */
   deadline?: Date;
@@ -260,7 +262,7 @@ export interface ConcurrencyPolicy {
 
 /** One continuously refilled token bucket. PostgreSQL supplies the clock for every refill. */
 export interface RateLimit {
-  /** Tokens added during each interval. One token admits one task start. */
+  /** Tokens added during each interval. Only a named budget can charge more than one token per start. */
   limit: number;
   intervalMs: number;
   /** Maximum tokens retained after idle time. */
@@ -329,11 +331,16 @@ export interface BudgetStatus extends Budget {
   active: number;
   /** Refilled tokens, or null when the budget has no rate limit. */
   availableTokens: number | null;
-  /** True when the next start naming this budget would be refused right now. */
+  /** True when this budget cannot admit a start that costs one token. */
   saturated: boolean;
-  /** Sampled ready rows naming a saturated budget. Zero when the budget has capacity. */
+  /** Sampled ready tasks blocked by this budget, including tasks that cost more than the burst. */
   blockedReady: number;
+  /** Sampled ready tasks that fit the burst but need more tokens than are available. */
+  waitingForTokens?: number;
+  /** Sampled ready tasks that cost more than the current burst. */
+  aboveBurst?: number;
   cooldownUntil: Date | null;
+  /** When one token can be available, not when a task with a higher cost can start. */
   nextEligibleAt: Date | null;
   sampleCapped: boolean;
   budgetSetCapped: boolean;
@@ -952,6 +959,10 @@ export interface TaskSnapshot<TResult extends Json = Json> {
   queue: string;
   type: string;
   concurrencyKey: string | null;
+  /** The budget named by this task, if any. */
+  budget?: string;
+  /** Tokens per start, including a default of 1 when the task names a budget. */
+  budgetCost?: number;
   priority: number;
   payload: Json;
   contractVersion: string | null;
@@ -1191,7 +1202,7 @@ export interface QueueHealthReason {
   budget: number;
   /** Present on per-queue codes: `concurrency-blocked` and `rate-limit-throttled`. */
   queue?: string;
-  /** Present on `budget-blocked`, naming the saturated budget. */
+  /** Present on `budget-blocked`, naming the budget that blocks ready tasks. */
   budgetName?: string;
   /** Present on `maintenance-failing`, naming the routine. */
   routine?: string;

@@ -228,6 +228,7 @@ def serialize_request(
         "dependencies": dependencies,
         "tags": list(options.tags),
     }
+    _add_budget_cost(value, options)
     keyed = options.idempotency or options.debounce or options.throttle
     if options.run_at is not None or keyed is None:
         value["runAt"] = _timestamp(options.run_at or datetime.now(UTC))
@@ -277,12 +278,25 @@ def serialize_child_request(
         "dependencies": None,
         "tags": list(options.tags),
     }
+    _add_budget_cost(value, options)
     if parent.trace_context is not None:
         value["traceContext"] = parent.trace_context
     if options.run_at is not None:
         value["runAt"] = _timestamp(options.run_at)
     _check_storable_request(value)
     return value
+
+
+def _add_budget_cost(value: dict[str, Json], options: EnqueueOptions) -> None:
+    cost = options.budget_cost
+    if cost is None:
+        return
+    if not isinstance(options.budget, str) or not options.budget:
+        raise ValueError("budget_cost requires a named budget")
+    if isinstance(cost, bool) or not isinstance(cost, int) or not 1 <= cost <= 1_000_000:
+        raise ValueError("budget_cost must be an integer between 1 and 1000000")
+    if cost > 1:
+        value["budgetCost"] = cost
 
 
 def _validate_options(options: EnqueueOptions) -> None:

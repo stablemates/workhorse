@@ -244,8 +244,8 @@ class Stablemates::Workhorse::EnqueueIdempotencyConflictError
 
 class Stablemates::Workhorse::EnqueueRequest
   superclass Data
-  members task_type, payload, queue, priority, concurrency_key, budget, run_at, deadline, execution_timeout, max_attempts, retry_policy, tags, idempotency, debounce, throttle, dependencies
-  def initialize(task_type:, payload:, queue: nil, priority: nil, concurrency_key: nil, budget: nil, run_at: nil, deadline: nil, execution_timeout: nil, max_attempts: nil, retry_policy: nil, tags: nil, idempotency: nil, debounce: nil, throttle: nil, dependencies: nil)
+  members task_type, payload, queue, priority, concurrency_key, budget, run_at, deadline, execution_timeout, max_attempts, retry_policy, tags, idempotency, debounce, throttle, dependencies, budget_cost
+  def initialize(task_type:, payload:, queue: nil, priority: nil, concurrency_key: nil, budget: nil, run_at: nil, deadline: nil, execution_timeout: nil, max_attempts: nil, retry_policy: nil, tags: nil, idempotency: nil, debounce: nil, throttle: nil, dependencies: nil, budget_cost: nil)
 
 class Stablemates::Workhorse::EnqueueResult
   superclass Data

@@ -126,11 +126,12 @@ release keeps its body, so a process of an earlier release keeps writing long na
 contract step retires the earlier protocol. The problem then stays at the source for months. With
 the body change, PostgreSQL refuses a longer name from each writer at the commit of the step.
 
-### 6. The SDK schema floor is 118 (amended 2026-12-12)
+### 6. The redrive checks require schema 118 (amended 2026-12-12)
 
-Each SDK of this release requires schema 118. Versions 114 through 117 enforce the size limit,
+The redrive checks require schema 118. Versions 114 through 117 enforce the size limit,
 but cannot identify the blocked source or refuse the copy in a dry run. The amendment below
-explains why the floor rises from 117 to 118. The SDK check covers only the SDK of
+explains why the floor rises from 117 to 118. [ADR 0136](0136-charge-the-full-cost-of-a-named-budget-at-claim.md)
+raises the floor again to 120. The SDK check covers only the SDK of
 this release. The floor makes sure that the database also refuses each other writer, such as a
 process of an earlier release or a direct SQL call.
 

@@ -797,6 +797,14 @@
           "grain": "none",
           "nullable": true,
           "null": "Null when budget is null."
+        },
+        {
+          "name": "budgetCost",
+          "type": "integer",
+          "unit": "count",
+          "grain": "none",
+          "nullable": true,
+          "null": "Null when budget is null."
         }
       ],
       "csvAddedColumns": {

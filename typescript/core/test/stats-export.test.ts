@@ -202,7 +202,20 @@ describe("serializeExport", () => {
   it("writes compact JSON in the fixed member order with one final line feed", () => {
     const document = emptyDocument();
     document.tables.taskSettings.rows = [
-      [1, "top", 3, { type: "fixed", delayMs: 1 }, null, false, 0, null, 2, "enqueue-value"],
+      [
+        1,
+        "top",
+        3,
+        { type: "fixed", delayMs: 1 },
+        null,
+        false,
+        0,
+        null,
+        2,
+        "enqueue-value",
+        null,
+        null,
+      ],
     ];
     const { json, file } = serializeExport(document);
     expect(json.endsWith("}\n")).toBe(true);
@@ -533,8 +546,26 @@ function budgetRow(
 }
 
 /** A top taskSettings row of a pair with the given budget. */
-function settingRow(pairId: number, budget: string | null, budgetId: number | null) {
-  return [pairId, "top", 3, null, null, false, 0, budget, 1, "enqueue-value", budgetId];
+function settingRow(
+  pairId: number,
+  budget: string | null,
+  budgetId: number | null,
+  budgetCost = 1,
+) {
+  return [
+    pairId,
+    "top",
+    3,
+    null,
+    null,
+    false,
+    0,
+    budget,
+    1,
+    "enqueue-value",
+    budgetId,
+    budget === null ? null : budgetCost,
+  ];
 }
 
 describe("serializeExport budget and namespace aliases", () => {
@@ -549,7 +580,7 @@ describe("serializeExport budget and namespace aliases", () => {
       budgetRow(cutBudget, cutSource, 2, 2),
     ];
     document.tables.taskSettings.rows = [
-      settingRow(1, cutBudget, 2),
+      settingRow(1, cutBudget, 2, 25),
       settingRow(1, cutBudget, 3),
       settingRow(1, null, null),
     ];
@@ -560,6 +591,7 @@ describe("serializeExport budget and namespace aliases", () => {
       ["b1", "sync:n2"],
     ]);
     expect(file.tables.taskSettings.rows.map((row) => row[7])).toEqual(["b1", "b3", null]);
+    expect(file.tables.taskSettings.rows.map((row) => row[11])).toEqual([25, 1, null]);
     // The rate limit policy shares namespace 2 with budget 2, and the concurrency policy shares
     // namespace 1 with budget 1: each namespace has two rows, so the id decides.
     expect([file.tables.queues.rows[0]![17], file.tables.queues.rows[0]![22]]).toEqual([

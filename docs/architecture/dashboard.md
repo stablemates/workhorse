@@ -2213,6 +2213,10 @@ From schema version 118, a task type of more than 256 UTF-8 bytes for a new copy
 `BAD_REQUEST` for all three procedures. The error text is `Cannot redrive task <id>: its task type exceeds 256 UTF-8 bytes.`
 The host uses only the source UUID from the typed error. It never sends the type or database diagnostics.
 
+If a new copy costs more than the current budget burst, preview and execution raise a database
+error. The host returns the generic HTTP 500 `INTERNAL_SERVER_ERROR`, not the HTTP 400 response
+that identifies the source of a task type error.
+
 `DashboardRedriveStatus` and `DashboardRedriveCursor` resolve from `./wire`. The status is
 `RedriveStatus` itself, not a hand-copied union.
 
@@ -2400,8 +2404,8 @@ suggests changes. Workhorse applies no change from it. The guide is
 `workhorse.dashboard_stats_export_v1(p_input jsonb)` is `STABLE`, `SECURITY INVOKER`, and runs with
 `jit` and `enable_bitmapscan` off. A bitmap scan reads every index entry of its range before a limit
 applies, and the active leases of one budget have no bound. The function reads base tables, not the
-`dashboard_*_v1` views, and it calls neither `budget_status_v1` nor the rate-limit pressure read of
-`queue_health_v1`, because no limit bounds their work. Hosts serve it as the `statsExport`
+`dashboard_*_v1` views. It does not call `budget_status_v1`, `budget_status_v2` or the rate-limit
+pressure read of `queue_health_v1`, because no limit bounds their work. Hosts serve it as the `statsExport`
 procedure, and `workhorse admin stats-export` calls it. Each host passes the input it validated;
 the function holds every rule.
 
@@ -2535,6 +2539,12 @@ Queue default retry policy. `queues.defaultRetryPolicy` is `queue_control.defaul
 latest call that set or cleared it. An enqueue copies the default into each new task whose request
 has no policy, so `taskSettings.retryPolicy` shows the copied default and cannot tell it from a
 request policy. A task without a policy keeps the default backoff, also after a later default.
+
+Named budget cost. The last column of `taskSettings` is `budgetCost` (type `integer`, unit
+`count`, grain `none`). A `top` row shows the cost per start, including the default of 1, or null
+if the task names no budget. Different costs give different combinations. An `other` row combines
+the remaining settings and has neither a budget name nor a cost. The columns of `budgets` do not
+change.
 
 Error identities. The function groups the failing attempts read once by pair, name, outcome and
 hour. Window functions over that grouping rank the names of each pair and number the identities, so

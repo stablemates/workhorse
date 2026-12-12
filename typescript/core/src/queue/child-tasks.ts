@@ -1,4 +1,5 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
+import { budgetCostValue } from "./budget-cost.js";
 import { queryFencedWrite } from "./fenced-write.js";
 import { WorkhorseError } from "../errors.js";
 import { writeLog, type WorkerLogSink } from "../stdout-log.js";
@@ -215,6 +216,7 @@ export class ChildTasksModule extends QueueModule {
         deadline: options.deadline?.toISOString() ?? null,
         concurrencyKey: options.concurrencyKey ?? null,
         budget: options.budget ?? null,
+        budgetCost: budgetCostValue(options),
         executionTimeoutMs: executionTimeoutValue(options.executionTimeoutMs),
         maxAttempts: maxAttemptsValue(options.maxAttempts),
         retryPolicy: options.retryPolicy ?? null,

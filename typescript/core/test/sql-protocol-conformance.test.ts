@@ -2700,7 +2700,7 @@ describe("SQL protocol conformance fixtures", () => {
     expect(fixtures.compatibility).toContainEqual(
       expect.objectContaining({ id: "current", compatible: true }),
     );
-    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(26);
+    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(28);
   });
 
   // Recreating the compatibility database mid-test waits on the same cluster-wide checkpoint
@@ -3044,7 +3044,9 @@ describe("SQL protocol conformance fixtures", () => {
         fixtures.manifest,
         "requests",
         fixtures.requests.map((fixture) => fixture.id),
-        new Set([fixtures.requests[0]!.id]),
+        new Set(
+          fixtures.requests.map(({ id }) => id).filter((id) => id !== "minimal-enqueue-request"),
+        ),
       ),
     ).toThrow("requests fixtures were not executed: minimal-enqueue-request");
   });

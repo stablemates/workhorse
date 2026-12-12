@@ -1,12 +1,17 @@
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   MINIMUM_SCHEMA_VERSION,
   PROTOCOL_VERSION,
+  SCHEMA_MIGRATIONS,
+  WORKHORSE_SCHEMA_BASELINE_VERSION,
   WORKHORSE_SCHEMA_VERSION,
 } from "../src/schema.js";
+import { applySchemaMigrationPlan } from "../src/schema-migrations.js";
+import { createDatabaseTestHarness } from "./support/db.js";
 import { createIntegrationTestContext } from "./support/integration.js";
 import { runCliScript } from "./support/cli-process.js";
 
@@ -122,12 +127,11 @@ describe("database CLI output", () => {
  * Leave an invalid index named `task_runtime_active_queue_shard_idx`, as a failed concurrent build
  * of migration 0102 does. A unique concurrent build on duplicate rows fails and keeps its index.
  */
-async function leaveInvalidShardIndex(): Promise<void> {
-  await pool.query("DROP INDEX workhorse.task_runtime_active_queue_shard_idx");
-  await pool.query("CREATE TABLE workhorse.invalid_index_probe (value integer)");
-  await pool.query("INSERT INTO workhorse.invalid_index_probe VALUES (1), (1)");
+async function leaveInvalidShardIndex(database: typeof pool): Promise<void> {
+  await database.query("CREATE TABLE workhorse.invalid_index_probe (value integer)");
+  await database.query("INSERT INTO workhorse.invalid_index_probe VALUES (1), (1)");
   await expect(
-    pool.query(
+    database.query(
       "CREATE UNIQUE INDEX CONCURRENTLY task_runtime_active_queue_shard_idx ON workhorse.invalid_index_probe (value)",
     ),
   ).rejects.toMatchObject({ code: "23505" });
@@ -143,7 +147,8 @@ async function repairShardIndex(): Promise<void> {
 
 describe("an invalid Workhorse index", () => {
   it("is reported by schema status with its drop statement and the step that builds it", async () => {
-    await leaveInvalidShardIndex();
+    await pool.query("DROP INDEX workhorse.task_runtime_active_queue_shard_idx");
+    await leaveInvalidShardIndex(pool);
     try {
       const json = await runCli(["schema", "status", `--database-url=${databaseUrl}`, "--json"]);
       // An invalid index refuses nothing, so the exit code stays the one of a healthy database.
@@ -178,89 +183,72 @@ describe("an invalid Workhorse index", () => {
       await repairShardIndex();
     }
   });
+});
+
+describe("migration 0102", () => {
+  const migration = createDatabaseTestHarness(new URL("?migration", import.meta.url).href, {
+    schemaProvisioning: "install",
+  });
+  beforeAll(migration.setup);
+  afterAll(migration.teardown);
+  beforeEach(async () => {
+    await migration.pool.query("DROP SCHEMA workhorse CASCADE");
+    await migration.pool.query(
+      await readFile(path.join(repository, "sql", "releases", "0091.sql"), "utf8"),
+    );
+    await applySchemaMigrationPlan(migration.pool, {
+      baselineVersion: WORKHORSE_SCHEMA_BASELINE_VERSION,
+      currentVersion: 100,
+      steps: SCHEMA_MIGRATIONS.filter((step) => step.toVersion <= 100),
+      readStep: (file) => readFile(path.join(repository, "sql", "migrations", file), "utf8"),
+    });
+  });
 
   it("stops migration 0102 at its guard, and schema migrate prints the instruction of the guard", async () => {
-    await leaveInvalidShardIndex();
-    // Bring the schema back to the starting version of migration 0102, with its record removed.
-    // Remove the record of each step from 0102 on, so a migrate run applies each of them again.
-    const recorded = await pool.query<{ version: number; description: string }>(
-      "DELETE FROM workhorse.schema_migration WHERE version >= 101 RETURNING version, description",
+    await leaveInvalidShardIndex(migration.pool);
+    const status = await runCli(["schema", "status", `--database-url=${migration.databaseUrl}`]);
+    expect(status.stdout).toContain(
+      'Then run "workhorse schema migrate". Migration 0102-index-the-active-leases-of-each-admission-shard.sql builds the index again.',
     );
-    await pool.query("UPDATE workhorse.schema_version SET version = 100");
-    try {
-      const status = await runCli(["schema", "status", `--database-url=${databaseUrl}`]);
-      expect(status.stdout).toContain(
-        'Then run "workhorse schema migrate". Migration 0102-index-the-active-leases-of-each-admission-shard.sql builds the index again.',
-      );
 
-      const failed = await runCli(["schema", "migrate", `--database-url=${databaseUrl}`]);
-      expect(failed.code).toBe(1);
-      // A script can match the first line, so it stays as it was.
-      expect(failed.stderr.split("\n")[0]).toBe(
-        "Error: Workhorse migration 0102-index-the-active-leases-of-each-admission-shard.sql failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning",
-      );
-      expect(failed.stderr).toContain(
-        "Cause: workhorse.task_runtime_active_queue_shard_idx is invalid after an earlier failed build. " +
-          "Run DROP INDEX CONCURRENTLY IF EXISTS workhorse.task_runtime_active_queue_shard_idx, then run the migration again. " +
-          "(SQLSTATE 55000)",
-      );
-      expect(failed.stderr).not.toContain(databaseUrl);
+    const failed = await runCli(["schema", "migrate", `--database-url=${migration.databaseUrl}`]);
+    expect(failed.code).toBe(1);
+    // A script can match the first line, so it stays as it was.
+    expect(failed.stderr.split("\n")[0]).toBe(
+      "Error: Workhorse migration 0102-index-the-active-leases-of-each-admission-shard.sql failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning",
+    );
+    expect(failed.stderr).toContain(
+      "Cause: workhorse.task_runtime_active_queue_shard_idx is invalid after an earlier failed build. " +
+        "Run DROP INDEX CONCURRENTLY IF EXISTS workhorse.task_runtime_active_queue_shard_idx, then run the migration again. " +
+        "(SQLSTATE 55000)",
+    );
+    expect(failed.stderr).not.toContain(migration.databaseUrl);
 
-      // The instruction of the guard is the repair: drop the index, then migrate again.
-      await pool.query("DROP TABLE workhorse.invalid_index_probe");
-      const repaired = await runCli(["schema", "migrate", `--database-url=${databaseUrl}`]);
-      expect(repaired.stderr).toBe("");
-      expect(repaired.stdout).toContain(
-        `Migrated Workhorse schema v100 to v${WORKHORSE_SCHEMA_VERSION}.`,
-      );
-    } finally {
-      await repairShardIndex();
-      await pool.query("UPDATE workhorse.schema_version SET version = $1", [
-        WORKHORSE_SCHEMA_VERSION,
-      ]);
-      for (const row of recorded.rows) {
-        await pool.query(
-          "INSERT INTO workhorse.schema_migration (version, description) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-          [row.version, row.description],
-        );
-      }
-    }
+    // The instruction of the guard is the repair: drop the index, then migrate again.
+    await migration.pool.query("DROP TABLE workhorse.invalid_index_probe");
+    const repaired = await runCli(["schema", "migrate", `--database-url=${migration.databaseUrl}`]);
+    expect(repaired.code).toBe(0);
+    expect(repaired.stderr).toBe("");
+    expect(repaired.stdout).toContain(
+      `Migrated Workhorse schema v100 to v${WORKHORSE_SCHEMA_VERSION}.`,
+    );
   });
 
   // DETAIL of a constraint violation quotes the failing row, and a row can hold a credential.
   it("withholds a DETAIL that quotes a row when a step fails", async () => {
     const sentinel = "postgres://probe:REVIEW_SECRET_SENTINEL@db.invalid/example";
-    // Remove the record of each step from 0102 on, so a migrate run applies each of them again.
-    const recorded = await pool.query<{ version: number; description: string }>(
-      "DELETE FROM workhorse.schema_migration WHERE version >= 101 RETURNING version, description",
-    );
-    await pool.query("UPDATE workhorse.schema_version SET version = 100");
-    await pool.query("ALTER TABLE workhorse.schema_version ADD COLUMN probe_value text");
-    await pool.query("UPDATE workhorse.schema_version SET probe_value = $1", [sentinel]);
-    await pool.query(
+    await migration.pool.query("ALTER TABLE workhorse.schema_version ADD COLUMN probe_value text");
+    await migration.pool.query("UPDATE workhorse.schema_version SET probe_value = $1", [sentinel]);
+    await migration.pool.query(
       "ALTER TABLE workhorse.schema_version ADD CONSTRAINT probe_stop CHECK (version <= 100)",
     );
-    try {
-      const failed = await runCli(["schema", "migrate", `--database-url=${databaseUrl}`]);
-      expect(failed.code).toBe(1);
-      expect(failed.stderr).toContain('violates check constraint "probe_stop" (SQLSTATE 23514)');
-      expect(failed.stderr).toContain(
-        "Detail: withheld, because it can quote the values of a row or an input",
-      );
-      expect(failed.stderr).not.toContain("REVIEW_SECRET_SENTINEL");
-    } finally {
-      await pool.query("ALTER TABLE workhorse.schema_version DROP CONSTRAINT IF EXISTS probe_stop");
-      await pool.query("ALTER TABLE workhorse.schema_version DROP COLUMN IF EXISTS probe_value");
-      await pool.query("UPDATE workhorse.schema_version SET version = $1", [
-        WORKHORSE_SCHEMA_VERSION,
-      ]);
-      for (const row of recorded.rows) {
-        await pool.query(
-          "INSERT INTO workhorse.schema_migration (version, description) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-          [row.version, row.description],
-        );
-      }
-    }
+    const failed = await runCli(["schema", "migrate", `--database-url=${migration.databaseUrl}`]);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain('violates check constraint "probe_stop" (SQLSTATE 23514)');
+    expect(failed.stderr).toContain(
+      "Detail: withheld, because it can quote the values of a row or an input",
+    );
+    expect(failed.stderr).not.toContain("REVIEW_SECRET_SENTINEL");
   });
 
   // A step can fail with a connection SQLSTATE, for example when the server ends the session. The
@@ -268,53 +256,29 @@ describe("an invalid Workhorse index", () => {
   it.each(["08006", "28000", "3D000"])(
     "names the failed step when its cause has the connection SQLSTATE %s",
     async (sqlState) => {
-      // Remove the record of each step from 0102 on, so a migrate run applies each of them again.
-      const recorded = await pool.query<{ version: number; description: string }>(
-        "DELETE FROM workhorse.schema_migration WHERE version >= 101 RETURNING version, description",
-      );
-      await pool.query("UPDATE workhorse.schema_version SET version = 100");
-      await pool.query(`CREATE FUNCTION workhorse.probe_session_end() RETURNS trigger
+      await migration.pool.query(`CREATE FUNCTION workhorse.probe_session_end() RETURNS trigger
         LANGUAGE plpgsql AS $$
         BEGIN
           RAISE EXCEPTION 'probe: the session ended' USING ERRCODE = '${sqlState}';
         END
       $$`);
-      await pool.query(
+      await migration.pool.query(
         "CREATE TRIGGER probe_session_end BEFORE UPDATE ON workhorse.schema_version FOR EACH ROW EXECUTE FUNCTION workhorse.probe_session_end()",
       );
-      try {
-        const failed = await runCli(["schema", "migrate", `--database-url=${databaseUrl}`]);
-        expect(failed.code).toBe(1);
-        expect(failed.stderr.split("\n")[0]).toBe(
-          "Error: Workhorse migration 0102-index-the-active-leases-of-each-admission-shard.sql failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning",
-        );
-        expect(failed.stderr).toContain(`Cause: probe: the session ended (SQLSTATE ${sqlState})`);
-        expect(failed.stderr).not.toContain("PostgreSQL refused the connection");
-      } finally {
-        await pool.query("DROP TRIGGER IF EXISTS probe_session_end ON workhorse.schema_version");
-        await pool.query("DROP FUNCTION IF EXISTS workhorse.probe_session_end()");
-        await pool.query("UPDATE workhorse.schema_version SET version = $1", [
-          WORKHORSE_SCHEMA_VERSION,
-        ]);
-        for (const row of recorded.rows) {
-          await pool.query(
-            "INSERT INTO workhorse.schema_migration (version, description) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            [row.version, row.description],
-          );
-        }
-      }
+      const failed = await runCli(["schema", "migrate", `--database-url=${migration.databaseUrl}`]);
+      expect(failed.code).toBe(1);
+      expect(failed.stderr.split("\n")[0]).toBe(
+        "Error: Workhorse migration 0102-index-the-active-leases-of-each-admission-shard.sql failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning",
+      );
+      expect(failed.stderr).toContain(`Cause: probe: the session ended (SQLSTATE ${sqlState})`);
+      expect(failed.stderr).not.toContain("PostgreSQL refused the connection");
     },
   );
 
   // A closed socket gives the driver error `Connection terminated unexpectedly`, which has no
   // SQLSTATE. A proxy closes the connection when the step sends its statement (SM-2048).
   it("names the failed step and the reason when the connection closes during the step", async () => {
-    // Remove the record of each step from 0102 on, so a migrate run applies each of them again.
-    const recorded = await pool.query<{ version: number; description: string }>(
-      "DELETE FROM workhorse.schema_migration WHERE version >= 101 RETURNING version, description",
-    );
-    await pool.query("UPDATE workhorse.schema_version SET version = 100");
-    const backend = new URL(databaseUrl);
+    const backend = new URL(migration.databaseUrl);
     const sockets = new Set<net.Socket>();
     let cut = false;
     const proxy = net.createServer((front) => {
@@ -345,7 +309,7 @@ describe("an invalid Workhorse index", () => {
     try {
       const address = proxy.address();
       if (address === null || typeof address === "string") throw new Error("no proxy port");
-      const proxied = new URL(databaseUrl);
+      const proxied = new URL(migration.databaseUrl);
       proxied.hostname = "127.0.0.1";
       proxied.port = String(address.port);
       const failed = await runCli(["schema", "migrate", `--database-url=${proxied.href}`]);
@@ -359,22 +323,13 @@ describe("an invalid Workhorse index", () => {
       for (const socket of sockets) socket.destroy();
       proxy.close();
       await once(proxy, "close");
-      await pool.query("UPDATE workhorse.schema_version SET version = $1", [
-        WORKHORSE_SCHEMA_VERSION,
-      ]);
-      for (const row of recorded.rows) {
-        await pool.query(
-          "INSERT INTO workhorse.schema_migration (version, description) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-          [row.version, row.description],
-        );
-      }
     }
   });
 
   // Before any step runs, a wrong database name is a fault in the URL, so it keeps its sentence.
   // The sentence has a fixed reason and not the server text, which names the database.
   it("keeps the connection sentence when the database does not exist before any step", async () => {
-    const missing = new URL(databaseUrl);
+    const missing = new URL(migration.databaseUrl);
     missing.pathname = "/workhorse_probe_database_that_does_not_exist";
     const failed = await runCli(["schema", "migrate", `--database-url=${missing.href}`]);
     expect(failed.code).toBe(1);
@@ -387,42 +342,24 @@ describe("an invalid Workhorse index", () => {
   // A data exception quotes the input in its message, for example a stored value that a step casts.
   it("withholds the message of a data exception when a step fails", async () => {
     const sentinel = "postgres://probe:REVIEW_SECRET_SENTINEL@db.invalid/example";
-    // Remove the record of each step from 0102 on, so a migrate run applies each of them again.
-    const recorded = await pool.query<{ version: number; description: string }>(
-      "DELETE FROM workhorse.schema_migration WHERE version >= 101 RETURNING version, description",
-    );
-    await pool.query("UPDATE workhorse.schema_version SET version = 100");
-    await pool.query(`CREATE FUNCTION workhorse.probe_cast() RETURNS trigger LANGUAGE plpgsql AS $$
+    await migration.pool
+      .query(`CREATE FUNCTION workhorse.probe_cast() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         PERFORM '${sentinel}'::integer;
         RETURN NEW;
       END
     $$`);
-    await pool.query(
+    await migration.pool.query(
       "CREATE TRIGGER probe_cast BEFORE UPDATE ON workhorse.schema_version FOR EACH ROW EXECUTE FUNCTION workhorse.probe_cast()",
     );
-    try {
-      const failed = await runCli(["schema", "migrate", `--database-url=${databaseUrl}`]);
-      expect(failed.code).toBe(1);
-      expect(failed.stderr.split("\n")[0]).toBe(
-        "Error: Workhorse migration 0102-index-the-active-leases-of-each-admission-shard.sql failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning",
-      );
-      expect(failed.stderr).toContain(
-        "Cause: withheld, because it can quote the values of a row or an input (SQLSTATE 22P02)",
-      );
-      expect(failed.stderr).not.toContain("REVIEW_SECRET_SENTINEL");
-    } finally {
-      await pool.query("DROP TRIGGER IF EXISTS probe_cast ON workhorse.schema_version");
-      await pool.query("DROP FUNCTION IF EXISTS workhorse.probe_cast()");
-      await pool.query("UPDATE workhorse.schema_version SET version = $1", [
-        WORKHORSE_SCHEMA_VERSION,
-      ]);
-      for (const row of recorded.rows) {
-        await pool.query(
-          "INSERT INTO workhorse.schema_migration (version, description) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-          [row.version, row.description],
-        );
-      }
-    }
+    const failed = await runCli(["schema", "migrate", `--database-url=${migration.databaseUrl}`]);
+    expect(failed.code).toBe(1);
+    expect(failed.stderr.split("\n")[0]).toBe(
+      "Error: Workhorse migration 0102-index-the-active-leases-of-each-admission-shard.sql failed part-way and rolled nothing back; the schema is still at its starting version and the body reruns from the beginning",
+    );
+    expect(failed.stderr).toContain(
+      "Cause: withheld, because it can quote the values of a row or an input (SQLSTATE 22P02)",
+    );
+    expect(failed.stderr).not.toContain("REVIEW_SECRET_SENTINEL");
   });
 });

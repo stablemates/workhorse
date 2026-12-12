@@ -499,6 +499,7 @@ describe("statistics export source audit", () => {
       "task.queue_name",
       "stats_export_label_key_internal_v1(task.task_type",
       "stats_export_label_key_internal_v1(task.budget_name",
+      "task.budget_name",
       "stats_export_label_key_internal_v1(task.concurrency_key",
       "stored.queue_name",
       "stored.queue_name",

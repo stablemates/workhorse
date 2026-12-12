@@ -441,6 +441,7 @@ describe("schema installation", () => {
         ORDER BY name`,
     );
     expect(versioned.rows).toEqual([
+      { name: "budget_status_v2" },
       { name: "cancel_task_group_v2" },
       { name: "claim_many_v2" },
       { name: "claim_policy_batch_v2" },
@@ -856,6 +857,8 @@ describe("schema installation", () => {
         description:
           "report the source of a redrive task type refusal and check new copies in dry runs",
       },
+      { version: 119, description: "charge the full cost of a named budget at claim" },
+      { version: 120, description: "validate the budget cost of each task" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(
