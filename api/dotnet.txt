@@ -421,6 +421,7 @@ Workhorse.FastTierUnsupportedException: public string Queue { get; }
 
 public abstract class Workhorse.HandlerContext
 Workhorse.HandlerContext: public System.Threading.CancellationToken CancellationToken { get; }
+Workhorse.HandlerContext: public System.Threading.Tasks.Task ContinueAsNewAsync<T>(T payload)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task SleepAsync(string name, System.TimeSpan duration)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task SleepUntilAsync(string name, System.DateTimeOffset time)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string, System.Text.Json.JsonElement>> RunChildrenAllAsync(System.Collections.Generic.IReadOnlyList<Workhorse.ChildRequest> children)

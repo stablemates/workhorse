@@ -21,6 +21,7 @@ import type {
 
 const DURABLE_WAIT_SUSPENSION = Symbol("workhorse.durableWaitSuspension");
 const CHILD_TASK_SUSPENSION = Symbol("workhorse.childTaskSuspension");
+const CONTINUED = Symbol("workhorse.continued");
 // Bounds on the wait before asking PostgreSQL again whether a local expiry has arrived.
 const EXPIRATION_RETRY_MIN_MS = 5;
 const EXPIRATION_RETRY_MAX_MS = 1_000;
@@ -136,6 +137,15 @@ export class TaskAttempt {
   markStaleCheckpoint(error: Error): void {
     this.stop();
     this.abort(error);
+  }
+
+  continued = false;
+
+  finishContinuation(): never {
+    this.continued = true;
+    this.arbiter.submit("completed");
+    this.controller.abort(CONTINUED);
+    throw CONTINUED;
   }
 
   readonly arbiter = new AttemptOutcomeArbiter();
@@ -272,7 +282,9 @@ export class TaskAttempt {
 
   /** Whether `value` is the signal that {@link suspend} throws, not an error that wraps it. */
   isSuspensionSignal(value: unknown): boolean {
-    return value === DURABLE_WAIT_SUSPENSION || value === CHILD_TASK_SUSPENSION;
+    return (
+      value === DURABLE_WAIT_SUSPENSION || value === CHILD_TASK_SUSPENSION || value === CONTINUED
+    );
   }
 
   /** Stop renewing the lease and cancel the local expiration timer. */

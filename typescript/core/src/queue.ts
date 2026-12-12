@@ -79,6 +79,8 @@ import {
   CheckpointInputConflictError,
   CheckpointLeaseLostError,
   CheckpointValueSizeLimitError,
+  ContinuationLeaseLostError,
+  ContinuationLimitExceededError,
   CooldownLeaseLostError,
   ProgressLeaseLostError,
   ProgressRateLimitError,
@@ -213,6 +215,8 @@ export {
   ChildLeaseLostError,
   ChildLimitExceededError,
   ChildResultLimitExceededError,
+  ContinuationLeaseLostError,
+  ContinuationLimitExceededError,
   CooldownLeaseLostError,
   DependencyCycleError,
   DependencyLimitExceededError,
@@ -1134,6 +1138,11 @@ export class Queue {
     } finally {
       client.release(discard);
     }
+  }
+
+  async continueAsNew(task: ClaimedTask, workerId: string, payload: Json): Promise<string> {
+    await this.checkSchema();
+    return this.modules.checkpointsProgressWaits.continueAsNew(task, workerId, payload);
   }
 
   async [workerCooldown](

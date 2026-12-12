@@ -99,6 +99,12 @@ func (err *WaitConflictError) Error() string {
 	return fmt.Sprintf(waitConflictErrorFormat, err.WaitName, err.TaskID)
 }
 
+type ContinuationLimitExceededError struct{ TaskID string }
+
+func (err *ContinuationLimitExceededError) Error() string {
+	return fmt.Sprintf(continuationLimitErrorFormat, err.TaskID)
+}
+
 // WaitLimitExceededError identifies a task that already owns the supported number of waits.
 type WaitLimitExceededError struct{ TaskID string }
 
@@ -206,6 +212,7 @@ type HandlerContext struct {
 	child         sync.Mutex
 	children      map[childCallKey]*childCall
 	suspended     atomic.Bool
+	continued     atomic.Bool
 	// taskGroup guards the group read and the member-add queue of this activation.
 	taskGroup      sync.Mutex
 	taskGroupRead  bool
@@ -280,6 +287,56 @@ func (handler *HandlerContext) rejectOnFastTier(feature string) error {
 		return nil
 	}
 	return &FastTierUnsupportedError{Queue: handler.Task.Queue, Feature: feature}
+}
+
+func (handler *HandlerContext) ContinueAsNew(payload any) error {
+	if err := handler.rejectOnFastTier(fastTierContinuationFeature); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	handler.checkpoint.Lock()
+	if handler.permits.turn == nil {
+		handler.permits.turn = make(chan struct{}, 1)
+		handler.permits.failed = make(chan struct{})
+	}
+	turn := handler.permits.turn
+	handler.checkpoint.Unlock()
+	select {
+	case turn <- struct{}{}:
+		defer func() { <-turn }()
+	default:
+		return errors.New(continuationBusyMessage)
+	}
+	if err := handler.admissionCause(); err != nil {
+		return err
+	}
+	if handler.permits.pending() != nil {
+		return errors.New(continuationBusyMessage)
+	}
+	rows, err := queryFencedWrite(handler.context, handler.executor, protocolStatementRegistry[continueAsNewStatementName],
+		handler.Task.ID, handler.workerID, handler.Task.FenceToken, encoded)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return errors.New(invalidContinuationResultMessage)
+	}
+	switch status := rows[0][rowStatusField]; status {
+	case durableStaleValue:
+		return ErrLeaseLost
+	case durableLimitExceededValue:
+		return &ContinuationLimitExceededError{TaskID: handler.Task.ID}
+	case continuationContinuedValue, continuationReplayedValue:
+		handler.continued.Store(true)
+		handler.suspended.Store(true)
+		handler.cancel(errDurableWaitSuspension)
+		return errDurableWaitSuspension
+	default:
+		return fmt.Errorf(continuationRefusalFormat, status)
+	}
 }
 
 func (handler *HandlerContext) Cooldown(budgetName string, delay time.Duration) (*time.Time, error) {

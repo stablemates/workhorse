@@ -676,6 +676,100 @@ describe("schema migrations", () => {
     expect(drift.map((finding) => formatSignatureDrift(finding))).toEqual([]);
   });
 
+  it("continues active versioned and unversioned tasks after a populated upgrade", async () => {
+    const database = releaseDatabase.pool;
+    await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    await database.query(await readFile(path.join(repository, "sql/releases/0112.sql"), "utf8"));
+    await applySchemaMigrationPlan(database, {
+      baselineVersion: WORKHORSE_SCHEMA_BASELINE_VERSION,
+      currentVersion: 132,
+      steps: SCHEMA_MIGRATIONS.filter((step) => step.toVersion <= 132),
+      readStep: (file) => readFile(path.join(repository, "sql/migrations", file), "utf8"),
+    });
+    await database.query("SELECT * FROM workhorse.enqueue_many_v2($1)", [
+      JSON.stringify([
+        { queue: "pages", type: "pinned", payload: 1, handlerVersion: "blue" },
+        { queue: "pages", type: "legacy", payload: 1 },
+        { queue: "reports", type: "parent", payload: 1, handlerVersion: "green" },
+      ]),
+    ]);
+    const claim = `SELECT task_id, task_type, fence_token FROM workhorse.claim_many_v3('pages','owner',2,60000,NULL,'{"pinned":"blue"}')`;
+    const active = await database.query(claim);
+    expect(active.rows).toHaveLength(2);
+    const pinned = active.rows.find((task) => task.task_type === "pinned");
+    const send = () =>
+      database.query(
+        "SELECT status FROM workhorse.send_inbox_signal_v1($1,'review','42','key','sender','blue')",
+        [pinned.task_id],
+      );
+    expect((await send()).rows).toEqual([{ status: "accepted" }]);
+    const parent = (
+      await database.query(
+        `SELECT task_id, fence_token FROM workhorse.claim_many_v3('reports','owner',1,60000,NULL,'{"parent":"green"}')`,
+      )
+    ).rows[0];
+    const child = (
+      await database.query(
+        "SELECT child_task_id FROM workhorse.create_child_v3($1,'owner',$2,'part',$3::jsonb,'estimate')",
+        [
+          parent.task_id,
+          parent.fence_token,
+          JSON.stringify({ queue: "parts", type: "part", payload: 1, cancelWithParent: true }),
+        ],
+      )
+    ).rows[0];
+    await database.query("SELECT * FROM workhorse.cancel_v1($1,'operator','stop')", [
+      parent.task_id,
+    ]);
+    const pending = async () =>
+      (
+        await database.query(
+          `SELECT edge.child_task_id, edge.join_name, pending.reason FROM workhorse.task_child edge
+       JOIN workhorse.pending_child_cancellation pending USING (child_task_id)`,
+        )
+      ).rows;
+    const expected = [
+      { child_task_id: child.child_task_id, join_name: "estimate", reason: "stop" },
+    ];
+    expect(await pending()).toEqual(expected);
+    await migrateSchema(database);
+    expect(await pending()).toEqual(expected);
+    expect((await database.query("SELECT * FROM workhorse.task_continuation")).rows).toEqual([]);
+    expect((await send()).rows).toEqual([{ status: "duplicate" }]);
+    const lease = [pinned.task_id, pinned.fence_token];
+    expect(
+      (
+        await database.query(
+          "SELECT status FROM workhorse.continue_as_new_v1($1,'owner',$2,'2')",
+          lease,
+        )
+      ).rows,
+    ).toEqual([{ status: "unsupported" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT status, payload FROM workhorse.receive_signal_v1($1,'owner',$2,'review','first')",
+          lease,
+        )
+      ).rows,
+    ).toEqual([{ status: "delivered", payload: 42 }]);
+    for (const task of active.rows) {
+      const result = await database.query(
+        "SELECT status FROM workhorse.continue_as_new_v1($1,'owner',$2,'2')",
+        [task.task_id, task.fence_token],
+      );
+      expect(result.rows).toEqual([{ status: "continued" }]);
+    }
+    expect(
+      (
+        await database.query(
+          "SELECT task_type FROM workhorse.claim_many_v2('pages','old',2,30000,NULL)",
+        )
+      ).rows,
+    ).toEqual([{ task_type: "legacy" }]);
+    expect((await database.query(claim)).rows).toMatchObject([{ task_type: "pinned" }]);
+  });
+
   it("keeps prepared 1.3 claims off pinned work after a populated upgrade", async () => {
     const database = releaseDatabase.pool;
     await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");

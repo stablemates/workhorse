@@ -376,6 +376,34 @@ def test_worker_telemetry_never_exports_payloads_or_error_values(database_url: s
     assert retry_span.status.status_code is StatusCode.UNSET
 
 
+def test_swallowed_continuation_reports_success(database_url: str) -> None:
+    LOG_EXPORTER.clear()
+    with psycopg.connect(database_url) as connection:
+        task_id = Queue(connection).enqueue("report", {})
+
+    def swallow(payload: object, context: HandlerContext) -> str:
+        if payload == "next":
+            return "done"
+        with suppress(BaseException):
+            context.continue_as_new("next")
+        return "ignored"
+
+    worker = Worker(worker_pool, worker_name="python-continued")
+    worker.handle("report", swallow)
+    assert worker.run_once()
+    for event in ("workhorse.handler.signal_swallowed", "workhorse.task.execution_finished"):
+        (record,) = [
+            entry
+            for entry in _log_records(event)
+            if entry.attributes["workhorse.task.id"] == task_id
+        ]
+        assert record.attributes["workhorse.handler.outcome"] == "succeeded"
+    assert not any(
+        entry.attributes["workhorse.task.id"] == task_id
+        for entry in _log_records("workhorse.task.completed")
+    )
+
+
 def test_worker_warns_when_a_handler_swallows_a_suspension_signal(database_url: str) -> None:
     SPAN_EXPORTER.clear()
     LOG_EXPORTER.clear()

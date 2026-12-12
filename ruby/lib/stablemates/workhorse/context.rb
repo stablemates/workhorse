@@ -347,6 +347,21 @@ module Stablemates
         saved
       end
 
+      def continue_as_new(payload)
+        durable!("continuation")
+        encoded = Values.json(payload, "payload")
+        live!(:continue_as_new)
+        @gate.continuation do
+          status = write(SqlCatalogue::CONTINUE_AS_NEW_V1, encoded).fetch("status")
+          case status
+          when "limit_exceeded" then raise LimitExceededError.new(:continue_as_new, "continuation")
+          when "continued", "replayed" then suspend(:completed)
+          when "stale" then raise LeaseLostError.new(@task.id, :continue_as_new)
+          else raise Error, "Cannot continue task: #{status}"
+          end
+        end
+      end
+
       def cooldown(budget_name, delay)
         durable!("cooldown")
         name = checked_budget_name(budget_name)

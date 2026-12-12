@@ -95,6 +95,7 @@ await queue.enqueue("order.ship", { orderId }, { queue: "orders", handlerVersion
 4. Keep the old worker until no task needs it. Include tasks that wait and tasks due later.
 
 A retry or a resume requires the original version. So does a copy that you create with redrive.
+Each [continuation](130-durable-waits.md#start-with-a-short-history) keeps that version too.
 If no worker serves that version, the task stays in the queue. Restore a matching worker. Do
 not change the version of a stored task. A child does not inherit its parent's version.
 

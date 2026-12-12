@@ -18,6 +18,8 @@ internal sealed class CheckpointAdmissions(CancellationToken cancellation)
 
     internal Task EnterAsync() => _turn.WaitAsync(Token);
 
+    internal bool TryEnter() => _turn.Wait(0, Token);
+
     internal void Exit() => _turn.Release();
 
     internal bool CanSuspend => Volatile.Read(ref _outstanding) == 0;

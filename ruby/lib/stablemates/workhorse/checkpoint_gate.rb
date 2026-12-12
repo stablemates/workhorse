@@ -35,6 +35,24 @@ module Stablemates
         raise error
       end
 
+      def continuation
+        @lock.synchronize do
+          check!
+          if @turn || @outstanding.positive?
+            raise Error, "Cannot continue during a checkpoint permit or another continuation"
+          end
+          @turn = true
+        end
+        begin
+          yield
+        ensure
+          @lock.synchronize do
+            @turn = false
+            @changed.broadcast
+          end
+        end
+      end
+
       def finish
         @lock.synchronize do
           @closed = true

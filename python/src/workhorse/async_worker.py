@@ -468,7 +468,11 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
             partial(self._call, self._context.run_children_in),
             partial(self._call, self._context.run_children_all_in),
             self.receive_signal,
+            self.continue_as_new,
         )
+
+    async def continue_as_new(self, payload: Json) -> Never:
+        await self._call(self._context.continue_as_new, payload)
 
     async def get_task_group(self) -> TaskGroupLink | None:
         return await self._call(self._context.task_group.get)

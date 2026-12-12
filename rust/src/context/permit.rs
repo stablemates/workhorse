@@ -143,6 +143,68 @@ impl HandlerContext {
         self.shared_checkpoint(name, Some(fingerprint), Some(permit), op).await
     }
 
+    pub(super) async fn continue_with_gate(&self, value: Value) -> Result<(), Error> {
+        let gate = &self.inner.permits;
+        let busy =
+            || Error::invalid("cannot continue during a checkpoint permit or another continuation");
+        let turn = gate.turn.clone().try_lock_owned().map_err(|_| busy())?;
+        self.check(Operation::ContinueAsNew)?;
+        if gate.admissions_closed.is_cancelled() {
+            return Err(Error::invalid(
+                "cannot continue after checkpoint permit admission stopped",
+            ));
+        }
+        if *gate.outstanding.borrow() != 0 {
+            return Err(busy());
+        }
+        let statement = gate.sql.clone().read_owned().await;
+        let context = self.clone();
+        tokio::spawn(
+            async move {
+                let _statement = statement;
+                let _turn = turn;
+                context.check(Operation::ContinueAsNew)?;
+                if context.inner.permits.ended.is_cancelled() {
+                    return Err(Error::invalid("cannot continue after the handler ended"));
+                }
+                context.write_continuation(value).await
+            }
+            .in_current_span()
+            .with_current_subscriber(),
+        )
+        .await
+        .map_err(|error| Error::database(None, None, error))?
+    }
+
+    async fn write_continuation(&self, value: Value) -> Result<(), Error> {
+        let status = self
+            .call_on(
+                self.pool().require_autocommit(),
+                sql::CONTINUE_AS_NEW_V1,
+                "continue_as_new_v1",
+                &[&value],
+            )
+            .await
+            .and_then(|row| super::status(&row))
+            .inspect_err(|error| self.permit_transport_error(error))?;
+        match status.as_str() {
+            "continued" | "replayed" => {
+                self.inner.continued.store(true, Ordering::Release);
+                Err(self.suspend())
+            }
+            reason @ ("unsupported" | "too_large") => {
+                Err(Error::invalid(format!("cannot continue task: {reason}")))
+            }
+            other => {
+                let error = self.refusal(Operation::ContinueAsNew, "continuation", other);
+                if matches!(error, Error::UnexpectedStatus { .. }) {
+                    self.permit_transport_error(&error);
+                }
+                Err(error)
+            }
+        }
+    }
+
     pub(crate) async fn finish_permits(&self) -> Option<HandlerError> {
         let gate = &self.inner.permits;
         gate.ended.cancel();

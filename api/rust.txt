@@ -854,6 +854,7 @@ pub workhorse::Operation::Checkpoint
 pub workhorse::Operation::Claim
 pub workhorse::Operation::Complete
 pub workhorse::Operation::CompleteHumanWait
+pub workhorse::Operation::ContinueAsNew
 pub workhorse::Operation::Cooldown
 pub workhorse::Operation::Enqueue
 pub workhorse::Operation::Fail
@@ -2028,6 +2029,7 @@ impl workhorse::HandlerContext
 pub fn workhorse::HandlerContext::cancellation(&self) -> &workhorse::CancellationToken
 pub async fn workhorse::HandlerContext::checkpoint<T, F, Fut>(&self, name: &str, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
 pub async fn workhorse::HandlerContext::checkpoint_with_input<T, I, F, Fut>(&self, name: &str, input: &I, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, I: serde_core::ser::Serialize + ?core::marker::Sized, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
+pub async fn workhorse::HandlerContext::continue_as_new<T: serde_core::ser::Serialize>(&self, payload: &T) -> core::result::Result<(), workhorse::Error>
 pub async fn workhorse::HandlerContext::cooldown(&self, budget_name: &str, delay: core::time::Duration) -> core::result::Result<core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>, workhorse::Error>
 pub async fn workhorse::HandlerContext::get_progress<T: serde_core::de::DeserializeOwned>(&self) -> core::result::Result<core::option::Option<T>, workhorse::Error>
 pub async fn workhorse::HandlerContext::set_progress<T: serde_core::ser::Serialize>(&self, progress: &T) -> core::result::Result<(), workhorse::Error>

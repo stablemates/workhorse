@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	workhorse "github.com/stablemates/workhorse/go"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // jsonLogRecords returns each JSON record in logs whose event.name is event.
@@ -201,6 +203,96 @@ func TestWorkerWarnsWhenAHandlerSwallowsItsSuspension(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkerReportsContinuationBeforeShutdown(t *testing.T) {
+	exporter := installSpanExporter(t)
+	pool := outcomeTestPool(t, "continuation-shutdown")
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "default")
+	taskID, err := queue.Enqueue(t.Context(), "report", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs lockedBuffer
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue: "default", WorkerName: new("go-continued"),
+		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, stop := context.WithCancel(t.Context())
+	defer stop()
+	worker.Handle("report", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		defer func() {
+			stop()
+			workhorse.WaitForUnregistered(t, worker)
+		}()
+		return nil, handler.ContinueAsNew("next")
+	})
+	if _, err := worker.RunOnce(run); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected the caller's cancellation, got %v", err)
+	}
+	assertWorkerFixtureAttemptOutcomes(t, t.Context(), pool, taskID, []string{"succeeded"})
+	var successors int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM workhorse.task_continuation
+		WHERE predecessor_task_id = $1`, taskID).Scan(&successors); err != nil || successors != 1 {
+		t.Fatalf("expected one successor, got %d: %v", successors, err)
+	}
+	finished := jsonLogRecords(t, logs.String(), "workhorse.task.execution_finished")
+	if len(finished) != 1 || finished[0]["workhorse.handler.outcome"] != "succeeded" || finished[0]["workhorse.task.id"] != taskID {
+		t.Errorf("expected one successful execution: %v", finished)
+	}
+	if len(jsonLogRecords(t, logs.String(), "workhorse.task.completed")) != 0 {
+		t.Error("the worker tried to complete the source again")
+	}
+	handlerSpans := 0
+	for _, span := range exporter.GetSpans() {
+		if span.Name == "workhorse.handler" {
+			handlerSpans++
+		}
+	}
+	if handlerSpans != 1 {
+		t.Fatalf("expected one handler span, got %d", handlerSpans)
+	}
+	span := spanOfTask(t, exporter, "workhorse.handler", taskID)
+	if spanAttribute(span, "workhorse.handler.outcome") != "succeeded" || span.Status.Code == codes.Error || len(recordedExceptionTypes(span)) != 0 {
+		t.Fatalf("expected a successful handler span: %v %v %v", span.Attributes, span.Status, span.Events)
+	}
+}
+
+func TestWorkerSwallowedContinuationReportsSuccess(t *testing.T) {
+	ctx := t.Context()
+	pool := outcomeTestPool(t, "swallowed-continuation")
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "default")
+	taskID, err := queue.Enqueue(ctx, "report", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs lockedBuffer
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
+		Queue: "default", WorkerName: new("go-continued"),
+		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Handle("report", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		_ = handler.ContinueAsNew("next")
+		return "ignored", nil
+	})
+	if _, err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"workhorse.handler.signal_swallowed", "workhorse.task.execution_finished"} {
+		records := jsonLogRecords(t, logs.String(), event)
+		if len(records) != 1 || records[0]["workhorse.handler.outcome"] != "succeeded" || records[0]["workhorse.task.id"] != taskID || records[0]["workhorse.worker.id"] != worker.WorkerID() {
+			t.Fatalf("%s: %v", event, records)
+		}
+	}
+	if len(jsonLogRecords(t, logs.String(), "workhorse.task.completed")) != 0 {
+		t.Fatal("the worker tried to complete the source again")
 	}
 }
 

@@ -207,6 +207,10 @@ public interface HandlerContext {
    */
   TaskProgress setProgress(@Nullable Object progress);
 
+  default void continueAsNew(@Nullable Object payload) {
+    throw new UnsupportedOperationException("This handler context does not support continuation");
+  }
+
   /**
    * Empties the named budget and returns the instant when it starts to refill. If the budget has no
    * rate limit or does not exist, the call returns empty. The task need not use this budget.

@@ -1217,6 +1217,76 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
     }
 
     [Fact]
+    public async Task ContinueAsNewStopsTheHandler()
+    {
+        await ScalarAsync(DataSource, """
+            SELECT count(*) FROM workhorse.sync_budgets_v1('test', '[
+              {"name":"vendor","rate":{"limit":1,"intervalMs":86400000,"burst":1}}]')
+            """);
+        var taskId = await EnqueueAsync("report", null);
+        await using var worker = Worker();
+        worker.Handle<object?>("report", async (context, payload) =>
+        {
+            if (payload is not null)
+            {
+                return;
+            }
+            await context.CheckpointAsync("page", null, new CheckpointPermit("vendor"), async _ =>
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => context.ContinueAsNewAsync("early"));
+                return "saved";
+            });
+            await context.ContinueAsNewAsync("next");
+            Assert.Fail("Continuation must stop the handler");
+        });
+
+        await DriveAsync(worker, taskId, "succeeded");
+        Assert.Equal("next", await ScalarAsync(DataSource, "SELECT payload #>> '{}' FROM workhorse.task JOIN workhorse.task_continuation ON id = successor_task_id"));
+    }
+
+    [Fact]
+    public async Task ContinueAsNewReportsSuccessAfterSwallowedExit()
+    {
+        var taskId = await EnqueueAsync("report", null);
+        var logs = new RecordingLoggerFactory();
+        await using var worker = Worker(configure: options => options.LoggerFactory = logs);
+        worker.Handle<object?, string>("report", async (context, payload) =>
+        {
+            if (payload is not null)
+            {
+                return "done";
+            }
+            await Record.ExceptionAsync(() => context.ContinueAsNewAsync("next"));
+            return "ignored";
+        });
+        Assert.True(await worker.RunOnceAsync(Token));
+        var source = logs.Records.Where(record => record.Values.TryGetValue("workhorse.task.id", out var id) && Equals(id, taskId)).ToList();
+        foreach (var name in new[] { "workhorse.handler.signal_swallowed", "workhorse.task.execution_finished" })
+        {
+            var entry = Assert.Single(source, record => record.Event == name);
+            Assert.Equal("succeeded", entry.Values["workhorse.handler.outcome"]);
+            Assert.Equal(taskId, entry.Values["workhorse.task.id"]);
+        }
+        Assert.DoesNotContain(source, record => record.Event == "workhorse.task.completed");
+    }
+
+    [Fact]
+    public async Task ContinueAsNewAtLimit()
+    {
+        var taskId = await EnqueueAsync("report", null);
+        await ScalarAsync(DataSource, """
+            INSERT INTO workhorse.task_continuation(task_id, root_task_id, generation, predecessor_task_id)
+            VALUES ($1, gen_random_uuid(), 100, gen_random_uuid())
+            """, taskId);
+        await using var worker = Worker();
+        worker.Handle<object?>("report", async (context, payload) =>
+        {
+            await Assert.ThrowsAsync<LimitExceededException>(() => context.ContinueAsNewAsync("next"));
+        });
+        await DriveAsync(worker, taskId, "succeeded");
+    }
+
+    [Fact]
     public async Task CooldownReturnsTheEffectiveEndOnlyForARateBudget()
     {
         await ScalarAsync(

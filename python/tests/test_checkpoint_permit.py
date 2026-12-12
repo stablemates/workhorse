@@ -817,6 +817,8 @@ def test_an_ambiguous_commit_closes_admission_and_forces_fenced_reconciliation()
         for name in ("first", "second"):
             with pytest.raises(ConnectionError):
                 context.checkpoint(name, operation, permit=PERMIT)
+        with pytest.raises(ConnectionError, match="ambiguous"):
+            context.continue_as_new("next")
 
     worker._run_supervised_attempt(
         task(), handle, arbiter, CancellationToken(), [], lambda: None, {}, []
@@ -868,6 +870,9 @@ def test_a_stale_heartbeat_before_scheduled_keeps_its_verdict_but_cannot_settle(
     assert provider_records.events().count("workhorse.handler.signal_swallowed") == int(
         after != "propagate"
     )
+    if after != "propagate":
+        index = provider_records.events().index("workhorse.handler.signal_swallowed")
+        assert provider_records.records[index][3]["workhorse.handler.outcome"] == "suspended"
 
 
 @pytest.mark.parametrize("scheduled", [False, True])

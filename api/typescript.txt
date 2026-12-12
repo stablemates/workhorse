@@ -72,6 +72,8 @@ interface CompletionClaimResult
 interface ConcurrencyPolicy
 interface ConcurrencyPolicyDefinition
 interface ConnectionPool
+class ContinuationLeaseLostError
+class ContinuationLimitExceededError
 interface ContractSchemaOptions
 class CooldownLeaseLostError
 type CreateChildResult
@@ -1101,7 +1103,7 @@ interface BatchExecutionRecord {
 
 type BatchHandler<TPayload extends Json = Json, TResult extends Json = Json> = (items: readonly BatchHandlerItem<TPayload>[]) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
-type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
+type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "continueAsNew" | "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
   checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
   checkpoint(name: string, operation: () => Promise<void> | void, options?: Pick<CheckpointOptions, "input">): Promise<null>;
 };
@@ -1471,6 +1473,16 @@ interface ConnectionPool {
   options?: {
     max?: number;
   };
+}
+
+class ContinuationLeaseLostError extends WorkhorseError {
+  readonly taskId: string;
+  constructor(taskId: string);
+}
+
+class ContinuationLimitExceededError extends WorkhorseError {
+  readonly taskId: string;
+  constructor(taskId: string);
 }
 
 interface ContractSchemaOptions {
@@ -3956,6 +3968,7 @@ interface HandlerContext<TPayload extends Json = Json> {
   /** Replace the latest mutable progress under the current fenced lease. */
   setProgress<TValue extends Json>(value: TValue): Promise<TaskProgress<TValue>>;
   cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
+  continueAsNew(payload: TPayload): Promise<never>;
   /**
   * Return the persisted value when this name already exists. Otherwise run the operation and
   * immutably persist its JSON result under the current fenced lease.
@@ -4147,7 +4160,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 132;
+const MAXIMUM_SCHEMA_VERSION = 133;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4229,7 +4242,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 132;
+const MINIMUM_SCHEMA_VERSION = 133;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4638,6 +4651,7 @@ class Queue {
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   [workerProgressRead]<TValue extends Json = Json>(taskId: string): Promise<TaskProgress<TValue> | null>;
   [workerCheckpointPermit](task: ClaimedTask, workerId: string, name: string, fingerprint: string | null, budgetName: string, cost: number, suspend: boolean): Promise<CheckpointPermitResult>;
+  continueAsNew(task: ClaimedTask, workerId: string, payload: Json): Promise<string>;
   [workerCooldown](task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
   updateProgress<TValue extends Json>(task: ClaimedTask, workerId: string, value: TValue): Promise<TaskProgress<TValue>>;
   [workerWaitsRead](taskId: string): Promise<TaskWait[]>;
@@ -6184,7 +6198,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 132;
+const WORKHORSE_SCHEMA_VERSION = 133;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6507,6 +6521,7 @@ interface WorkerQueueApi {
   checkpointPermit?(task: ClaimedTask, workerId: string, name: string, fingerprint: string | null, budget: string, cost: number, suspend: boolean): Promise<CheckpointPermitResult>;
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   getProgress(taskId: string): Promise<TaskProgress | null>;
+  continueAsNew?(task: ClaimedTask, workerId: string, payload: Json): Promise<string>;
   cooldown?(task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
   updateProgress<TValue extends Json>(task: ClaimedTask, workerId: string, value: TValue): Promise<TaskProgress<TValue>>;
   listWaits(taskId: string): Promise<TaskWait[]>;

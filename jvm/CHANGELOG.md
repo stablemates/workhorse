@@ -18,7 +18,7 @@ Use `sendInboxSignal` to send a signal before or during a wait on a full-tier ta
 Set a handler version at enqueue. Pass that exact version on every inbox send.
 Give `receiveSignal` a stable ID for each signal. A retry returns the same payload
 for that ID. A send to a legacy signal wait still requires an open wait.
-Migration 0133 adds the inbox. The SDK requires schema version 132 and SQL protocol 5.
+Migration 0133 adds the inbox. The SDK requires schema version 133 and SQL protocol 5.
 
 ### Named child joins
 
@@ -34,14 +34,14 @@ Set `cancelWithParent` to true for each child that needs a cancellation request 
 A tick delivers the request. Do not change this option on replay.
 
 Migration 0131 adds named joins at schema version 130. Migration 0132 checks the stored rows at
-version 131. The SDK requires version 132 or later.
+version 131. The SDK requires version 133 or later.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Handler versions
 
 Set `handlerVersion` on a direct enqueue to require an exact version on either tier. Register
 `handleVersioned` or use `handleBatchVersioned` for a batch. The worker also accepts tasks without a
-version. Apply migrations 0126 through 0133 before deployment. The SDK requires schema 132 and
+version. Apply migrations 0126 through 0134 before deployment. The SDK requires schema 133 and
 SQL protocol 5. See [the rollout steps](../docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
@@ -69,7 +69,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 132. Migration 0123 validates the constraint at schema 122.
+require schema 133. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Checkpoint permits
@@ -111,8 +111,16 @@ delivery. An active child keeps its lease until it stops or the lease expires.
 The 14-, 15- and 16-argument `EnqueueOptions` constructors still work. If you use a Java record pattern
 to read `EnqueueOptions`, add the new `cancelWithParent` component at the end.
 
-Migration 0130 adds this policy. The SDK requires schema version 132 and SQL protocol 5.
+Migration 0130 adds this policy. The SDK requires schema version 133 and SQL protocol 5.
 Run `workhorse schema migrate` before you deploy this release.
+
+### Continue with a new task ID
+
+A single full-tier handler can end with `context.continueAsNew(payload)`.
+The source succeeds with JSON null. The successor keeps the handler version and deadline, but starts without the
+source history. See [bounded continuation](../docs/architecture/lifecycle.md#bounded-continuation)
+for restrictions and cancellation. Migration 0134 adds this option. The SDK requires schema
+version 133 and SQL protocol 5. Run `workhorse schema migrate` before rollout.
 
 ### Cooldown for a named budget
 
@@ -122,7 +130,7 @@ The call returns the `Instant` when the budget starts to refill. If the budget d
 has no rate limit, Java returns `Optional.empty()` and a Kotlin suspend handler gets `null`.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-Migration 0124 adds checkpoint permits. The SDK requires schema version 132.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 133.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### The worker reads the clock once for each schedule result

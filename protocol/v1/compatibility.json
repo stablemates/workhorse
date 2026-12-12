@@ -1,10 +1,19 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 132,
+    "installedSchemaVersion": 133,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
+  },
+  {
+    "id": "schema-before-continuation",
+    "installedSchemaVersion": 132,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema supports continue_as_new_v1."
   },
   {
     "id": "schema-before-dashboard-task-feature-hints",
@@ -26,7 +35,7 @@
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 133,
+    "installedSchemaVersion": 134,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -34,7 +43,7 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 132,
+    "installedSchemaVersion": 133,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
@@ -319,7 +328,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 132,
+    "installedSchemaVersion": 133,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -338,7 +347,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 132,
+    "installedSchemaVersion": 133,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -347,7 +356,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 132,
+    "installedSchemaVersion": 133,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -357,7 +366,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 132,
+    "installedSchemaVersion": 133,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

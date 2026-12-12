@@ -130,6 +130,7 @@ from .errors import (
     ChildLeaseLostError,
     ChildLimitExceededError,
     ChildResultLimitExceededError,
+    ContinuationLimitExceededError,
     DeadlineExceededError,
     ExecutionTimeoutError,
     FastTierUnsupportedError,
@@ -690,6 +691,12 @@ class _AttemptOutcomeArbiter:
         with self._lock:
             return self._outcome
 
+    def continued(self) -> bool:
+        with self._lock:
+            cancel = self._outcome is None
+            self._outcome = "completed"
+            return cancel
+
     def submit(self, outcome: _AttemptOutcome) -> bool:
         with self._lock:
             if self._outcome is not None:
@@ -834,6 +841,7 @@ class _HandlerDurability:
             self.run_children_in,
             self.run_children_all_in,
             self.receive_signal,
+            self.continue_as_new,
         )
 
     def _fast_tier_context(self) -> HandlerContext:
@@ -874,6 +882,7 @@ class _HandlerDurability:
             reject("child tasks"),
             reject("child tasks"),
             reject("signal waits"),
+            reject("continuation"),
         )
 
     def _load_checkpoints(self) -> dict[str, TaskCheckpoint]:
@@ -973,6 +982,28 @@ class _HandlerDurability:
             if self._progress_load_error is not None:
                 raise self._progress_load_error
             return self._progress
+
+    def continue_as_new(self, payload: Json) -> Never:
+        encoded = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+        with self.permits.continuation():
+            self._continue_as_new(encoded)
+
+    def _continue_as_new(self, encoded: str) -> Never:
+        row = _require_lifecycle_row(
+            _fenced_write_rows(
+                self._executor,
+                _STATEMENTS.continue_as_new,
+                (self._task.id, self._worker_id, self._task.fence_token, encoded),
+            )
+        )
+        status = row["status"]
+        if status == "stale":
+            raise StaleLeaseError(self._task.id)
+        if status == "limit_exceeded":
+            raise ContinuationLimitExceededError(self._task.id)
+        if status not in {"continued", "replayed"}:
+            raise ValueError(f"Cannot continue task: {status}")
+        raise self._suspension(cancel=self._arbiter.continued())
 
     def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None:
         if not isinstance(budget_name, str):
@@ -4857,9 +4888,9 @@ class Worker:
             handler_returned()
             if not suspended and (
                 durability.permits.scheduled
-                or arbiter.outcome in {"suspended_for_wait", "suspended_for_child"}
+                or arbiter.outcome in {"completed", "suspended_for_wait", "suspended_for_child"}
             ):
-                self._log_signal_swallowed(task)
+                self._log_signal_swallowed(task, arbiter.outcome)
             if self._finish_lifecycle_outcome(task, arbiter.outcome):
                 return True
             if heartbeat_error:
@@ -4996,7 +5027,7 @@ class Worker:
         raise StaleLeaseError(task.id)
 
     def _finish_lifecycle_outcome(self, task: ClaimedTask, outcome: _AttemptOutcome | None) -> bool:
-        if outcome in {"suspended_for_wait", "suspended_for_child"}:
+        if outcome in {"completed", "suspended_for_wait", "suspended_for_child"}:
             return True
         if outcome == "cancelled":
             if not self._acknowledge_cancel(task):
@@ -5110,7 +5141,7 @@ class Worker:
         with self._state_lock:
             return self._shutdown_aborted
 
-    def _log_signal_swallowed(self, task: ClaimedTask) -> None:
+    def _log_signal_swallowed(self, task: ClaimedTask, outcome: _AttemptOutcome | None) -> None:
         """A handler caught the suspension of a durable call and then returned or raised.
 
         The task still suspends. The record carries no part of the value or the error.
@@ -5123,7 +5154,7 @@ class Worker:
                 **_task_span_attributes(task),
                 "workhorse.queue.name": task.queue,
                 "workhorse.worker.id": self.worker_id,
-                "workhorse.handler.outcome": "suspended",
+                "workhorse.handler.outcome": "succeeded" if outcome == "completed" else "suspended",
             },
         )
 

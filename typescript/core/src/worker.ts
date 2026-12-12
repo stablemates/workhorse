@@ -229,6 +229,7 @@ export interface HandlerContext<TPayload extends Json = Json> {
   /** Replace the latest mutable progress under the current fenced lease. */
   setProgress<TValue extends Json>(value: TValue): Promise<TaskProgress<TValue>>;
   cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
+  continueAsNew(payload: TPayload): Promise<never>;
   /**
    * Return the persisted value when this name already exists. Otherwise run the operation and
    * immutably persist its JSON result under the current fenced lease.
@@ -345,6 +346,7 @@ export type Handler<TPayload extends Json = Json, TResult extends Json = Json> =
 /** Per-task batch context without APIs that suspend and replay an individual handler. */
 export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   HandlerContext<TPayload>,
+  | "continueAsNew"
   | "checkpoint"
   | "sleep"
   | "sleepUntil"
@@ -465,6 +467,7 @@ export interface WorkerQueueApi {
     options?: SaveCheckpointOptions,
   ): Promise<TaskCheckpoint<TValue>>;
   getProgress(taskId: string): Promise<TaskProgress | null>;
+  continueAsNew?(task: ClaimedTask, workerId: string, payload: Json): Promise<string>;
   cooldown?(
     task: ClaimedTask,
     workerId: string,
@@ -1603,6 +1606,7 @@ export class Worker {
           return;
         }
         const queueName = context.task.queue;
+        Reflect.deleteProperty(context, "continueAsNew");
         const pending = pendingQueues.get(queueName) ?? { items: [], lingerTimer: undefined };
         pendingQueues.set(queueName, pending);
         const onAbort = (): void => {
@@ -2122,6 +2126,12 @@ export class Worker {
           attempt.markHandlerReturned();
           if (attempt.permitGate) await attempt.permitGate.finish();
         }
+        if (attempt.continued) {
+          this.logSignalSwallowed(task, "succeeded");
+          span.setAttribute("workhorse.handler.outcome", "succeeded");
+          attempt.recordExecution("succeeded");
+          return;
+        }
         if (attempt.permitGate?.failure) throw attempt.permitGate.failure.error;
         await this.inject("afterHandler", task);
         if (attempt.permitGate?.scheduled && !attempt.arbiter.isSuspended())
@@ -2315,7 +2325,7 @@ export class Worker {
 
   // A handler caught the suspension signal of a durable call and then returned or threw. The task
   // still suspends. The record carries no part of the value or the error of the handler.
-  private logSignalSwallowed(task: ClaimedTask): void {
+  private logSignalSwallowed(task: ClaimedTask, outcome = "suspended"): void {
     this.logSink.warn(
       "workhorse.handler.signal_swallowed",
       "Task handler swallowed its abort signal",
@@ -2323,7 +2333,7 @@ export class Worker {
         ...taskSpanAttributes(task),
         "workhorse.queue.name": task.queue,
         "workhorse.worker.id": this.#workerId,
-        "workhorse.handler.outcome": "suspended",
+        "workhorse.handler.outcome": outcome,
       },
     );
   }
@@ -2389,6 +2399,12 @@ export class Worker {
     // attempt then fails with NonErrorThrown, and the worker continues (SM-1940).
     const error = inspectableThrownValue(thrown);
     const { arbiter } = attempt;
+    if (attempt.continued) {
+      if (!attempt.isSuspensionSignal(thrown)) this.logSignalSwallowed(task, "succeeded");
+      span.setAttribute("workhorse.handler.outcome", "succeeded");
+      attempt.recordExecution("succeeded");
+      return;
+    }
     if (
       attempt.permitGate?.scheduled &&
       !arbiter.isSuspended() &&

@@ -158,6 +158,9 @@ export function createHandlerContext(
   return {
     ...context,
     cooldown: guard("cooldown", context.cooldown),
+    continueAsNew: checked("continuation", context.continueAsNew, (value: Json) => [
+      checkedCopy(value, `Payload of task type ${task.type}`),
+    ]),
     setProgress: checked("progress", context.setProgress, (value: Json) => [
       checkedCopy(value, `Progress of task type ${task.type}`),
     ]),
@@ -260,6 +263,7 @@ function createDurableHandlerContext(
     progressLoad = Promise.resolve(updated);
     return updated;
   };
+  let continuing = false;
   const inFlightCheckpoints = new Map<
     string,
     { execution: Promise<Json>; fingerprint: string | null; permitted: boolean }
@@ -284,6 +288,7 @@ function createDurableHandlerContext(
       options.input === undefined ? null : checkpointInputFingerprint(options.input);
     const gate = permit && attempt.permits();
     gate?.requireActive();
+    if (gate && continuing) throw new Error("Continuation is in progress");
     const pending = inFlightCheckpoints.get(name);
     if (pending) {
       const join = gate ?? (pending.permitted ? attempt.permits() : undefined);
@@ -553,6 +558,21 @@ function createDurableHandlerContext(
     getWait,
     getProgress,
     setProgress,
+    async continueAsNew(payload) {
+      attempt.requireLease();
+      attempt.permitGate?.requireActive();
+      if (continuing || Array.from(inFlightCheckpoints.values()).some((call) => call.permitted))
+        throw new Error("Cannot continue during a checkpoint permit or another continuation");
+      if (!queue.continueAsNew)
+        throw new TypeError("This worker queue does not support continuation");
+      continuing = true;
+      try {
+        await queue.continueAsNew(task, workerId, payload);
+        return attempt.finishContinuation();
+      } finally {
+        continuing = false;
+      }
+    },
     async cooldown(budgetName, delayMs) {
       attempt.requireLease();
       if (

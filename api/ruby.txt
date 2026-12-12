@@ -297,6 +297,7 @@ class Stablemates::Workhorse::FastTierUnsupportedError
 class Stablemates::Workhorse::HandlerContext
   def cancellation
   def checkpoint(name, input: NO_INPUT, permit: nil, &block)
+  def continue_as_new(payload)
   def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress

@@ -66,8 +66,8 @@ func waitFor(t *testing.T, signal <-chan struct{}, message string) {
 	}
 }
 
-// waitForUnregistered waits until no attempt of worker is in the heartbeat batch.
-func waitForUnregistered(t *testing.T, worker *Worker) {
+// WaitForUnregistered waits until no attempt of worker is in the heartbeat batch.
+func WaitForUnregistered(t *testing.T, worker *Worker) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -78,7 +78,7 @@ func waitForUnregistered(t *testing.T, worker *Worker) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the supervisor never received the stale heartbeat answer")
+			t.Fatal("the supervisor did not unregister the attempt")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -124,7 +124,7 @@ func TestAStaleHeartbeatDuringAnExpiryRequestWaitsForTheExpiryAnswer(t *testing.
 			waitFor(t, staleSent, "no heartbeat round answered stale during the request")
 			// The supervisor leaves the heartbeat batch when it receives the stale answer, so the
 			// expiry answer below arrives after it.
-			waitForUnregistered(t, worker)
+			WaitForUnregistered(t, worker)
 			if cause := attempt.cause(); cause != nil {
 				t.Fatalf("the handler was cancelled before the expiry answer: %v", cause)
 			}
@@ -236,7 +236,7 @@ func TestFailedExpiryAfterAStaleHeartbeatVerdictLogsItsEvent(t *testing.T) {
 	}
 	attempt := superviseExpiringAttempt(t, worker, "expiry-after-stale-verdict")
 	waitFor(t, asked, "the expiry request to start")
-	waitForUnregistered(t, worker)
+	WaitForUnregistered(t, worker)
 	if attempt.cause() != nil {
 		t.Fatal("the handler was cancelled before the expiry request failed")
 	}

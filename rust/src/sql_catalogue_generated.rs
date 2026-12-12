@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 132;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 132;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 133;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 133;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -384,6 +384,15 @@ pub const SYNC_SCHEDULE_DEFINITIONS_V2: &str =
 
 /// `tick_v1` (internal)
 pub const TICK_V1: &str = r#"SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)"#;
+
+/// `continue_as_new_v1` (protocol)
+pub const CONTINUE_AS_NEW_V1: &str = r#"SELECT status, successor_task_id FROM workhorse.continue_as_new_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)"#;
+
+/// `continuation_lineage_v1` (protocol)
+pub const CONTINUATION_LINEAGE_V1: &str = r#"SELECT task_id, root_task_id, generation, predecessor_task_id, successor_task_id FROM workhorse.continuation_lineage_v1($1::uuid)"#;
+
+/// `cancel_continuation_v1` (protocol)
+pub const CANCEL_CONTINUATION_V1: &str = r#"SELECT task_id, status, state FROM workhorse.cancel_continuation_v1($1::uuid, $2::text, $3::text)"#;
 
 /// `cooldown_v1` (protocol)
 pub const COOLDOWN_V1: &str = r#"SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)"#;

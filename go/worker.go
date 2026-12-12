@@ -3122,7 +3122,7 @@ func (worker *Worker) execute(
 		settledAfterShutdown = outcome != handlerOutcomeUnknown
 		return shutdownSettlementError(err)
 	}
-	if ownership.err != nil && !durability.permits.scheduled {
+	if ownership.err != nil && !durability.permits.scheduled && !durability.continued.Load() {
 		if (stoppedForShutdown || failAfterStop) && errors.Is(ownership.err, ctx.Err()) {
 			if err := settleStopped(); err != nil {
 				return err
@@ -3132,6 +3132,10 @@ func (worker *Worker) execute(
 	}
 	if durability.suspended.Load() {
 		outcome = handlerOutcomeSuspended
+		if durability.continued.Load() {
+			outcome = handlerOutcomeSucceeded
+			settledAfterShutdown = ownership.err != nil && errors.Is(ownership.err, ctx.Err())
+		}
 		// A handler that ends with anything other than the suspension caught it. The task still
 		// suspends, and the warning is the only record that the handler swallowed it (SM-2016).
 		if !errors.Is(handlerError, errDurableWaitSuspension) && !errors.Is(handlerError, errChildSuspension) {
@@ -3144,7 +3148,7 @@ func (worker *Worker) execute(
 				func() []any {
 					return append(
 						taskLogAttributes(task, worker.workerID),
-						slog.String(handlerOutcomeAttribute, string(handlerOutcomeSuspended)),
+						slog.String(handlerOutcomeAttribute, string(outcome)),
 					)
 				},
 			)

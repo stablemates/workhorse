@@ -183,7 +183,7 @@ public sealed partial class Worker
                 // A handler that threw another exception after a durable call suspended it still suspends.
                 if (arbiter.Suspended && error is not SuspensionException)
                 {
-                    DurableLog.SignalSwallowed(_logger, claimed.Id, claimed.Type, claimed.Attempt, claimed.Queue, WorkerId, "suspended");
+                    DurableLog.SignalSwallowed(_logger, claimed.Id, claimed.Type, claimed.Attempt, claimed.Queue, WorkerId, arbiter.Released == Outcome.Completed ? "succeeded" : "suspended");
                 }
 
                 return;
@@ -222,7 +222,7 @@ public sealed partial class Worker
             // A handler that returned after a durable call suspended it still suspends (ADR 0107).
             if (arbiter.Suspended)
             {
-                DurableLog.SignalSwallowed(_logger, claimed.Id, claimed.Type, claimed.Attempt, claimed.Queue, WorkerId, "suspended");
+                DurableLog.SignalSwallowed(_logger, claimed.Id, claimed.Type, claimed.Attempt, claimed.Queue, WorkerId, arbiter.Released == Outcome.Completed ? "succeeded" : "suspended");
             }
 
             return;

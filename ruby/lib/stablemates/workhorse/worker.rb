@@ -2418,7 +2418,7 @@ module Stablemates
         if arbiter.suspended?
           log(:warn, "workhorse.handler.signal_swallowed", "Task handler swallowed its abort signal",
             {"workhorse.queue.name" => task.queue}.merge(Telemetry.task_span_attributes(task),
-              "workhorse.handler.outcome" => "suspended"))
+              "workhorse.handler.outcome" => TELEMETRY_OUTCOMES.fetch(arbiter.reported_outcome)))
         end
         true
       end

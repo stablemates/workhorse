@@ -290,6 +290,10 @@ After delivery, a live task refuses a new key. A retained key still gives `dupli
 same sender and payload, or a conflict if either changes. After the deadline or a terminal
 state, even a repeat gives `stale`. After task removal the result is `not_found`.
 
+Receive the expected signals before you continue as new. An unassigned signal prevents continuation.
+If the task continues after it receives your signal, a retry on that task gives `stale`. Do not
+retry on the successor. It can accept the same key again. Make the effect safe to repeat.
+
 <details>
 <summary>Reference: signal inbox</summary>
 

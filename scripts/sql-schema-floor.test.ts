@@ -56,8 +56,8 @@ describe("schema floor", () => {
     const floor = await floorFor(catalogues);
 
     expect({ required: floor.version, introducedBy: floor.introducedBy }).toEqual({
-      required: 132,
-      introducedBy: ["pending_signal_internal_v1", "receive_signal_v1", "send_inbox_signal_v1"],
+      required: 133,
+      introducedBy: ["cancel_continuation_v1", "continuation_lineage_v1", "continue_as_new_v1"],
     });
     expect(manifest.schema.minimumVersion).toBeGreaterThanOrEqual(floor.version);
   });

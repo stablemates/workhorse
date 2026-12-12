@@ -678,6 +678,49 @@ public sealed partial class Worker
         private static JsonElement? Member(JsonElement element, string name) =>
             element.TryGetProperty(name, out var member) && member.ValueKind != JsonValueKind.Null ? member.Clone() : null;
 
+        private protected override async Task ContinueAsNewCoreAsync<T>(T payload)
+        {
+            lock (_lock)
+            {
+                if (_fastTier == true)
+                {
+                    throw new FastTierUnsupportedException(Task.Queue, "continuation", null);
+                }
+            }
+
+            var encoded = Storable(payload, "payload");
+            await DurableAsync("continuation").ConfigureAwait(false);
+            Live("continueAsNew");
+            var gate = Admissions("continuation");
+            if (!gate.TryEnter())
+            {
+                throw new InvalidOperationException("Cannot continue during a checkpoint permit or another continuation");
+            }
+
+            try
+            {
+                PermitLive(gate);
+                if (!gate.CanSuspend)
+                {
+                    throw new InvalidOperationException("Cannot continue during a checkpoint permit");
+                }
+
+                var row = await FencedAsync(SqlCatalogue.ContinueAsNewV1, Parameters.Json(encoded)).ConfigureAwait(false);
+                var status = row.Text("status");
+                throw status switch
+                {
+                    "limit_exceeded" => new LimitExceededException("continueAsNew", "continuation"),
+                    "continued" or "replayed" => Suspend(Outcome.Completed),
+                    "stale" => new LeaseLostException(Task.Id, "continueAsNew"),
+                    _ => new InvalidOperationException($"Cannot continue task: {status}"),
+                };
+            }
+            finally
+            {
+                gate.Exit();
+            }
+        }
+
         private protected override async Task<DateTimeOffset?> CooldownCoreAsync(string budgetName, TimeSpan delay)
         {
             await DurableAsync("cooldown").ConfigureAwait(false);

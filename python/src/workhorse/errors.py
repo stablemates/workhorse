@@ -215,6 +215,12 @@ class WaitConflictError(WorkhorseError):
         super().__init__(f"Wait {wait_name} for task {task_id} has a conflicting target")
 
 
+class ContinuationLimitExceededError(WorkhorseError):
+    def __init__(self, task_id: str) -> None:
+        self.task_id = task_id
+        super().__init__(f"Task {task_id} reached the continuation limit")
+
+
 class WaitLimitExceededError(WorkhorseError):
     def __init__(self, task_id: str) -> None:
         self.task_id = task_id
@@ -524,6 +530,7 @@ __all__ = [
     "ChildLimitExceededError",
     "ChildResultLimitExceededError",
     "CompatibilityCode",
+    "ContinuationLimitExceededError",
     "DeadlineExceededError",
     "DependencyCycleError",
     "DependencyLimitExceededError",

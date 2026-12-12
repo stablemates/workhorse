@@ -1130,6 +1130,71 @@ async fn identical_replayed_calls_share_one_call_across_a_contract_change() {
 }
 
 #[tokio::test]
+async fn continue_as_new_stops_the_handler_and_starts_a_new_task() {
+    let Some(harness) = harness("durable_continue").await else { return };
+    let client = harness.database.connect().await;
+    client
+        .batch_execute(
+            r#"SELECT * FROM workhorse.sync_budgets_v1('test', '[
+              {"name":"provider","rate":{"limit":1,"intervalMs":86400000,"burst":1}}]')"#,
+        )
+        .await
+        .unwrap();
+    let task = harness.enqueue("report", Value::Null).await;
+    harness.worker.handle("report", |_: Value, context: HandlerContext| async move {
+        context
+            .checkpoint_with_permit(
+                "page",
+                workhorse::CheckpointPermit::new("provider"),
+                || async {
+                    assert!(matches!(
+                        context.continue_as_new(&"early").await,
+                        Err(Error::InvalidArgument(_))
+                    ));
+                    Ok(1)
+                },
+            )
+            .await?;
+        context.continue_as_new(&json!("next")).await?;
+        Ok(json!("unreachable"))
+    });
+    harness.run_once().await;
+    assert_eq!(harness.state(task).await, TaskState::Succeeded);
+    let next = client
+        .query_one(
+            "SELECT payload FROM workhorse.task JOIN workhorse.task_runtime ON id = task_id WHERE state = 'ready'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(next.get::<_, Value>(0), json!("next"));
+}
+
+#[tokio::test]
+async fn continue_as_new_at_limit() {
+    let Some(harness) = harness("durable_continue_limit").await else { return };
+    let task = harness.enqueue("report", Value::Null).await;
+    let client = harness.database.connect().await;
+    client
+        .execute(
+            "INSERT INTO workhorse.task_continuation(task_id, root_task_id, generation, predecessor_task_id)
+             VALUES ($1, gen_random_uuid(), 100, gen_random_uuid())",
+            &[&task],
+        )
+        .await
+        .unwrap();
+    harness.worker.handle("report", |_: Value, context: HandlerContext| async move {
+        assert!(matches!(
+            context.continue_as_new(&json!("next")).await,
+            Err(Error::LimitExceeded { operation: Operation::ContinueAsNew, .. })
+        ));
+        Ok(json!("finished"))
+    });
+    harness.run_once().await;
+    assert_eq!(harness.state(task).await, TaskState::Succeeded);
+}
+
+#[tokio::test]
 async fn cooldown_returns_the_effective_end_only_for_a_rate_budget() {
     let Some(harness) = harness("durable_cooldown").await else { return };
     let client = harness.database.connect().await;

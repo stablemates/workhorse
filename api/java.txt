@@ -624,6 +624,7 @@ run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Obje
 run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, @Nullable java.lang.Object> runChildrenAllIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
 run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, run.workhorse.ChildOutcome> runChildrenIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
 run.workhorse.HandlerContext: public default java.util.Optional<java.time.Instant> cooldown(java.lang.String, java.time.Duration)
+run.workhorse.HandlerContext: public default void continueAsNew(@Nullable java.lang.Object)
 
 @NullMarked public record run.workhorse.HumanWait(java.util.UUID taskId, java.lang.String queue, java.lang.String taskType, java.lang.String name, int attempt, java.time.Instant createdAt, java.time.Instant deadlineAt, @Nullable java.lang.Object context)
 run.workhorse.HumanWait: public @Nullable java.lang.Object context()

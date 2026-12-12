@@ -109,6 +109,7 @@ RSpec.describe "Checkpoint permits against PostgreSQL" do
       rescue W::DatabaseError => error
         attempts << error.message
       end
+      expect { context.continue_as_new("next") }.to raise_error(W::DatabaseError, "reply lost")
       "ignored"
     end.run_once
     expect(attempts).to eq(["reply lost", "reply lost"])
