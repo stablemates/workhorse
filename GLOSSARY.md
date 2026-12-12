@@ -51,6 +51,18 @@ The function a worker runs for a task type. A handler restarts from the top afte
 crash, or a durable wait.
 _Avoid_: Processor, job function, activity, task function
 
+**Worker ID**:
+The value that identifies a worker as a lease owner and selects its row in the worker registry.
+Two workers must not use the same ID at the same time.
+
+**Worker instance**:
+One lifecycle of a worker. The registry uses `instance_id` to distinguish successive runs of the
+same worker object. An operator pause applies to one instance.
+
+**Worker name**:
+An optional label that an application gives a worker for display. Several workers can have the
+same name. A name does not identify a lease owner or select a worker for an operator action.
+
 **Checkpoint**:
 A named piece of handler code whose result Workhorse stores for its task, so a later run of that
 task returns the stored result instead of running the code again.
