@@ -1016,11 +1016,18 @@ error of a task that redacts its error details. For other errors, the values are
   a task in them.
 - Go: the type of the error, such as `*pgconn.PgError`. This is the choice of the `RecordError` of
   OpenTelemetry.
-- Python: the short name of the exception type.
-- Ruby: the full name of the exception type, or of its first named parent type.
+- Python: the short name of the exception type. The handler span reads `raised.__class__.__name__`.
+- Ruby: the full name of the exception type, or of its first named parent type. The handler span
+  reads `error.class`.
 - JVM and .NET: the full name of the exception type on the spans of the worker, and the short name
   on the queue spans. Thus the handler span and the retry span give the same name for an error of
   `fail_v2`.
+
+If a Python or Ruby error reports a different type, the handler span can differ from the other
+worker spans. Those spans read the runtime type. The `workhorse.worker.registration_failed` log
+record also uses the reported type in both SDKs. Python does the same for
+`workhorse.handler.batch_evidence_failed`. Ruby does the same for `workhorse.worker.reporter_failed`
+and `workhorse.worker.shutdown_settlement_failed`. See [Span and instrument differences](../parity.md#span-and-instrument-differences).
 
 A span that does not record gets no event, and the TypeScript adapter then does not read the error.
 
@@ -1056,12 +1063,11 @@ These cases have a different result:
    `HeartbeatGateClosedError`, `_ClaimGateClosed`, or `ClaimWithdrawn`, and the claim span ends
    without the error status. The JVM and .NET claims return no task in this case, and no error
    leaves the span.
-2. A full-tier answer is not a completion error when the worker completes through `complete_v1`
-   after it. The Python, Ruby, JVM, and .NET workers do this in one `workhorse.complete` span.
-   TypeScript emits one span for each statement. Its fused statement span ends without the error
-   status only for a `FastTierUnsupportedError` with the feature `batched completion`, the answer
-   that the worker completes through `complete_v1`. A direct call of `Queue.completeAndClaim` still
-   rejects with that error. Another feature, or no feature, still marks the span.
+2. If PostgreSQL refuses a fused completion with `P1007`, the worker uses `complete_v1` regardless
+   of the error detail. The Python, Ruby, JVM, and .NET workers do this in one `workhorse.complete`
+   span. TypeScript emits one span for each statement. The refusal does not mark the span of the
+   fused statement. A direct call of `Queue.completeAndClaim` still rejects with
+   `FastTierUnsupportedError`.
 3. The TypeScript, Python, Ruby, JVM, and .NET workers read the retry delay before the
    `workhorse.retry` span starts. Thus an error of the retry delay marks only the handler span.
 4. The Python, Ruby, JVM, and .NET `workhorse.recovery` span also covers the background routines of
