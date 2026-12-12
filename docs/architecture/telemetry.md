@@ -3,6 +3,11 @@
 This page is part of the [Workhorse architecture reference](../architecture.md). It owns
 OpenTelemetry metrics, traces, logs, and baseline metrics.
 
+A span or log record with `workhorse.worker.id` carries the generated ID, never the display name.
+Neither value is a metric label. Keep historical ID and name pairs outside Workhorse. After a
+crash, the observer can count both workers for 30 seconds. It then counts the old worker as
+`offline` in `workhorse.worker.count` until maintenance removes the row.
+
 ## OpenTelemetry metrics
 
 ### Telemetry provider contract
@@ -1741,6 +1746,16 @@ If a registration fails, the worker emits `workhorse.worker.registration_failed`
 carries `workhorse.worker.id`, `workhorse.worker.queues`, and `error.type`, the type of the error in
 the language of the SDK. It never carries the error message. The worker keeps its last pause state
 and gives the error to its registration reporter callback.
+
+On restart, TypeScript, Rust, Ruby, the JVM and .NET write `workhorse.worker.started` before
+the continuous run waits for registry writes of the previous run. Python writes the start record
+before it checks for an earlier registration. Go writes it only after it gets the run permit.
+If the context is canceled while Go waits for the permit, it writes no start or stop record.
+The start record does not mean dispatch has started.
+Python reports a `TimeoutError` as a registration failure if a registration from the previous run
+is still in progress. Dispatch can start before the next refresh. The JVM and .NET wait for the
+earlier write. The wait itself does not produce a log record. If a stop reaches its deadline during
+the wait, they write `workhorse.worker.stop_step_abandoned`. See [Restart of one worker](../parity.md#restart-of-one-worker).
 
 #### Log content limits
 

@@ -48,7 +48,7 @@ async fn harness_with(name: &str, defaults: WorkerOptions) -> Option<Harness> {
     let pool = deadpool_postgres::Pool::builder(manager).max_size(8).build().unwrap();
     let mut options = defaults;
     options.queues = vec![QUEUE.into()];
-    options.worker_id = Some(format!("rust-durable-{}", Uuid::new_v4()));
+    options.worker_name = Some(format!("rust-durable-{}", Uuid::new_v4()));
     options.polling_only = true;
     options.poll_interval = Some(Duration::from_millis(20));
     options.concurrency = 4;
@@ -360,7 +360,7 @@ async fn a_replay_without_a_queue_keeps_the_queue_of_the_stored_child() {
         let Some(harness) = harness(&name).await else { return };
         let mut options = WorkerOptions::default();
         options.queues = vec![QUEUE.into(), "default".into()];
-        options.worker_id = Some(format!("rust-durable-{}", Uuid::new_v4()));
+        options.worker_name = Some(format!("rust-durable-{}", Uuid::new_v4()));
         options.polling_only = true;
         options.poll_interval = Some(Duration::from_millis(20));
         let worker = Worker::new(harness.pool.clone(), options).unwrap();
@@ -1056,7 +1056,7 @@ async fn a_panic_after_the_shutdown_fails_its_attempt() {
     let worker = Worker::new(harness.pool.clone(), {
         let mut worker_options = WorkerOptions::default();
         worker_options.queues = vec![QUEUE.into()];
-        worker_options.worker_id = Some(format!("rust-shutdown-panic-{}", Uuid::new_v4()));
+        worker_options.worker_name = Some(format!("rust-shutdown-panic-{}", Uuid::new_v4()));
         worker_options.polling_only = true;
         worker_options.poll_interval = Some(Duration::from_millis(20));
         worker_options.shutdown_grace_period = Duration::from_millis(50);
@@ -1113,7 +1113,7 @@ async fn a_result_that_fails_its_contract_after_the_shutdown_releases_its_task()
     let worker = Worker::new(harness.pool.clone(), {
         let mut worker_options = WorkerOptions::default();
         worker_options.queues = vec![QUEUE.into()];
-        worker_options.worker_id = Some(format!("rust-shutdown-contract-{}", Uuid::new_v4()));
+        worker_options.worker_name = Some(format!("rust-shutdown-contract-{}", Uuid::new_v4()));
         worker_options.polling_only = true;
         worker_options.poll_interval = Some(Duration::from_millis(20));
         worker_options.shutdown_grace_period = Duration::from_millis(50);
@@ -1208,7 +1208,7 @@ async fn stop_during_batch_failure_evidence(
     let worker = Worker::new(harness.pool.clone(), {
         let mut worker_options = WorkerOptions::default();
         worker_options.queues = vec![QUEUE.into()];
-        worker_options.worker_id = Some(format!("rust-shutdown-batch-{}", Uuid::new_v4()));
+        worker_options.worker_name = Some(format!("rust-shutdown-batch-{}", Uuid::new_v4()));
         worker_options.polling_only = true;
         worker_options.poll_interval = Some(Duration::from_millis(20));
         worker_options.concurrency = 2;

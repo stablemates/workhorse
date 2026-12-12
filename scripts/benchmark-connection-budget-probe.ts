@@ -58,7 +58,7 @@ const stopped = new Promise<void>((resolve) => {
 const running = Array.from({ length: workers }, (_, index) => {
   const worker = new Worker(queue, {
     queue: queueName,
-    workerId: `wh-bench-typescript-${process.pid}-${index}`,
+    workerName: `wh-bench-typescript-${process.pid}-${index}`,
     concurrency: count("WH_BENCH_CONCURRENCY"),
     heartbeatMs: count("WH_BENCH_HEARTBEAT_MS"),
     leaseMs: count("WH_BENCH_LEASE_MS"),

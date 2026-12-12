@@ -62,7 +62,7 @@ async function runChildren(
 }
 
 function parentWorker(childQueue: Queue, api: ChildApi, children = childrenFor(api)): Worker {
-  const worker = new Worker(childQueue, { queue: "parents", workerId: "parent-worker" });
+  const worker = new Worker(childQueue, { queue: "parents", workerName: "parent-worker" });
   worker.handle("contract-parent", (_payload, context) => runChildren(context, api, children));
   return worker;
 }
@@ -102,7 +102,7 @@ describe("child contract replay", () => {
 
     // The handler asks for the stored set two times. Each call is built under v2, so each one
     // first gets a replay conflict and then joins under the stored v1 request.
-    const worker = new Worker(advanced, { queue: "parents", workerId: "parent-worker" });
+    const worker = new Worker(advanced, { queue: "parents", workerName: "parent-worker" });
     worker.handle("contract-parent", async (_payload, context) => {
       await context.runChildren(childrenFor("runChildren"));
       await context.runChildren(childrenFor("runChildren"));

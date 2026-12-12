@@ -95,7 +95,7 @@ async def test_async_psycopg_worker_uses_async_handlers_and_durable_context(
 
         worker = AsyncWorker.from_psycopg(
             async_psycopg_pool,
-            worker_id="python-async-psycopg",
+            worker_name="python-async-psycopg",
             maintenance_interval_ms=100,
         ).handle("async.psycopg", handler)
 
@@ -141,7 +141,7 @@ async def test_asyncpg_worker_reuses_batch_grouping_and_settlement(
         worker = AsyncWorker.from_asyncpg(
             asyncpg_pool,
             queue=queue,
-            worker_id="python-asyncpg-batch",
+            worker_name="python-asyncpg-batch",
             concurrency=2,
         ).handle_batch("async.batch", handler, max_size=2, linger_ms=100)
 
@@ -170,9 +170,9 @@ async def test_asyncpg_worker_decodes_progress_values(
             assert observed.value == {"phase": "working"}
             return {"progress": observed.value, "revision": observed.revision}
 
-        worker = AsyncWorker.from_asyncpg(asyncpg_pool, worker_id="python-asyncpg-progress").handle(
-            "async.progress", handler
-        )
+        worker = AsyncWorker.from_asyncpg(
+            asyncpg_pool, worker_name="python-asyncpg-progress"
+        ).handle("async.progress", handler)
 
         assert await worker.run_once() is True
         assert outcome(database_url, task_id) == (
@@ -277,7 +277,7 @@ async def test_saturated_and_paused_async_worker_keeps_promoting_due_tasks(
     worker = AsyncWorker.from_psycopg(
         async_psycopg_pool,
         queue=queue,
-        worker_id=worker_id,
+        worker_name=worker_id,
         concurrency=1,
         poll_ms=5_000,
         maintenance_interval_ms=100,
@@ -317,7 +317,7 @@ async def test_saturated_and_paused_async_worker_keeps_promoting_due_tasks(
             with psycopg.connect(database_url, autocommit=True) as connection:
                 connection.execute(
                     "SELECT * FROM workhorse.set_worker_paused_v1(%s, true, %s, %s, %s)",
-                    (worker_id, "test", "remote pause", "pause-request"),
+                    (worker.worker_id, "test", "remote pause", "pause-request"),
                 )
             deadline = time.monotonic() + 5
             while not worker.is_paused():
@@ -375,7 +375,7 @@ async def test_async_worker_completes_checkpointing_tasks_at_high_concurrency(
         worker = AsyncWorker.from_psycopg(
             pool,
             queue=queue,
-            worker_id="python-async-checkpoint-storm",
+            worker_name="python-async-checkpoint-storm",
             concurrency=concurrency,
             poll_ms=50,
         ).handle("async.checkpoint.storm", handler)
@@ -638,7 +638,7 @@ async def test_an_async_handler_is_called_on_the_event_loop(
 
         return result()
 
-    worker = AsyncWorker.from_psycopg(async_psycopg_pool, worker_id="python-async-loop").handle(
+    worker = AsyncWorker.from_psycopg(async_psycopg_pool, worker_name="python-async-loop").handle(
         "async.loop", handler
     )
     assert await worker.run_once() is True

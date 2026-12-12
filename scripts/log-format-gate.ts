@@ -481,8 +481,18 @@ export function compareDebugRun(
   extraAttributes: readonly string[] = [],
 ): GateMismatch[] {
   const actual: Record<SequenceName, JsonObject[]> = { worker: [], A: [], B: [] };
+  let workerId: string | undefined;
   for (const record of records) {
     const normalized = normalizeRecord(record, taskIds, expected.typedKeys);
+    const attributes = normalized["attributes"] as JsonObject;
+    const id = attributes["workhorse.worker.id"];
+    if (
+      typeof id === "string" &&
+      /^[\w.-]+-\d+-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(id)
+    ) {
+      workerId ??= id;
+      if (id === workerId) attributes["workhorse.worker.id"] = expected.workerId;
+    }
     const eventName = record["eventName"];
     const rule = typeof eventName === "string" ? own(expected.unordered, eventName) : undefined;
     if (rule !== undefined) {

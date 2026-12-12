@@ -33,7 +33,7 @@ fun workerWithOptions(
       queues = listOf("email", "billing")
       concurrency = workerConcurrency
       lease = workerLease
-      workerId = "email-worker-1"
+      workerName = "email-worker-1"
     }
   // docs:end
   return worker

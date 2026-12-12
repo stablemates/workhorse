@@ -37,7 +37,7 @@ func TestChildLimitRefusalsAndAChangedSet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-agent-loops", WorkerID: "go-agent-worker"})
+			parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-agent-loops", WorkerName: new("go-agent-worker")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,7 +68,7 @@ func TestChildLimitRefusalsAndAChangedSet(t *testing.T) {
 				}
 				return nil, nil
 			})
-			tools, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-agent-tools", WorkerID: "go-tool-worker"})
+			tools, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-agent-tools", WorkerName: new("go-tool-worker")})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -122,7 +122,7 @@ func TestSleepUntilSendsMicrosecondsCutFromNanoseconds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-precision", WorkerID: "go-precision-worker"})
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-precision", WorkerName: new("go-precision-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}

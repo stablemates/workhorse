@@ -41,7 +41,7 @@ def test_signal_wait_suspends_and_replays_the_delivered_payload(database_url: st
             approval = context.wait_for_signal("approval")
             return {"approval": approval}
 
-        worker = Worker(worker_pool, worker_id="python-signal-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-signal-worker").handle(
             "signal.approval", handle
         )
 
@@ -100,7 +100,7 @@ def test_human_wait_replays_only_for_equal_context(database_url: str) -> None:
             )
             return {"decision": decision}
 
-        worker = Worker(worker_pool, worker_id="python-human-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-human-worker").handle(
             "account.review", handle
         )
 
@@ -152,7 +152,7 @@ def test_human_wait_rejects_changed_context_on_replay(database_url: str) -> None
                 conflicts.append(error)
                 return {"conflict": True}
 
-        worker = Worker(worker_pool, worker_id="python-human-conflict-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-human-conflict-worker").handle(
             "human.conflict", handle
         )
         assert worker.run_once() is True
@@ -180,7 +180,7 @@ def test_signal_wait_uses_the_shorter_caller_timeout(database_url: str) -> None:
         enqueue_connection.commit()
         worker = Worker(
             worker_pool,
-            worker_id="python-signal-timeout-worker",
+            worker_name="python-signal-timeout-worker",
             maintenance_interval_ms=100,
         ).handle(
             "signal.timeout",
@@ -222,7 +222,7 @@ def test_signal_wait_uses_an_earlier_task_deadline(database_url: str) -> None:
             EnqueueOptions(deadline=deadline),
         )
         enqueue_connection.commit()
-        worker = Worker(worker_pool, worker_id="python-signal-deadline-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-signal-deadline-worker").handle(
             "signal.deadline",
             lambda _payload, context: context.wait_for_signal("approval", timeout_ms=600_000),
         )
@@ -249,7 +249,7 @@ def test_signal_payload_limit_counts_utf8_json_bytes(database_url: str) -> None:
         queue = Queue(enqueue_connection)
         task_id = queue.enqueue("signal.unicode", {})
         enqueue_connection.commit()
-        worker = Worker(worker_pool, worker_id="python-signal-unicode-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-signal-unicode-worker").handle(
             "signal.unicode", lambda _payload, context: context.wait_for_signal("content")
         )
 
@@ -279,7 +279,7 @@ def test_signal_wait_rejects_a_stale_fence_with_its_specific_error(database_url:
         def handle(_payload: object, context: HandlerContext) -> dict[str, bool]:
             assert competing_connection.execute(
                 "SELECT workhorse.complete_v1(%s, %s, %s, %s)",
-                (task_id, "python-signal-stale-worker", context.task.fence_token, "{}"),
+                (task_id, worker.worker_id, context.task.fence_token, "{}"),
             ).fetchone() == (True,)
             try:
                 context.wait_for_signal("too-late")
@@ -287,7 +287,7 @@ def test_signal_wait_rejects_a_stale_fence_with_its_specific_error(database_url:
                 observed.append(error)
             return {"ignored": True}
 
-        worker = Worker(worker_pool, worker_id="python-signal-stale-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-signal-stale-worker").handle(
             "signal.stale", handle
         )
         assert worker.run_once() is True
@@ -372,7 +372,7 @@ def test_concurrent_same_name_signal_waits_coalesce(database_url: str, worker_po
 
         worker = Worker(
             worker_pool,
-            worker_id="python-signal-coalesce-worker",
+            worker_name="python-signal-coalesce-worker",
             _executor=SyncExecutor(
                 _BlockingWaitConnection(worker_connection, wait_query_reached, release_wait_query)
             ),

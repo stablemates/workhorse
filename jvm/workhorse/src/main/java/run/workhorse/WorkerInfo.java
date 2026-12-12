@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
  * One registered worker. The counterpart of Ruby's {@code WorkerRegistryEntry}.
  *
  * @param workerId the worker
+ * @param workerName the display label, or {@code null}
  * @param paused {@code true} when the worker claims no new task
  * @param pausedBy who paused the worker, or {@code null}
  * @param reason why, or {@code null}
@@ -26,6 +27,7 @@ import org.jspecify.annotations.Nullable;
  */
 public record WorkerInfo(
     String workerId,
+    @Nullable String workerName,
     boolean paused,
     @Nullable String pausedBy,
     @Nullable String reason,
@@ -40,6 +42,41 @@ public record WorkerInfo(
     int activeSlots,
     boolean draining,
     Instant startedAt) {
+  public WorkerInfo(
+      String workerId,
+      boolean paused,
+      @Nullable String pausedBy,
+      @Nullable String reason,
+      @Nullable Instant pausedAt,
+      Instant lastHeartbeatAt,
+      UUID instanceId,
+      String hostname,
+      int pid,
+      List<String> queues,
+      String queue,
+      int concurrency,
+      int activeSlots,
+      boolean draining,
+      Instant startedAt) {
+    this(
+        workerId,
+        null,
+        paused,
+        pausedBy,
+        reason,
+        pausedAt,
+        lastHeartbeatAt,
+        instanceId,
+        hostname,
+        pid,
+        queues,
+        queue,
+        concurrency,
+        activeSlots,
+        draining,
+        startedAt);
+  }
+
   /** Copies the queues. */
   public WorkerInfo {
     queues = List.copyOf(queues);

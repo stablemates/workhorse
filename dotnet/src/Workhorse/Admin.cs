@@ -490,6 +490,7 @@ public sealed class Admin
                         .Select(row => new WorkerInfo
                         {
                             WorkerId = row.RequiredText("worker_id"),
+                            WorkerName = row.Text("worker_name"),
                             Paused = row.RequiredBoolean("paused"),
                             PausedBy = row.Text("paused_by"),
                             Reason = row.Text("paused_reason"),

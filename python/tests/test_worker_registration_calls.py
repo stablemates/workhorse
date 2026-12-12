@@ -32,7 +32,7 @@ def test_a_failed_registration_call_does_not_keep_the_call_before_it(
     worker = Worker(
         _Pool(),  # type: ignore[arg-type]
         queue="registration-calls",
-        worker_id="registration-calls-worker",
+        worker_name="registration-calls-worker",
         _executor=_OfflineExecutor(),  # type: ignore[arg-type]
     )
     # A registration thread holds its call until it ends, and the call fails before the thread

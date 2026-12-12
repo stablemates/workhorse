@@ -192,6 +192,6 @@ run.workhorse.kotlin.WorkerScope: public var scheduleCatchupLimit: Int? = null
 run.workhorse.kotlin.WorkerScope: public var scheduleNamespaces: List<String>? = null
 run.workhorse.kotlin.WorkerScope: public var shutdownGrace: java.time.Duration? = null
 run.workhorse.kotlin.WorkerScope: public var telemetry: run.workhorse.WorkhorseTelemetry? = null
-run.workhorse.kotlin.WorkerScope: public var workerId: String? = null
+run.workhorse.kotlin.WorkerScope: public var workerName: String? = null
 
 @DslMarker public annotation class run.workhorse.kotlin.WorkhorseDsl

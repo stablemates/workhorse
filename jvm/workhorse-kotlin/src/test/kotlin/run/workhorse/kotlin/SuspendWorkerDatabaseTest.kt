@@ -61,7 +61,7 @@ class SuspendWorkerDatabaseTest {
   private fun worker(workerId: String, configure: WorkerScope.() -> Unit): Worker =
     workhorseWorker(dataSource) {
       queues = listOf(queueName)
-      this.workerId = workerId
+      this.workerName = workerId
       pollingOnly = true
       pollInterval = Duration.ofMillis(10)
       disableRegistry = true
@@ -210,7 +210,7 @@ class SuspendWorkerDatabaseTest {
     assertEquals("""{"prepared": {"operation": 1}}""", done.result)
     assertEquals(1, operations.get(), "the checkpoint operation ran once")
     val checkpoint = present(seen.get(), "the second activation read the checkpoint")
-    assertEquals("kotlin-first", checkpoint.workerId())
+    assertEquals(first.workerId(), checkpoint.workerId())
     val stored = runBlocking { admin.getCheckpointSuspend(taskId, "prepare") }
     assertEquals(mapOf("operation" to 1L), present(stored, "Admin reads the checkpoint").value())
   }

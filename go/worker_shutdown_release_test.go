@@ -36,7 +36,7 @@ func TestWorkerReleasesATaskWhoseHandlerStopsForShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-release-worker",
+		Queue: queueName, WorkerName: new("shutdown-release-worker"),
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 50 * time.Millisecond,
 	})
@@ -116,7 +116,7 @@ func TestRunOnceReleasesATaskWhenItsCallerCancelsWithACause(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "run-once-release-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("run-once-release-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestWorkerKeepsAPanicAfterShutdownUnreleased(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-panic-worker",
+		Queue: queueName, WorkerName: new("shutdown-panic-worker"),
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 50 * time.Millisecond,
 	})
@@ -288,7 +288,7 @@ func testWorkerCompletesAfterShutdown(t *testing.T, tier workhorse.QueueTier) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-complete-worker",
+		Queue: queueName, WorkerName: new("shutdown-complete-worker"),
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 50 * time.Millisecond,
 	})
@@ -366,7 +366,7 @@ func TestRunOnceCompletesATaskWhenItsHandlerReturnsAValueAfterTheStop(t *testing
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "run-once-complete-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("run-once-complete-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -420,7 +420,7 @@ func TestWorkerAcknowledgesACancellationThatRejectsItsShutdownCompletion(t *test
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-cancel-worker",
+		Queue: queueName, WorkerName: new("shutdown-cancel-worker"),
 		LeaseDuration: 10 * time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 50 * time.Millisecond,
 	})
@@ -476,7 +476,7 @@ func TestWorkerFailsAHandlerThatFailsBeforeItsShutdownCancellation(t *testing.T)
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-early-failure-worker",
+		Queue: queueName, WorkerName: new("shutdown-early-failure-worker"),
 		PollInterval: 5 * time.Millisecond, ShutdownGracePeriod: 5 * time.Second,
 	})
 	if err != nil {
@@ -587,7 +587,7 @@ func testBatchFailureDuringEvidence(t *testing.T, panics bool, errorName, messag
 		}
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-batch-evidence-worker", Concurrency: 2,
+		Queue: queueName, WorkerName: new("shutdown-batch-evidence-worker"), Concurrency: 2,
 		PollInterval: 5 * time.Millisecond, ShutdownGracePeriod: time.Millisecond,
 	})
 	if err != nil {

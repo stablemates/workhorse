@@ -121,7 +121,7 @@ class KotlinExamplesTest {
   @Test
   fun theWorkerOptionsReachTheWorker() {
     workerWithOptions(dataSource, 3, Duration.ofSeconds(45)).use { worker ->
-      assertEquals("email-worker-1", worker.workerId())
+      assertFalse("email-worker-1" == worker.workerId())
       assertEquals(3, worker.concurrency())
       assertEquals(listOf("email", "billing"), worker.queues())
     }

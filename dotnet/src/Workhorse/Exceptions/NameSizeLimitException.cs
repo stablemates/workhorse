@@ -38,7 +38,7 @@ public sealed class NameSizeLimitException : WorkhorseException
     /// <summary>Throws for a queue name of more than 256 UTF-8 bytes, and returns it otherwise.</summary>
     internal static string? CheckQueueName(string? queue) => Check("queue name", queue);
 
-    private static string? Check(string kind, string? name)
+    internal static string? Check(string kind, string? name)
     {
         if (name is null)
         {

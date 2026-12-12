@@ -449,7 +449,7 @@ describe("Workhorse demo", () => {
     });
     const definition = createDemoWorkerDefinition(database, adapter.queue, {
       concurrency: 2,
-      workerId: "test-staging",
+      workerName: "test-staging",
       pollMs: 20,
       registryIntervalMs: 100,
       maintenanceIntervalMs: 100,
@@ -491,7 +491,7 @@ describe("Workhorse demo", () => {
     );
     const definition = createDemoWorkerDefinition(database, adapter.queue, {
       concurrency: 1,
-      workerId: "test-traffic",
+      workerName: "test-traffic",
       pollMs: 20,
       registryIntervalMs: 100,
       maintenanceIntervalMs: 100,
@@ -1413,7 +1413,7 @@ describe("Workhorse demo", () => {
     });
     const definition = createDemoWorkerDefinition(database, adapter.queue, {
       concurrency: 6,
-      workerId: "test-execution-timeout",
+      workerName: "test-execution-timeout",
       pollMs: 20,
       registryIntervalMs: 0,
       maintenanceIntervalMs: 100,

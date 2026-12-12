@@ -117,7 +117,7 @@ func TestALateAcceptedRenewalWarnsOnceForItsRound(t *testing.T) {
 	if record["level"].String() != slog.LevelWarn.String() {
 		t.Errorf("level = %s; want WARN", record["level"])
 	}
-	if record[workerIDAttribute].String() != "busy-heartbeat-worker" {
+	if record[workerIDAttribute].String() != worker.WorkerID() {
 		t.Errorf("%s = %s", workerIDAttribute, record[workerIDAttribute])
 	}
 	if record[taskCountAttribute].Int64() != 1 {

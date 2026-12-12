@@ -187,7 +187,7 @@ func executeWorkerTracePropagationFixture(t *testing.T, fixture workerRuntimeFix
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func executeWorkerPollCadenceFixture(t *testing.T, fixture workerRuntimeFixture)
 	queueName := "runtime-" + fixture.ID
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 		PollInterval:    time.Duration(fixture.PollMS) * time.Millisecond,
 		DisableRegistry: true, PollingOnly: true,
 	})
@@ -437,7 +437,7 @@ func executeWorkerSubscriptionRecoveryFixture(t *testing.T, fixture workerRuntim
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
 	// The worker is configured for notifications and has no explicit poll interval.
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, Concurrency: 1, DisableRegistry: true,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), Concurrency: 1, DisableRegistry: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -661,7 +661,7 @@ func executeWorkerGracefulDrainFixture(t *testing.T, fixture workerRuntimeFixtur
 		taskIDs = append(taskIDs, taskID)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, Concurrency: fixture.Concurrency,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), Concurrency: fixture.Concurrency,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: time.Second,
 	})
@@ -1120,7 +1120,7 @@ func executeWorkerMissingHandlerFixture(t *testing.T, fixture workerRuntimeFixtu
 		t.Fatal(err)
 	}
 	older, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID + "-older",
+		Queue: queueName, WorkerName: new("go-" + fixture.ID + "-older"),
 		LeaseDuration: time.Duration(fixture.LeaseMS) * time.Millisecond,
 		PollInterval:  time.Duration(fixture.PollMS) * time.Millisecond,
 	})
@@ -1155,7 +1155,7 @@ func executeWorkerMissingHandlerFixture(t *testing.T, fixture workerRuntimeFixtu
 	assertWorkerFixtureTaskState(t, ctx, pool, taskID, fixture.ExpectedAfterRelease)
 
 	newer, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID + "-newer",
+		Queue: queueName, WorkerName: new("go-" + fixture.ID + "-newer"),
 		LeaseDuration: time.Duration(fixture.LeaseMS) * time.Millisecond,
 	})
 	if err != nil {
@@ -1194,7 +1194,7 @@ func executeWorkerReleaseWaitFixture(t *testing.T, fixture workerRuntimeFixture)
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, Concurrency: fixture.Concurrency,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), Concurrency: fixture.Concurrency,
 		LeaseDuration: time.Duration(fixture.LeaseMS) * time.Millisecond,
 		PollInterval:  time.Duration(fixture.PollMS) * time.Millisecond,
 	})
@@ -1284,7 +1284,7 @@ func executeWorkerReleaseRunFixture(t *testing.T, fixture workerRuntimeFixture) 
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, Concurrency: fixture.Concurrency,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), Concurrency: fixture.Concurrency,
 		LeaseDuration: time.Duration(fixture.LeaseMS) * time.Millisecond,
 		PollInterval:  time.Duration(fixture.PollMS) * time.Millisecond,
 	})
@@ -1406,7 +1406,7 @@ func executeWorkerTypeFilteredClaimFixture(t *testing.T, fixture workerRuntimeFi
 				return count
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: "go-" + fixture.ID + "-" + tier,
+				Queue: queueName, WorkerName: new("go-" + fixture.ID + "-" + tier),
 				Concurrency:     fixture.Concurrency,
 				LeaseDuration:   time.Duration(fixture.LeaseMS) * time.Millisecond,
 				PollInterval:    time.Duration(fixture.PollMS) * time.Millisecond,
@@ -1472,7 +1472,7 @@ func executeWorkerOversizedCheckpointFixture(t *testing.T, fixture workerRuntime
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1553,7 +1553,7 @@ func executeWorkerOversizedResultFixture(t *testing.T, fixture workerRuntimeFixt
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1626,7 +1626,7 @@ func executeWorkerResultContractFailureFixture(t *testing.T, fixture workerRunti
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1700,7 +1700,7 @@ func executeWorkerShutdownCancellationFixture(t *testing.T, fixture workerRuntim
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, PollInterval: 5 * time.Millisecond,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: time.Duration(fixture.ShutdownGraceMS) * time.Millisecond,
 	})
 	if err != nil {
@@ -1780,7 +1780,7 @@ func executeWorkerJSONRoundTripFixture(t *testing.T, fixture workerRuntimeFixtur
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1895,7 +1895,7 @@ func executeWorkerCheckpointNoValueFixture(t *testing.T, fixture workerRuntimeFi
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1964,7 +1964,7 @@ func executeWorkerHeartbeatFailureFixture(t *testing.T, fixture workerRuntimeFix
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 		LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 		PollInterval:      5 * time.Millisecond,
@@ -2165,7 +2165,7 @@ func executeWorkerHeartbeatBusyFixture(t *testing.T, fixture workerRuntimeFixtur
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(workerPool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID),
 		LeaseDuration:     time.Duration(fixture.LeaseMS) * time.Millisecond,
 		HeartbeatInterval: time.Duration(fixture.HeartbeatMS) * time.Millisecond,
 		PollInterval:      5 * time.Millisecond,
@@ -2302,7 +2302,7 @@ func executeWorkerMaintenancePhaseErrorFixture(t *testing.T, fixture workerRunti
 			t.Fatal(err)
 		}
 		worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-			Queue: queueName, WorkerID: "go-" + fixture.ID,
+			Queue: queueName, WorkerName: new("go-" + fixture.ID),
 			MaintenanceInterval: 100 * time.Millisecond,
 			Logger:              slog.New(slog.NewTextHandler(&logs, nil)),
 		})
@@ -2430,7 +2430,7 @@ func executeWorkerSlotRefillFixture(t *testing.T, fixture workerRuntimeFixture) 
 		taskIDs = append(taskIDs, taskID)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, Concurrency: fixture.Concurrency,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), Concurrency: fixture.Concurrency,
 		DisableRegistry: true,
 	})
 	if err != nil {
@@ -2703,7 +2703,7 @@ func executeWorkerQueueFairnessFixture(t *testing.T, fixture workerRuntimeFixtur
 	// The hot queue comes first in the worker's queues.
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queues:          []string{hot, cold},
-		WorkerID:        "go-" + fixture.ID,
+		WorkerName:      new("go-" + fixture.ID),
 		Concurrency:     fixture.Concurrency,
 		DisableRegistry: true,
 	})
@@ -2786,7 +2786,7 @@ func executeWorkerQueueFairnessCostFixture(t *testing.T, fixture workerRuntimeFi
 	_, hot, cold := queueFairnessQueues(t, ctx, pool, fixture)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queues:          []string{hot, cold},
-		WorkerID:        "go-" + fixture.ID,
+		WorkerName:      new("go-" + fixture.ID),
 		Concurrency:     fixture.Concurrency,
 		PollInterval:    time.Duration(fixture.PollMS) * time.Millisecond,
 		DisableRegistry: true,

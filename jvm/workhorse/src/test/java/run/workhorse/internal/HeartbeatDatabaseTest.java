@@ -170,7 +170,7 @@ class HeartbeatDatabaseTest {
     Worker worker =
         Worker.builder(dataSource)
             .queues(queueName)
-            .workerId("jvm-heartbeat-busy")
+            .workerName("jvm-heartbeat-busy")
             .pollingOnly(true)
             .pollInterval(Duration.ofMillis(10))
             .disableRegistry(true)
@@ -700,7 +700,7 @@ class HeartbeatDatabaseTest {
       Worker worker =
           Worker.builder(dataSource)
               .queues(queueName)
-              .workerId("jvm-heartbeat-" + name)
+              .workerName("jvm-heartbeat-" + name)
               .pollingOnly(true)
               .pollInterval(Duration.ofMillis(10))
               .disableRegistry(true)

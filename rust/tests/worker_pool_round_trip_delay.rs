@@ -88,7 +88,7 @@ async fn many_workers_on_a_small_pool_keep_every_lease_when_each_round_trip_take
             worker_options.disable_registry = true;
             worker_options.shutdown_grace_period = grace;
             worker_options.queues = vec![QUEUE.into()];
-            worker_options.worker_id = Some(format!("rust-worker-{}", Uuid::new_v4()));
+            worker_options.worker_name = Some(format!("rust-worker-{}", Uuid::new_v4()));
             worker_options.polling_only = true;
             worker_options
         })

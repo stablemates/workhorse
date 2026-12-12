@@ -1575,6 +1575,7 @@ interface WorkerPauseResult {
 }
 
 interface WorkerRegistryEntry extends WorkerPauseResult {
+  workerName: string | null;
   /** The process incarnation currently holding this worker id. */
   instanceId: string;
   hostname: string;

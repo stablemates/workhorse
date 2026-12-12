@@ -30,7 +30,7 @@ import run.workhorse.Worker;
  */
 public final class LogProbeProgram {
   static final String QUEUE = "log-probe";
-  static final String WORKER_ID = "log-probe-worker";
+  static final String WORKER_NAME = "log-probe-worker";
   // The worker reports this maximum as workhorse.worker.pool_max_size.
   static final int POOL_SIZE = 4;
   private static final Set<TaskState> FINAL_STATES =
@@ -69,7 +69,7 @@ public final class LogProbeProgram {
               .queues(QUEUE)
               .concurrency(1)
               .pollingOnly(true)
-              .workerId(WORKER_ID)
+              .workerName(WORKER_NAME)
               .poolMaxSize(POOL_SIZE)
               .handle("log-probe.succeed", Map.class, (context, payload) -> Map.of())
               .handle(

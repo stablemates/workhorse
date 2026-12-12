@@ -46,7 +46,7 @@ describe("task group names", () => {
     });
 
     let seen: TaskGroupLink | null = null;
-    const worker = new Worker(queue, { queue: "named-members", workerId: "named-worker" });
+    const worker = new Worker(queue, { queue: "named-members", workerName: "named-worker" });
     worker.handle("member", async (_value, context) => {
       seen ??= await context.taskGroup.get();
       return null;

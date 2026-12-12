@@ -164,7 +164,7 @@ def async_worker(pool: Any, domain: str, **options: Any) -> AsyncWorker:
 def worker_options(queue: str, index: int, **overrides: Any) -> dict[str, Any]:
     options: dict[str, Any] = {
         "queue": queue,
-        "worker_id": f"{queue}-{index}",
+        "worker_name": f"{queue}-{index}",
         "concurrency": 1,
         "heartbeat_ms": HEARTBEAT_MS,
         "lease_ms": LEASE_MS,
@@ -463,7 +463,7 @@ def started(database_url: str, application_name: str) -> bool:
     """True once the worker named `application_name` listens and has registered."""
     with psycopg.connect(database_url, autocommit=True) as observer:
         row = observer.execute(
-            "SELECT count(*) FROM workhorse.worker_registry WHERE worker_id = %s",
+            "SELECT count(*) FROM workhorse.worker_registry WHERE worker_name = %s",
             (f"{application_name}-0",),
         ).fetchone()
     registered = row is not None and int(row[0]) > 0

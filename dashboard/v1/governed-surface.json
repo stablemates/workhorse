@@ -3995,6 +3995,9 @@
         },
         "workers[].registryIntervalMs": {
           "type": "null|number"
+        },
+        "workers[].workerName": {
+          "type": "null|string"
         }
       }
     },
@@ -7519,6 +7522,9 @@
           "type": "null|string"
         },
         "workers[].startedAt": {
+          "type": "null|string"
+        },
+        "workers[].workerName": {
           "type": "null|string"
         }
       }

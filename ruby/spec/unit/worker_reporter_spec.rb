@@ -25,7 +25,7 @@ RSpec.describe "A worker reporter callback that raises" do
   end
 
   def worker(**options)
-    W::Worker.new(offline_pool, queues: ["default"], polling_only: true, worker_id: "reporter-worker", **options)
+    W::Worker.new(offline_pool, queues: ["default"], polling_only: true, worker_name: "reporter-worker", **options)
   end
 
   # SM-2105: without a logger, the report is a record on standard output, not a warning on standard
@@ -42,7 +42,7 @@ RSpec.describe "A worker reporter callback that raises" do
       reports = output.records.select { |record| record["eventName"] == "workhorse.worker.reporter_failed" }
       expect(reports.map { |record| record.slice("severityText", "body", "attributes") }).to eq([
         {"severityText" => "WARN", "body" => "Workhorse worker registration_error reporter failed",
-         "attributes" => {"error.type" => "RuntimeError", "workhorse.worker.id" => "reporter-worker",
+         "attributes" => {"error.type" => "RuntimeError", "workhorse.worker.id" => subject.worker_id,
                           "workhorse.worker.reporter" => "registration_error"}}
       ])
 
@@ -70,7 +70,7 @@ RSpec.describe "A worker reporter callback that raises" do
     expect(output.string).to include("ERROR")
     expect(output.string).to include(
       "workhorse.worker.reporter_failed: Workhorse worker notification_error reporter failed " \
-      '{"workhorse.worker.id":"reporter-worker","workhorse.worker.reporter":"notification_error",' \
+      "{\"workhorse.worker.id\":\"#{subject.worker_id}\",\"workhorse.worker.reporter\":\"notification_error\"," \
       '"error.type":"RuntimeError"}'
     )
     expect(output.string).not_to include("alert client is offline")

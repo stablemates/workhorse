@@ -90,6 +90,7 @@ describe("workers page", () => {
       workers: [
         {
           id: "billing-worker-on-a-host-with-a-very-long-generated-name-0001",
+          workerName: "billing team",
           queues: ["default"],
           scheduleNamespaces: ["billing", "reports", "digests"],
           hostname: "worker-host",
@@ -122,11 +123,10 @@ describe("workers page", () => {
     );
 
     const id = "billing-worker-on-a-host-with-a-very-long-generated-name-0001";
-    // The name keeps its first and last part, and the full name stays in the cell's title.
     expect(html).toContain("workers-table__name");
     expect(html).toContain(`title="${id}"`);
-    expect(html).toContain(">billing-worke…e-0001<");
-    expect(html).not.toContain(`>${id}<`);
+    expect(html).toContain(">billing team<");
+    expect(html).toContain(`>${id}<`);
     // The schedule namespaces leave the table for an icon whose name carries the whole list.
     expect(html).not.toContain(">Schedules<");
     expect(html).toContain(`aria-label="${id} offers billing, reports, digests"`);

@@ -100,6 +100,7 @@ const data: DashboardSettingsPage = {
   workers: [
     {
       id: "worker-1",
+      workerName: "worker-2",
       queues: ["default", "mail"],
       concurrency: 4,
       leaseMs: 30_000,
@@ -230,7 +231,8 @@ describe("settings page", () => {
     expect(html).not.toContain("Deletion impact");
     expect(html).not.toContain("Save cleanup limits");
     expect(html).toContain("Set at deploy");
-    expect(html).toContain("worker-1");
+    expect(html).toContain("<strong>worker-2</strong>");
+    expect(html).toContain("<code>worker-1</code>");
     expect(html).toContain("30.0 s lease");
   });
 });

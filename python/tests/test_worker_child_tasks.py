@@ -49,12 +49,12 @@ def test_child_task_suspends_the_parent_and_replays_its_retained_result(
         parent_worker = Worker(
             worker_pool,
             queue="child-parents",
-            worker_id="python-child-parent-worker",
+            worker_name="python-child-parent-worker",
         ).handle("checkout", handle_parent)
         child_worker = Worker(
             worker_pool,
             queue="child-workers",
-            worker_id="python-child-worker",
+            worker_name="python-child-worker",
         ).handle("charge-card", lambda _payload, _context: {"receiptId": "receipt-1"})
 
         assert parent_worker.run_once() is True
@@ -110,12 +110,12 @@ def test_child_fan_out_joins_results_by_stable_name(database_url: str) -> None:
         parent_worker = Worker(
             worker_pool,
             queue="fan-out-parents",
-            worker_id="python-fan-out-parent-worker",
+            worker_name="python-fan-out-parent-worker",
         ).handle("fan-out-parent", handle_parent)
         child_worker = Worker(
             worker_pool,
             queue="fan-out-children",
-            worker_id="python-fan-out-child-worker",
+            worker_name="python-fan-out-child-worker",
         ).handle(
             "fan-out-child",
             lambda payload, _context: {"value": payload["value"] * 10},  # type: ignore[index]
@@ -207,12 +207,12 @@ def test_child_fan_out_returns_mixed_settled_outcomes(database_url: str) -> None
         parent_worker = Worker(
             worker_pool,
             queue="python-settled-parents",
-            worker_id="python-settled-parent-worker",
+            worker_name="python-settled-parent-worker",
         ).handle("settled-parent", handle_parent)
         child_worker = Worker(
             worker_pool,
             queue="python-settled-children",
-            worker_id="python-settled-child-worker",
+            worker_name="python-settled-child-worker",
         ).handle("settled-child", handle_child)
 
         assert parent_worker.run_once() is True
@@ -261,7 +261,7 @@ def test_a_child_request_without_a_queue_goes_to_the_queue_of_the_parent(
         worker = Worker(
             worker_pool,
             queue="python-default-child-parents",
-            worker_id="python-default-child-worker",
+            worker_name="python-default-child-worker",
         ).handle("default-child-parent", handle_parent)
         assert worker.run_once() is True
         rows = connection.execute(
@@ -300,11 +300,11 @@ def test_a_replay_without_a_queue_keeps_the_queue_of_the_stored_child(
             return context.run_child("charge", "legacy-child", None, options)
 
         parent = Worker(
-            worker_pool, queue=parent_queue, worker_id="python-legacy-parent-worker"
+            worker_pool, queue=parent_queue, worker_name="python-legacy-parent-worker"
         ).handle("legacy-child-parent", handle_parent)
-        child = Worker(worker_pool, queue="default", worker_id="python-legacy-child-worker").handle(
-            "legacy-child", lambda _payload, _context: {"receipt": 1}
-        )
+        child = Worker(
+            worker_pool, queue="default", worker_name="python-legacy-child-worker"
+        ).handle("legacy-child", lambda _payload, _context: {"receipt": 1})
 
         assert parent.run_once() is True
         assert child.run_once() is True
@@ -345,12 +345,12 @@ def test_child_fan_out_all_success_propagates_failure(database_url: str) -> None
         parent_worker = Worker(
             worker_pool,
             queue="python-all-success-parents",
-            worker_id="python-all-success-parent-worker",
+            worker_name="python-all-success-parent-worker",
         ).handle("all-success-parent", handle_parent)
         child_worker = Worker(
             worker_pool,
             queue="python-all-success-children",
-            worker_id="python-all-success-child-worker",
+            worker_name="python-all-success-child-worker",
         ).handle("all-success-child", reject_child)
 
         assert parent_worker.run_once() is True
@@ -391,12 +391,12 @@ def test_changed_child_request_replays_as_a_typed_conflict(database_url: str) ->
         parent_worker = Worker(
             worker_pool,
             queue="conflicting-parents",
-            worker_id="python-conflicting-parent-worker",
+            worker_name="python-conflicting-parent-worker",
         ).handle("conflicting-parent", handle)
         child_worker = Worker(
             worker_pool,
             queue="conflicting-children",
-            worker_id="python-conflicting-child-worker",
+            worker_name="python-conflicting-child-worker",
         ).handle("conflicting-child", lambda _payload, _context: None)
 
         assert parent_worker.run_once() is True
@@ -446,14 +446,14 @@ def test_child_calls_surface_stale_fences_and_local_limits_as_typed_errors(
                 limit_errors.append(error)
             assert competing_connection.execute(
                 "SELECT workhorse.complete_v1(%s, %s, %s, %s)",
-                (parent_id, "python-typed-child-worker", context.task.fence_token, "null"),
+                (parent_id, worker.worker_id, context.task.fence_token, "null"),
             ).fetchone() == (True,)
             try:
                 context.run_child("too-late", "stale-child", None)
             except ChildLeaseLostError as error:
                 stale_errors.append(error)
 
-        worker = Worker(worker_pool, worker_id="python-typed-child-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-typed-child-worker").handle(
             "typed-child-errors", handle
         )
         assert worker.run_once() is True

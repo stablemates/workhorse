@@ -11,7 +11,7 @@ const { pool, queue, admin } = createIntegrationTestContext(import.meta.url);
 function reportWorker(name: string): { worker: Worker; handled: string[] } {
   const handled: string[] = [];
   const worker = new Worker(queue, {
-    workerId: name,
+    workerName: name,
     queue: name,
     registryIntervalMs: 0,
   }).handle("report.render", (payload) => {
@@ -125,7 +125,7 @@ describe("a stop() before a worker call", () => {
       started = resolve;
     });
     const worker = new Worker(queue, {
-      workerId: "ts-run-once-after-shutdown",
+      workerName: "ts-run-once-after-shutdown",
       queue: "ts-run-once-after-shutdown",
       registryIntervalMs: 0,
     }).handle("report.render", async (payload, context) => {

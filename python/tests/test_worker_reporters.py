@@ -65,7 +65,7 @@ def test_a_raising_registration_reporter_does_not_stop_the_worker(
         _Pool(),  # type: ignore[arg-type]
         queue="reporters",
         on_registration_error=reporter,
-        worker_id="reporter-worker",
+        worker_name="reporter-worker",
         _executor=_OfflineExecutor(),  # type: ignore[arg-type]
     )
 
@@ -81,7 +81,7 @@ def test_a_raising_registration_reporter_does_not_stop_the_worker(
     # The body names the callback with its shared value, as in each SDK.
     assert reports[0]["body"] == "Workhorse worker registration_error reporter failed"
     assert reports[0]["attributes"] == {
-        "workhorse.worker.id": "reporter-worker",
+        "workhorse.worker.id": worker.worker_id,
         "workhorse.worker.reporter": "registration_error",
         "error.type": "RuntimeError",
     }

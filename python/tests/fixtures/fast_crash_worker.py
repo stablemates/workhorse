@@ -30,7 +30,7 @@ with ConnectionPool(
     Worker(
         pool,
         queue=queue_name,
-        worker_id="python-fast-crashed",
+        worker_name="python-fast-crashed",
         concurrency=int(concurrency),
         poll_ms=5,
     ).handle("effect", effect).run()

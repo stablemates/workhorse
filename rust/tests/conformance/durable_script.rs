@@ -58,7 +58,7 @@ fn worker(url: &str, queue: &str, worker_id: String) -> Checked<Worker> {
         .map_err(|error| error.to_string())?;
     let mut options = WorkerOptions::default();
     options.queues = vec![queue.to_owned()];
-    options.worker_id = Some(worker_id);
+    options.worker_name = Some(worker_id);
     options.concurrency = 1;
     options.polling_only = true;
     options.disable_registry = true;

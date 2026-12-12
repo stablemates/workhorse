@@ -258,6 +258,7 @@ type ExternalWaitPage struct {
 }
 
 type WorkerRegistryEntry struct {
+	WorkerName      *string
 	WorkerID        string
 	InstanceID      string
 	Hostname        string
@@ -834,7 +835,7 @@ func (admin *Admin) ListWorkers(ctx context.Context) ([]WorkerRegistryEntry, err
 	}
 	result := make([]WorkerRegistryEntry, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, WorkerRegistryEntry{WorkerID: stringValue(row["worker_id"]), InstanceID: stringValue(row["instance_id"]), Hostname: stringValue(row["hostname"]), PID: intValue(row["pid"]), QueueNames: stringValues(row["queue_names"]), Queue: stringValue(row["queue_name"]), Concurrency: intValue(row["concurrency"]), ActiveSlots: intValue(row["active_slots"]), Draining: boolValue(row["draining"]), Paused: boolValue(row["paused"]), PausedBy: optionalStringValue(row["paused_by"]), Reason: optionalStringValue(row["paused_reason"]), PausedAt: optionalTimeValue(row["paused_at"]), StartedAt: timeValue(row["started_at"]), LastHeartbeatAt: timeValue(row["last_heartbeat_at"])})
+		result = append(result, WorkerRegistryEntry{WorkerName: optionalStringValue(row["worker_name"]), WorkerID: stringValue(row["worker_id"]), InstanceID: stringValue(row["instance_id"]), Hostname: stringValue(row["hostname"]), PID: intValue(row["pid"]), QueueNames: stringValues(row["queue_names"]), Queue: stringValue(row["queue_name"]), Concurrency: intValue(row["concurrency"]), ActiveSlots: intValue(row["active_slots"]), Draining: boolValue(row["draining"]), Paused: boolValue(row["paused"]), PausedBy: optionalStringValue(row["paused_by"]), Reason: optionalStringValue(row["paused_reason"]), PausedAt: optionalTimeValue(row["paused_at"]), StartedAt: timeValue(row["started_at"]), LastHeartbeatAt: timeValue(row["last_heartbeat_at"])})
 	}
 	return result, nil
 }

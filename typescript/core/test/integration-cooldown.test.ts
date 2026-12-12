@@ -27,7 +27,7 @@ describe("shared budget cooldown", () => {
     await queue.enqueue("send", null, { queue: "refunds", budget });
     await queue.enqueue("send", null, { queue: "caller", budget: "other" });
     const deadlines: (Date | null)[] = [];
-    const caller = new Worker(queue, { queue: "caller", workerId: "caller" }).handle(
+    const caller = new Worker(queue, { queue: "caller", workerName: "caller" }).handle(
       "send",
       async (_value, context) => {
         deadlines.push(await context.cooldown(budget, 60_000));
@@ -53,7 +53,7 @@ describe("shared budget cooldown", () => {
     expect((await queue.health()).budgetPolicies.budgets).toContainEqual(
       expect.objectContaining(status),
     );
-    const peer = new Worker(queue, { queue: "invoices", workerId: "peer" }).handle(
+    const peer = new Worker(queue, { queue: "invoices", workerName: "peer" }).handle(
       "send",
       () => null,
     );
@@ -93,7 +93,7 @@ describe("shared budget cooldown", () => {
   it("checks the name and delay and returns null without a configured rate", async () => {
     await queue.syncBudgets("accounts", [provider, { name: "slots", maxActive: 2 }]);
     const id = await queue.enqueue("send", null);
-    const worker = new Worker(queue, { workerId: "owner" }).handle(
+    const worker = new Worker(queue, { workerName: "owner" }).handle(
       "send",
       async (_value, context) => {
         for (const delay of [0, -1, 0.5, NaN, Infinity, 86_400_001]) {
@@ -116,7 +116,7 @@ describe("shared budget cooldown", () => {
     await queue.syncBudgets("accounts", [provider]);
     await queue.enqueue("send", null);
     let refusal: unknown;
-    const worker = new Worker(queue, { workerId: "owner" }).handleBatch(
+    const worker = new Worker(queue, { workerName: "owner" }).handleBatch(
       "send",
       { maxSize: 1, lingerMs: 0 },
       async (items) => {

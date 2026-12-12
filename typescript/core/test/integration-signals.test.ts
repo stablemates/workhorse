@@ -92,7 +92,7 @@ describe("signals", () => {
 
   it("lists actionable signal waits through the public read API", async () => {
     const id = await queue.enqueue("signal-list", {});
-    const worker = new Worker(queue, { workerId: "signal-list-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-list-worker" }).handle(
       "signal-list",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -140,7 +140,7 @@ describe("signals", () => {
 
   it("resumes one waiting execution with the retained signal payload", async () => {
     const id = await queue.enqueue("signal-order", { orderId: "order-1" });
-    const worker = new Worker(queue, { workerId: "signal-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-worker" }).handle(
       "signal-order",
       async (_payload, context) => {
         const signal = await context.waitForSignal<{ approved: boolean }>("approval");
@@ -172,7 +172,7 @@ describe("signals", () => {
 
   it("returns the retained delivery for an idempotent duplicate", async () => {
     const id = await queue.enqueue("signal-duplicate", {});
-    const worker = new Worker(queue, { workerId: "signal-duplicate-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-duplicate-worker" }).handle(
       "signal-duplicate",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -199,7 +199,7 @@ describe("signals", () => {
       queue.sendSignal(id, "receipt", { received: true }, request),
     ).resolves.toMatchObject({ status: "not_waiting", payload: null });
 
-    const worker = new Worker(queue, { workerId: "signal-early-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-early-worker" }).handle(
       "signal-early",
       async (_payload, context) => context.waitForSignal("receipt"),
     );
@@ -211,7 +211,7 @@ describe("signals", () => {
 
   it("serializes concurrent deliveries so exactly one payload wins", async () => {
     const id = await queue.enqueue("signal-race", {});
-    const worker = new Worker(queue, { workerId: "signal-race-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-race-worker" }).handle(
       "signal-race",
       async (_payload, context) => context.waitForSignal("winner"),
     );
@@ -247,7 +247,7 @@ describe("signals", () => {
 
   it("rejects a late second delivery after the resumed execution finishes", async () => {
     const id = await queue.enqueue("signal-late", {});
-    const worker = new Worker(queue, { workerId: "signal-late-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-late-worker" }).handle(
       "signal-late",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -297,7 +297,7 @@ describe("signals", () => {
 
   it("rejects a changed request that reuses a retained idempotency key", async () => {
     const id = await queue.enqueue("signal-conflict", {});
-    const worker = new Worker(queue, { workerId: "signal-conflict-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-conflict-worker" }).handle(
       "signal-conflict",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -324,7 +324,7 @@ describe("signals", () => {
 
   it("rejects delivery after cancellation closes the pending wait", async () => {
     const id = await queue.enqueue("signal-canceled", {});
-    const worker = new Worker(queue, { workerId: "signal-canceled-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-canceled-worker" }).handle(
       "signal-canceled",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -348,7 +348,7 @@ describe("signals", () => {
 
   it("bounds payloads before delivery and excludes signal waits from timer health", async () => {
     const id = await queue.enqueue("signal-bounds", {});
-    const worker = new Worker(queue, { workerId: "signal-bounds-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-bounds-worker" }).handle(
       "signal-bounds",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -375,7 +375,7 @@ describe("signals", () => {
   it("replays a delivered signal after a later handler failure retries the attempt", async () => {
     const id = await queue.enqueue("signal-retry", {}, { maxAttempts: 2 });
     const worker = new Worker(queue, {
-      workerId: "signal-retry-worker",
+      workerName: "signal-retry-worker",
       retryDelayMs: 0,
     }).handle("signal-retry", async (_payload, context) => {
       const received = await context.waitForSignal<{ approved: boolean }>("approval");
@@ -403,7 +403,7 @@ describe("signals", () => {
 
   it("redrives a failed signal consumer without copying its delivered signal", async () => {
     const sourceId = await queue.enqueue("signal-redrive", {}, { maxAttempts: 1 });
-    const worker = new Worker(queue, { workerId: "signal-redrive-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-redrive-worker" }).handle(
       "signal-redrive",
       async (_payload, context) => {
         const received = await context.waitForSignal<{ approved: boolean }>("approval");
@@ -456,7 +456,7 @@ describe("signals", () => {
         requestedBy: "early-service",
       },
     );
-    const worker = new Worker(queue, { workerId: "signal-audit-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-audit-worker" }).handle(
       "signal-audit",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -495,7 +495,7 @@ describe("signals", () => {
   it("uses the PostgreSQL task deadline as the signal timeout", async () => {
     const deadline = new Date(Date.now() + 30_000);
     const id = await queue.enqueue("signal-timeout", {}, { deadline });
-    const worker = new Worker(queue, { workerId: "signal-timeout-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-timeout-worker" }).handle(
       "signal-timeout",
       async (_payload, context) => context.waitForSignal("approval"),
     );
@@ -535,7 +535,7 @@ describe("signals", () => {
 
   it("fails an unanswered signal at the caller's shorter timeout", async () => {
     const id = await queue.enqueue("signal-custom-timeout", {});
-    const worker = new Worker(queue, { workerId: "signal-custom-timeout-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-custom-timeout-worker" }).handle(
       "signal-custom-timeout",
       async (_payload, context) => context.waitForSignal("approval", { timeoutMs: 100 }),
     );
@@ -551,7 +551,7 @@ describe("signals", () => {
 
   it("serializes cancellation against signal delivery", async () => {
     const id = await queue.enqueue("signal-cancel-race", {});
-    const worker = new Worker(queue, { workerId: "signal-cancel-race-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "signal-cancel-race-worker" }).handle(
       "signal-cancel-race",
       async (_payload, context) => context.waitForSignal("approval"),
     );

@@ -291,7 +291,7 @@ def scripted_worker(
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queues=queues,
-        worker_id="python-dispatch",
+        worker_name="python-dispatch",
         concurrency=concurrency,
         cohorts=cohorts,
         poll_ms=poll_ms,

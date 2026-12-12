@@ -39,7 +39,7 @@ func TestWorkersOnOnePoolShareOneNotificationListener(t *testing.T) {
 	handled := make(chan string, 8)
 	startWorker := func(queueName string) (context.CancelFunc, <-chan error) {
 		worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-			Queue: queueName, WorkerID: queueName + "-worker", LeaseDuration: lease,
+			Queue: queueName, WorkerName: new(queueName + "-worker"), LeaseDuration: lease,
 			HeartbeatInterval: lease / 5,
 		})
 		if err != nil {
@@ -162,7 +162,7 @@ func TestLastWorkerLogsAFailedUnlisten(t *testing.T) {
 
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-failed-unlisten", WorkerID: "go-failed-unlisten-worker",
+		Queue: "go-failed-unlisten", WorkerName: new("go-failed-unlisten-worker"),
 		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	if err != nil {
@@ -245,7 +245,7 @@ func TestListenerDiscardsAConnectionWhoseUnlistenFailed(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-discarded-listener", WorkerID: "go-discarded-listener-worker",
+		Queue: "go-discarded-listener", WorkerName: new("go-discarded-listener-worker"),
 		Logger: slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)),
 	})
 	if err != nil {

@@ -253,7 +253,7 @@ describe("Workhorse demo", () => {
       concurrency: 1,
       pollMs: 5,
       registryIntervalMs: 0,
-      workerId: "cooperative-cancel-test",
+      workerName: "cooperative-cancel-test",
     });
     const handlerStarted = Promise.withResolvers<void>();
     const releaseHandler = Promise.withResolvers<void>();

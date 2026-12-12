@@ -150,7 +150,7 @@ def sync_worker(executor: HeldSettlement, lease_ms: int = LEASE_MS) -> Worker:
         Worker(
             ScriptedPool(),  # type: ignore[arg-type]
             queue="dispatch",
-            worker_id="python-final-transition",
+            worker_name="python-final-transition",
             concurrency=1,
             lease_ms=lease_ms,
             heartbeat_ms=HEARTBEAT_MS,
@@ -224,7 +224,7 @@ async def test_async_worker_renews_the_lease_until_the_final_write_returns(
         ScriptedPool(),
         "asyncpg",
         queue="dispatch",
-        worker_id="python-final-transition-async",
+        worker_name="python-final-transition-async",
         concurrency=1,
         lease_ms=LEASE_MS,
         heartbeat_ms=HEARTBEAT_MS,
@@ -415,7 +415,7 @@ async def test_async_worker_settles_a_boundary_due_during_the_final_write(
         ScriptedPool(),
         "asyncpg",
         queue="dispatch",
-        worker_id="python-final-transition-async",
+        worker_name="python-final-transition-async",
         concurrency=1,
         lease_ms=LEASE_MS,
         heartbeat_ms=HEARTBEAT_MS,
@@ -612,7 +612,7 @@ def test_a_delayed_completion_keeps_the_claimed_lease(
         worker = Worker(
             worker_pool,
             queue=queue_name,
-            worker_id="python-final-transition-lease",
+            worker_name="python-final-transition-lease",
             lease_ms=INTEGRATION_LEASE_MS,
             heartbeat_ms=INTEGRATION_HEARTBEAT_MS,
             registry_interval_ms=0,

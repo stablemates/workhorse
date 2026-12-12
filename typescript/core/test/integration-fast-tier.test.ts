@@ -123,7 +123,7 @@ describe("fast task tier", () => {
     await expect(eventCount(first.taskId)).resolves.toBe(0);
 
     // A finished fast-tier task still coalesces until the window ends, and still writes no event.
-    const worker = new Worker(queue, { workerId: "throttled", queue: "fast-throttle" }).handle(
+    const worker = new Worker(queue, { workerName: "throttled", queue: "fast-throttle" }).handle(
       "digest",
       () => ({ ok: true }),
     );
@@ -320,7 +320,7 @@ describe("fast task tier", () => {
     let maxSlots = 0;
     const concurrency = 6;
     const worker = new Worker(queue, {
-      workerId: "fast-runner",
+      workerName: "fast-runner",
       queue: "fast-run",
       concurrency,
       pollMs: 5,
@@ -373,7 +373,7 @@ describe("fast task tier", () => {
     const id = await queue.enqueue("guarded", {}, { queue: "fast-guard", maxAttempts: 1 });
     const query = vi.spyOn(pool, "query");
     let rejection: unknown;
-    const worker = new Worker(queue, { workerId: "guard", queue: "fast-guard" }).handle(
+    const worker = new Worker(queue, { workerName: "guard", queue: "fast-guard" }).handle(
       "guarded",
       async (_payload, context) => {
         const before = query.mock.calls.length;
@@ -396,7 +396,7 @@ describe("fast task tier", () => {
   it("reads the tier and sends no fast claim to a full-tier queue", async () => {
     const claimFast = vi.spyOn(queue, "claimFast");
     const tierRead = vi.spyOn(queue, workerQueueTierRead);
-    const worker = new Worker(queue, { workerId: "prober", queue: "full-queue" }).handle(
+    const worker = new Worker(queue, { workerName: "prober", queue: "full-queue" }).handle(
       "full-work",
       () => ({ ok: true }),
     );
@@ -438,7 +438,7 @@ describe("fast task tier", () => {
     });
     let ran = 0;
     const worker = new Worker(queue, {
-      workerId: "slow-probe",
+      workerName: "slow-probe",
       queue: "full-queue",
       leaseMs,
     }).handle("full-work", () => {
@@ -514,7 +514,7 @@ describe("fast task tier", () => {
       recordClaims: false,
     });
     const id = await queue.enqueue("recorded", {}, { queue: "fast-history" });
-    const worker = new Worker(queue, { workerId: "historian", queue: "fast-history" }).handle(
+    const worker = new Worker(queue, { workerName: "historian", queue: "fast-history" }).handle(
       "recorded",
       () => ({ ok: true }),
     );
@@ -527,7 +527,7 @@ describe("fast task tier", () => {
 
     await makeFast("fast-no-history");
     const unrecorded = await queue.enqueue("recorded", {}, { queue: "fast-no-history" });
-    const quiet = new Worker(queue, { workerId: "quiet", queue: "fast-no-history" }).handle(
+    const quiet = new Worker(queue, { workerName: "quiet", queue: "fast-no-history" }).handle(
       "recorded",
       () => ({ ok: true }),
     );
@@ -543,7 +543,7 @@ describe("fast task tier", () => {
   it("counts a fast-tier outcome in the retention preview", async () => {
     await makeFast("fast-retention");
     const id = await queue.enqueue("expired", {}, { queue: "fast-retention" });
-    const worker = new Worker(queue, { workerId: "retainer", queue: "fast-retention" }).handle(
+    const worker = new Worker(queue, { workerName: "retainer", queue: "fast-retention" }).handle(
       "expired",
       () => ({ ok: true }),
     );
@@ -933,7 +933,7 @@ describe("fast task tier", () => {
       // models the process vanishing with its handlers done and their outcomes unwritten.
       let completions = 0;
       const crashing = new Worker(queue, {
-        workerId: `crashing-${concurrency}`,
+        workerName: `crashing-${concurrency}`,
         queue: queueName,
         concurrency,
         leaseMs: 500,
@@ -950,7 +950,7 @@ describe("fast task tier", () => {
       await sleep(600);
       await queue.recoverExpired();
       const survivor = new Worker(queue, {
-        workerId: `survivor-${concurrency}`,
+        workerName: `survivor-${concurrency}`,
         queue: queueName,
         concurrency,
         pollMs: 5,

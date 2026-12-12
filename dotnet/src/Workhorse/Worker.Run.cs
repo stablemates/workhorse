@@ -904,7 +904,7 @@ public sealed partial class Worker
 
             rows = await Sql.RowsAsync(
                     connection,
-                    SqlCatalogue.RegisterWorkerV1,
+                    SqlCatalogue.RegisterWorkerV2,
                     [
                         Parameters.Text(WorkerId),
                         Parameters.Uuid(_instanceId),
@@ -924,6 +924,7 @@ public sealed partial class Worker
                         Parameters.Integer(SqlCatalogue.ClientProtocolVersion),
                         Parameters.Text(SdkVersion.Language),
                         Parameters.Text(SdkVersion.Current),
+                        Parameters.Text(_workerName),
                     ],
                     CancellationToken.None)
                 .ConfigureAwait(false);

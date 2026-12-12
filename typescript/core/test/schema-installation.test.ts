@@ -383,6 +383,7 @@ describe("schema installation", () => {
         "client_protocol_version",
         "sdk_language",
         "sdk_version",
+        "worker_name",
       ],
     });
 
@@ -460,6 +461,7 @@ describe("schema installation", () => {
       { name: "heartbeat_v2" },
       { name: "override_maintenance_policy_v2" },
       { name: "override_retention_policy_v2" },
+      { name: "register_worker_v2" },
       { name: "revert_maintenance_policy_v2" },
       { name: "revert_retention_policy_v2" },
       { name: "save_checkpoint_v2" },
@@ -859,6 +861,8 @@ describe("schema installation", () => {
       },
       { version: 119, description: "charge the full cost of a named budget at claim" },
       { version: 120, description: "validate the budget cost of each task" },
+      { version: 121, description: "add worker names to registration and dashboard reads" },
+      { version: 122, description: "validate worker names" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

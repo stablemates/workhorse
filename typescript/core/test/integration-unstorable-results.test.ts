@@ -161,7 +161,7 @@ describe("unstorable handler results", () => {
       const validId = ids.at(-1)!;
       const statements = recordStatements();
       const worker = new Worker(queue, {
-        workerId: queueName,
+        workerName: queueName,
         queue: queueName,
         concurrency: ids.length,
         pollMs: 5,
@@ -221,14 +221,15 @@ describe("unstorable handler results", () => {
         {},
         { queue: queueName, maxAttempts: 2, retryPolicy: { type: "fixed", delayMs: 0 } },
       );
-      const worker = new Worker(queue, { workerId: queueName, queue: queueName, pollMs: 5 }).handle(
-        "failure.unstorable",
-        () => {
-          const error = new Error("card\u0000declined \ud800");
-          error.name = "Payment\u0000Declined";
-          throw error;
-        },
-      );
+      const worker = new Worker(queue, {
+        workerName: queueName,
+        queue: queueName,
+        pollMs: 5,
+      }).handle("failure.unstorable", () => {
+        const error = new Error("card\u0000declined \ud800");
+        error.name = "Payment\u0000Declined";
+        throw error;
+      });
 
       const controller = new AbortController();
       const run = worker.run(controller.signal);
@@ -275,7 +276,7 @@ describe("unstorable handler results", () => {
       }
       return query(...args);
     }) as typeof pool.query);
-    const worker = new Worker(queue, { workerId: queueName, queue: queueName }).handle(
+    const worker = new Worker(queue, { workerName: queueName, queue: queueName }).handle(
       "result.outage",
       () => ({ ok: true }),
     );

@@ -444,7 +444,7 @@ async def test_a_handler_that_absorbs_a_checkpoint_timeout_leaves_nothing_runnin
     previous_handler = loop.get_exception_handler()
     loop.set_exception_handler(lambda _loop, context: reported.append(context["message"]))
 
-    worker = AsyncWorker.from_asyncpg(asyncpg_pool, queue=queue, worker_id="python-timeout")
+    worker = AsyncWorker.from_asyncpg(asyncpg_pool, queue=queue, worker_name="python-timeout")
 
     async def handler(_payload: Json, context: AsyncHandlerContext) -> Json:
         try:

@@ -92,7 +92,7 @@ func TestGoParentCreatesContractedChildren(t *testing.T) {
 		parentIDs[parentType] = parentID
 	}
 	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-contracted-parent", WorkerID: "go-contracted-parent-worker", LeaseDuration: time.Second,
+		Queue: "go-contracted-parent", WorkerName: new("go-contracted-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestGoParentCreatesContractedChildren(t *testing.T) {
 		})
 	})
 	child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-contracted-child", WorkerID: "go-contracted-child-worker", LeaseDuration: time.Second,
+		Queue: "go-contracted-child", WorkerName: new("go-contracted-child-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestGoParentRejectsAnInvalidContractedChildPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-invalid-contract-parent", WorkerID: "go-invalid-contract-parent-worker", LeaseDuration: time.Second,
+		Queue: "go-invalid-contract-parent", WorkerName: new("go-invalid-contract-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +225,7 @@ func TestGoParentReplaysContractedChildrenAfterTheContractMoves(t *testing.T) {
 		parentIDs[childType] = parentID
 	}
 	parent, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-replay-contract-parent", WorkerID: "go-replay-contract-parent-worker", LeaseDuration: time.Second,
+		Queue: "go-replay-contract-parent", WorkerName: new("go-replay-contract-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestGoParentReplaysContractedChildrenAfterTheContractMoves(t *testing.T) {
 		})
 	})
 	child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-replay-contract-child", WorkerID: "go-replay-contract-child-worker", LeaseDuration: time.Second,
+		Queue: "go-replay-contract-child", WorkerName: new("go-replay-contract-child-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

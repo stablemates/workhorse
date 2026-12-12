@@ -79,7 +79,7 @@ pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL_TEST"))
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue: "module-consumer",
-		WorkerID: "module-consumer",
+		WorkerName: new("module-consumer"),
 		PollingOnly: true,
 	})
 	if err != nil {

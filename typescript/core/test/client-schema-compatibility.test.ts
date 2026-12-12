@@ -270,7 +270,7 @@ describe("Admin schema compatibility check", () => {
 
 describe("Worker schema compatibility check", () => {
   const workerOptions = {
-    workerId: "schema-check-worker",
+    workerName: "schema-check-worker",
     queues: ["mail"],
     pollMs: 1_000,
   };
@@ -341,7 +341,7 @@ describe("schema-not-installed message", () => {
   it("names the Worker for runOnce", async () => {
     const fake = emptyDatabase();
     const worker = new Worker(unreservedQueue(new Queue(fake.database, "mail")), {
-      workerId: "schema-check-worker",
+      workerName: "schema-check-worker",
       queues: ["mail"],
     });
 
@@ -355,7 +355,7 @@ describe("schema-not-installed message", () => {
     const fake = emptyDatabase();
     const queue = new Queue(fake.database, "mail");
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: "schema-check-worker",
+      workerName: "schema-check-worker",
       queues: ["mail"],
     });
 

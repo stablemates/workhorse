@@ -11,7 +11,7 @@ import { Admin, Pool, Queue, Worker } from "@stablemates/workhorse";
 export function createOrderWorkers(queue) {
   const parentWorker = new Worker(queue, {
     queue: "orders",
-    workerId: "orders-orchestrator",
+    workerName: "orders-orchestrator",
   }).handle("order.process", async (payload, context) => {
     const children = await context.runChildrenAll([
       { name: "invoice", type: "invoice.create", payload },
@@ -22,7 +22,7 @@ export function createOrderWorkers(queue) {
 
   const childWorker = new Worker(queue, {
     queue: "orders",
-    workerId: "orders-steps",
+    workerName: "orders-steps",
     concurrency: 2,
   })
     .handle("invoice.create", async (payload) => ({ completed: true, payload }))

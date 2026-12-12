@@ -25,7 +25,7 @@ describe("a thrown value whose conversion to text throws", () => {
       nextHandled = resolve;
     });
     const worker = new Worker(queue, {
-      workerId: "ts-thrown-values",
+      workerName: "ts-thrown-values",
       queue: "ts-thrown-values",
       concurrency: 1,
       registryIntervalMs: 0,
@@ -75,7 +75,7 @@ describe("a thrown value whose conversion to text throws", () => {
       nextHandled = resolve;
     });
     const worker = new Worker(queue, {
-      workerId: "ts-thrown-proxy",
+      workerName: "ts-thrown-proxy",
       queue: "ts-thrown-proxy",
       concurrency: 1,
       registryIntervalMs: 0,

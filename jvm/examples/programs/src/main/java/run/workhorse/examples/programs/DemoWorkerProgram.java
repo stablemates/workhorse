@@ -327,7 +327,7 @@ public final class DemoWorkerProgram {
   }
 
   /** A worker id that names the runtime and the host, and is unique for each process. */
-  static String workerId() {
+  static String workerName() {
     String hostname;
     try {
       hostname = InetAddress.getLocalHost().getHostName().replaceAll("[^A-Za-z0-9._-]", "-");
@@ -354,11 +354,11 @@ public final class DemoWorkerProgram {
    * worker writes each record to standard output as one JSON line (ADR 0131).
    */
   static Worker buildWorker(
-      DataSource dataSource, Optional<Duration> pollInterval, String workerId) {
+      DataSource dataSource, Optional<Duration> pollInterval, String workerName) {
     Worker.Builder builder =
         Worker.builder(dataSource)
             .queues(JVM_QUEUE, SHARED_QUEUE, JVM_FAST_QUEUE)
-            .workerId(workerId)
+            .workerName(workerName)
             .concurrency(WORKER_CONCURRENCY)
             .poolMaxSize(POOL_SIZE)
             .scheduleNamespaces(SCHEDULE_NAMESPACE, FAST_TIER_SCHEDULE_NAMESPACE)
@@ -395,7 +395,7 @@ public final class DemoWorkerProgram {
     if (waits) {
       waitForSchema(pool, SCHEMA_RETRY);
     }
-    WorkerProcess.runWorkerProcess(buildWorker(pool, poll, workerId()));
+    WorkerProcess.runWorkerProcess(buildWorker(pool, poll, workerName()));
   }
 
   /**

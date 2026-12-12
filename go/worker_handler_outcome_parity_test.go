@@ -118,7 +118,7 @@ func testAnUnsettledCancellationAcknowledgement(t *testing.T, name, body, spanOu
 	exporter := installSpanExporter(t)
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour, LeaseDuration: 3 * time.Second, HeartbeatInterval: 100 * time.Millisecond,
 		Logger: debugJSONLogger(&logs),
 	})
@@ -181,7 +181,7 @@ func TestACancellationThatSettlesInsteadOfTheExpiryIsTheOutcome(t *testing.T) {
 	exporter := installSpanExporter(t)
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour, LeaseDuration: 3 * time.Second, HeartbeatInterval: 100 * time.Millisecond,
 		Logger: debugJSONLogger(&logs),
 	})
@@ -251,7 +251,7 @@ func TestAPanicOutsideTheHandlerSettledAfterTheStopWritesItsExecutionRecord(t *t
 	entered, resume := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int64
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour, LeaseDuration: 5 * time.Second, Logger: debugJSONLogger(&logs),
 		// The first call waits for the stop. The failure of the panic calls it again.
 		RetryDelay: func(int, workhorse.ClaimedTask) *time.Duration {
@@ -311,7 +311,7 @@ func TestTheHandlerSpanOfARetryCarriesTheFailureState(t *testing.T) {
 	}
 	exporter := installSpanExporter(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour,
 	})
 	if err != nil {

@@ -33,6 +33,36 @@ RSpec.describe "Name size limits" do
     expect([at_the_limit.bytesize, past_the_limit.bytesize, past_the_limit.length]).to eq([256, 257, 255])
   end
 
+  it "replaces one Unicode code point at a time in a binary host name" do
+    allow(Socket).to receive(:gethostname).and_return("café🌐".b.freeze)
+    worker = W::Worker.new(offline_pool, polling_only: true)
+    expect(worker.worker_id).to start_with("caf---#{Process.pid}-")
+  end
+
+  it "checks the worker name and refuses an inherited worker" do
+    make = ->(name) { W::Worker.new(offline_pool, polling_only: true, worker_name: name) }
+    worker = make.call(at_the_limit)
+    expect { make.call(at_the_limit.b.freeze) }.not_to raise_error
+    expect { make.call("\xff".b) }.to raise_error(ArgumentError)
+    expect_refused("worker name") { make.call(past_the_limit.b) }
+    expect(worker.worker_id).not_to eq(make.call(at_the_limit).worker_id)
+    expect(worker.worker_id).to be_frozen
+    expect(worker.worker_id.length).to be_between(38, 200)
+    expect { W::Worker.new(offline_pool, worker_id: nil, worker_name: "mail") }.to raise_error(
+      ArgumentError, "The SDK generates the worker ID. Remove worker_id. Use worker_name for a display label."
+    )
+    ["", "\0", "\xff", "#{past_the_limit}\0"].each do |name|
+      expect { make.call(name) }.to raise_error(ArgumentError)
+    end
+    expect_refused("worker name") { make.call(past_the_limit) }
+    allow(Process).to receive(:pid).and_return(0)
+    [:run_once, :run].each do |dispatch|
+      expect { worker.public_send(dispatch) }.to raise_error(
+        W::WorkerStartupError, "Construct the worker in the child process after the fork."
+      )
+    end
+  end
+
   it "refuses a task type or a queue name of 257 bytes on enqueue before any statement" do
     expect_refused("task type") { queue.enqueue(past_the_limit, {}) }
     long = W::EnqueueRequest.new(task_type: past_the_limit, payload: {})
@@ -89,7 +119,7 @@ RSpec.describe "Name size limits" do
     name << ("x" * 300)
     expect(limited.default_queue).to eq("mail")
     queues = [+"mail"]
-    worker = W::Worker.new(offline_pool, queues: queues, polling_only: true, worker_id: "names")
+    worker = W::Worker.new(offline_pool, queues: queues, polling_only: true, worker_name: "names")
     queues.first << ("x" * 300)
     expect(worker.queues).to eq(["mail"])
   end
@@ -102,9 +132,9 @@ RSpec.describe "Name size limits" do
 
   it "refuses a worker with a secondary queue name of 257 bytes before it starts" do
     expect_refused("queue name") do
-      W::Worker.new(offline_pool, queues: ["mail", past_the_limit], polling_only: true, worker_id: "names")
+      W::Worker.new(offline_pool, queues: ["mail", past_the_limit], polling_only: true, worker_name: "names")
     end
-    worker = W::Worker.new(offline_pool, queues: ["mail", at_the_limit], polling_only: true, worker_id: "names")
+    worker = W::Worker.new(offline_pool, queues: ["mail", at_the_limit], polling_only: true, worker_name: "names")
     expect(worker.queues).to eq(["mail", at_the_limit])
   end
 end

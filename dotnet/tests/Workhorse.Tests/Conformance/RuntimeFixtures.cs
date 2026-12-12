@@ -3024,7 +3024,7 @@ internal sealed class RuntimeFixtures : IAsyncDisposable
     private static WorkerOptions BaseOptions(string queue, string workerId) => new()
     {
         Queues = [queue],
-        WorkerId = workerId,
+        WorkerName = workerId,
         PollingOnly = true,
         DisableRegistry = true,
         LoggerFactory = TestLog.Instance,

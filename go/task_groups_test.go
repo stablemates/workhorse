@@ -66,7 +66,7 @@ func (fixture taskGroupFixture) runGroupWorker(
 ) {
 	t.Helper()
 	worker, err := workhorse.NewWorker(fixture.pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName + "-worker", LeaseDuration: 5 * time.Second,
+		Queue: queueName, WorkerName: new(queueName + "-worker"), LeaseDuration: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +301,7 @@ func TestTaskGroupCallbackHandlerReadsTheGroupAndAMemberAddsAfterTheSeal(t *test
 
 	var callbackLink *workhorse.TaskGroupLink
 	var callbackPayload any
-	worker, err := workhorse.NewWorker(fixture.pool, workhorse.WorkerOptions{Queue: "context-callbacks", WorkerID: "context-callback-worker"})
+	worker, err := workhorse.NewWorker(fixture.pool, workhorse.WorkerOptions{Queue: "context-callbacks", WorkerName: new("context-callback-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,14 +770,15 @@ func TestTaskGroupBatchHandlerReadsAndAddsForEachTaskInTheBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const workerID = "batch-add-worker"
+	const workerName = "batch-add-worker"
 	worker, err := workhorse.NewWorker(fixture.pool, workhorse.WorkerOptions{
-		Queue: "batch-add", WorkerID: workerID, Concurrency: 2, LeaseDuration: 5 * time.Second,
+		Queue: "batch-add", WorkerName: new(workerName), Concurrency: 2, LeaseDuration: 5 * time.Second,
 		PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerID := worker.WorkerID()
 	var links []*workhorse.TaskGroupLink
 	var addResults []workhorse.EnqueueResult
 	var staleErr error

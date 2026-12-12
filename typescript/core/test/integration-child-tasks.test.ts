@@ -53,7 +53,7 @@ describe("child tasks", () => {
       let refusal: unknown;
       const worker = new Worker(queue, {
         queue: "rename-parents",
-        workerId: "rename-parent-worker",
+        workerName: "rename-parent-worker",
       });
       worker.handle("rename-parent", async (_payload, context) => {
         try {
@@ -89,7 +89,7 @@ describe("child tasks", () => {
     let activations = 0;
     const worker = new Worker(queue, {
       queue: "fan-out-parents",
-      workerId: "fan-out-parent-worker",
+      workerName: "fan-out-parent-worker",
     });
     worker.handle("fan-out-parent", async (_payload, context) => {
       activations += 1;
@@ -154,7 +154,7 @@ describe("child tasks", () => {
     let activations = 0;
     const worker = new Worker(queue, {
       queue: "empty-fan-out-parents",
-      workerId: "empty-fan-out-worker",
+      workerName: "empty-fan-out-worker",
     });
     worker.handle("empty-fan-out-parent", async (_payload, context) => {
       activations += 1;
@@ -177,7 +177,7 @@ describe("child tasks", () => {
     const parentId = await queue.enqueue("settled-parent", null, { queue: "settled-parents" });
     const worker = new Worker(queue, {
       queue: "settled-parents",
-      workerId: "settled-parent-worker",
+      workerName: "settled-parent-worker",
     });
     let joinedNames: string[] = [];
     worker.handle("settled-parent", async (_payload, context) => {
@@ -223,7 +223,7 @@ describe("child tasks", () => {
     });
     const worker = new Worker(queue, {
       queue: "default-child-parents",
-      workerId: "default-child-parent-worker",
+      workerName: "default-child-parent-worker",
     });
     worker.handle("default-child-parent", async (_payload, context) =>
       context.runChildren([
@@ -392,7 +392,7 @@ describe("child tasks", () => {
       const child = await queue.claim("legacy-child-worker", { queue: "default" });
       expect(await queue.complete(child!, "legacy-child-worker", { receipt: 1 })).toBe(true);
 
-      const worker = new Worker(queue, { queue: parentQueue, workerId: "legacy-parent-worker" });
+      const worker = new Worker(queue, { queue: parentQueue, workerName: "legacy-parent-worker" });
       worker.handle("legacy-child-parent", async (_payload, context) => {
         // The replay names no queue. It keeps the queue of the stored child.
         const options = { maxAttempts: 1, ...queueOption };
@@ -448,7 +448,7 @@ describe("child tasks", () => {
     let joinedAttempts = 0;
     const worker = new Worker(queue, {
       queue: "retrying-fan-out-parents",
-      workerId: "retrying-fan-out-worker",
+      workerName: "retrying-fan-out-worker",
       retryDelayMs: 0,
     });
     worker.handle("retrying-fan-out-parent", async (_payload, context) => {
@@ -745,7 +745,7 @@ describe("child tasks", () => {
     });
     const worker = new Worker(queue, {
       queue: "expired-set-parents",
-      workerId: "expired-set-worker",
+      workerName: "expired-set-worker",
     });
     const deadline = new Date(Date.now() - 60_000);
     let joined: unknown = null;
@@ -924,7 +924,7 @@ describe("child tasks", () => {
   it("replays a handler after child success and joins the retained result", async () => {
     const parentId = await queue.enqueue("checkout", { orderId: "order-2" }, { queue: "parents" });
     let activations = 0;
-    const worker = new Worker(queue, { queue: "parents", workerId: "joining-parent-worker" });
+    const worker = new Worker(queue, { queue: "parents", workerName: "joining-parent-worker" });
     worker.handle("checkout", async (_payload, context) => {
       activations += 1;
       const charge = await context.runChild<{ amount: number }, { receiptId: string }>(
@@ -1091,7 +1091,7 @@ describe("child tasks", () => {
     let conflict: unknown;
     const worker = new Worker(queue, {
       queue: "concurrent-child-parents",
-      workerId: "concurrent-child-parent-worker",
+      workerName: "concurrent-child-parent-worker",
     });
     worker.handle("concurrent-child-parent", async (_payload, childContext) => {
       const first = childContext.runChild("child", "concurrent-child", { version: 1 });
@@ -1113,7 +1113,7 @@ describe("child tasks", () => {
 
   it("completes a typed handler that does not create a child", async () => {
     const parentId = await queue.enqueue("no-child-parent", { value: 4 }, { queue: "no-child" });
-    const worker = new Worker(queue, { queue: "no-child", workerId: "no-child-worker" });
+    const worker = new Worker(queue, { queue: "no-child", workerName: "no-child-worker" });
     worker.handle<{ value: number }, { doubled: number }>("no-child-parent", async (payload) => ({
       doubled: payload.value * 2,
     }));
@@ -1138,7 +1138,7 @@ describe("child tasks", () => {
     let joinedAttempts = 0;
     const worker = new Worker(queue, {
       queue: "retrying-parents",
-      workerId: "retrying-parent-worker",
+      workerName: "retrying-parent-worker",
       retryDelayMs: 0,
     });
     worker.handle("retrying-parent", async (_payload, context) => {
@@ -1541,7 +1541,7 @@ const runParent = async (
   const queueName = `${shape}-parents`;
   const parentId = await queue.enqueue("agent.loop", null, { queue: queueName, maxAttempts: 5 });
   let payload = 1;
-  const worker = new Worker(queue, { queue: queueName, workerId: `${shape}-worker` });
+  const worker = new Worker(queue, { queue: queueName, workerName: `${shape}-worker` });
   worker.handle("agent.loop", async (_payload, context) => {
     const options = { queue: "agent-tools" };
     const tool = (name: string, value: number) => ({ name, type: "tool", payload: value, options });

@@ -58,6 +58,26 @@ async function expectNameSizeLimitAsync(
 }
 
 describe("name size limits (ADR 0133)", () => {
+  it("generates a separate ID for each worker and checks its display name", () => {
+    const queue = unreservedQueue(new Queue(recordingDatabase().database, "mail"));
+    const make = (workerName: string | null) => new Worker(queue, { workerName });
+    const worker = make(atTheLimit);
+    expect(worker.id).toMatch(
+      /^[A-Za-z0-9_.-]+-\d+-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/,
+    );
+    expect(worker.id.length).toBeLessThanOrEqual(200);
+    expect(worker.id).not.toBe(make(atTheLimit).id);
+    expect(() => make(null)).not.toThrow();
+    for (const name of ["", "\0", "\ud800", `${pastTheLimit}\0`]) {
+      expect(() => make(name)).toThrow(TypeError);
+    }
+    expectNameSizeLimit(() => make(pastTheLimit), "worker name");
+    const legacy = { workerId: null, workerName: "mail" };
+    expect(() => new Worker(queue, legacy)).toThrow(
+      "The SDK generates the worker ID. Remove workerId. Use workerName for a display label.",
+    );
+  });
+
   it("translates only a redrive refusal with a source UUID and a byte count above the limit", async () => {
     const source = "5cb86344-f58f-4f83-9b20-257000000001";
     const request = { requestedBy: "operator", reason: "repair", requestId: "request" };
@@ -193,11 +213,11 @@ describe("name size limits (ADR 0133)", () => {
     const queue = unreservedQueue(new Queue(fake.database, "mail"));
 
     expectNameSizeLimit(
-      () => new Worker(queue, { workerId: "names", queues: ["mail", pastTheLimit] }),
+      () => new Worker(queue, { workerName: "names", queues: ["mail", pastTheLimit] }),
       "queue name",
     );
     expect(
-      () => new Worker(queue, { workerId: "names", queues: ["mail", atTheLimit] }),
+      () => new Worker(queue, { workerName: "names", queues: ["mail", atTheLimit] }),
     ).not.toThrow();
     expect(fake.statements).toEqual([]);
   });

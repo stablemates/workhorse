@@ -23,11 +23,11 @@ const { databaseUrl, deferred, pool, queue, admin, adminAudit } = createIntegrat
 );
 
 const lifecycleRegistration = async () =>
-  (await admin.listWorkers()).find((entry) => entry.workerId === "registry-lifecycle");
+  (await admin.listWorkers()).find((entry) => entry.workerName === "registry-lifecycle");
 
 const closeFailureRegistration = async () =>
   (await admin.listWorkers()).find(
-    (entry) => entry.workerId === "registry-notification-close-failure",
+    (entry) => entry.workerName === "registry-notification-close-failure",
   );
 
 // A heartbeat round ends with the COMMIT of its transaction, and no other worker statement or test
@@ -113,7 +113,142 @@ const pauseAndPrune = async (workerId: string, instanceId: string) => {
   expect((await admin.listWorkers()).some((entry) => entry.workerId === workerId)).toBe(false);
 };
 
+const readRegistration = async (id: string) =>
+  (
+    await pool.query(
+      `SELECT instance_id, worker_name, paused, paused_by, paused_reason, paused_at,
+          paused_request_id_preview, paused_request_id_digest, paused_request_id_length
+     FROM workhorse.worker_registry WHERE worker_id = $1`,
+      [id],
+    )
+  ).rows[0];
+const checkFleet = async (count: number, capacity: number, scan: boolean) => {
+  const result = await pool.query(`SELECT workers::int, slots::int AS capacity,
+    (SELECT sum(active_slots)::int FROM workhorse.worker_registry) AS active,
+    (workhorse.dashboard_cron_v1('{}') #>> '{schedules,0,evaluatorCount}')::int AS evaluators
+    FROM workhorse.stats_export_worker_queues_internal_v1(clock_timestamp())`);
+  expect(result.rows).toEqual([{ workers: count, capacity, active: 0, evaluators: count }]);
+  await pool.query(
+    `UPDATE workhorse.maintenance_state SET lease_recovery_started_at = clock_timestamp() - interval '3 seconds' WHERE routine_name = 'tick'`,
+  );
+  await pool.query("SELECT * FROM workhorse.tick_v1()");
+  const gate = await pool.query(
+    `SELECT lease_recovery_started_at >= last_started_at AS scanned FROM workhorse.maintenance_state WHERE routine_name = 'tick'`,
+  );
+  expect(gate.rows).toEqual([{ scanned: scan }]);
+};
+
 describe("worker registry", () => {
+  it("keeps a replacement paused when an independent worker gets a connection late", async () => {
+    const options = { workerName: "mailer", scheduleNamespaces: ["mail"], registryIntervalMs: 100 };
+    const first = new Worker(queue, { ...options, concurrency: 2, maintenanceIntervalMs: 100 });
+    const second = new Worker(queue, { ...options, concurrency: 3, maintenanceIntervalMs: 60_000 });
+    await queue.syncSchedules("mail", [
+      { name: "send", schedule: "* * * * *", task: { type: "mail", payload: {} } },
+    ]);
+    await first.runOnce();
+    const original = await readRegistration(first.id);
+    expect(original).toMatchObject({ worker_name: "mailer", paused: false, paused_by: null });
+    const waiting = deferred();
+    const connection = deferred();
+    const register = queue.registerWorker.bind(queue);
+    vi.spyOn(queue, "registerWorker").mockImplementationOnce(async (registration) => {
+      waiting.resolve();
+      await connection.promise;
+      return register(registration);
+    });
+    await sleep(110);
+    const late = first.runOnce();
+    await waiting.promise;
+    try {
+      await second.runOnce();
+      const initial = await readRegistration(second.id);
+      expect(initial).toMatchObject({ worker_name: "mailer", paused: false, paused_by: null });
+      expect(initial.instance_id).not.toEqual(original.instance_id);
+      expect(await readRegistration(first.id)).toEqual(original);
+      await admin.setWorkerPaused(second.id, true, {
+        ...adminAudit("diagnose"),
+        actor: "operator",
+        requestId: "pause-1234567890",
+      });
+      const paused = await readRegistration(second.id);
+      expect(paused).toMatchObject({
+        instance_id: initial.instance_id,
+        paused: true,
+        paused_by: "operator",
+        paused_reason: "diagnose",
+        paused_at: expect.any(Date),
+        paused_request_id_preview: "pause-12…7890",
+        paused_request_id_digest: expect.stringMatching(/^[a-f0-9]{12}$/),
+        paused_request_id_length: 16,
+      });
+      expect(await readRegistration(first.id)).toEqual(original);
+      connection.resolve();
+      await late;
+      expect(await readRegistration(first.id)).toEqual(original);
+      expect(await readRegistration(second.id)).toEqual(paused);
+      await checkFleet(2, 5, true);
+      const dashboard = await pool.query(
+        `SELECT workhorse.dashboard_workers_v1('{"configuredWorkers":["mailer"]}') AS fleet`,
+      );
+      expect(dashboard.rows[0].fleet.workers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: first.id, workerName: "mailer" }),
+          expect.objectContaining({ id: second.id, workerName: "mailer" }),
+          expect.objectContaining({ id: "mailer", workerName: null }),
+        ]),
+      );
+      expect(await admin.setWorkerPaused("mailer", true, adminAudit("name only"))).toBeNull();
+      expect(await queue.deregisterWorker(first.id, original.instance_id)).toBe(true);
+      expect(await readRegistration(first.id)).toBeUndefined();
+      expect(await readRegistration(second.id)).toEqual(paused);
+      await checkFleet(1, 3, false);
+      await sleep(110);
+      await second.runOnce();
+      expect(second.runtimeState().remotelyPaused).toBe(true);
+      expect(await readRegistration(second.id)).toEqual(paused);
+      expect(await admin.listWorkers()).toMatchObject([
+        { workerId: second.id, workerName: "mailer" },
+      ]);
+    } finally {
+      connection.resolve();
+      await late;
+    }
+  });
+
+  it.each(["", "€".repeat(86)])(
+    "refuses an invalid worker name before registration: %s",
+    async (workerName) => {
+      await expect(
+        queue.registerWorker({
+          ...prunedRegistration("invalid-name"),
+          instanceId: randomUUID(),
+          workerName,
+        }),
+      ).rejects.toMatchObject({ code: "P0001" });
+      expect(await admin.listWorkers()).toEqual([]);
+    },
+  );
+
+  it("accepts an old registration and clears the name on replacement", async () => {
+    const id = "old-worker";
+    const legacy = () =>
+      pool.query(
+        `SELECT workhorse.register_worker_v1($1, $2, 'host', 1, '{mail}', '{}', 1, 30000, 10000, 100, 1000, 60000, 5000, 0, false, 5, 'test', '1') AS paused`,
+        [id, randomUUID()],
+      );
+    expect((await legacy()).rows).toEqual([{ paused: false }]);
+    expect(await admin.listWorkers()).toMatchObject([{ workerId: id, workerName: null }]);
+    await queue.registerWorker({
+      ...prunedRegistration(id),
+      instanceId: randomUUID(),
+      workerName: "mailer",
+    });
+    expect(await admin.listWorkers()).toMatchObject([{ workerName: "mailer" }]);
+    await legacy();
+    expect(await admin.listWorkers()).toMatchObject([{ workerId: id, workerName: null }]);
+  });
+
   it("claims configured queues through one worker identity and shared slot budget", async () => {
     const firstQueue = `multi-queue-first-${randomUUID()}`;
     const secondQueue = `multi-queue-second-${randomUUID()}`;
@@ -122,7 +257,7 @@ describe("worker registry", () => {
     await queue.enqueue("multi-queue", null, { queue: secondQueue });
 
     const worker = new Worker(queue, {
-      workerId: "multi-queue-worker",
+      workerName: "multi-queue-worker",
       queues: [firstQueue, secondQueue],
       concurrency: 2,
       pollMs: 1,
@@ -137,7 +272,7 @@ describe("worker registry", () => {
 
   it("registers every queue served by one worker", async () => {
     const worker = new Worker(queue, {
-      workerId: "multi-queue-registration",
+      workerName: "multi-queue-registration",
       queues: ["mail", "billing"],
       scheduleNamespaces: ["commerce"],
       registryIntervalMs: 100,
@@ -148,7 +283,9 @@ describe("worker registry", () => {
     await expect(
       admin
         .listWorkers()
-        .then((workers) => workers.find((entry) => entry.workerId === "multi-queue-registration")),
+        .then((workers) =>
+          workers.find((entry) => entry.workerName === "multi-queue-registration"),
+        ),
     ).resolves.toMatchObject({
       queues: ["mail", "billing"],
       scheduleNamespaces: ["commerce"],
@@ -184,7 +321,7 @@ describe("worker registry", () => {
   it("records the client protocol and SDK identity of the process that registered", async () => {
     const workerId = `sdk-identity-${randomUUID()}`;
     const worker = new Worker(queue, {
-      workerId,
+      workerName: workerId,
       queues: ["sdk-identity"],
       registryIntervalMs: 100,
     });
@@ -198,7 +335,7 @@ describe("worker registry", () => {
     }>(
       `SELECT client_protocol_version, sdk_language, sdk_version
          FROM workhorse.worker_registry WHERE worker_id = $1`,
-      [workerId],
+      [worker.id],
     );
 
     expect(row.rows).toEqual([
@@ -282,7 +419,7 @@ describe("worker registry", () => {
     const close = vi.fn<() => Promise<void>>(async () => undefined);
     const subscribe = vi.spyOn(queue, "subscribeToTaskNotifications").mockResolvedValue({ close });
     const worker = new Worker(queue, {
-      workerId: "multi-queue-notifications",
+      workerName: "multi-queue-notifications",
       queues: ["mail", "billing"],
       pollMs: 10,
       registryIntervalMs: 0,
@@ -302,7 +439,7 @@ describe("worker registry", () => {
 
   it("registers a running worker durably and deregisters it once its loop stops", async () => {
     const worker = new Worker(queue, {
-      workerId: "registry-lifecycle",
+      workerName: "registry-lifecycle",
       queue: "default",
       concurrency: 4,
       pollMs: 10,
@@ -312,7 +449,8 @@ describe("worker registry", () => {
     const running = worker.run();
     await vi.waitFor(async () => {
       expect(await lifecycleRegistration()).toMatchObject({
-        workerId: "registry-lifecycle",
+        workerId: worker.id,
+        workerName: "registry-lifecycle",
         queue: "default",
         concurrency: 4,
         paused: false,
@@ -355,13 +493,13 @@ describe("worker registry", () => {
       },
     });
     const worker = new Worker(gatedQueue, {
-      workerId,
+      workerName: workerId,
       queue: "default",
       pollMs: 10,
       registryIntervalMs: 100,
     });
     const registration = async () =>
-      (await admin.listWorkers()).find((entry) => entry.workerId === workerId);
+      (await admin.listWorkers()).find((entry) => entry.workerId === worker.id);
 
     const running = worker.run();
     try {
@@ -385,7 +523,7 @@ describe("worker registry", () => {
     });
     const subscribe = vi.spyOn(queue, "subscribeToTaskNotifications").mockResolvedValue({ close });
     const worker = new Worker(queue, {
-      workerId: "registry-notification-close-failure",
+      workerName: "registry-notification-close-failure",
       queue: "default",
       pollMs: 10,
       registryIntervalMs: 100,
@@ -433,7 +571,7 @@ describe("worker registry", () => {
     });
     const workerId = "registry-multiple-cleanup-failures";
     const worker = new Worker(rejectingQueue, {
-      workerId,
+      workerName: workerId,
       queue: "default",
       pollMs: 10,
       registryIntervalMs: 100,
@@ -442,7 +580,7 @@ describe("worker registry", () => {
       },
     }).handle("registry-multiple-cleanup-failures", () => null);
     const registration = async () =>
-      (await admin.listWorkers()).find((entry) => entry.workerId === workerId);
+      (await admin.listWorkers()).find((entry) => entry.workerId === worker.id);
 
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
@@ -486,7 +624,7 @@ describe("worker registry", () => {
     const claimMany = vi.spyOn(queue, "claimMany").mockImplementation(counted(realClaimMany));
     const claimFast = vi.spyOn(queue, "claimFast").mockImplementation(counted(realClaimFast));
     const worker = new Worker(queue, {
-      workerId: "registry-remote-pause",
+      workerName: "registry-remote-pause",
       pollMs: 10,
       registryIntervalMs: 100,
     }).handle<{ sequence: number }>("registry-remote-pause", ({ sequence }) => {
@@ -497,13 +635,11 @@ describe("worker registry", () => {
     const running = worker.run();
     try {
       await vi.waitFor(async () => {
-        expect((await admin.listWorkers()).map((entry) => entry.workerId)).toContain(
-          "registry-remote-pause",
-        );
+        expect((await admin.listWorkers()).map((entry) => entry.workerId)).toContain(worker.id);
       }, stallWait);
 
       await expect(
-        admin.setWorkerPaused("registry-remote-pause", true, {
+        admin.setWorkerPaused(worker.id, true, {
           ...adminAudit("rolling deploy"),
           actor: "operator",
         }),
@@ -528,7 +664,7 @@ describe("worker registry", () => {
       expect(claimsStarted).toBe(claimsBeforeEnqueue);
       expect(worker.isPaused()).toBe(true);
 
-      await admin.setWorkerPaused("registry-remote-pause", false, adminAudit("resume worker"));
+      await admin.setWorkerPaused(worker.id, false, adminAudit("resume worker"));
       await vi.waitFor(() => expect(handled).toEqual([1]), stallWait);
       expect(worker.runtimeState()).toMatchObject({ paused: false, remotelyPaused: false });
     } finally {
@@ -652,7 +788,7 @@ describe("worker registry", () => {
   it("gives each run of one Worker a new instance that a stale stop of an earlier run cannot delete", async () => {
     const workerId = "registry-instance-per-run";
     const worker = new Worker(queue, {
-      workerId,
+      workerName: workerId,
       queue: "default",
       pollMs: 10,
       registryIntervalMs: 100,
@@ -661,7 +797,7 @@ describe("worker registry", () => {
       let instance: string | undefined;
       await vi.waitFor(async () => {
         instance = (await admin.listWorkers()).find(
-          (item) => item.workerId === workerId,
+          (item) => item.workerId === worker.id,
         )?.instanceId;
         expect(instance).toBeDefined();
       }, stallWait);
@@ -679,13 +815,13 @@ describe("worker registry", () => {
       expect(second).not.toBe(first);
 
       // The stop path of the first run sends its deregistration after the second run registered.
-      await expect(queue.deregisterWorker(workerId, first)).resolves.toBe(false);
+      await expect(queue.deregisterWorker(worker.id, first)).resolves.toBe(false);
       expect(await registeredInstance()).toBe(second);
     } finally {
       worker.stop();
       await secondRun;
     }
-    expect((await admin.listWorkers()).some((item) => item.workerId === workerId)).toBe(false);
+    expect((await admin.listWorkers()).some((item) => item.workerId === worker.id)).toBe(false);
   });
 
   it("prunes only registrations whose heartbeat aged past the requested window", async () => {
@@ -725,7 +861,7 @@ describe("worker registry", () => {
       "UPDATE workhorse.worker_registry SET last_heartbeat_at = clock_timestamp() - interval '10 minutes'",
     );
 
-    const worker = new Worker(queue, { workerId: "registry-maintenance-runner" });
+    const worker = new Worker(queue, { workerName: "registry-maintenance-runner" });
     await worker.runOnce();
 
     await expect(
@@ -745,7 +881,7 @@ describe("worker registry", () => {
       await ageRegistrations("10 minutes");
 
       // Automatic maintenance prunes the row, as it does after a partition of more than a minute.
-      await new Worker(queue, { workerId: "registry-pruned-pause-maintenance" }).runOnce();
+      await new Worker(queue, { workerName: "registry-pruned-pause-maintenance" }).runOnce();
       expect((await admin.listWorkers()).some((entry) => entry.workerId === workerId)).toBe(false);
       await expect(keptPauses(workerId)).resolves.toEqual([instanceId]);
 
@@ -960,7 +1096,7 @@ describe("worker registry", () => {
     for (const sequence of [1, 2]) await queue.enqueue("bounded-batch", { sequence });
     const claim = vi.spyOn(queue, "claimMany");
     const worker = new Worker(queue, {
-      workerId: "bounded-batch-worker",
+      workerName: "bounded-batch-worker",
       concurrency: 5,
       pollMs: 1,
     }).handle("bounded-batch", async () => {
@@ -1003,7 +1139,7 @@ describe("worker registry", () => {
     let secondBlocked = true;
     for (const sequence of [1, 2, 3]) await queue.enqueue("continuous-refill", { sequence });
     const worker = new Worker(queue, {
-      workerId: "continuous-refill-worker",
+      workerName: "continuous-refill-worker",
       concurrency: 2,
       pollMs: 1_000,
     }).handle<{ sequence: number }>("continuous-refill", async ({ sequence }) => {
@@ -1044,7 +1180,7 @@ describe("worker registry", () => {
     const started: number[] = [];
     for (const sequence of [1, 2]) await queue.enqueue("serialized-run-once", { sequence });
     const worker = new Worker(queue, {
-      workerId: "serialized-run-once-worker",
+      workerName: "serialized-run-once-worker",
       pollMs: 1,
     }).handle<{ sequence: number }>("serialized-run-once", async ({ sequence }) => {
       started.push(sequence);
@@ -1074,7 +1210,7 @@ describe("worker registry", () => {
     // Rounds go to the reserved heartbeat connection, so observe its channel.
     const heartbeat = spyOnReservedHeartbeats();
     const worker = new Worker(queue, {
-      workerId: "paused-concurrency-worker",
+      workerName: "paused-concurrency-worker",
       concurrency: 2,
       ...loadSafeHeartbeat,
       pollMs: 1,
@@ -1132,7 +1268,7 @@ describe("worker registry", () => {
       });
     });
     const worker = new Worker(unreservedQueue(shared), {
-      workerId: "slow-heartbeat-worker",
+      workerName: "slow-heartbeat-worker",
       concurrency: 2,
       heartbeatMs: 10,
       // No round renews while the test holds the first one. A lease of 500 ms could end before a
@@ -1197,7 +1333,7 @@ describe("worker registry", () => {
       [1, 2, 3].map((sequence) => queue.enqueue("graceful-concurrency-drain", { sequence })),
     );
     const worker = new Worker(queue, {
-      workerId: "graceful-concurrency-drain-worker",
+      workerName: "graceful-concurrency-drain-worker",
       concurrency: 2,
       pollMs: 1,
     }).handle("graceful-concurrency-drain", async () => {
@@ -1260,7 +1396,7 @@ describe("worker registry", () => {
     // Rounds go to the reserved heartbeat connection, so observe its channel.
     const heartbeat = spyOnReservedHeartbeats();
     const worker = new Worker(queue, {
-      workerId: "signal-abort-drain-worker",
+      workerName: "signal-abort-drain-worker",
       concurrency: 2,
       ...loadSafeHeartbeat,
       pollMs: 1,
@@ -1328,7 +1464,7 @@ describe("worker registry", () => {
   it("honors a same-turn stop before run starts without claiming", async () => {
     const id = await queue.enqueue("same-turn-stop", {});
     const claim = vi.spyOn(queue, "claimMany");
-    const worker = new Worker(queue, { workerId: "same-turn-stop-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "same-turn-stop-worker" }).handle(
       "same-turn-stop",
       () => null,
     );
@@ -1351,7 +1487,7 @@ describe("worker registry", () => {
     const secondId = await queue.enqueue("queued-run-stop", { sequence: 2 });
     const claim = vi.spyOn(queue, "claimMany");
     const worker = new Worker(queue, {
-      workerId: "queued-run-stop-worker",
+      workerName: "queued-run-stop-worker",
       pollMs: 1,
     }).handle("queued-run-stop", async () => {
       started.resolve();
@@ -1397,7 +1533,7 @@ describe("worker registry", () => {
       ]);
       const workerId = `batch-crash-settlement-${maxAttempts}`;
       const worker = new Worker(queue, {
-        workerId,
+        workerName: workerId,
         concurrency: 3,
         leaseMs: 10_000,
         heartbeatMs: 1_000,
@@ -1463,7 +1599,7 @@ describe("worker registry", () => {
         state: "active",
         current_attempt: 1,
         fence_token: crash.fenceToken.toString(),
-        worker_id: workerId,
+        worker_id: worker.id,
         expires_at: crash.leaseExpiresAt,
       });
       await expect(admin.getTask(crashedId)).resolves.toMatchObject({
@@ -1525,7 +1661,7 @@ describe("worker registry", () => {
     await queue.enqueue("maintenance-during-handler", {});
     const tick = vi.spyOn(queue, "tick");
     const worker = new Worker(queue, {
-      workerId: "maintenance-during-handler-worker",
+      workerName: "maintenance-during-handler-worker",
       // 100 ms is the smallest supported interval. The lease is longer than the 10 s waits, so a
       // slow round cannot end the attempt.
       heartbeatMs: 100,
@@ -1564,7 +1700,7 @@ describe("worker registry", () => {
         return { close: async () => undefined };
       });
     const worker = new Worker(queue, {
-      workerId: "notification-dispatch-only",
+      workerName: "notification-dispatch-only",
       pollMs: 15_000,
       maintenanceIntervalMs: 100,
       maintenanceRoutinePollMs: 100,
@@ -1626,7 +1762,7 @@ describe("worker registry", () => {
     // The routine poll is due again when maintenanceRoutinePollMs has passed since the start of the
     // first pass. On a loaded host, that pass and the checks after it can take more than 1 s.
     const worker = new Worker(queue, {
-      workerId: "worker-maintenance",
+      workerName: "worker-maintenance",
       maintenanceIntervalMs: 100,
       maintenanceRoutinePollMs: 60_000,
       onMaintenance: (event) => telemetry.push(event),
@@ -1747,7 +1883,7 @@ describe("worker registry", () => {
 
     try {
       const worker = new Worker(queue, {
-        workerId: "idle-cadence",
+        workerName: "idle-cadence",
         pollMs: 15_000,
         maintenanceIntervalMs: 1_000,
         maintenanceRoutinePollMs: 60_000,
@@ -1784,7 +1920,7 @@ describe("worker registry", () => {
     const handled: string[] = [];
     const claim = vi.spyOn(queue, "claimMany");
     const worker = new Worker(queue, {
-      workerId: "notification-dispatch",
+      workerName: "notification-dispatch",
       pollMs: 15_000,
       registryIntervalMs: 0,
     }).handle<{ message: string }>("notification-dispatch", ({ message }) => {
@@ -1816,7 +1952,7 @@ describe("worker registry", () => {
 
     const handled: string[] = [];
     const worker = new Worker(policyQueue, {
-      workerId: "capacity-waiter",
+      workerName: "capacity-waiter",
       pollMs: 15_000,
       registryIntervalMs: 0,
     }).handle("capacity-wake", (_payload, context) => {
@@ -1846,7 +1982,7 @@ describe("worker registry", () => {
       return [];
     });
     const worker = new Worker(queue, {
-      workerId: "notification-during-claim",
+      workerName: "notification-during-claim",
       pollMs: 15_000,
       registryIntervalMs: 0,
     }).handle<{ message: string }>("notification-during-claim", ({ message }) => {
@@ -1883,7 +2019,7 @@ describe("worker registry", () => {
     const handled: string[] = [];
     const notificationErrors: unknown[] = [];
     const worker = new Worker(queue, {
-      workerId: "notification-reconnect",
+      workerName: "notification-reconnect",
       pollMs: 15_000,
       registryIntervalMs: 0,
       onNotificationError: (error) => notificationErrors.push(error),
@@ -1929,7 +2065,7 @@ describe("worker registry", () => {
     const finished: string[] = [];
     const releases = new Map<string, ReturnType<typeof deferred<void>>>();
     const worker = new Worker(queue, {
-      workerId: kind,
+      workerName: kind,
       // 100 ms is the smallest supported interval.
       heartbeatMs: 100,
       leaseMs: 5_000,
@@ -1990,7 +2126,7 @@ describe("worker registry", () => {
       }
     });
     const worker = new Worker(unreservedQueue(pollingQueue), {
-      workerId: "notification-fallback",
+      workerName: "notification-fallback",
       pollMs: 100,
       registryIntervalMs: 0,
     }).handle<{ message: string }>("notification-fallback", ({ message }) => {
@@ -2034,7 +2170,7 @@ describe("worker registry", () => {
     const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
     // The stalled-connect wrapper states no pool size, so it cannot lend a heartbeat connection.
     const worker = new Worker(unreservedQueue(pendingQueue), {
-      workerId: "notification-pending-listener",
+      workerName: "notification-pending-listener",
       pollMs: 100,
       registryIntervalMs: 0,
     });
@@ -2074,7 +2210,7 @@ describe("worker registry", () => {
     const pendingQueue = new Queue(pendingListenerDatabase);
     const claim = vi.spyOn(pendingQueue, "claimMany");
     const worker = new Worker(unreservedQueue(pendingQueue), {
-      workerId: "notification-pending-listen",
+      workerName: "notification-pending-listen",
       pollMs: 100,
       registryIntervalMs: 0,
     });
@@ -2117,7 +2253,7 @@ describe("worker registry", () => {
       );
     const worker = new Worker(queue, {
       queue: queueName,
-      workerId: "notification-routing",
+      workerName: "notification-routing",
       pollMs: 15_000,
       // Only the promote() calls below may promote the tasks of this test.
       maintenanceIntervalMs: 3_600_000,
@@ -2179,12 +2315,12 @@ describe("worker registry", () => {
     const firstClaim = vi.spyOn(firstQueue, "claimMany");
     const secondClaim = vi.spyOn(secondQueue, "claimMany");
     const first = new Worker(firstQueue, {
-      workerId: "notification-shared-first",
+      workerName: "notification-shared-first",
       pollMs: 15_000,
       registryIntervalMs: 0,
     });
     const second = new Worker(secondQueue, {
-      workerId: "notification-shared-second",
+      workerName: "notification-shared-second",
       pollMs: 15_000,
       registryIntervalMs: 0,
     });
@@ -2243,7 +2379,7 @@ describe("worker registry", () => {
 
     try {
       const worker = new Worker(queue, {
-        workerId: "schedule-lock-gate",
+        workerName: "schedule-lock-gate",
         pollMs: 15_000,
         maintenanceIntervalMs: 100,
         scheduleNamespaces: ["integration"],
@@ -2269,7 +2405,7 @@ describe("worker registry", () => {
 
   it("runs a registered handler end to end", async () => {
     const id = await queue.enqueue("sum", { a: 2, b: 3 });
-    const worker = new Worker(queue, { workerId: "worker-a" }).handle<
+    const worker = new Worker(queue, { workerName: "worker-a" }).handle<
       { a: number; b: number },
       { total: number }
     >("sum", ({ a, b }) => ({ total: a + b }));
@@ -2289,7 +2425,7 @@ describe("worker registry", () => {
     // The lease leaves room for a loaded database: the local lease watchdog aborts a handler whose
     // renewal has not been accepted within one lease, which would preempt the modeled crash.
     const worker = new Worker(queue, {
-      workerId: "crashing-worker",
+      workerName: "crashing-worker",
       leaseMs: 500,
       heartbeatMs: 100,
       failpoint,
@@ -2311,14 +2447,14 @@ describe("worker registry", () => {
   it("lets running workers drain work while a paused worker stops claiming until resumed", async () => {
     const handledBy: string[] = [];
     const pausedWorker = new Worker(queue, {
-      workerId: "paused-worker",
+      workerName: "paused-worker",
       pollMs: 1,
     }).handle<{ sequence: number }>("pause-control", ({ sequence }) => {
       handledBy.push(`paused:${sequence}`);
       return { sequence };
     });
     const runningWorker = new Worker(queue, {
-      workerId: "running-worker",
+      workerName: "running-worker",
       pollMs: 1,
     }).handle<{ sequence: number }>("pause-control", ({ sequence }) => {
       handledBy.push(`running:${sequence}`);
@@ -2359,7 +2495,7 @@ describe("worker registry", () => {
       releaseHandler = resolve;
     });
     const worker = new Worker(queue, {
-      workerId: "pause-in-flight",
+      workerName: "pause-in-flight",
       // 100 ms is the smallest supported interval. The lease is longer than the 20 s test timeout,
       // so a slow round cannot end the attempt.
       heartbeatMs: 100,

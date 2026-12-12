@@ -67,7 +67,7 @@ def complete(executor: ScriptedCompletions, *sequences: int) -> list[_PendingCom
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="fast",
-        worker_id="python-completion",
+        worker_name="python-completion",
         registry_interval_ms=0,
         _executor=executor,
     )
@@ -170,12 +170,12 @@ def fast_queue(database_url: str, prefix: str) -> tuple[str, str]:
     return queue_name, task_id
 
 
-def claim_fast(database_url: str, queue_name: str, task_id: str) -> ClaimedTask:
+def claim_fast(database_url: str, queue_name: str, task_id: str, worker_id: str) -> ClaimedTask:
     with psycopg.connect(database_url, autocommit=True) as connection:
         row = connection.execute(
             "SELECT task_id::text, fence_token FROM workhorse.complete_many_and_claim_v1("
-            "'python-deadlock', '{}'::uuid[], '{}'::bigint[], '{}'::jsonb[], %s, 1, 30000)",
-            (queue_name,),
+            "%s, '{}'::uuid[], '{}'::bigint[], '{}'::jsonb[], %s, 1, 30000)",
+            (worker_id, queue_name),
         ).fetchone()
     assert row is not None and row[0] == task_id
     return replace(claimed(0), id=task_id, queue=queue_name, fence_token=int(row[1]))
@@ -203,7 +203,7 @@ def connection_worker(connection: psycopg.Connection, queue_name: str) -> Worker
     return Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue=queue_name,
-        worker_id="python-deadlock",
+        worker_name="python-deadlock",
         registry_interval_ms=0,
         _executor=SyncExecutor(connection),
     )
@@ -214,7 +214,7 @@ def test_a_worker_resends_a_completion_postgresql_aborted_and_settles_it_once(
 ) -> None:
     queue_name, task_id = fast_queue(database_url, "python-deadlock-resend")
     runs: list[str] = []
-    worker = Worker(worker_pool, queue=queue_name, worker_id="python-deadlock-worker")
+    worker = Worker(worker_pool, queue=queue_name, worker_name="python-deadlock-worker")
     worker.handle("settle", lambda _payload, context: runs.append(context.task.id) or {"ok": True})
     with injected_deadlocks(database_url, queue_name, 2) as seen:
         assert worker.run_once()
@@ -230,13 +230,14 @@ def test_a_worker_resends_a_completion_postgresql_aborted_and_settles_it_once(
 
 def test_the_attempt_stays_active_after_the_last_resend_is_aborted(database_url: str) -> None:
     queue_name, task_id = fast_queue(database_url, "python-deadlock-exhausted")
-    task = claim_fast(database_url, queue_name, task_id)
     with (
         psycopg.connect(database_url, autocommit=True) as connection,
         injected_deadlocks(database_url, queue_name, FENCED_WRITE_DEADLOCK_ATTEMPTS) as seen,
     ):
+        worker = connection_worker(connection, queue_name)
+        task = claim_fast(database_url, queue_name, task_id, worker.worker_id)
         pending = _PendingCompletion(task, '"ok"', 0, Event())
-        connection_worker(connection, queue_name)._flush_completions(queue_name, [pending])
+        worker._flush_completions(queue_name, [pending])
     assert seen == [FENCED_WRITE_DEADLOCK_ATTEMPTS]
     assert isinstance(pending.error, psycopg.errors.DeadlockDetected)
     assert persisted(database_url, task_id) == {
@@ -248,7 +249,6 @@ def test_the_attempt_stays_active_after_the_last_resend_is_aborted(database_url:
 
 def test_a_caller_owned_transaction_sees_the_deadlock_and_keeps_nothing(database_url: str) -> None:
     queue_name, task_id = fast_queue(database_url, "python-deadlock-caller")
-    task = claim_fast(database_url, queue_name, task_id)
     with (
         psycopg.connect(database_url) as connection,
         injected_deadlocks(database_url, queue_name, 1) as seen,
@@ -259,8 +259,10 @@ def test_a_caller_owned_transaction_sees_the_deadlock_and_keeps_nothing(database
         assert connection.execute(
             "SELECT 1 FROM workhorse.task WHERE id = %s", (caller_task_id,)
         ).fetchone()
+        worker = connection_worker(connection, queue_name)
+        task = claim_fast(database_url, queue_name, task_id, worker.worker_id)
         pending = _PendingCompletion(task, '"ok"', 0, Event())
-        connection_worker(connection, queue_name)._flush_completions(queue_name, [pending])
+        worker._flush_completions(queue_name, [pending])
         connection.rollback()
     # The abort dooms the caller's transaction, so the resend fails with 25P02 and the caller sees
     # the original deadlock instead.

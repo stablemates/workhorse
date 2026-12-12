@@ -43,7 +43,7 @@ func TestWorkerFiresSchedulesWhenAnotherWorkerOwnsTheMaintenanceTick(t *testing.
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "scheduled", WorkerID: "go-schedule-lock-worker", ScheduleNamespaces: []string{"go-worker"},
+		Queue: "scheduled", WorkerName: new("go-schedule-lock-worker"), ScheduleNamespaces: []string{"go-worker"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestFiredScheduleCarriesTheCurrentContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "scheduled", WorkerID: "go-schedule-contract-worker", ScheduleNamespaces: []string{"go-contract"},
+		Queue: "scheduled", WorkerName: new("go-schedule-contract-worker"), ScheduleNamespaces: []string{"go-contract"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestWorkerLimitsScheduleCatchup(t *testing.T) {
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "scheduled", WorkerID: "go-schedule-catchup-worker", ScheduleNamespaces: []string{"go-worker"},
+		Queue: "scheduled", WorkerName: new("go-schedule-catchup-worker"), ScheduleNamespaces: []string{"go-worker"},
 		ScheduleCatchupLimit: 2,
 	})
 	if err != nil {
@@ -409,7 +409,7 @@ func TestWorkerRunContinuesWhenOneScheduleDefinitionFails(t *testing.T) {
 
 	worker, err := workhorse.NewWorker(workerPool, workhorse.WorkerOptions{
 		Queue:               "go-good",
-		WorkerID:            "go-schedule-isolation-worker",
+		WorkerName:          new("go-schedule-isolation-worker"),
 		ScheduleNamespaces:  []string{"go-isolation"},
 		MaintenanceInterval: 100 * time.Millisecond,
 	})

@@ -93,8 +93,8 @@ RSpec.describe "Ruby demo worker" do
   end
 
   it "names each worker after its runtime and keeps the name process-unique" do
-    first = demo.worker_id
-    second = demo.worker_id
+    first = demo.worker_name
+    second = demo.worker_name
     expect([first, second]).to all(start_with("demo-ruby-"))
     expect(first).not_to eq(second)
   end
@@ -133,7 +133,7 @@ RSpec.describe "Ruby demo worker" do
         max_attempts: 1).task_id
 
       @pool = demo.connection_pool(@url)
-      worker = demo.build_worker(@pool, poll_interval: 0.02, worker_id: "demo-ruby-test-#{SecureRandom.hex(4)}")
+      worker = demo.build_worker(@pool, poll_interval: 0.02, worker_name: "demo-ruby-test-#{SecureRandom.hex(4)}")
       running = Thread.new { worker.run }
       admin = W::Admin.new(@connection)
       settled = ->(task_id, state) { (task = admin.get_task(task_id)) && task.state.to_s == state && task }

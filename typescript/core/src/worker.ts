@@ -11,7 +11,7 @@ import {
   WorkhorseError,
 } from "./errors.js";
 import { Queue } from "./queue.js";
-import { checkQueueName } from "./queue/enqueue-contracts.js";
+import { checkNameSize, checkQueueName } from "./queue/enqueue-contracts.js";
 import {
   errorForTelemetry,
   inspectableThrownValue,
@@ -510,14 +510,7 @@ export interface WorkerOptions {
   queue?: string;
   /** Queue names used for claims. The worker rotates across them under one concurrency budget. */
   queues?: readonly string[];
-  /**
-   * Durable lease owner identity. It must be unique among simultaneously running workers.
-   *
-   * Defaults to `<hostname>-<pid>-<random>`. Set a stable value when you want a recognizable name
-   * in operator views; nothing about correctness depends on stability, because operator pause is
-   * scoped to a running process rather than to this name.
-   */
-  workerId?: string;
+  workerName?: string | null;
   /** Maximum number of tasks this worker may execute concurrently. */
   concurrency?: number;
   /**
@@ -665,23 +658,14 @@ function composeAbortSignals(inputs: readonly AbortSignal[]): {
   return { signal: controller.signal, dispose };
 }
 
-/**
- * Generate a readable, unique default worker identity.
- *
- * Host and pid make a worker recognizable in an operator fleet view, which a bare UUID does not:
- * "which pod is that" is the first question anyone asks about a busy worker. The random suffix
- * keeps two workers in one process distinct.
- *
- * This identity is deliberately unstable across restarts, because it owns leases and attempt
- * history and must never be reused by a concurrently running process. That costs nothing
- * operationally: an operator pause is scoped to a process incarnation, not to this name.
- */
 function workerHostname(): string {
   return hostname().replaceAll(/[^\w.-]/g, "-") || "unknown-host";
 }
 
-function defaultWorkerId(): string {
-  return `${workerHostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
+function generateWorkerId(): string {
+  const suffix = `-${process.pid}-${randomUUID()}`;
+  const host = hostname().replaceAll(/[^\w.-]/gu, "-") || "unknown-host";
+  return host.slice(0, 200 - suffix.length) + suffix;
 }
 
 export interface WorkerRuntimeState {
@@ -744,7 +728,8 @@ export class Worker {
   // output (ADR 0131).
   private readonly logSink: WorkerLogSink;
   private readonly handlers = new Map<string, Handler>();
-  private readonly workerId: string;
+  readonly #workerId: string;
+  private readonly workerName: string | null;
   private readonly queueNames: readonly string[];
   private nextQueueIndex = 0;
   // The monotonic time when a claim last asked each queue for tasks, plain or fused. A worker with
@@ -909,7 +894,7 @@ export class Worker {
             "workhorse.worker.statement_slow",
             "Worker statement is still waiting after the stop budget",
             {
-              "workhorse.worker.id": this.workerId,
+              "workhorse.worker.id": this.#workerId,
               "workhorse.worker.statement": statement,
               "workhorse.worker.elapsed_ms": Math.round(monotonicNow() - startedAt),
             },
@@ -1061,21 +1046,21 @@ export class Worker {
       ? this.builtInQueue === undefined || channel.heartbeatManyFor === undefined
         ? channel.heartbeatMany(
             leases.map((lease) => lease.task),
-            this.workerId,
+            this.#workerId,
             this.leaseMs,
             roundMs,
           )
         : channel.heartbeatManyFor(
             this.logSink,
             leases.map((lease) => lease.task),
-            this.workerId,
+            this.#workerId,
             this.leaseMs,
             roundMs,
           )
       : this.queue.heartbeatMany
         ? this.queue.heartbeatMany(
             leases.map((lease) => lease.task),
-            this.workerId,
+            this.#workerId,
             this.leaseMs,
           )
         : // A custom queue without heartbeatMany renews one lease at a time through heartbeatStatus.
@@ -1085,7 +1070,7 @@ export class Worker {
               async (lease) =>
                 [
                   lease.task.id,
-                  await this.queue.heartbeatStatus(lease.task, this.workerId, this.leaseMs),
+                  await this.queue.heartbeatStatus(lease.task, this.#workerId, this.leaseMs),
                 ] as const,
             ),
           ).then((statuses) => new Map<string, HeartbeatBatchStatus>(statuses));
@@ -1122,7 +1107,7 @@ export class Worker {
               "workhorse.worker.heartbeat_late",
               "Worker renewed leases with less than one heartbeat interval left",
               {
-                "workhorse.worker.id": this.workerId,
+                "workhorse.worker.id": this.#workerId,
                 "workhorse.task.count": late,
                 "workhorse.heartbeat.margin_ms": Math.max(0, Math.floor(marginMs)),
                 "workhorse.heartbeat.interval_ms": this.heartbeatMs,
@@ -1153,7 +1138,7 @@ export class Worker {
       "workhorse.worker.heartbeat_round_failed",
       "Heartbeat round failed; the worker retries",
       {
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "workhorse.heartbeat.failure_reason": reason,
         "error.type":
           error instanceof HeartbeatRoundTimeoutError ? "timeout" : safeErrorType(error),
@@ -1205,7 +1190,19 @@ export class Worker {
     this.logSink = WorkerLogSink.fromEnvironment();
     this.builtInQueue = queue instanceof Queue ? queue : undefined;
     this.queue = queue instanceof Queue ? queueAsWorkerApi(queue, this.logSink) : queue;
-    this.workerId = options.workerId ?? defaultWorkerId();
+    this.#workerId = generateWorkerId();
+    this.workerName = options.workerName ?? null;
+    if (this.workerName !== null) {
+      if (
+        typeof this.workerName !== "string" ||
+        !this.workerName ||
+        this.workerName.includes("\0") ||
+        /[\ud800-\udfff]/u.test(this.workerName)
+      ) {
+        throw new TypeError("workerName must be non-empty Unicode text without U+0000");
+      }
+      checkNameSize("worker name", this.workerName, 256);
+    }
     if (options.queue !== undefined && options.queues !== undefined) {
       throw new Error("queue and queues cannot be configured together");
     }
@@ -1304,7 +1301,7 @@ export class Worker {
     this.handlers.set(type, handler as unknown as Handler);
     this.logSink.debug("workhorse.handler.registered", "Task handler registered", {
       "workhorse.task.type": type,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
     });
     return this;
   }
@@ -1381,13 +1378,13 @@ export class Worker {
         ...attributes,
         "workhorse.handler.batch.size": batch.length,
         "workhorse.handler.batch.linger_ms": actualLingerMs,
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
       });
 
       const batchRecord: BatchExecutionRecord = {
         batchId,
         tasks: batch.map(({ item }) => item.context.task),
-        workerId: this.workerId,
+        workerId: this.#workerId,
       };
       const recordEvidence = async (
         phase: "dispatch" | "failure",
@@ -1401,7 +1398,7 @@ export class Worker {
               ...attributes,
               "workhorse.handler.batch.size": batch.length,
               "workhorse.handler.batch.evidence_phase": phase,
-              "workhorse.worker.id": this.workerId,
+              "workhorse.worker.id": this.#workerId,
               "error.type": "UnsupportedOperation",
             },
           );
@@ -1417,7 +1414,7 @@ export class Worker {
               ...attributes,
               "workhorse.handler.batch.size": batch.length,
               "workhorse.handler.batch.evidence_phase": phase,
-              "workhorse.worker.id": this.workerId,
+              "workhorse.worker.id": this.#workerId,
               "error.type": safeErrorType(error),
             },
           );
@@ -1531,7 +1528,7 @@ export class Worker {
       "workhorse.task.type": type,
       "workhorse.handler.batch.max_size": maxSize,
       "workhorse.handler.batch.linger_ms": lingerMs,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
     });
     return this;
   }
@@ -1560,7 +1557,7 @@ export class Worker {
     }
     this.logSink.info("workhorse.worker.stop_requested", "Worker stop requested", {
       ...this.workerQueueAttributes,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
       "workhorse.worker.active_slots": this.activeSlots,
     });
     this.wakeLoops();
@@ -1581,7 +1578,7 @@ export class Worker {
     this.locallyPaused = true;
     this.logSink.info("workhorse.worker.paused", "Worker paused locally", {
       ...this.workerQueueAttributes,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
     });
     this.wakeLoops();
   }
@@ -1591,7 +1588,7 @@ export class Worker {
     this.locallyPaused = false;
     this.logSink.info("workhorse.worker.resumed", "Worker resumed locally", {
       ...this.workerQueueAttributes,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
     });
     this.wakeLoops();
   }
@@ -1613,7 +1610,7 @@ export class Worker {
 
   /** Stable durable identity used for leases, attempt history, and fleet registration. */
   get id(): string {
-    return this.workerId;
+    return this.#workerId;
   }
 
   maintenanceTelemetry(): WorkerMaintenanceTelemetry[] {
@@ -1698,7 +1695,7 @@ export class Worker {
           this.queueAskedAt.set(queueName, sentAt);
           const task = await this.warnIfSlow("claim", () =>
             this.gated(() =>
-              this.queue.claim(this.workerId, {
+              this.queue.claim(this.#workerId, {
                 queue: queueName,
                 leaseMs: this.leaseMs,
                 taskTypes: this.claimTaskTypes(),
@@ -1763,7 +1760,7 @@ export class Worker {
       try {
         claimed = await this.warnIfSlow("claim", () =>
           this.gated(() =>
-            this.queue.claimFast!(this.workerId, Math.min(limit, fastLimit), options),
+            this.queue.claimFast!(this.#workerId, Math.min(limit, fastLimit), options),
           ),
         );
         this.fullTierUntil.delete(queueName);
@@ -1778,7 +1775,7 @@ export class Worker {
     }
     if (claimed === undefined) {
       claimed = await this.warnIfSlow("claim", () =>
-        this.gated(() => this.queue.claimMany!(this.workerId, limit, options)),
+        this.gated(() => this.queue.claimMany!(this.#workerId, limit, options)),
       );
       if (claimed.length > 0) this.trackFullTierClaim(queueName, claimed);
     }
@@ -1917,7 +1914,7 @@ export class Worker {
         this.logSink.debug("workhorse.handler.started", "Task handler started", {
           ...taskSpanAttributes(task),
           "workhorse.queue.name": task.queue,
-          "workhorse.worker.id": this.workerId,
+          "workhorse.worker.id": this.#workerId,
         });
         try {
           await this.executeTaskWithinSpan(task, span, activation);
@@ -1932,7 +1929,7 @@ export class Worker {
           this.logSink.debug("workhorse.handler.finished", "Task handler finished", {
             ...taskSpanAttributes(task),
             "workhorse.queue.name": task.queue,
-            "workhorse.worker.id": this.workerId,
+            "workhorse.worker.id": this.#workerId,
             "workhorse.handler.duration_ms": durationMs,
           });
         }
@@ -1950,7 +1947,7 @@ export class Worker {
     const attempt = new TaskAttempt(
       task,
       {
-        workerId: this.workerId,
+        workerId: this.#workerId,
         leaseMs: this.leaseMs,
         logSink: this.logSink,
         acknowledgeCancel: (claimed, workerId) => this.queue.acknowledgeCancel(claimed, workerId),
@@ -1988,7 +1985,7 @@ export class Worker {
           {
             ...taskSpanAttributes(task),
             "workhorse.queue.name": task.queue,
-            "workhorse.worker.id": this.workerId,
+            "workhorse.worker.id": this.#workerId,
           },
         );
         await this.releaseOwned(task, span, attempt);
@@ -2001,7 +1998,7 @@ export class Worker {
         attempt.requireLease();
         const context = createHandlerContext(
           this.queue,
-          this.workerId,
+          this.#workerId,
           task,
           attempt,
           this.contextTier(task),
@@ -2091,25 +2088,31 @@ export class Worker {
     ) {
       const writes: WorkerCompletionWrites = {};
       if (!usesBuiltInMethod(builtIn, "complete")) {
-        writes.complete = (checked) => builtIn.complete(task, this.workerId, checked);
+        writes.complete = (checked) => builtIn.complete(task, this.#workerId, checked);
       }
       if (!usesBuiltInMethod(builtIn, "completeAndClaim")) {
         writes.completeAndClaim = (claim, checked) =>
           this.watchedCompleteAndClaim(claim, (plain) =>
-            builtIn.completeAndClaim(task, this.workerId, checked, plain),
+            builtIn.completeAndClaim(task, this.#workerId, checked, plain),
           );
       }
-      return builtIn[workerCompletionPrepareFor](this.logSink, task, this.workerId, result, writes);
+      return builtIn[workerCompletionPrepareFor](
+        this.logSink,
+        task,
+        this.#workerId,
+        result,
+        writes,
+      );
     }
     const prepare = (this.queue as Partial<WorkerCompletionPreparation>)[workerCompletionPrepare];
-    if (prepare) return prepare(task, this.workerId, result);
+    if (prepare) return prepare(task, this.#workerId, result);
     return async (claim) => {
       if (claim && this.queue.completeAndClaim) {
         return this.watchedCompleteAndClaim(claim, (plain) =>
-          this.queue.completeAndClaim!(task, this.workerId, result, plain),
+          this.queue.completeAndClaim!(task, this.#workerId, result, plain),
         );
       }
-      return { accepted: await this.queue.complete(task, this.workerId, result), claimed: [] };
+      return { accepted: await this.queue.complete(task, this.#workerId, result), claimed: [] };
     };
   }
 
@@ -2167,7 +2170,7 @@ export class Worker {
     span: WorkhorseTelemetrySpan,
     attempt: TaskAttempt,
   ): Promise<void> {
-    const released = await this.queue.releaseOwned(task, this.workerId);
+    const released = await this.queue.releaseOwned(task, this.#workerId);
     if (released === "stale") {
       span.setAttribute("workhorse.handler.outcome", await attempt.reconcileStale());
       return;
@@ -2205,7 +2208,7 @@ export class Worker {
       {
         ...taskSpanAttributes(task),
         "workhorse.queue.name": task.queue,
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "workhorse.handler.outcome": "suspended",
       },
     );
@@ -2220,7 +2223,7 @@ export class Worker {
       {
         ...taskSpanAttributes(task),
         "workhorse.queue.name": task.queue,
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "error.type": safeErrorType(error),
       },
     );
@@ -2361,7 +2364,7 @@ export class Worker {
     ) {
       throw new Error(`retryDelayMs must return a safe integer ${RETRY_DELAY_RANGE}, or undefined`);
     }
-    const failed = await this.queue.fail(task, this.workerId, error, delay);
+    const failed = await this.queue.fail(task, this.#workerId, error, delay);
     if (failed === "stale") {
       span.setAttribute("workhorse.handler.outcome", await attempt.reconcileStale());
       return;
@@ -2399,7 +2402,8 @@ export class Worker {
     let paused: boolean;
     try {
       ({ paused } = await this.queue.registerWorker({
-        workerId: this.workerId,
+        workerId: this.#workerId,
+        workerName: this.workerName,
         instanceId: this.instanceId,
         hostname: workerHostname(),
         pid: process.pid,
@@ -2419,7 +2423,7 @@ export class Worker {
       // Keep the last known pause decision rather than silently resuming a paused worker.
       this.logSink.info("workhorse.worker.registration_failed", "Worker registration failed", {
         ...this.workerQueueAttributes,
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "error.type": error instanceof Error ? error.name : typeof error,
       });
       this.callReporter("onRegistrationError", this.options.onRegistrationError, error);
@@ -2434,7 +2438,7 @@ export class Worker {
     ) {
       this.logSink.debug("workhorse.worker.registered", "Worker registration changed", {
         ...this.workerQueueAttributes,
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "workhorse.worker.concurrency": this.concurrency,
         "workhorse.worker.active_slots": registrationState.activeSlots,
         "workhorse.worker.draining": registrationState.draining,
@@ -2450,7 +2454,7 @@ export class Worker {
         paused ? "Worker paused remotely" : "Worker resumed remotely",
         {
           ...this.workerQueueAttributes,
-          "workhorse.worker.id": this.workerId,
+          "workhorse.worker.id": this.#workerId,
         },
       );
       this.wakeLoops();
@@ -2480,7 +2484,7 @@ export class Worker {
     this.registered = false;
     this.loggedRegistrationState = undefined;
     try {
-      await this.queue.deregisterWorker(this.workerId, instanceId);
+      await this.queue.deregisterWorker(this.#workerId, instanceId);
     } catch {
       // A worker that cannot deregister ages out of the fleet view on its heartbeat window.
     }
@@ -2586,14 +2590,14 @@ export class Worker {
     let attributes: Record<string, string>;
     try {
       attributes = {
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "workhorse.worker.reporter": REPORTER_ATTRIBUTE_VALUES[name],
         "error.type": failure instanceof Error ? failure.name : typeof failure,
       };
     } catch {
       // Reading the name of the failure can throw. The report then names no error type.
       attributes = {
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         "workhorse.worker.reporter": REPORTER_ATTRIBUTE_VALUES[name],
       };
     }
@@ -2626,7 +2630,7 @@ export class Worker {
     this.running = true;
     this.logSink.info("workhorse.worker.started", "Worker started", {
       ...this.workerQueueAttributes,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
       "workhorse.worker.concurrency": this.concurrency,
     });
     // Boxed so that a rejection with undefined still counts as a failure.
@@ -2812,7 +2816,7 @@ export class Worker {
     if (failures.length > 1) throw new AggregateError(failures, "Worker shutdown failed");
     this.logSink.info("workhorse.worker.stopped", "Worker stopped", {
       ...this.workerQueueAttributes,
-      "workhorse.worker.id": this.workerId,
+      "workhorse.worker.id": this.#workerId,
       "workhorse.worker.active_slots": this.activeSlots,
     });
   }
@@ -3318,7 +3322,7 @@ export class Worker {
       "Worker has no notification listener and dispatches by polling",
       {
         ...this.workerQueueAttributes,
-        "workhorse.worker.id": this.workerId,
+        "workhorse.worker.id": this.#workerId,
         // An adapter can resolve its pool after the constructor, so the size is read now.
         "workhorse.worker.pool_max_size":
           (this.queue as { [workerListenerPoolMaxSize]?: () => number | undefined })[

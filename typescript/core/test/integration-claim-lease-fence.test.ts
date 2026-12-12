@@ -387,7 +387,7 @@ describe("claim lease fence", () => {
     const handled = await queue.enqueue("order.ship", {}, { queue: queueName, priority: 0 });
     const ran: string[] = [];
     const worker = new Worker(queue, {
-      workerId: "type-filter-worker",
+      workerName: "type-filter-worker",
       queue: queueName,
       leaseMs: 5_000,
       registryIntervalMs: 0,
@@ -422,7 +422,7 @@ describe("claim lease fence", () => {
     });
     const ran: string[] = [];
     const worker = new Worker(singleClaims, {
-      workerId: "type-filter-single-worker",
+      workerName: "type-filter-single-worker",
       queue: queueName,
       leaseMs: 5_000,
       registryIntervalMs: 0,
@@ -450,7 +450,7 @@ describe("claim lease fence", () => {
     // A worker of this release does not claim a type without a handler (SM-2085). The wrapper
     // stands in for a worker of an earlier release, whose claims name no types.
     const oldRelease = new Worker(withoutTaskTypeFilter(queue), {
-      workerId: "release-old-worker",
+      workerName: "release-old-worker",
       queue: queueName,
       leaseMs: 5_000,
       registryIntervalMs: 0,
@@ -472,7 +472,7 @@ describe("claim lease fence", () => {
 
     const handled: Array<{ index: number }> = [];
     const newRelease = new Worker(queue, {
-      workerId: "release-new-worker",
+      workerName: "release-new-worker",
       queue: queueName,
       leaseMs: 5_000,
       registryIntervalMs: 0,
@@ -592,7 +592,7 @@ describe("claim lease fence", () => {
     const aborted = deferred<unknown>();
     const id = await queue.enqueue("cooperative-cancel", null);
     const worker = new Worker(queue, {
-      workerId: "cooperative-cancel-worker",
+      workerName: "cooperative-cancel-worker",
       leaseMs: 5_000,
       heartbeatMs: 100,
       maintenanceIntervalMs: 100,
@@ -624,7 +624,7 @@ describe("claim lease fence", () => {
     const release = deferred();
     const id = await queue.enqueue("ignore-cancel", null);
     const worker = new Worker(queue, {
-      workerId: "ignore-cancel-worker",
+      workerName: "ignore-cancel-worker",
       leaseMs: 5_000,
       heartbeatMs: 100,
       maintenanceIntervalMs: 100,
@@ -660,7 +660,7 @@ describe("claim lease fence", () => {
       const id = await queue.enqueue(type, null);
       const thrown = create(id);
       const worker = new Worker(queue, {
-        workerId: `${type}-worker`,
+        workerName: `${type}-worker`,
         // The lease outlives the test, so only fail_v1 can move the task out of active.
         leaseMs: 60_000,
         heartbeatMs: 10_000,
@@ -686,7 +686,7 @@ describe("claim lease fence", () => {
   it("cancels a task whose handler requests its cancellation and throws CancellationRequestedError", async () => {
     const id = await queue.enqueue("self-cancel", null);
     const worker = new Worker(queue, {
-      workerId: "self-cancel-worker",
+      workerName: "self-cancel-worker",
       leaseMs: 60_000,
       // No heartbeat runs before the handler throws, so the settlement must find the request.
       heartbeatMs: 10_000,
@@ -736,7 +736,7 @@ describe("claim lease fence", () => {
     const id = await queue.enqueue("early-expiry-failure", null, { executionTimeoutMs: 60_000 });
     const thrown = new TypeError("payment provider refused the charge");
     const worker = new Worker(earlyTimerQueue, {
-      workerId: "early-expiry-failure-worker",
+      workerName: "early-expiry-failure-worker",
       leaseMs: 60_000,
       heartbeatMs: 100,
       retryDelayMs: 0,
@@ -792,7 +792,7 @@ describe("claim lease fence", () => {
     const id = await queue.enqueue("silent-expiry-failure", null, { executionTimeoutMs: 60_000 });
     const thrown = new TypeError("inventory service rejected the reservation");
     const worker = new Worker(silentExpiryQueue, {
-      workerId: "silent-expiry-failure-worker",
+      workerName: "silent-expiry-failure-worker",
       leaseMs: 60_000,
       heartbeatMs: 100,
       retryDelayMs: 0,
@@ -834,7 +834,7 @@ describe("claim lease fence", () => {
     });
     const id = await queue.enqueue("cancel-during-wait", null);
     const worker = new Worker(racingQueue, {
-      workerId: "cancel-during-wait-worker",
+      workerName: "cancel-during-wait-worker",
       leaseMs: 5_000,
       heartbeatMs: 1_000,
     }).handle("cancel-during-wait", async (_payload, context) => {
@@ -889,14 +889,14 @@ describe("claim lease fence", () => {
       return null;
     };
     const firstWorker = new Worker(queue, {
-      workerId: "concurrent-cancel-a",
+      workerName: "concurrent-cancel-a",
       leaseMs: 5_000,
       heartbeatMs: 100,
       maintenanceIntervalMs: 100,
       maintenanceRoutinePollMs: 100,
     }).handle("concurrent-worker-cancel", handler);
     const secondWorker = new Worker(queue, {
-      workerId: "concurrent-cancel-b",
+      workerName: "concurrent-cancel-b",
       leaseMs: 5_000,
       heartbeatMs: 100,
       maintenanceIntervalMs: 100,
@@ -1028,7 +1028,7 @@ describe("claim lease fence", () => {
     // The lease and the heartbeat interval are long. Thus on a slow host, a heartbeat round that
     // reaches its bound cannot end the attempt before the deadline. The lease watchdog cannot too.
     const worker = new Worker(queue, {
-      workerId: "ignored-deadline-worker",
+      workerName: "ignored-deadline-worker",
       leaseMs: 30_000,
       heartbeatMs: 1_000,
     }).handle("ignored-deadline", async (_payload, context) => {
@@ -1073,7 +1073,7 @@ describe("claim lease fence", () => {
       maxAttempts: 2,
     });
     const worker = new Worker(queue, {
-      workerId: "attempt-timeout-worker",
+      workerName: "attempt-timeout-worker",
       leaseMs: 5_000,
       heartbeatMs: 100,
     }).handle("attempt-timeout", async (_payload, context) => {
@@ -1149,7 +1149,7 @@ describe("claim lease fence", () => {
     const reasons: unknown[] = [];
     const handled: { id: string; attempt: number }[] = [];
     const worker = new Worker(earlyTimerQueue, {
-      workerId: "early-timer-worker",
+      workerName: "early-timer-worker",
       leaseMs: 5_000,
       heartbeatMs: 100,
     }).handle("early-timer-timeout", async (_payload, context) => {
@@ -1211,7 +1211,7 @@ describe("claim lease fence", () => {
     const id = await queue.enqueue("expiration-rejection", null, { executionTimeoutMs: 50 });
     let signal: AbortSignal | undefined;
     const worker = new Worker(rejectingQueue, {
-      workerId: "expiration-rejection-worker",
+      workerName: "expiration-rejection-worker",
       leaseMs: 5_000,
       heartbeatMs: 1_000,
     }).handle("expiration-rejection", async (_payload, context) => {
@@ -1277,7 +1277,7 @@ describe("claim lease fence", () => {
     });
     const reasons: unknown[] = [];
     const worker = new Worker(racingQueue, {
-      workerId: "timeout-lease-race-worker",
+      workerName: "timeout-lease-race-worker",
       leaseMs: 5_000,
       heartbeatMs: 1_000,
       retryDelayMs: 0,
@@ -1564,7 +1564,7 @@ describe("claim lease fence", () => {
       executionTimeoutMs: 1_000,
     });
     const timeoutWorker = new Worker(queue, {
-      workerId: "wait-timeout-budget-worker",
+      workerName: "wait-timeout-budget-worker",
       leaseMs: 5_000,
       heartbeatMs: 100,
     }).handle("wait-timeout-budget", async (_payload, context) => {
@@ -1593,7 +1593,7 @@ describe("claim lease fence", () => {
       executionTimeoutMs: 5_000,
     });
     const deadlineWorker = new Worker(queue, {
-      workerId: "wait-deadline-worker",
+      workerName: "wait-deadline-worker",
       leaseMs: 5_000,
       heartbeatMs: 100,
     }).handle("wait-deadline", async (_payload, context) => {
@@ -2489,7 +2489,7 @@ describe("claim lease fence", () => {
   it("finds capacity from an expired lease at recovery, not when the lease expires", async () => {
     // An expiring lease changes no row, so no trigger publishes the capacity it returns.
     const queueName = `capacity-lease-expiry-${randomUUID()}`;
-    const waiterId = "lease-expiry-waiter";
+    const waiterName = "lease-expiry-waiter";
     const pollMs = 60_000;
     await queue.syncConcurrencyPolicies("test", [{ queue: queueName, maxActive: 2 }]);
     await queue.enqueueMany(
@@ -2503,11 +2503,11 @@ describe("claim lease fence", () => {
     expect(live).toBeDefined();
 
     const claimMany = vi.spyOn(queue, "claimMany");
-    const waiterClaims = () => claimMany.mock.calls.filter(([id]) => id === waiterId).length;
+    const waiterClaims = () => claimMany.mock.calls.filter(([id]) => id === worker.id).length;
     const recoveries: WorkerMaintenanceTelemetry[] = [];
     const started = deferred<number>();
     const worker = new Worker(queue, {
-      workerId: waiterId,
+      workerName: waiterName,
       queue: queueName,
       pollMs,
       maintenanceIntervalMs: pollMs,
@@ -2895,7 +2895,7 @@ describe("claim lease fence", () => {
     const id = await flakyWrites.enqueue("settlement-write", null, { maxAttempts: 1 });
     const worker = new Worker(unreservedQueue(flakyWrites), {
       // The wrapper has no pool to lend a heartbeat connection from.
-      workerId: "settlement-write-worker",
+      workerName: "settlement-write-worker",
       registryIntervalMs: 0,
     }).handle("settlement-write", async () => ({ ok: true }));
 
@@ -2919,7 +2919,7 @@ describe("claim lease fence", () => {
       let abortedBy: unknown;
       const renewals: number[] = [];
       const worker = new Worker(smallQueue, {
-        workerId: "reserved-heartbeat-worker",
+        workerName: "reserved-heartbeat-worker",
         registryIntervalMs: 0,
         leaseMs,
         heartbeatMs: 2_000,

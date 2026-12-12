@@ -310,7 +310,7 @@ fn worker_on(url: &str, queue: &str) -> Worker {
 fn worker_options(queue: &str) -> WorkerOptions {
     let mut options = WorkerOptions::default();
     options.queues = vec![queue.into()];
-    options.worker_id = Some(queue.into());
+    options.worker_name = Some(queue.into());
     options.polling_only = true;
     options.disable_registry = true;
     options.maintenance_interval = Duration::from_millis(100);

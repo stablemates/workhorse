@@ -121,7 +121,7 @@ describe("heartbeat schedule", () => {
     let handlerStartedAt = 0;
     let abortedAt: number | undefined;
     const worker = new Worker(queue, {
-      workerId: "schedule-margin-worker",
+      workerName: "schedule-margin-worker",
       queue: "heartbeat-schedule-margin",
       leaseMs,
       heartbeatMs,
@@ -200,7 +200,7 @@ describe("heartbeat schedule", () => {
     });
     const started: string[] = [];
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: "schedule-flight-worker",
+      workerName: "schedule-flight-worker",
       queue: "heartbeat-schedule-flight",
       concurrency: 2,
       leaseMs: 30_000,
@@ -297,7 +297,7 @@ describe("heartbeat schedule", () => {
     });
     const registered: number[] = [];
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: "schedule-replacement-worker",
+      workerName: "schedule-replacement-worker",
       queue: "heartbeat-schedule-replacement",
       concurrency: 2,
       leaseMs: 30_000,
@@ -373,7 +373,7 @@ describe("heartbeat schedule", () => {
       release = resolve;
     });
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: "schedule-whole-bound-worker",
+      workerName: "schedule-whole-bound-worker",
       queue: "heartbeat-schedule-whole-bound",
       leaseMs: 30_000,
       heartbeatMs,

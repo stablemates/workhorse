@@ -1,8 +1,8 @@
 {
   "$comment": [
     "The expected records of the log format gate, scripts/log-format-gate.ts (ADR 0131 section 8). A person writes this file from the ADR and the event catalogue. No run of a probe writes it, and the harness has no option that writes it.",
-    "Each probe runs one worker, log-probe-worker, on the queue log-probe, with WORKHORSE_LOG_LEVEL=debug. Task A has the type log-probe.succeed. Task B has the type log-probe.fail and no retry.",
-    "The harness normalizes each record of the probe: it removes timestamp, observedTimestamp, and resource, it replaces the value of workhorse.task.id with A or B, and it replaces the value of each key of typedKeys with <JSON type>, such as <number>. The other values stay as values.",
+    "Each probe runs one worker named log-probe-worker, on the queue log-probe, with WORKHORSE_LOG_LEVEL=debug. Task A has the type log-probe.succeed. Task B has the type log-probe.fail and no retry.",
+    "The harness normalizes each record of the probe: it removes timestamp, observedTimestamp, and resource, it replaces the generated workhorse.worker.id with the workerId placeholder, it replaces the value of workhorse.task.id with A or B, and it replaces the value of each key of typedKeys with <JSON type>, such as <number>. The other values stay as values.",
     "sequences holds the normalized records of task A, of task B, and of the records without a task ID, in order. The order between the sequences can differ.",
     "unordered holds the events that can occur any number of times, at any place. The harness compares only their shape: the severity, the body, and the JSON type of each attribute. They are not part of a sequence.",
     "A record has eventName only when the event has a name."

@@ -48,7 +48,7 @@ RSpec.describe "Worker listener on a small pool against PostgreSQL" do
     count = Concurrent::AtomicFixnum.new
     seen = Concurrent::Array.new
     errors = Concurrent::Array.new
-    subject = W::Worker.new(pool, queues: [name], worker_id: name, poll_interval: 0.05,
+    subject = W::Worker.new(pool, queues: [name], worker_name: name, poll_interval: 0.05,
       heartbeat: 0.2, lease: 5, logger: logger, on_registration_error: ->(error) { errors << error },
       on_notification_error: ->(error) { errors << error })
     subject.handle("small-pool") do

@@ -374,7 +374,7 @@ def test_operate_fleet_pauses_only_billing_workers(
     database_url: str, worker_pool: ConnectionPool, admin: Admin
 ) -> None:
     workers = [
-        Worker(worker_pool, queue=queue_name, worker_id=f"{queue_name}-worker", poll_ms=20)
+        Worker(worker_pool, queue=queue_name, worker_name=f"{queue_name}-worker", poll_ms=20)
         for queue_name in ("billing", "email")
     ]
     threads = [Thread(target=worker.run, daemon=True) for worker in workers]
@@ -388,7 +388,7 @@ def test_operate_fleet_pauses_only_billing_workers(
 
         load("operate_fleet").pause_billing(database_url)
 
-        paused = sorted((entry.worker_id, entry.paused) for entry in admin.list_workers())
+        paused = sorted((entry.worker_name or "", entry.paused) for entry in admin.list_workers())
         assert paused == [("billing-worker", True), ("email-worker", False)]
     finally:
         for worker in workers:

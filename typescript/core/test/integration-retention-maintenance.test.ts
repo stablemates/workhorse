@@ -1288,7 +1288,7 @@ describe("retention maintenance", () => {
       scheduleOccurrenceRetentionDays: 14,
     });
     await queue.syncMaintenancePolicy({ timezone: "UTC", historyRetentionLocalTime: "00:00" });
-    const worker = new Worker(queue, { workerId: "fast-clock-worker" });
+    const worker = new Worker(queue, { workerName: "fast-clock-worker" });
 
     // Only Date moves. The worker's intervals use the monotonic clock, so the pass still runs.
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * 86_400_000 });
@@ -1462,7 +1462,7 @@ describe("retention maintenance", () => {
     await queue.enqueue("stat-beta", {});
     await queue.tick();
     const worker = new Worker(queue, {
-      workerId: "worker-statistics",
+      workerName: "worker-statistics",
     })
       .handle("stat-alpha", () => ({ ok: true }))
       .handle("stat-beta", () => {
@@ -2552,7 +2552,7 @@ describe("retention maintenance", () => {
 
   it("retains signal and human-wait evidence until the terminal outcome is also eligible", async () => {
     const id = await queue.enqueue("wait-retention", {});
-    const worker = new Worker(queue, { workerId: "wait-retention-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "wait-retention-worker" }).handle(
       "wait-retention",
       async (_payload, context) => {
         await context.waitForSignal("signal");

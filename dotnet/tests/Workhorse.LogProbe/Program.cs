@@ -14,7 +14,7 @@ return args.Length == 0 ? await GateScenario.RunAsync() : await TestModes.RunAsy
 internal static class GateScenario
 {
     private const string QueueName = "log-probe";
-    private const string WorkerId = "log-probe-worker";
+    private const string WorkerNameLabel = "log-probe-worker";
     private static readonly TimeSpan SettleTimeout = TimeSpan.FromSeconds(30);
 
     internal static async Task<int> RunAsync()
@@ -33,7 +33,7 @@ internal static class GateScenario
             Queues = [QueueName],
             Concurrency = 1,
             PollingOnly = true,
-            WorkerId = WorkerId,
+            WorkerName = WorkerNameLabel,
         });
         worker.Handle<object?, object>("log-probe.succeed", (_, _) => Task.FromResult<object>(new { }));
         worker.Handle<object?, object>("log-probe.fail", (_, _) => throw new InvalidOperationException("log probe failure"));

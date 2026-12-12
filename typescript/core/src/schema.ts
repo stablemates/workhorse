@@ -870,6 +870,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "validate the budget cost of each task",
     kind: "additive",
   },
+  {
+    fromVersion: 120,
+    toVersion: 121,
+    file: "0122-add-worker-names.sql",
+    description: "add worker names to registration and dashboard reads",
+    kind: "additive",
+  },
+  {
+    fromVersion: 121,
+    toVersion: 122,
+    file: "0123-validate-worker-names.sql",
+    description: "validate worker names",
+    kind: "additive",
+  },
 ];
 
 /**

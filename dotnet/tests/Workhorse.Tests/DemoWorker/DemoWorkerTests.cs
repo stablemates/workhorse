@@ -222,12 +222,12 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
         return $"postgres://{user}:{password}@{host}:{builder.Port}/{Uri.EscapeDataString(builder.Database!)}";
     }
 
-    /// <summary>The registry rows of the program process. The worker ID holds the process ID.</summary>
+    /// <summary>The registry rows of the program process. Use the process ID that the worker reports.</summary>
     private async Task<long> RegisteredAsync(int processId) =>
         (long)(await ScalarAsync(
             database.DataSource,
-            "SELECT count(*) FROM workhorse.worker_registry WHERE worker_id LIKE $1",
-            $"demo-dotnet-%-{processId}-%"))!;
+            "SELECT count(*) FROM workhorse.worker_registry WHERE pid = $1 AND worker_name LIKE 'demo-dotnet-%'",
+            processId))!;
 
     [Fact]
     public void TheWorkerSettingsNameTheDemoQueuesAndNamespaces()
@@ -256,7 +256,7 @@ public sealed class DemoWorkerTests(ScratchDatabase database) : IClassFixture<Sc
         Assert.True(WaitsForSchema(Environment(("WORKHORSE_DEMO_MODE", "development"))));
         Assert.Throws<ArgumentException>(() => WaitsForSchema(Environment(("WORKHORSE_DEMO_MODE", "staging"))));
         Assert.Throws<ArgumentException>(() => DatabaseUrl(Environment()));
-        Assert.Matches("^demo-dotnet-[A-Za-z0-9._-]+-[0-9]+-[0-9a-f]{8}$", WorkerId());
+        Assert.Matches("^demo-dotnet-[A-Za-z0-9._-]+-[0-9]+-[0-9a-f]{8}$", WorkerName());
     }
 
     [Fact]

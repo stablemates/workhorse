@@ -93,7 +93,7 @@ async def test_async_cooldown_for_an_unrelated_budget(
         seen.append(await items[0].context.cooldown("unknown", 1000))
         return [{"status": "succeeded", "result": None}]
 
-    worker = AsyncWorker.from_asyncpg(asyncpg_pool, worker_id="python-cooldown")
+    worker = AsyncWorker.from_asyncpg(asyncpg_pool, worker_name="python-cooldown")
     if batch:
         worker.handle_batch("report", grouped, max_size=1, linger_ms=0)
     else:

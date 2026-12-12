@@ -682,6 +682,7 @@ class DashboardSettingsPageRecommendationInputs(TypedDict, total=False):
 
 class DashboardSettingsPageWorkersItem(TypedDict, total=False):
     id: Required[str]
+    workerName: NotRequired[str | None]
     queue: Required[str]
     queues: Required[list[str]]
     concurrency: Required[float]
@@ -1618,6 +1619,7 @@ class DashboardTasksPage(TypedDict, total=False):
 
 class DashboardWorkerRow(TypedDict, total=False):
     id: Required[str]
+    workerName: NotRequired[str | None]
     queues: Required[list[str]]
     scheduleNamespaces: Required[list[str]]
     hostname: Required[str | None]

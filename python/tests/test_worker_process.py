@@ -415,7 +415,7 @@ def _stalling_worker(database: FailingDatabase, handlers: StalledHandlers) -> Wo
     worker = Worker(
         ScriptedPool(),  # type: ignore[arg-type]
         queue="process",
-        worker_id="python-process-fatal",
+        worker_name="python-process-fatal",
         concurrency=2,
         poll_ms=10,
         registry_interval_ms=0,
@@ -531,7 +531,7 @@ def test_killed_worker_task_is_recovered_and_completed_once(
 
             worker = Worker(
                 worker_pool,
-                worker_id="python-recovery-worker",
+                worker_name="python-recovery-worker",
             ).handle("process.crash-recovery", complete)
             eventually(worker.run_once, "the killed worker's lease was never recovered")
             outcome = recovery_connection.execute(
@@ -622,7 +622,7 @@ def test_handler_system_exit_releases_ownership_and_exits_the_process(database_u
 
         worker = Worker(
             worker_pool,
-            worker_id="python-exit-recovery-worker",
+            worker_name="python-exit-recovery-worker",
         ).handle("process.system-exit", complete)
         eventually(worker.run_once, "the exited worker's lease was never released")
         outcome = recovery_connection.execute(
@@ -657,7 +657,7 @@ def test_shutdown_grace_end_gives_back_the_task_of_a_handler_that_reacts(
             return {"stopped": True}
         raise context.cancellation.reason
 
-    worker = Worker(worker_pool, worker_id=f"python-shutdown-{returns}", poll_ms=10).handle(
+    worker = Worker(worker_pool, worker_name=f"python-shutdown-{returns}", poll_ms=10).handle(
         "process.shutdown", handler
     )
     exits: list[int] = []
@@ -714,9 +714,9 @@ def test_shutdown_grace_end_exits_with_failure_when_the_settlement_fails(
             return {"stopped": True}
         raise context.cancellation.reason
 
-    worker = Worker(worker_pool, worker_id=f"python-settlement-fails-{returns}", poll_ms=10).handle(
-        "process.settlement-fails", handler
-    )
+    worker = Worker(
+        worker_pool, worker_name=f"python-settlement-fails-{returns}", poll_ms=10
+    ).handle("process.settlement-fails", handler)
     write_failure = RuntimeError("settlement write failed")
     if returns:
         fenced_write_rows = worker_module._fenced_write_rows
@@ -790,7 +790,7 @@ def test_shutdown_grace_end_releases_a_batch_member_whose_token_is_still_live(
         raise RuntimeError("stopped at the shutdown abort")
 
     worker = Worker(
-        worker_pool, worker_id="python-batch-shutdown", poll_ms=10, concurrency=2
+        worker_pool, worker_name="python-batch-shutdown", poll_ms=10, concurrency=2
     ).handle_batch("process.batch-shutdown", batch, max_size=2, linger_ms=5_000)
     exits: list[int] = []
     run_worker_process(

@@ -68,7 +68,7 @@ async fn main() -> Result<(), Failure> {
         let worker = match Worker::new(pool.clone(), {
             let mut worker_options = WorkerOptions::default();
             worker_options.queues = vec![queue.clone()];
-            worker_options.worker_id =
+            worker_options.worker_name =
                 Some(format!("wh-bench-rust-{}-{index}", std::process::id()));
             worker_options.concurrency = concurrency;
             worker_options.heartbeat_interval = Some(heartbeat);

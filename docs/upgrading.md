@@ -16,6 +16,42 @@ Java adds `budgetCost` as the last component of the `EnqueueOptions` record. If 
 pattern to deconstruct `EnqueueOptions`, add a final component pattern before you recompile.
 The earlier constructor still works.
 
+### Breaking change: the SDK generates the worker ID (SM-2138)
+
+The next minor release makes an exception to SemVer. There is no deprecation period.
+Each worker gets a read-only ID at construction, even without registration. Do not parse its suffix.
+
+- Remove the worker ID option or change it to a display name. Rebuild applications that use the
+  removed members. Use `workerName` in TypeScript, Java and Kotlin, `worker_name` in Python, Ruby
+  and Rust, and `WorkerName` in Go and .NET. Use `workhorse.worker.worker-name` in Spring Boot and
+  `Workhorse:Worker:WorkerName` in .NET configuration. Shorten labels to 1 through 256 UTF-8 bytes.
+- In Go, use keyed `WorkerRegistryEntry` literals to allow for the new `WorkerName` field.
+  Read the generated ID with `worker.WorkerID()`.
+- In Java, add `workerName` after `workerId` in `WorkerInfo` record patterns before you recompile.
+  The earlier constructor still works.
+- In Python, pass `worker_name` instead of assigning to `Worker.worker_id`. In Python and Ruby,
+  construct a worker in the child after a fork. In TypeScript, add `worker name` to exhaustive
+  checks of `NameSizeLimitError.kind`.
+- Before each pause or resume, read the exact ID from the worker or registry. Do not save a
+  replacement ID in deployment configuration. Names can repeat. Stop a script that needs one
+  live match if it finds none or more than one. Pause the queue to stop claims across deployments.
+- Remove old IDs from `configuredWorkers` as workers leave. Supply a generated ID to show a
+  worker before registration. For dashboards and alerts, find current IDs by name or filter by
+  queue. Keep historical ID and name pairs outside Workhorse. After a crash, allow for a temporary
+  `offline` count in `workhorse.worker.count`.
+
+Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
+and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
+starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
+require schema 121. Old callers can still use `register_worker_v1`, which writes a null name.
+
+The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
+name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
+The label does not select a worker. See [ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md)
+for each SDK input. Migration 0122 keeps SQL protocol 5 and requires no contract step.
+
+### Upgrade order
+
 The next release adds the statistics export. It also refuses a task type and each queue name of a
 worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error. The
 upgrade is a rolling deployment: migrate first, then roll out the new processes.
@@ -47,12 +83,12 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
 5. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0121 and leaves the schema at
-   version 120. The SDK schema floor rises from 112 to 120. SQL protocol 5 does not change.
-   A process of the next release refuses every mutation on a schema below version 120.
+   release starts. The command applies migrations 0114 through 0123 and leaves the schema at
+   version 122. The SDK schema floor rises from 112 to 121. SQL protocol 5 does not change.
+   A process of the next release refuses every mutation on a schema below version 121.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 120 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 122 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -69,6 +105,8 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0119-report-the-source-of-a-redrive-task-type-refusal.sql`     | 118            | Checks the task type in a bulk dry run and identifies the source of a redrive refusal                                                                                                        |
 | `0120-charge-the-full-cost-of-a-named-budget-at-claim.sql`      | 119            | Adds `budget_cost` to `task` and `task_runtime`, checks new writes, charges the full cost at claim and adds `budget_status_v2`                                                               |
 | `0121-validate-the-budget-cost-of-each-task.sql`                | 120            | Validates `task_budget_cost_check` and `task_runtime_budget_cost_check` without an exclusive table lock                                                                                      |
+| `0122-add-worker-names.sql`                                     | 121            | Adds the worker name to registration and dashboard reads                                                                                                                                     |
+| `0123-validate-worker-names.sql`                                | 122            | Validates the name constraint after migration 0122 releases the table lock                                                                                                                   |
 
 Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
 their names. Migrations 0116 and 0117 each change one function body. Migration 0118 adds

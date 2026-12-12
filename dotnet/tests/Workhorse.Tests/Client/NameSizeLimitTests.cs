@@ -22,6 +22,22 @@ public sealed class NameSizeLimitTests : IAsyncDisposable
 
     public ValueTask DisposeAsync() => _unreachable.DisposeAsync();
 
+    [Fact]
+    public void WorkerIdentity()
+    {
+        Worker Make(string? name) => new(_unreachable, new WorkerOptions { WorkerName = name });
+        var first = Make(AtTheLimit);
+        Assert.NotEqual(first.WorkerId, Make(AtTheLimit).WorkerId);
+        Assert.InRange(first.WorkerId.Length, 38, 200);
+        Assert.Equal(4, Guid.Parse(first.WorkerId[^36..]).Version);
+        foreach (var invalid in new[] { "", "\0", "\ud800", PastTheLimit + "\0" })
+        {
+            Assert.Throws<ArgumentException>(() => Make(invalid));
+        }
+
+        AssertRefused("worker name", Assert.Throws<NameSizeLimitException>(() => Make(PastTheLimit)));
+    }
+
     private static void AssertRefused(string kind, NameSizeLimitException error)
     {
         Assert.Equal(kind, error.Kind);
@@ -106,8 +122,8 @@ public sealed class NameSizeLimitTests : IAsyncDisposable
     public void AWorkerRefusesASecondaryQueueNameOf257Bytes()
     {
         AssertRefused("queue name", Assert.Throws<NameSizeLimitException>(
-            () => new Worker(_unreachable, new WorkerOptions { WorkerId = "names", Queues = ["mail", PastTheLimit] })));
-        var worker = new Worker(_unreachable, new WorkerOptions { WorkerId = "names", Queues = ["mail", AtTheLimit] });
+            () => new Worker(_unreachable, new WorkerOptions { WorkerName = "names", Queues = ["mail", PastTheLimit] })));
+        var worker = new Worker(_unreachable, new WorkerOptions { WorkerName = "names", Queues = ["mail", AtTheLimit] });
         Assert.Equal(["mail", AtTheLimit], worker.Queues);
     }
 }

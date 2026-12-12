@@ -99,8 +99,12 @@ module Stablemates
 
     WorkerRegistryEntry = Data.define(
       :worker_id, :paused, :paused_by, :reason, :paused_at, :last_heartbeat_at, :instance_id,
-      :hostname, :pid, :queues, :queue, :concurrency, :active_slots, :draining, :started_at
-    )
+      :hostname, :pid, :queues, :queue, :concurrency, :active_slots, :draining, :started_at, :worker_name
+    ) do
+      def initialize(worker_name: nil, **fields)
+        super
+      end
+    end
 
     # Inspects and controls tasks, dead letters, workers, and queues through the executor it holds.
     #
@@ -785,6 +789,7 @@ module Stablemates
       def worker(row)
         WorkerRegistryEntry.new(
           **worker_pause(row),
+          worker_name: row["worker_name"],
           instance_id: row.fetch("instance_id"),
           hostname: row.fetch("hostname"),
           pid: Values.parse_integer(row.fetch("pid")),

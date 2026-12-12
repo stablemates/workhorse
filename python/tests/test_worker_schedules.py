@@ -96,7 +96,7 @@ def test_worker_fires_when_another_worker_owns_the_maintenance_tick(database_url
 
         worker = Worker(
             worker_pool,
-            worker_id="python-schedule-lock-worker",
+            worker_name="python-schedule-lock-worker",
             schedule_namespaces=["python-worker"],
         ).handle("billing.rollup", lambda _payload, _context: {"fired": True})
 
@@ -128,7 +128,7 @@ def test_worker_fires_cron_catchup_through_the_configured_limit(database_url: st
         # One maintenance pass must run during run_once so a slow pass does not fire another batch.
         worker = Worker(
             worker_pool,
-            worker_id="python-schedule-catchup-worker",
+            worker_name="python-schedule-catchup-worker",
             schedule_namespaces=["python-worker"],
             schedule_catchup_limit=2,
             maintenance_interval_ms=3_600_000,
@@ -166,7 +166,7 @@ def test_worker_evaluates_cron_in_the_definition_timezone(database_url: str) -> 
 
         worker = Worker(
             worker_pool,
-            worker_id="python-schedule-timezone-worker",
+            worker_name="python-schedule-timezone-worker",
             schedule_namespaces=["python-worker"],
             schedule_catchup_limit=1,
         ).handle("billing.rollup", lambda _payload, _context: {"fired": True})

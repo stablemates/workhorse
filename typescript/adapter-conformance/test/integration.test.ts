@@ -355,7 +355,7 @@ describe.each(providers)("$name provider lifecycle", (provider) => {
 
     const worker = resources.adapter
       .createWorker({
-        workerId: `${provider.name}-lifecycle-worker`,
+        workerName: `${provider.name}-lifecycle-worker`,
         pollMs: 25,
         registryIntervalMs: 0,
       })

@@ -512,7 +512,7 @@ class AsyncWorker:
         *,
         queue: str | None = None,
         queues: Sequence[str] | None = None,
-        worker_id: str | None = None,
+        worker_name: str | None = None,
         concurrency: int = 1,
         poll_ms: int | None = None,
         lease_ms: int = 30_000,
@@ -536,7 +536,7 @@ class AsyncWorker:
             on_registration_error=on_registration_error,
             queue=queue,
             queues=queues,
-            worker_id=worker_id,
+            worker_name=worker_name,
             concurrency=concurrency,
             poll_ms=poll_ms,
             lease_ms=lease_ms,
@@ -556,7 +556,7 @@ class AsyncWorker:
         *,
         queue: str | None = None,
         queues: Sequence[str] | None = None,
-        worker_id: str | None = None,
+        worker_name: str | None = None,
         concurrency: int = 1,
         poll_ms: int | None = None,
         lease_ms: int = 30_000,
@@ -580,7 +580,7 @@ class AsyncWorker:
             on_registration_error=on_registration_error,
             queue=queue,
             queues=queues,
-            worker_id=worker_id,
+            worker_name=worker_name,
             concurrency=concurrency,
             poll_ms=poll_ms,
             lease_ms=lease_ms,
@@ -708,6 +708,7 @@ class AsyncWorker:
         self._inner.stop()
 
     def _start_run(self) -> None:
+        self._inner._check_pid()
         if self._running:
             raise RuntimeError("AsyncWorker already has an active run call")
         loop = asyncio.get_running_loop()

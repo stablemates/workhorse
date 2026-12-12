@@ -127,7 +127,7 @@ func newBusyHeartbeatWorker(
 ) *Worker {
 	t.Helper()
 	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{
-		Queue: "busy-heartbeat", WorkerID: "busy-heartbeat-worker",
+		Queue: "busy-heartbeat", WorkerName: new("busy-heartbeat-worker"),
 		LeaseDuration: lease, HeartbeatInterval: interval,
 	})
 	if err != nil {

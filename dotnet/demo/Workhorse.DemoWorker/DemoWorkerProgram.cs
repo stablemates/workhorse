@@ -56,7 +56,7 @@ internal static partial class DemoWorkerProgram
             await WaitForSchemaAsync(dataSource, SchemaRetry, CancellationToken.None).ConfigureAwait(false);
         }
 
-        using var host = BuildHost(args, dataSource, pollInterval, WorkerId());
+        using var host = BuildHost(args, dataSource, pollInterval, WorkerName());
         await host.RunAsync().ConfigureAwait(false);
         return Environment.ExitCode;
     }
@@ -72,7 +72,7 @@ internal static partial class DemoWorkerProgram
         string[] args,
         NpgsqlDataSource dataSource,
         TimeSpan? pollInterval,
-        string workerId)
+        string workerName)
     {
         var builder = Host.CreateApplicationBuilder(args);
         builder.Logging.AddSimpleConsole(options =>
@@ -82,7 +82,7 @@ internal static partial class DemoWorkerProgram
             options.TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z' ";
         });
 
-        builder.Configuration.AddInMemoryCollection(WorkerSettings(pollInterval, workerId));
+        builder.Configuration.AddInMemoryCollection(WorkerSettings(pollInterval, workerName));
         builder.Services.AddSingleton(dataSource);
         builder.Services.AddWorkhorse(builder.Configuration);
         builder.Services.PostConfigure<WorkerOptions>(options => options.LoggerFactory = null);
@@ -93,7 +93,7 @@ internal static partial class DemoWorkerProgram
     }
 
     /// <summary>The <c>Workhorse:Worker</c> keys of the demo worker.</summary>
-    internal static Dictionary<string, string?> WorkerSettings(TimeSpan? pollInterval, string workerId)
+    internal static Dictionary<string, string?> WorkerSettings(TimeSpan? pollInterval, string workerName)
     {
         var settings = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -102,7 +102,7 @@ internal static partial class DemoWorkerProgram
             ["Workhorse:Worker:Queues:2"] = DotnetFastQueue,
             ["Workhorse:Worker:ScheduleNamespaces:0"] = ScheduleNamespace,
             ["Workhorse:Worker:ScheduleNamespaces:1"] = FastTierScheduleNamespace,
-            ["Workhorse:Worker:WorkerId"] = workerId,
+            ["Workhorse:Worker:WorkerName"] = workerName,
             ["Workhorse:Worker:Concurrency"] = WorkerConcurrency.ToString(CultureInfo.InvariantCulture),
             ["Workhorse:Worker:MaintenanceInterval"] = Duration(TimeSpan.FromSeconds(1)),
             ["Workhorse:Worker:RegistryInterval"] = Duration(TimeSpan.FromMilliseconds(250)),
@@ -215,7 +215,7 @@ internal static partial class DemoWorkerProgram
         }
     }
 
-    internal static string WorkerId()
+    internal static string WorkerName()
     {
         var hostname = UnsafeHostCharacters().Replace(Environment.MachineName, "-");
         if (hostname.Length == 0)

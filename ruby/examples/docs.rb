@@ -319,13 +319,13 @@ module DocsExamples
     [preview, page]
   end
 
-  def operations(pool, actor, incident_id)
+  def operations(pool, actor, incident_id, worker_id)
     # docs:start operations
     admin = Stablemates::Workhorse::Admin.new(pool)
     workers = admin.list_workers
     audit = Stablemates::Workhorse::AdminAudit.new(actor: actor.email, reason: "investigating slow provider",
       request_id: incident_id)
-    result = admin.set_worker_paused("billing-worker-1", true, audit: audit)
+    result = admin.set_worker_paused(worker_id, true, audit: audit)
     # docs:end
     [workers, result]
   end
@@ -352,7 +352,7 @@ module DocsExamples
       queues: ["email", "billing"],
       concurrency: worker_concurrency,
       lease: worker_lease,
-      worker_id: "email-worker-1")
+      worker_name: "email-worker-1")
     # docs:end
     worker
   end

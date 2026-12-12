@@ -16,7 +16,7 @@ RSpec.describe "A worker registry write" do
   end
 
   subject(:worker) do
-    W::Worker.new(offline_pool, queues: ["default"], polling_only: true, worker_id: "registry-worker",
+    W::Worker.new(offline_pool, queues: ["default"], polling_only: true, worker_name: "registry-worker",
       registry_interval: 0.1, on_registration_error: ->(_error) {})
   end
 

@@ -47,7 +47,7 @@ func TestAdminReturnsUUIDTextForTaskIDsThroughPGX(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "admin-uuid-parent", WorkerID: "admin-uuid-worker", LeaseDuration: time.Second,
+		Queue: "admin-uuid-parent", WorkerName: new("admin-uuid-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

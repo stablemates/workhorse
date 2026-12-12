@@ -74,7 +74,7 @@ def test_contract_sync_validates_payload_and_worker_result(database_url: str) ->
         )
         enqueue_connection.commit()
 
-        worker = Worker(worker_pool, worker_id="python-contract-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-contract-worker").handle(
             "contract.python", lambda _payload, _context: {"ok": False}
         )
         assert worker.run_once() is True
@@ -90,7 +90,7 @@ def test_worker_participates_in_slow_maintenance(database_url: str) -> None:
             "UPDATE workhorse.maintenance_state SET last_completed_at = NULL "
             "WHERE routine_name = 'terminal_storage'"
         )
-        worker = Worker(worker_pool, worker_id="python-slow-maintenance-worker")
+        worker = Worker(worker_pool, worker_name="python-slow-maintenance-worker")
 
         assert worker.run_once() is False
         completed_at = connection.execute(
@@ -138,7 +138,7 @@ def test_checkpoint_replays_the_saved_value_without_repeating_the_operation(
             # the second attempt itself.
             return Worker(
                 worker_pool,
-                worker_id="python-checkpoint-worker",
+                worker_name="python-checkpoint-worker",
                 maintenance_interval_ms=3_600_000,
             ).handle("checkpoint.replay", handle)
 
@@ -194,7 +194,7 @@ def test_durable_sleeps_release_ownership_and_survive_a_swallowed_sentinel(
             return {"handlerCalls": handler_calls}
 
         worker = Worker(
-            worker_pool, worker_id="python-wait-worker", maintenance_interval_ms=100
+            worker_pool, worker_name="python-wait-worker", maintenance_interval_ms=100
         ).handle("wait.replay", handle)
 
         assert worker.run_once() is True
@@ -245,7 +245,7 @@ def test_checkpoint_conflict_is_typed_at_the_handler_context(database_url: str) 
             assert context.get_checkpoint("prepare") is None
             saved = competing_connection.execute(
                 "SELECT status FROM workhorse.save_checkpoint_v1(%s, %s, %s, %s, %s)",
-                (task_id, "python-conflict-worker", context.task.fence_token, "prepare", '{"v":1}'),
+                (task_id, worker.worker_id, context.task.fence_token, "prepare", '{"v":1}'),
             ).fetchone()
             assert saved == ("saved",)
             try:
@@ -254,7 +254,7 @@ def test_checkpoint_conflict_is_typed_at_the_handler_context(database_url: str) 
                 conflicts.append(error)
             return {"conflict": True}
 
-        worker = Worker(worker_pool, worker_id="python-conflict-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-conflict-worker").handle(
             "checkpoint.conflict", handle
         )
         assert worker.run_once() is True
@@ -305,7 +305,7 @@ def test_concurrent_same_name_checkpoints_share_one_operation(database_url: str)
             assert errors == []
             return {"values": values}
 
-        worker = Worker(worker_pool, worker_id="python-coalesce-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-coalesce-worker").handle(
             "checkpoint.concurrent", handle
         )
         assert worker.run_once() is True
@@ -330,7 +330,7 @@ def test_checkpoint_rejects_a_stale_fence_with_its_specific_error(database_url: 
         def handle(_payload: object, context: HandlerContext) -> dict[str, bool]:
             completed = competing_connection.execute(
                 "SELECT workhorse.complete_v1(%s, %s, %s, %s)",
-                (task_id, "python-stale-checkpoint-worker", context.task.fence_token, "{}"),
+                (task_id, worker.worker_id, context.task.fence_token, "{}"),
             ).fetchone()
             assert completed == (True,)
             try:
@@ -339,7 +339,7 @@ def test_checkpoint_rejects_a_stale_fence_with_its_specific_error(database_url: 
                 observed.append(error)
             return {"ignored": True}
 
-        worker = Worker(worker_pool, worker_id="python-stale-checkpoint-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-stale-checkpoint-worker").handle(
             "checkpoint.stale", handle
         )
         assert worker.run_once() is True
@@ -365,7 +365,7 @@ def test_handler_context_reports_and_reads_latest_progress(database_url: str) ->
             assert observed.revision == 1
             return observed.value
 
-        worker = Worker(worker_pool, worker_id="python-progress-worker").handle(
+        worker = Worker(worker_pool, worker_name="python-progress-worker").handle(
             "progress.report", handle
         )
         assert worker.run_once() is True
@@ -400,7 +400,7 @@ def test_handler_context_returns_typed_progress_errors(database_url: str) -> Non
                 observed_rate_limits.append(error)
             completed = competing_connection.execute(
                 "SELECT workhorse.complete_v1(%s, %s, %s, %s)",
-                (task_id, "python-progress-errors", context.task.fence_token, "{}"),
+                (task_id, worker.worker_id, context.task.fence_token, "{}"),
             ).fetchone()
             assert completed == (True,)
             try:
@@ -408,7 +408,7 @@ def test_handler_context_returns_typed_progress_errors(database_url: str) -> Non
             except ProgressLeaseLostError as error:
                 observed_lease_losses.append(error)
 
-        worker = Worker(worker_pool, worker_id="python-progress-errors").handle(
+        worker = Worker(worker_pool, worker_name="python-progress-errors").handle(
             "progress.errors", handle
         )
         assert worker.run_once() is True
@@ -433,7 +433,7 @@ def test_registered_handler_claims_exclusively_and_records_its_result(database_u
         task_id = Queue(enqueue_connection).enqueue("email.send", {"to": "reader@example.com"})
         enqueue_connection.commit()
 
-        first_worker = Worker(worker_pool, worker_id="python-worker-one")
+        first_worker = Worker(worker_pool, worker_name="python-worker-one")
 
         def handle(payload: Any, _context: object) -> dict[str, object]:
             handler_started.set()
@@ -458,7 +458,7 @@ def test_registered_handler_claims_exclusively_and_records_its_result(database_u
             nonlocal second_called
             second_called = True
 
-        second_worker = Worker(worker_pool, worker_id="python-worker-two").handle(
+        second_worker = Worker(worker_pool, worker_name="python-worker-two").handle(
             "email.send", handle_second
         )
         assert second_worker.run_once() is False
@@ -502,7 +502,7 @@ def test_run_once_refills_a_bounded_concurrency_slot(database_url: str) -> None:
 
         worker = Worker(
             worker_pool,
-            worker_id="python-bounded-worker",
+            worker_name="python-bounded-worker",
             concurrency=2,
         ).handle("bounded", handle)
 
@@ -567,7 +567,7 @@ def test_batch_handler_orders_members_and_settles_each_outcome(
 
         worker = Worker(
             worker_pool,
-            worker_id="python-batch-worker",
+            worker_name="python-batch-worker",
             concurrency=3,
         ).handle_batch(
             "email.batch",
@@ -637,7 +637,7 @@ def test_batch_handler_keeps_queues_separate_until_linger_expires(database_url: 
         worker = Worker(
             worker_pool,
             queues=("email", "billing"),
-            worker_id="python-partial-batch-worker",
+            worker_name="python-partial-batch-worker",
             concurrency=2,
         ).handle_batch("provider.batch", max_size=2, linger_ms=80, handler=handle_batch)
 
@@ -671,7 +671,7 @@ def test_batch_handler_failure_shapes_fail_every_member(database_url: str) -> No
 
         worker = Worker(
             worker_pool,
-            worker_id="python-invalid-batch-worker",
+            worker_name="python-invalid-batch-worker",
             concurrency=6,
         )
         # Each batch must hold both of its members. A short linger dispatches a member alone when
@@ -773,7 +773,7 @@ def test_batch_evidence_failure_does_not_change_settlement(database_url: str) ->
 
         worker = Worker(
             worker_pool,
-            worker_id="python-evidence-failure-worker",
+            worker_name="python-evidence-failure-worker",
             concurrency=2,
             _executor=SyncExecutor(EvidenceFailingConnection(worker_connection)),  # type: ignore[arg-type]
         ).handle_batch(
@@ -831,7 +831,7 @@ def test_batch_member_cancellation_does_not_disturb_its_peer(database_url: str) 
 
         worker = Worker(
             worker_pool,
-            worker_id="python-batch-cancellation-worker",
+            worker_name="python-batch-cancellation-worker",
             concurrency=2,
             # The worker sees the cancel request only in an accepted heartbeat round. A 500 ms
             # interval gives each round a 375 ms bound. The handler waits 30 s for the request, and
@@ -908,7 +908,7 @@ def test_batch_member_timeout_does_not_disturb_its_peer(
 
         worker = Worker(
             worker_pool,
-            worker_id="python-batch-timeout-worker",
+            worker_name="python-batch-timeout-worker",
             concurrency=2,
             # The peer must keep its lease until the batch ends. A 400 ms interval in a 500 ms lease
             # leaves no margin for one slow round. The lease is longer than the handler's 5 s wait.
@@ -977,7 +977,7 @@ def test_run_once_rotates_claims_across_queues(database_url: str) -> None:
         worker = Worker(
             worker_pool,
             queues=("busy", "quiet"),
-            worker_id="python-rotation-worker",
+            worker_name="python-rotation-worker",
         ).handle("rotated", handle)
 
         assert worker.run_once() is True
@@ -1015,7 +1015,7 @@ def test_run_pauses_resumes_and_drains_active_slots(database_url: str) -> None:
 
         worker = Worker(
             worker_pool,
-            worker_id="python-controlled-worker",
+            worker_name="python-controlled-worker",
             concurrency=2,
             # Only the wake of resume() can start the third task within the 5 s wait below. Without
             # it, the paused loop of a listening worker waits a full poll interval of about 60 s.
@@ -1152,7 +1152,7 @@ def test_worker_deregisters_after_a_periodic_registration_that_outlives_the_stop
             late_write_done.set()
 
     monkeypatch.setattr(PooledSyncExecutor, "rows", gated_rows)
-    worker = Worker(worker_pool, worker_id=worker_id, poll_ms=10, registry_interval_ms=100)
+    worker = Worker(worker_pool, worker_name=worker_id, poll_ms=10, registry_interval_ms=100)
     errors: list[BaseException] = []
 
     def run_worker() -> None:
@@ -1164,7 +1164,7 @@ def test_worker_deregisters_after_a_periodic_registration_that_outlives_the_stop
     def registered() -> bool:
         with psycopg.connect(database_url, autocommit=True) as connection:
             row = connection.execute(
-                "SELECT 1 FROM workhorse.worker_registry WHERE worker_id = %s", (worker_id,)
+                "SELECT 1 FROM workhorse.worker_registry WHERE worker_id = %s", (worker.worker_id,)
             ).fetchone()
         return row is not None
 
@@ -1215,7 +1215,7 @@ def test_worker_deregisters_after_a_first_registration_that_commits_during_the_d
 
     monkeypatch.setattr(PooledSyncExecutor, "rows", gated_rows)
     worker = Worker(
-        worker_pool, queue=queue_name, worker_id=worker_id, poll_ms=10, registry_interval_ms=100
+        worker_pool, queue=queue_name, worker_name=worker_id, poll_ms=10, registry_interval_ms=100
     ).handle("late-first-registration", handle)
     drain = worker._drain_active_threads
 
@@ -1235,7 +1235,7 @@ def test_worker_deregisters_after_a_first_registration_that_commits_during_the_d
     def registered() -> bool:
         with psycopg.connect(database_url, autocommit=True) as connection:
             row = connection.execute(
-                "SELECT 1 FROM workhorse.worker_registry WHERE worker_id = %s", (worker_id,)
+                "SELECT 1 FROM workhorse.worker_registry WHERE worker_id = %s", (worker.worker_id,)
             ).fetchone()
         return row is not None
 
@@ -1276,7 +1276,7 @@ def test_worker_registry_delivers_remote_pause_and_deregisters(database_url: str
         worker = Worker(
             worker_pool,
             queue="python-registry",
-            worker_id="python-registry-worker",
+            worker_name="python-registry-worker",
             poll_ms=10,
             registry_interval_ms=100,
             schedule_namespaces=("python-schedules",),
@@ -1297,7 +1297,8 @@ def test_worker_registry_delivers_remote_pause_and_deregisters(database_url: str
             row = operator_connection.execute(
                 "SELECT instance_id::text, queue_names, schedule_namespaces, "
                 "client_protocol_version, sdk_language, sdk_version "
-                "FROM workhorse.worker_registry WHERE worker_id = 'python-registry-worker'"
+                "FROM workhorse.worker_registry WHERE worker_id = %s",
+                (worker.worker_id,),
             ).fetchone()
             if row is not None:
                 break
@@ -1312,13 +1313,14 @@ def test_worker_registry_delivers_remote_pause_and_deregisters(database_url: str
 
         operator_connection.execute(
             "SELECT * FROM workhorse.set_worker_paused_v1(%s, true, %s, %s, %s)",
-            ("python-registry-worker", "test", "remote pause", "pause-request"),
+            (worker.worker_id, "test", "remote pause", "pause-request"),
         )
         deadline = monotonic() + 5
         while monotonic() < deadline:
             refreshed = operator_connection.execute(
                 "SELECT last_heartbeat_at > paused_at FROM workhorse.worker_registry "
-                "WHERE worker_id = 'python-registry-worker'"
+                "WHERE worker_id = %s",
+                (worker.worker_id,),
             ).fetchone()
             if refreshed == (True,):
                 break
@@ -1344,7 +1346,7 @@ def test_worker_registry_delivers_remote_pause_and_deregisters(database_url: str
 
         operator_connection.execute(
             "SELECT * FROM workhorse.set_worker_paused_v1(%s, false, %s, %s, %s)",
-            ("python-registry-worker", "test", "remote resume", "resume-request"),
+            (worker.worker_id, "test", "remote resume", "resume-request"),
         )
         assert handled.wait(timeout=5)
 
@@ -1354,8 +1356,8 @@ def test_worker_registry_delivers_remote_pause_and_deregisters(database_url: str
         assert not thread.is_alive()
         assert errors == []
         assert operator_connection.execute(
-            "SELECT count(*) FROM workhorse.worker_registry "
-            "WHERE worker_id = 'python-registry-worker'"
+            "SELECT count(*) FROM workhorse.worker_registry WHERE worker_id = %s",
+            (worker.worker_id,),
         ).fetchone() == (0,)
 
         stopped.clear()
@@ -1364,8 +1366,8 @@ def test_worker_registry_delivers_remote_pause_and_deregisters(database_url: str
         deadline = monotonic() + 5
         while monotonic() < deadline:
             restarted = operator_connection.execute(
-                "SELECT instance_id::text FROM workhorse.worker_registry "
-                "WHERE worker_id = 'python-registry-worker'"
+                "SELECT instance_id::text FROM workhorse.worker_registry WHERE worker_id = %s",
+                (worker.worker_id,),
             ).fetchone()
             if restarted is not None:
                 break
@@ -1399,7 +1401,7 @@ def test_stop_reaches_a_run_waiting_behind_an_active_pass(database_url: str) -> 
 
         worker = Worker(
             worker_pool,
-            worker_id="python-queued-stop-worker",
+            worker_name="python-queued-stop-worker",
             poll_ms=5_000,
         ).handle("queued.stop", handle)
 
@@ -1625,7 +1627,7 @@ def test_worker_renews_ownership_while_handler_runs(database_url: str) -> None:
 
         worker = Worker(
             worker_pool,
-            worker_id="python-heartbeat-worker",
+            worker_name="python-heartbeat-worker",
             lease_ms=5_000,
             heartbeat_ms=500,
         ).handle("lease.renewed", outlive_first_lease)
@@ -1668,7 +1670,7 @@ def test_worker_delivers_and_acknowledges_cancellation(
 
         worker = Worker(
             worker_pool,
-            worker_id="python-cancellation-worker",
+            worker_name="python-cancellation-worker",
             # The worker sees the cancel request only in an accepted heartbeat round. A 500 ms
             # interval gives each round a 375 ms bound. The handler waits 30 s for the request, and
             # the lease is longer than that wait, so it cannot lapse first.
@@ -1777,7 +1779,7 @@ def test_worker_classifies_an_absolute_deadline(
 
         worker = Worker(
             worker_pool,
-            worker_id="python-deadline-worker",
+            worker_name="python-deadline-worker",
             # The lease is longer than the handler's 5 s wait, so one slow round cannot end the
             # attempt first.
             lease_ms=10_000,
@@ -1833,7 +1835,7 @@ def test_a_wall_clock_that_steps_back_does_not_delay_the_first_expiry_request(
 
     worker = Worker(
         worker_pool,
-        worker_id="python-expiry-wall-clock-worker",
+        worker_name="python-expiry-wall-clock-worker",
         # Each lease wait is shorter than the expiry, so the thread waits on the lease first.
         lease_ms=1_500,
         heartbeat_ms=300,
@@ -1897,7 +1899,7 @@ def test_worker_reports_its_own_deadline_settlement_before_a_later_stale_heartbe
 
         worker = Worker(
             worker_pool,
-            worker_id="python-stale-heartbeat-worker",
+            worker_name="python-stale-heartbeat-worker",
             lease_ms=5000,
             heartbeat_ms=200,
         ).handle("deadline.stale-heartbeat", wait_for_deadline)
@@ -1959,7 +1961,7 @@ def test_worker_classifies_an_execution_timeout(database_url: str) -> None:
 
         worker = Worker(
             worker_pool,
-            worker_id="python-timeout-worker",
+            worker_name="python-timeout-worker",
             # The lease is longer than the handler's 5 s wait, so one slow round cannot end the
             # attempt first.
             lease_ms=10_000,
@@ -2047,7 +2049,7 @@ def test_worker_keeps_renewing_while_its_clock_leads_the_database_expiry(
 
         worker = Worker(
             worker_pool,
-            worker_id="python-leading-clock-worker",
+            worker_name="python-leading-clock-worker",
             lease_ms=2_000,
             heartbeat_ms=200,
             # Only the worker's own expiry request settles the timeout.
@@ -2109,7 +2111,7 @@ def test_worker_keeps_running_after_a_lease_loss(database_url: str) -> None:
         worker = (
             Worker(
                 worker_pool,
-                worker_id="python-stale-worker",
+                worker_name="python-stale-worker",
                 # The row lock below outlasts the lease, so the lease lapses while it holds.
                 # 2 * 100 ms + a 75 ms round bound is less than the lease.
                 lease_ms=400,
@@ -2177,7 +2179,7 @@ def test_worker_recovers_an_expired_claim_before_dispatch(database_url: str) -> 
 
         worker = Worker(
             worker_pool,
-            worker_id="python-recovery-worker",
+            worker_name="python-recovery-worker",
         ).handle("lease.recovered", lambda _payload, _context: {"recovered": True})
 
         eventually(worker.run_once, "the abandoned 100 ms lease was never recovered")
@@ -2214,7 +2216,9 @@ def test_handler_failure_retries_on_the_database_schedule(database_url: str) -> 
                 raise RuntimeError("provider unavailable")
             return {"delivered": True}
 
-        worker = Worker(worker_pool, worker_id="python-retry-worker").handle("email.retry", handle)
+        worker = Worker(worker_pool, worker_name="python-retry-worker").handle(
+            "email.retry", handle
+        )
 
         def database_time() -> datetime:
             row = worker_connection.execute("SELECT clock_timestamp()").fetchone()
@@ -2282,7 +2286,7 @@ def test_durable_sleeps_do_not_retain_handler_frames(database_url: str) -> None:
             handler_locals.append(weakref.ref(local))
             context.sleep("nap", 3_600_000)
 
-        worker = Worker(worker_pool, worker_id="python-sleep-retention", concurrency=8).handle(
+        worker = Worker(worker_pool, worker_name="python-sleep-retention", concurrency=8).handle(
             "sleep.retention", handle
         )
         assert worker.run_once() is True
@@ -2312,7 +2316,7 @@ def test_worker_releases_a_task_of_an_unregistered_type_with_its_attempt_intact(
         )
         enqueue_connection.commit()
 
-        old_release = Worker(worker_pool, worker_id="python-release-old").handle(
+        old_release = Worker(worker_pool, worker_name="python-release-old").handle(
             "release.some_other_type", lambda _payload, _context: None
         )
         # A worker names its handler types in each claim (SM-2085). This claim takes every type,
@@ -2343,7 +2347,7 @@ def test_worker_releases_a_task_of_an_unregistered_type_with_its_attempt_intact(
             handled.append(payload)
             return {"ran": True}
 
-        new_release = Worker(worker_pool, worker_id="python-release-new").handle(
+        new_release = Worker(worker_pool, worker_name="python-release-new").handle(
             "release.only_new_workers", run_it
         )
         assert new_release.run_once() is True

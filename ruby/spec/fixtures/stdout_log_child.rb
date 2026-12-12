@@ -54,7 +54,7 @@ end
 
 def one_task_worker(pool)
   W::Worker.new(pool, queues: ["default"], polling_only: true, poll_interval: 0.01, disable_registry: true,
-    lease: 5, worker_id: "child-worker").handle("ok") { |_payload, _context| {} }
+    lease: 5, worker_name: "child-worker").handle("ok") { |_payload, _context| {} }
 end
 
 # Ends the process with status 3 after +seconds+, so a child that waits for a lock cannot run

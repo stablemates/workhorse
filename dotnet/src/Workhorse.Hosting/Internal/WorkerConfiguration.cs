@@ -20,6 +20,11 @@ internal static class WorkerConfiguration
     {
         // A key with a null value and no children does not exist for Exists(), so the check reads
         // the child keys.
+        if (section.GetChildren().Any(child => string.Equals(child.Key, "WorkerId", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException("The SDK generates the worker ID. Remove Workhorse:Worker:WorkerId. Use Workhorse:Worker:WorkerName for a display label.");
+        }
+
         var removed = section.GetChildren()
             .FirstOrDefault(child => string.Equals(child.Key, RemovedSharedHeartbeats, StringComparison.OrdinalIgnoreCase));
         if (removed is not null)

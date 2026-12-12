@@ -313,7 +313,7 @@ pub fn worker(database: &ScratchDatabase, queue: &str) -> workhorse::Worker {
     let pool = deadpool_postgres::Pool::builder(manager).max_size(6).build().unwrap();
     let mut options = workhorse::WorkerOptions::default();
     options.queues = vec![queue.into()];
-    options.worker_id = Some(format!("rust-test-{}", uuid::Uuid::new_v4()));
+    options.worker_name = Some(format!("rust-test-{}", uuid::Uuid::new_v4()));
     options.polling_only = true;
     options.poll_interval = Some(Duration::from_millis(20));
     workhorse::Worker::new(pool, options).unwrap()

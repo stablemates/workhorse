@@ -43,7 +43,7 @@ class SuspendTraceContextDatabaseTest {
       val worker =
         workhorseWorker(dataSource) {
           queues = listOf(queueName)
-          workerId = "kotlin-trace"
+          workerName = "kotlin-trace"
           pollingOnly = true
           disableRegistry = true
           this.telemetry = telemetry

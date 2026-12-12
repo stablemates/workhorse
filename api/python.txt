@@ -161,8 +161,8 @@ class AsyncTaskGroupContext
 class AsyncWorker
   def __init__(self, executor: _AsyncRowExecutor, pool: object, driver: Literal['psycopg', 'asyncpg'], *, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **worker_options: Any) -> None
   @property concurrency -> int
-  @classmethod def from_asyncpg(cls, pool: _AsyncpgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_id: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
-  @classmethod def from_psycopg(cls, pool: _AsyncPsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_id: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
+  @classmethod def from_asyncpg(cls, pool: _AsyncpgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_name: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
+  @classmethod def from_psycopg(cls, pool: _AsyncPsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_name: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
   def handle(self, type: str, handler: AsyncHandler) -> AsyncWorker
   def handle_batch(self, type: str, handler: AsyncBatchHandler, *, max_size: int, linger_ms: int) -> AsyncWorker
   def is_paused(self) -> bool
@@ -1189,7 +1189,7 @@ class WaitLimitExceededError(WorkhorseError)
   task_id: str  # set by __init__
 
 class Worker
-  def __init__(self, pool: _PsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_id: str | None = None, concurrency: int = 1, cohorts: int | None = None, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, _executor: _SyncRowExecutor | None = None, _heartbeat_executor_factory: _HeartbeatExecutorFactory | None = None, **_removed: Never) -> None
+  def __init__(self, pool: _PsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_name: str | None = None, concurrency: int = 1, cohorts: int | None = None, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, _executor: _SyncRowExecutor | None = None, _heartbeat_executor_factory: _HeartbeatExecutorFactory | None = None, **_removed: Never) -> None
   cohorts: int | None  # set by __init__
   concurrency: int  # set by __init__
   def handle(self, type: str, handler: Handler) -> Worker
@@ -1211,7 +1211,7 @@ class Worker
   schedule_catchup_limit: int  # set by __init__
   schedule_namespaces: <unannotated>  # set by __init__
   def stop(self) -> None
-  worker_id: <unannotated>  # set by __init__
+  @property worker_id -> str
 
 class WorkerPauseResult
   def __init__(self, worker_id: str, paused: bool, paused_by: str | None, reason: str | None, paused_at: datetime | None, last_heartbeat_at: datetime) -> None
@@ -1223,7 +1223,7 @@ class WorkerPauseResult
   worker_id: str
 
 class WorkerRegistryEntry(WorkerPauseResult)
-  def __init__(self, worker_id: str, paused: bool, paused_by: str | None, reason: str | None, paused_at: datetime | None, last_heartbeat_at: datetime, instance_id: str, hostname: str, pid: int, queues: tuple[str, ...], queue: str, concurrency: int, active_slots: int, draining: bool, started_at: datetime) -> None
+  def __init__(self, worker_id: str, paused: bool, paused_by: str | None, reason: str | None, paused_at: datetime | None, last_heartbeat_at: datetime, instance_id: str, hostname: str, pid: int, queues: tuple[str, ...], queue: str, concurrency: int, active_slots: int, draining: bool, started_at: datetime, worker_name: str | None = None) -> None
   active_slots: int
   concurrency: int
   draining: bool
@@ -1239,6 +1239,7 @@ class WorkerRegistryEntry(WorkerPauseResult)
   reason: str | None
   started_at: datetime
   worker_id: str
+  worker_name: str | None = None
 
 class WorkhorseError(Exception)
   def __init__(self, *args, **kwargs)
@@ -1587,7 +1588,7 @@ class WorkerPauseResult
   worker_id: str
 
 class WorkerRegistryEntry(WorkerPauseResult)
-  def __init__(self, worker_id: str, paused: bool, paused_by: str | None, reason: str | None, paused_at: datetime | None, last_heartbeat_at: datetime, instance_id: str, hostname: str, pid: int, queues: tuple[str, ...], queue: str, concurrency: int, active_slots: int, draining: bool, started_at: datetime) -> None
+  def __init__(self, worker_id: str, paused: bool, paused_by: str | None, reason: str | None, paused_at: datetime | None, last_heartbeat_at: datetime, instance_id: str, hostname: str, pid: int, queues: tuple[str, ...], queue: str, concurrency: int, active_slots: int, draining: bool, started_at: datetime, worker_name: str | None = None) -> None
   active_slots: int
   concurrency: int
   draining: bool
@@ -1603,6 +1604,7 @@ class WorkerRegistryEntry(WorkerPauseResult)
   reason: str | None
   started_at: datetime
   worker_id: str
+  worker_name: str | None = None
 
 ## workhorse.async_worker
 
@@ -1613,8 +1615,8 @@ type AsyncHandler = Callable[[Any, AsyncHandlerContext], Awaitable[Json]]
 class AsyncWorker
   def __init__(self, executor: _AsyncRowExecutor, pool: object, driver: Literal['psycopg', 'asyncpg'], *, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **worker_options: Any) -> None
   @property concurrency -> int
-  @classmethod def from_asyncpg(cls, pool: _AsyncpgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_id: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
-  @classmethod def from_psycopg(cls, pool: _AsyncPsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_id: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
+  @classmethod def from_asyncpg(cls, pool: _AsyncpgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_name: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
+  @classmethod def from_psycopg(cls, pool: _AsyncPsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_name: str | None = None, concurrency: int = 1, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, _ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, **_removed: Never) -> AsyncWorker
   def handle(self, type: str, handler: AsyncHandler) -> AsyncWorker
   def handle_batch(self, type: str, handler: AsyncBatchHandler, *, max_size: int, linger_ms: int) -> AsyncWorker
   def is_paused(self) -> bool
@@ -3583,6 +3585,7 @@ class DashboardSettingsPageWorkersItem(dict)
   def setdefault(self, key, default=None)
   def update(...)
   def values(...)
+  workerName: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
 
 type DashboardSignalDeliveryStatus = Literal["already_delivered", "conflict", "delivered", "duplicate", "not_found", "not_waiting", "stale"]
 
@@ -5757,6 +5760,7 @@ class DashboardWorkerRow(dict)
   startedAt: ForwardRef('Required[str | None]', module='dashboard_v1')
   def update(...)
   def values(...)
+  workerName: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
 
 class DashboardWorkersPage(dict)
   def __init__(self, *args, **kwargs)
@@ -7777,7 +7781,7 @@ type BatchHandler = Callable[[Sequence[BatchHandlerItem]], Sequence[BatchHandler
 type Handler = Callable[[Any, HandlerContext], Json]
 
 class Worker
-  def __init__(self, pool: _PsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_id: str | None = None, concurrency: int = 1, cohorts: int | None = None, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, _executor: _SyncRowExecutor | None = None, _heartbeat_executor_factory: _HeartbeatExecutorFactory | None = None, **_removed: Never) -> None
+  def __init__(self, pool: _PsycopgPool, *, queue: str | None = None, queues: Sequence[str] | None = None, worker_name: str | None = None, concurrency: int = 1, cohorts: int | None = None, poll_ms: int | None = None, lease_ms: int = 30000, heartbeat_ms: int | None = None, maintenance_interval_ms: int = 1000, maintenance_routine_poll_ms: int = 60000, registry_interval_ms: int = 5000, retry_delay_ms: int | Callable[[int, ClaimedTask], int | None] | None = None, schedule_namespaces: Sequence[str] = (), schedule_catchup_limit: int = 100, on_notification_error: Callable[[BaseException], None] | None = None, on_registration_error: Callable[[BaseException], None] | None = None, _executor: _SyncRowExecutor | None = None, _heartbeat_executor_factory: _HeartbeatExecutorFactory | None = None, **_removed: Never) -> None
   cohorts: int | None  # set by __init__
   concurrency: int  # set by __init__
   def handle(self, type: str, handler: Handler) -> Worker
@@ -7799,7 +7803,7 @@ class Worker
   schedule_catchup_limit: int  # set by __init__
   schedule_namespaces: <unannotated>  # set by __init__
   def stop(self) -> None
-  worker_id: <unannotated>  # set by __init__
+  @property worker_id -> str
 
 ## workhorse.worker_process
 

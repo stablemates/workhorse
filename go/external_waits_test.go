@@ -27,7 +27,7 @@ func TestSignalWaitSuspendsAndReplaysDeliveredPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-signal-wait", WorkerID: "go-signal-worker", LeaseDuration: time.Second,
+		Queue: "go-signal-wait", WorkerName: new("go-signal-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestHumanWaitSuspendsAndReplaysCompletedDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-human-wait", WorkerID: "go-human-worker", LeaseDuration: time.Second,
+		Queue: "go-human-wait", WorkerName: new("go-human-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +263,7 @@ func TestExternalWaitDeadlinesProduceDurableDeadlineOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName + "-worker", LeaseDuration: time.Second,
+				Queue: queueName, WorkerName: new(queueName + "-worker"), LeaseDuration: time.Second,
 			})
 			if err != nil {
 				t.Fatal(err)

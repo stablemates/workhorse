@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 120. It owns one question: which language can use which capability today. What each
+version 122. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -185,6 +185,43 @@ each of the two registries is an `ObjectSpace::WeakMap`. It compares pools by id
 the pool and its listener or heartbeat weakly. While a worker or the thread of the listener or the
 heartbeat holds that object, each new worker on the pool finds it. Thus a registry entry does not
 keep a pool alive after its last worker stops, as in Python, the JVM, and Rust.
+
+## Restart of one worker
+
+Each SDK generates a read-only ID when it constructs a worker. A later continuous run of that
+object keeps the ID and uses a fresh instance ID. A name is only a label. Overlapping use of
+one ID is not supported. A late registration can still replace a newer instance. The check in
+`deregister_worker_v2` protects only the delete, so the SDKs keep their restart guards.
+
+The SDKs keep their host name sources because operating systems differ. The fallback host names
+are `unknown-host` in TypeScript, `python-worker` in Python, `go-worker` in Go, `rust-worker` in
+Rust and `localhost` on the JVM. Ruby uses `Socket.gethostname` and .NET uses
+`Environment.MachineName` without a fallback. No SDK uses a host name and PID alone if it cannot
+generate the UUID. Go and Rust return an error. The other SDKs raise an exception.
+
+| SDK        | Wait for the previous run                                                                                                                | Can dispatch start while the write is pending?    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| TypeScript | Wait for the stop statements. The startup limit is the longer of 5 seconds and one heartbeat interval.                                   | No. Startup fails at the limit.                   |
+| Python     | Skip a refresh if the previous registration call is still running. Retry at a later interval.                                            | Yes. Dispatch does not wait for that call.        |
+| Go         | Wait for the run permit until the context is canceled. There is no separate time limit.                                                  | No. Cancellation ends the wait without dispatch.  |
+| Rust       | Wait for the previous stop within the startup budget, the longer of 5 seconds and one heartbeat interval.                                | No. Startup fails at the limit.                   |
+| Ruby       | Wait for the previous stop threads within the startup budget, the longer of 5 seconds and one heartbeat interval.                        | No. Startup fails at the limit.                   |
+| JVM        | Order registry writes. The first wait checks the stop deadline, not the startup budget. There is no separate startup limit on this wait. | No. The first registration waits before dispatch. |
+| .NET       | Order registry writes. The first wait checks the stop deadline, not the startup budget. There is no separate startup limit on this wait. | No. The first registration waits before dispatch. |
+
+TypeScript gives the stop statements and the readiness check separate time limits. Rust and
+Ruby share one limit between the two steps. A stop can end the wait in a continuous run in all
+three SDKs. In TypeScript, `runOnce` waits without a stop signal.
+
+Python reports the skipped refresh as `workhorse.worker.registration_failed` with `TimeoutError`
+and calls `on_registration_error` if set. Until a refresh succeeds, the new run can claim tasks
+without a registry row. Operators cannot see or pause a worker without a row. The default refresh
+interval is 5 seconds. The JVM and .NET do not log the wait itself. If a stop starts, the wait can
+continue until the shutdown deadline. See [worker registration logs](architecture/telemetry.md#worker-registration-logs).
+
+The guards differ because each SDK owns its run and stop tasks. They do not order writes from
+independent objects. Give old SDKs and direct SQL callers distinct IDs, or stop the old owner
+and wait for all its writes before reuse, including after rollback. See [ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md).
 
 ## Reporter callback failures
 
@@ -898,7 +935,7 @@ wait is 5,000 ms, and in TypeScript, Go, and Rust it is about 5,500 ms.
 ### Accepted maintenance intervals
 
 The maintenance tick, the maintenance routine offer, and the registry refresh intervals accept
-100 through 2,147,483,647 ms in all seven SDKs. `register_worker_v1` takes each one as a
+100 through 2,147,483,647 ms in all seven SDKs. `register_worker_v2` takes each one as a
 PostgreSQL `integer`, and its check refuses a value below 100. Each SDK refuses another value at
 construction. Go reads a zero duration as the default, because it cannot tell zero from an unset
 option. Each SDK keeps its own way to turn registration off.
@@ -1084,6 +1121,15 @@ PostgreSQL refuses a task type and a queue name of more than 256 UTF-8 bytes at 
 SDK refuses such a name first, before any statement, with one typed error: `NameSizeLimitError` in
 TypeScript, Python, and Ruby, `*NameSizeLimitError` in Go, `Error::NameSizeLimit` in Rust, and
 `NameSizeLimitException` in the JVM and .NET SDKs. The Python error is also a `ValueError`.
+
+An optional worker name has the same limit. Each SDK checks for an empty string, invalid Unicode
+and U+0000 before the size check. A longer name gives the typed error with kind `worker name`.
+This limit does not apply to an existing worker ID.
+
+For an invalid name other than a size error, the SDK uses its argument error: `TypeError` in
+TypeScript, `ValueError` in Python, `error` in Go, `Error::InvalidArgument` in Rust, `ArgumentError`
+in Ruby, `IllegalArgumentException` on the JVM and `ArgumentException` in .NET. A Rust `String`
+already contains valid UTF-8.
 
 For a redrive, PostgreSQL checks the stored type after the replay check. From schema version 118,
 the error identifies the source task. TypeScript, Python, Ruby, the JVM, and .NET use the name

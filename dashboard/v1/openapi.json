@@ -3782,6 +3782,7 @@
                             "lastSeenAt": "2026-01-01T00:00:00.000Z",
                             "registered": true,
                             "sdkVersion": "1.2.3",
+                            "workerName": "Mail delivery",
                             "activeSlots": 0,
                             "activeTasks": 0,
                             "concurrency": 2,
@@ -3930,7 +3931,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 120
+                        "schemaVersion": 122
                       }
                     }
                   }
@@ -4022,6 +4023,7 @@
                             ],
                             "leaseMs": 30000,
                             "lastSeenAt": "2026-01-01T00:00:00.000Z",
+                            "workerName": "Mail delivery",
                             "concurrency": 2,
                             "heartbeatMs": 10000,
                             "registryIntervalMs": 5000,
@@ -11227,6 +11229,16 @@
                 "id": {
                   "type": "string"
                 },
+                "workerName": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
                 "queue": {
                   "type": "string"
                 },
@@ -15192,6 +15204,16 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "workerName": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
           },
           "queues": {
             "type": "array",

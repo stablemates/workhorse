@@ -242,7 +242,7 @@ def test_a_callback_handler_reads_the_group_through_the_context(database_url: st
         seen.append(context.task_group.get())
         return None
 
-    worker = Worker(worker_pool, queue="ctx-cb", worker_id="ctx-worker").handle("report", handle)
+    worker = Worker(worker_pool, queue="ctx-cb", worker_name="ctx-worker").handle("report", handle)
     assert worker.run_once() is True
     assert payloads == [{"report": True}]
     link = seen[0]
@@ -308,7 +308,7 @@ def test_after_the_seal_only_a_running_member_adds_tasks(database_url: str) -> N
                 assert added.outcome == "accepted"
             return None
 
-        worker = Worker(worker_pool, queue="member-add", worker_id="member-add-worker").handle(
+        worker = Worker(worker_pool, queue="member-add", worker_name="member-add-worker").handle(
             "member", handle
         )
         # The worker claims the added member in the same pass, so the group finishes.
@@ -343,7 +343,7 @@ def test_a_member_add_without_a_queue_goes_to_the_queue_of_the_member(database_u
             assert added.outcome == "accepted"
             return None
 
-        worker = Worker(worker_pool, queue="default-add", worker_id="default-add-worker").handle(
+        worker = Worker(worker_pool, queue="default-add", worker_name="default-add-worker").handle(
             "member", handle
         )
         assert worker.run_once() is True
@@ -371,7 +371,9 @@ def test_a_task_without_a_group_cannot_add_through_its_context(database_url: str
             errors.append(error)
         return None
 
-    worker = Worker(worker_pool, queue="lonely", worker_id="lonely-worker").handle("lonely", handle)
+    worker = Worker(worker_pool, queue="lonely", worker_name="lonely-worker").handle(
+        "lonely", handle
+    )
     assert worker.run_once() is True
     assert len(errors) == 1
     assert "is not a member of a task group" in str(errors[0])
@@ -394,7 +396,7 @@ def test_a_batch_handler_reads_and_adds_for_each_task_in_the_batch(database_url:
                     # A competing settlement ends the lease of this task, so its add must fail.
                     row = connection.execute(
                         "SELECT workhorse.complete_v1(%s, %s, %s, 'null'::jsonb)",
-                        (item.context.task.id, "batch-add-worker", item.context.task.fence_token),
+                        (item.context.task.id, worker.worker_id, item.context.task.fence_token),
                     ).fetchone()
                     assert row == (True,)
                     try:
@@ -408,7 +410,7 @@ def test_a_batch_handler_reads_and_adds_for_each_task_in_the_batch(database_url:
             return [{"status": "succeeded", "result": None} for _item in items]
 
         worker = (
-            Worker(worker_pool, queue="batch-add", worker_id="batch-add-worker", concurrency=2)
+            Worker(worker_pool, queue="batch-add", worker_name="batch-add-worker", concurrency=2)
             .handle_batch("member", max_size=2, linger_ms=1000, handler=handle_batch)
             .handle("extra", lambda _payload, _context: None)
         )
@@ -740,12 +742,12 @@ async def test_async_clients_and_worker_use_task_groups(database_url: str, async
             return None
 
         members = AsyncWorker.from_asyncpg(
-            asyncpg_pool, queue="async-members", worker_id="async-member-worker"
+            asyncpg_pool, queue="async-members", worker_name="async-member-worker"
         ).handle("member", handle_member)
         # The worker claims the added member in the same pass.
         assert await members.run_once() is True
         reports = AsyncWorker.from_asyncpg(
-            asyncpg_pool, queue="async-cb", worker_id="async-report-worker"
+            asyncpg_pool, queue="async-cb", worker_name="async-report-worker"
         ).handle("report", handle_report)
         assert await reports.run_once() is True
 
@@ -806,7 +808,7 @@ async def test_async_psycopg_clients_and_worker_use_task_groups(
 
         for queue_name, task_type in (("apg-members", "member"), ("apg-cb", "report")):
             worker = AsyncWorker.from_psycopg(
-                async_psycopg_pool, queue=queue_name, worker_id=f"{queue_name}-worker"
+                async_psycopg_pool, queue=queue_name, worker_name=f"{queue_name}-worker"
             ).handle(task_type, handle)
             assert await worker.run_once() is True
 
@@ -856,7 +858,7 @@ async def test_an_async_batch_handler_reads_and_adds_for_each_task_in_the_batch(
                     assert await connection.fetchval(
                         "SELECT workhorse.complete_v1($1::uuid, $2, $3, 'null'::jsonb)",
                         item.context.task.id,
-                        "async-batch-add-worker",
+                        worker.worker_id,
                         item.context.task.fence_token,
                     )
                     try:
@@ -875,7 +877,7 @@ async def test_an_async_batch_handler_reads_and_adds_for_each_task_in_the_batch(
             AsyncWorker.from_asyncpg(
                 asyncpg_pool,
                 queue="async-batch-add",
-                worker_id="async-batch-add-worker",
+                worker_name="async-batch-add-worker",
                 concurrency=2,
             )
             .handle_batch("member", handle_batch, max_size=2, linger_ms=1000)

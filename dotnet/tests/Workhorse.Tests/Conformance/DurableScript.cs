@@ -120,7 +120,7 @@ internal sealed class DurableScript(Func<NpgsqlDataSourceBuilder> builder, Npgsq
     private static WorkerOptions Options(string queue, string workerId) => new()
     {
         Queues = [queue],
-        WorkerId = workerId,
+        WorkerName = workerId,
         Concurrency = 1,
         PollingOnly = true,
         DisableRegistry = true,

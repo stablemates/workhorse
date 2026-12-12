@@ -28,7 +28,7 @@ func newCheckpointInputHarness(t *testing.T, name string) checkpointInputHarness
 	t.Cleanup(pool.Close)
 	executor := workhorse.NewPGXExecutor(pool)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-" + name, WorkerID: "go-" + name, Concurrency: 1,
+		Queue: "go-" + name, WorkerName: new("go-" + name), Concurrency: 1,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {

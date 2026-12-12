@@ -103,7 +103,7 @@ func maintenanceRow(phase string, rows, durationMS int32, skipped bool, failure 
 // background_routines, or statistics_rollup for a stat_ phase, as recordMaintenance in
 // typescript/core/src/worker.ts labels it.
 func TestMaintenancePassRecordsEachPhaseByLoop(t *testing.T) {
-	worker, reader := maintenanceMetricWorker(t, WorkerOptions{WorkerID: "maintenance-metrics"})
+	worker, reader := maintenanceMetricWorker(t, WorkerOptions{WorkerName: new("maintenance-metrics")})
 	recovered := maintenanceRow("recover", 2, 7, false, nil)
 	recovered[rowExpiredLeasesField] = int32(2)
 	recovered[rowRetriedField] = int32(0)
@@ -203,7 +203,7 @@ func assertContractInstruments(t *testing.T, series map[string]map[string]metric
 // The first pass of a loop records no value, and the worker reads the clock once for each pass.
 func TestMaintenancePassRecordsTheDriftOfEachLoop(t *testing.T) {
 	worker, reader := maintenanceMetricWorker(t, WorkerOptions{
-		WorkerID:                   "maintenance-drift",
+		WorkerName:                 new("maintenance-drift"),
 		MaintenanceInterval:        time.Second,
 		MaintenanceRoutineInterval: 2 * time.Second,
 	})
@@ -270,7 +270,7 @@ func TestMaintenancePassRecordsTheDriftOfEachLoop(t *testing.T) {
 // occurrence records nothing, and an occurrence after the reading records zero.
 func TestMaintenancePassRecordsTheFiredSchedules(t *testing.T) {
 	worker, reader := maintenanceMetricWorker(t, WorkerOptions{
-		WorkerID:           "schedule-metrics",
+		WorkerName:         new("schedule-metrics"),
 		ScheduleNamespaces: []string{"billing"},
 	})
 	before := time.Now()
@@ -386,7 +386,7 @@ func TestAPanickingMeterDoesNotStopTheMaintenancePass(t *testing.T) {
 	otel.SetMeterProvider(meterFailingProvider{})
 	t.Cleanup(func() { otel.SetMeterProvider(previous) })
 	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{
-		WorkerID:           "panicking-meter",
+		WorkerName:         new("panicking-meter"),
 		ScheduleNamespaces: []string{"billing"},
 	})
 	if err != nil {
@@ -427,7 +427,7 @@ func TestAPanickingMeterDoesNotStopTheMaintenancePass(t *testing.T) {
 
 func TestAFailedRoutineStatementMovesOnlyTheRoutineMarker(t *testing.T) {
 	worker, reader := maintenanceMetricWorker(t, WorkerOptions{
-		WorkerID:                   "routine-marker",
+		WorkerName:                 new("routine-marker"),
 		MaintenanceInterval:        time.Second,
 		MaintenanceRoutineInterval: 2 * time.Second,
 	})

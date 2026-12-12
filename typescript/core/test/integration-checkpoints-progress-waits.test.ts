@@ -493,7 +493,7 @@ describe("checkpoints progress waits", () => {
   it("exposes progress helpers to handlers", async () => {
     const id = await queue.enqueue("progress-context", {});
     const observed: unknown[] = [];
-    const worker = new Worker(queue, { workerId: "progress-context-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "progress-context-worker" }).handle(
       "progress-context",
       async (_payload, context) => {
         observed.push(await context.getProgress());
@@ -976,7 +976,7 @@ describe("checkpoints progress waits", () => {
     const id = await queue.enqueue("wait-success", {});
     let handlerRuns = 0;
     const worker = new Worker(queue, {
-      workerId: "wait-success-worker",
+      workerName: "wait-success-worker",
       maintenanceIntervalMs: 100,
     }).handle("wait-success", async (_payload, context) => {
       handlerRuns += 1;
@@ -1026,7 +1026,7 @@ describe("checkpoints progress waits", () => {
     const id = await queue.enqueue("wait-then-fail", {}, { maxAttempts: 1 });
     let handlerRuns = 0;
     const worker = new Worker(queue, {
-      workerId: "wait-failure-worker",
+      workerName: "wait-failure-worker",
       maintenanceIntervalMs: 100,
     }).handle("wait-then-fail", async (_payload, context) => {
       handlerRuns += 1;
@@ -1053,7 +1053,7 @@ describe("checkpoints progress waits", () => {
     let secondTarget: Date | undefined;
     const observedFirstWaits: Array<string | null> = [];
     const worker = new Worker(queue, {
-      workerId: "multiple-waits-worker",
+      workerName: "multiple-waits-worker",
       maintenanceIntervalMs: 100,
     }).handle("multiple-waits", async (_payload, context) => {
       handlerRuns += 1;
@@ -1110,7 +1110,7 @@ describe("checkpoints progress waits", () => {
     const waitingId = await queue.enqueue("slot-waiting", {});
     const followingId = await queue.enqueue("slot-following", {});
     const handled: string[] = [];
-    const worker = new Worker(queue, { workerId: "slot-worker" })
+    const worker = new Worker(queue, { workerName: "slot-worker" })
       .handle("slot-waiting", async (_payload, context) => {
         handled.push("waiting");
         await context.sleep("long-wait", 60_000);
@@ -1133,7 +1133,7 @@ describe("checkpoints progress waits", () => {
     let handlerRuns = 0;
     let expensiveOperations = 0;
     const worker = new Worker(queue, {
-      workerId: "checkpoint-wait-worker",
+      workerName: "checkpoint-wait-worker",
       maintenanceIntervalMs: 100,
     }).handle("checkpoint-before-wait", async (_payload, context) => {
       handlerRuns += 1;
@@ -1162,7 +1162,7 @@ describe("checkpoints progress waits", () => {
     const id = await queue.enqueue("caught-wait-sentinel", {});
     let caught = false;
     let codeAfterCatch = false;
-    const worker = new Worker(queue, { workerId: "caught-sentinel-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "caught-sentinel-worker" }).handle(
       "caught-wait-sentinel",
       async (_payload, context) => {
         try {
@@ -1214,7 +1214,7 @@ describe("checkpoints progress waits", () => {
     records.length = 0;
     const id = await queue.enqueue("rethrown-wait-sentinel", {});
     let caught: unknown;
-    const worker = new Worker(queue, { workerId: "rethrown-sentinel-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "rethrown-sentinel-worker" }).handle(
       "rethrown-wait-sentinel",
       async (_payload, context) => {
         try {
@@ -1253,7 +1253,7 @@ describe("checkpoints progress waits", () => {
           "workhorse.task.type": "rethrown-wait-sentinel",
           "workhorse.task.attempt": 1,
           "workhorse.queue.name": "default",
-          "workhorse.worker.id": "rethrown-sentinel-worker",
+          "workhorse.worker.id": worker.id,
           "workhorse.handler.outcome": "suspended",
         },
       }),
@@ -1273,7 +1273,7 @@ describe("checkpoints progress waits", () => {
     const id = await countingQueue.enqueue("ordinary-handler", { value: 42 });
     // The counting wrapper has no pool to lend a heartbeat connection from.
     const worker = new Worker(unreservedQueue(countingQueue), {
-      workerId: "ordinary-worker",
+      workerName: "ordinary-worker",
     }).handle<{ value: number }, { value: number }>("ordinary-handler", ({ value }) => ({ value }));
 
     expect(await worker.runOnce()).toBe(true);
@@ -1295,7 +1295,7 @@ describe("checkpoints progress waits", () => {
     const countingQueue = new Queue(countingDatabase);
     await countingQueue.enqueue("durability-reads", {});
     const worker = new Worker(unreservedQueue(countingQueue), {
-      workerId: "durability-read-worker",
+      workerName: "durability-read-worker",
     }).handle("durability-reads", async (_payload, context) => {
       await Promise.all([
         context.getCheckpoint("first"),
@@ -1315,7 +1315,7 @@ describe("checkpoints progress waits", () => {
     const id = await queue.enqueue("checkpoint-retry", {}, { maxAttempts: 2 });
     let externalEffects = 0;
     const worker = new Worker(queue, {
-      workerId: "checkpoint-worker",
+      workerName: "checkpoint-worker",
       retryDelayMs: 0,
     }).handle("checkpoint-retry", async (_payload, context) => {
       const authorization = await context.checkpoint("authorize", () => {
@@ -1338,7 +1338,7 @@ describe("checkpoints progress waits", () => {
     await expect(admin.getCheckpoint(id, "authorize")).resolves.toMatchObject({
       value: { authorizationId: "auth-1" },
       attempt: 1,
-      workerId: "checkpoint-worker",
+      workerId: worker.id,
     });
   });
 
@@ -1351,7 +1351,7 @@ describe("checkpoints progress waits", () => {
     let charges = 0;
     let discount = 0;
     const worker = new Worker(queue, {
-      workerId: "checkpoint-input-worker",
+      workerName: "checkpoint-input-worker",
       maintenanceIntervalMs: 100,
       retryDelayMs: 0,
     }).handle("checkpoint-input-replay", async (payload: { amountCents: number }, context) => {
@@ -1396,7 +1396,7 @@ describe("checkpoints progress waits", () => {
       return operations;
     };
     const worker = new Worker(queue, {
-      workerId: "checkpoint-input-worker",
+      workerName: "checkpoint-input-worker",
       retryDelayMs: 0,
     }).handle("checkpoint-input-match", async (_payload, context) => {
       const first = await context.checkpoint("lookup", operation, { input: { key: 1 } });
@@ -1428,7 +1428,7 @@ describe("checkpoints progress waits", () => {
       await sleep(10);
       return { operation: operations };
     };
-    const worker = new Worker(queue, { workerId: "checkpoint-worker" }).handle(
+    const worker = new Worker(queue, { workerName: "checkpoint-worker" }).handle(
       "checkpoint-overlap",
       async (_payload, context) => {
         const [first, second] = await Promise.all([

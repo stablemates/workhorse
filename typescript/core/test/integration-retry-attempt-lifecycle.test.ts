@@ -245,7 +245,7 @@ describe("retry and attempt lifecycle", () => {
       { queue: "callback", maxAttempts: 2, retryPolicy: policy },
     );
     const worker = new Worker(queue, {
-      workerId: "callback-worker",
+      workerName: "callback-worker",
       queue: "callback",
       pollMs: 1,
       retryDelayMs: () => 0,
@@ -282,7 +282,7 @@ describe("retry and attempt lifecycle", () => {
     const delayMs = 300_000;
     const observed: Array<{ attempt: number; type: string; payload: unknown }> = [];
     const worker = new Worker(queue, {
-      workerId: "task-aware-retry-worker",
+      workerName: "task-aware-retry-worker",
       pollMs: 1,
       retryDelayMs: (attempt, task) => {
         observed.push({ attempt, type: task.type, payload: task.payload });

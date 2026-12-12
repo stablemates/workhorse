@@ -1184,6 +1184,12 @@ Event details use the same attempt-linked worker resolution as the event listing
 
 ### Workers page
 
+Workers and Settings show `workerName` beside the full `id` when the name is present. Older
+responses can omit the name. Read an absent name as null. The row key, `configuredWorkers`,
+filters, facets, `dashboard_activity_v1` groups, task history and pause actions use exact IDs. A configured
+ID that matches only a name stays a separate unnamed placeholder. Do not infer past names
+from the registry. The filter includes registry IDs and up to 1,000 distinct IDs from attempts.
+
 `dashboard_workers_v1(p_input jsonb)` accepts `configuredWorkers` and `canManageWorkers`. It
 returns the complete version 1 worker-page JSON document.
 

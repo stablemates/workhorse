@@ -545,7 +545,7 @@ async fn dead_letters(admin: &Admin<Client>, source_task_id: Uuid) -> Result {
     Ok(())
 }
 
-async fn operations(url: &str, actor: &Actor, incident_id: &str) -> Result {
+async fn operations(url: &str, actor: &Actor, incident_id: &str, worker_id: &str) -> Result {
     // docs:start operations
     let admin = Admin::connect(url).await?;
     let workers = admin.list_workers().await?;
@@ -554,7 +554,7 @@ async fn operations(url: &str, actor: &Actor, incident_id: &str) -> Result {
         reason: "investigating slow provider".into(),
         request_id: incident_id.into(),
     };
-    let result = admin.set_worker_paused("billing-worker-1", true, &audit).await?;
+    let result = admin.set_worker_paused(worker_id, true, &audit).await?;
     // docs:end
     Ok(())
 }
@@ -593,7 +593,7 @@ async fn workers_options(
     options.queues = vec!["email".into(), "billing".into()];
     options.concurrency = worker_concurrency;
     options.lease_duration = worker_lease_duration;
-    options.worker_id = Some("email-worker-1".into());
+    options.worker_name = Some("email-worker-1".into());
     let worker = Worker::new(pool, options)?;
     // docs:end
     Ok(())

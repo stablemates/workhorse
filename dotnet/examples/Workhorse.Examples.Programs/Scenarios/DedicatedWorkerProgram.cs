@@ -19,7 +19,7 @@ public static class DedicatedWorkerProgram
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Workhorse:Worker:Queues:0"] = "orders",
-            ["Workhorse:Worker:WorkerId"] = "orders-worker",
+            ["Workhorse:Worker:WorkerName"] = "orders-worker",
             ["Workhorse:Worker:Concurrency"] = "8",
             ["Workhorse:Worker:ShutdownGrace"] = "00:00:20",
         });

@@ -1442,6 +1442,7 @@ export interface QueueHealth {
 
 /** One worker's self-reported runtime state, pushed on its registration cadence. */
 export interface WorkerRegistration {
+  workerName?: string | null;
   workerId: string;
   /**
    * Identifies this process incarnation of `workerId`.
@@ -1484,6 +1485,7 @@ export interface WorkerPauseResult {
 
 /** One row of the durable worker fleet registration. */
 export interface WorkerRegistryEntry extends WorkerPauseResult {
+  workerName: string | null;
   /** The process incarnation currently holding this worker id. */
   instanceId: string;
   hostname: string;

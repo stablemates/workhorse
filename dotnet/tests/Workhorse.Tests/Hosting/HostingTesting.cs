@@ -20,7 +20,7 @@ internal sealed class HostingTesting
         {
             ["Workhorse:Queue:DefaultQueue"] = queue,
             ["Workhorse:Worker:Queues:0"] = queue,
-            ["Workhorse:Worker:WorkerId"] = $"dotnet-hosting-{Guid.NewGuid():N}",
+            ["Workhorse:Worker:WorkerName"] = $"dotnet-hosting-{Guid.NewGuid():N}",
             ["Workhorse:Worker:PollInterval"] = "00:00:00.050",
             ["Workhorse:Worker:ShutdownGrace"] = "00:00:05",
         };

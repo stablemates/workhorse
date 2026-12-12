@@ -34,6 +34,25 @@ class NameSizeLimitTest {
   private final Worker worker = Worker.builder(refusingDataSource()).queues("default").build();
   private final Queue queue = worker.queue();
 
+  @Test
+  void workerIdentity() {
+    Worker first = Worker.builder(refusingDataSource()).workerName(AT_THE_LIMIT).build();
+    Worker second = Worker.builder(refusingDataSource()).workerName(AT_THE_LIMIT).build();
+    assertFalse(first.workerId().equals(second.workerId()));
+    assertTrue(first.workerId().length() <= 200);
+    assertEquals(
+        4, UUID.fromString(first.workerId().substring(first.workerId().length() - 36)).version());
+    Worker.builder(refusingDataSource()).workerName(null).build();
+    for (String invalid : List.of("", "\0", "\ud800", PAST_THE_LIMIT + "\0")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> Worker.builder(refusingDataSource()).workerName(invalid).build());
+    }
+    refused(
+        "worker name",
+        () -> Worker.builder(refusingDataSource()).workerName(PAST_THE_LIMIT).build());
+  }
+
   private DataSource refusingDataSource() {
     return (DataSource)
         Proxy.newProxyInstance(

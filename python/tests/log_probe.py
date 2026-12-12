@@ -18,7 +18,7 @@ from psycopg_pool import ConnectionPool
 from workhorse import Admin, EnqueueOptions, HandlerContext, Queue, Worker
 
 QUEUE = "log-probe"
-WORKER_ID = "log-probe-worker"
+WORKER_NAME = "log-probe-worker"
 FINAL_STATES = frozenset({"succeeded", "failed", "canceled"})
 SETTLE_TIMEOUT_SECONDS = 30.0
 
@@ -48,7 +48,7 @@ def main() -> None:
             succeed = queue.enqueue("log-probe.succeed", {}, EnqueueOptions(queue=QUEUE))
             fail = queue.enqueue("log-probe.fail", {}, EnqueueOptions(queue=QUEUE, max_attempts=1))
 
-        worker = Worker(pool, queue=QUEUE, concurrency=1, worker_id=WORKER_ID)
+        worker = Worker(pool, queue=QUEUE, concurrency=1, worker_name=WORKER_NAME)
         # The gate turns off only the notification subscription, so the worker runs polling-only.
         # The pool, the heartbeat connection, and each statement stay the real ones.
         worker._start_notification_listener = lambda _hub: None  # type: ignore[method-assign]

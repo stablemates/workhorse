@@ -241,7 +241,7 @@ func TestWorkerRunsFastTasksWithinItsConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-fast-run", WorkerID: "go-fast-runner", Concurrency: 4,
+		Queue: "go-fast-run", WorkerName: new("go-fast-runner"), Concurrency: 4,
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -330,7 +330,7 @@ func TestFastTaskContextRejectsDurableFeatures(t *testing.T) {
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: "go-fast-guard", WorkerID: "go-fast-guard", LeaseDuration: 5 * time.Second,
+				Queue: "go-fast-guard", WorkerName: new("go-fast-guard"), LeaseDuration: 5 * time.Second,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -431,7 +431,7 @@ func TestWorkerReadsTheTierAndSendsNoFastClaimToAFullTierQueue(t *testing.T) {
 
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "go-full-queue")
 	worker, err := workhorse.NewWorker(recordingPool, workhorse.WorkerOptions{
-		Queue: "go-full-queue", WorkerID: "go-prober", LeaseDuration: 5 * time.Second,
+		Queue: "go-full-queue", WorkerName: new("go-prober"), LeaseDuration: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -537,7 +537,7 @@ func TestWorkerStartsTheLeaseOfAClaimedTaskAtItsClaimNotAtASlowTierRead(t *testi
 
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "go-full-queue")
 	worker, err := workhorse.NewWorker(slowPool, workhorse.WorkerOptions{
-		Queue: "go-full-queue", WorkerID: "go-slow-prober", LeaseDuration: leaseDuration,
+		Queue: "go-full-queue", WorkerName: new("go-slow-prober"), LeaseDuration: leaseDuration,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -611,7 +611,7 @@ func TestExpiredFastClaimRerunsOnceAndRejectsTheStaleCompletion(t *testing.T) {
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-fast-crash", WorkerID: "go-survivor", Concurrency: 3,
+		Queue: "go-fast-crash", WorkerName: new("go-survivor"), Concurrency: 3,
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -783,7 +783,7 @@ func TestKilledFastWorkerLosesNoBufferedCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	survivor, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-fast-survivor", Concurrency: concurrency,
+		Queue: queueName, WorkerName: new("go-fast-survivor"), Concurrency: concurrency,
 		LeaseDuration: 30 * time.Second, PollInterval: 5 * time.Millisecond, PollingOnly: true,
 	})
 	if err != nil {
@@ -919,7 +919,7 @@ func TestFastWorkerCrashLosesNoTaskAndRerunsAtMostItsConcurrency(t *testing.T) {
 			}
 
 			crashing, err := workhorse.NewWorker(crashingPool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: "go-crashing", Concurrency: concurrency,
+				Queue: queueName, WorkerName: new("go-crashing"), Concurrency: concurrency,
 				LeaseDuration: 500 * time.Millisecond, HeartbeatInterval: 100 * time.Millisecond,
 				PollInterval: 5 * time.Millisecond, ShutdownGracePeriod: 100 * time.Millisecond,
 			})
@@ -942,7 +942,7 @@ func TestFastWorkerCrashLosesNoTaskAndRerunsAtMostItsConcurrency(t *testing.T) {
 				t.Fatal(err)
 			}
 			survivor, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: "go-survivor", Concurrency: concurrency,
+				Queue: queueName, WorkerName: new("go-survivor"), Concurrency: concurrency,
 				PollInterval: 5 * time.Millisecond,
 			})
 			if err != nil {

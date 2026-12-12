@@ -47,7 +47,7 @@ async def run(database_url: str, driver: str) -> None:
             worker = AsyncWorker.from_psycopg(
                 worker_pool,
                 queue=queue_name,
-                worker_id=f"python-example-{driver}-{suffix}",
+                worker_name=f"python-example-{driver}-{suffix}",
             ).handle(task_type, handler)
             assert await worker.run_once() is True
             async with worker_pool.connection() as connection:
@@ -73,7 +73,7 @@ async def run(database_url: str, driver: str) -> None:
             worker = AsyncWorker.from_asyncpg(
                 worker_pool,
                 queue=queue_name,
-                worker_id=f"python-example-{driver}-{suffix}",
+                worker_name=f"python-example-{driver}-{suffix}",
             ).handle(task_type, handler)
             assert await worker.run_once() is True
             async with worker_pool.acquire() as connection:

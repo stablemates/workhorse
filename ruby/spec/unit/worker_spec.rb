@@ -256,6 +256,7 @@ RSpec.describe W::Worker do
   end
 
   it "names a misspelled keyword before the removed option" do
+    expect { worker(worker_id: nil, capacty: 3) }.to raise_error(ArgumentError, "unknown keyword: :capacty")
     expect { worker(capacty: 3, shared_heartbeats: true) }.to raise_error(ArgumentError, "unknown keyword: :capacty")
     expect { worker(shared_heartbeats: true, capacty: 3) }.to raise_error(ArgumentError, "unknown keyword: :capacty")
   end

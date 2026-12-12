@@ -17,10 +17,9 @@ public sealed class WorkerOptions
     public IList<string> Queues { get; set; } = ["default"];
 
     /// <summary>
-    /// The worker's ID in the fleet registry. The default is the host name, the process ID, and a
-    /// random suffix.
+    /// The optional display label in the worker registry.
     /// </summary>
-    public string? WorkerId { get; set; }
+    public string? WorkerName { get; set; }
 
     /// <summary>The most tasks that the worker runs at once, from 1 to 100. The default is 1.</summary>
     public int Concurrency { get; set; } = 1;

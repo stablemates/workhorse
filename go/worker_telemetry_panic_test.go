@@ -149,7 +149,7 @@ func TestWorkerSettlesEachTaskWhenItsTelemetryPanics(t *testing.T) {
 		taskIDs = append(taskIDs, taskID)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, Concurrency: 2,
+		Queue: queueName, WorkerName: new(queueName), Concurrency: 2,
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -202,7 +202,7 @@ func TestWorkerRunsTheFusedClaimWhenTheCodeAfterItPanics(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, Concurrency: 1,
+		Queue: queueName, WorkerName: new(queueName), Concurrency: 1,
 		LeaseDuration: 30 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -334,7 +334,7 @@ func TestWorkerReturnsThePoolConnectionWhenTheQueryTracerPanics(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true,
 	})
 	if err != nil {
 		t.Fatal(err)

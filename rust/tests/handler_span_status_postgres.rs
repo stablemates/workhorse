@@ -338,7 +338,7 @@ fn worker_on(url: &str, case: &Case) -> Worker {
     Worker::new(pool, {
         let mut options = WorkerOptions::default();
         options.queues = vec![case.name.into()];
-        options.worker_id = Some(case.name.into());
+        options.worker_name = Some(case.name.into());
         if case.retries_at_once {
             options.retry_delay = Some(Arc::new(|_: i32, _: &ClaimedTask| Some(Duration::ZERO)));
         }

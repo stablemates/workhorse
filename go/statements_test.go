@@ -369,6 +369,7 @@ func TestProductionSQLLiteralsLiveInStatementRegistry(t *testing.T) {
 		"wait_name":                                  {},
 		"wake_at":                                    {},
 		"worker_id":                                  {},
+		"worker_name":                                {},
 		"{}":                                         {},
 		"input_fingerprint":                          {},
 	}

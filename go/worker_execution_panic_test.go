@@ -184,7 +184,7 @@ func TestWorkerSettlesAPanicOutsideTheHandlerAndKeepsClaiming(t *testing.T) {
 			}
 			var calls atomic.Int64
 			options := workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName, Concurrency: 1,
+				Queue: queueName, WorkerName: new(queueName), Concurrency: 1,
 				LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 			}
 			if test.options != nil {
@@ -249,7 +249,7 @@ func TestWorkerSettlesAResultEncodingPanicInTheShutdownWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: queueName, LeaseDuration: 5 * time.Second,
+				Queue: queueName, WorkerName: new(queueName), LeaseDuration: 5 * time.Second,
 				PollInterval: 5 * time.Millisecond, ShutdownGracePeriod: test.gracePeriod,
 			})
 			if err != nil {
@@ -341,7 +341,7 @@ func TestWorkerAcceptsAHandlerRegistrationWhileItRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, Concurrency: 2,
+		Queue: queueName, WorkerName: new(queueName), Concurrency: 2,
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -468,7 +468,7 @@ func TestWorkerFailsAPanicThatComesAfterTheStopCancelledTheSettlement(t *testing
 				entered, resume := make(chan struct{}), make(chan struct{})
 				executionContexts := make(chan context.Context, 1)
 				options := workhorse.WorkerOptions{
-					Queue: queueName, WorkerID: queueName, LeaseDuration: 5 * time.Second,
+					Queue: queueName, WorkerName: new(queueName), LeaseDuration: 5 * time.Second,
 					ShutdownGracePeriod: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 					Logger: slog.New(executionContextLogger{contexts: executionContexts}),
 				}
@@ -587,7 +587,7 @@ func testCancellationThatWinsAFailureAfterTheStop(
 	entered, resume := make(chan struct{}), make(chan struct{})
 	executionContexts := make(chan context.Context, 1)
 	options := workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, LeaseDuration: 5 * time.Second,
+		Queue: queueName, WorkerName: new(queueName), LeaseDuration: 5 * time.Second,
 		ShutdownGracePeriod: 50 * time.Millisecond, PollInterval: 5 * time.Millisecond,
 		Logger: slog.New(executionContextLogger{contexts: executionContexts}),
 	}
@@ -690,7 +690,7 @@ func TestWorkerRenewsTheLeaseWhileItSettlesAPanic(t *testing.T) {
 	var calls atomic.Int64
 	renewed := make(chan bool, 1)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, LeaseDuration: lease,
+		Queue: queueName, WorkerName: new(queueName), LeaseDuration: lease,
 		PollInterval: 5 * time.Millisecond,
 		RetryDelay: func(int, workhorse.ClaimedTask) *time.Duration {
 			if calls.Add(1) != 2 {

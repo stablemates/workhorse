@@ -6,6 +6,8 @@
     <Description>The Workhorse client and worker for .NET: a durable task queue on PostgreSQL.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <ApiCompatSuppressionFile Include="CompatibilitySuppressions-ADR0135.xml"
+                              Condition="'$(PackageValidationBaselineVersion)' != '' and $([MSBuild]::VersionLessThan('$(PackageValidationBaselineVersion)', '1.4.0'))" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
   </ItemGroup>

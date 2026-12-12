@@ -239,7 +239,7 @@ describe("OpenTelemetry", () => {
       }),
     );
     const worker = new Worker(unreservedQueue(new Queue(database, "mail")), {
-      workerId: "worker-a",
+      workerName: "worker-a",
       registryIntervalMs: 0,
     });
     worker.handle("mail.send", async () => ({ sent: true }));
@@ -380,7 +380,7 @@ describe("OpenTelemetry", () => {
       }),
     );
     const worker = new Worker(unreservedQueue(new Queue(database, "mail")), {
-      workerId: "worker-redaction",
+      workerName: "worker-redaction",
       registryIntervalMs: 0,
     }).handle("mail.send", async () => {
       throw new Error(`provider rejected ${secret}`);
@@ -448,7 +448,7 @@ describe("OpenTelemetry", () => {
     const queue = new Queue(database, "mail");
     await expect(queue.enqueue("mail.send", { value: 1 })).rejects.toThrow(secret);
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: "worker-exception-fields",
+      workerName: "worker-exception-fields",
       registryIntervalMs: 0,
     })
       .handle("mail.send", async () => {
@@ -639,7 +639,7 @@ describe("OpenTelemetry", () => {
       rejectFusedCompletion: Object.assign(new Error("not a fast-tier queue"), { code: "P1007" }),
     });
     const worker = new Worker(unreservedQueue(new Queue(database, task.queue)), {
-      workerId: "worker-fallback",
+      workerName: "worker-fallback",
       registryIntervalMs: 0,
     }).handle(task.type, () => null);
     expect(await worker.runOnce()).toBe(true);

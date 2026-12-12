@@ -465,7 +465,7 @@ func TestOperateFleetPausesOnlyBillingWorkers(t *testing.T) {
 	var stops []func()
 	for _, queue := range []string{"billing", "email"} {
 		worker, err := workhorse.NewWorker(l.pool, workhorse.WorkerOptions{
-			Queue: queue, WorkerID: queue + "-worker", PollingOnly: true,
+			Queue: queue, WorkerName: new(queue + "-worker"), PollingOnly: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -497,7 +497,7 @@ func TestOperateFleetPausesOnlyBillingWorkers(t *testing.T) {
 	}
 	var paused []string
 	for _, entry := range workers {
-		paused = append(paused, entry.WorkerID+"="+strconv.FormatBool(entry.Paused))
+		paused = append(paused, *entry.WorkerName+"="+strconv.FormatBool(entry.Paused))
 	}
 	sort.Strings(paused)
 	if strings.Join(paused, ",") != "billing-worker=true,email-worker=false" {

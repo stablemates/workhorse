@@ -111,7 +111,7 @@ func TestWorkerFailsAnOversizedResultAndKeepsRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-oversized-result", WorkerID: "go-oversized-result",
+		Queue: "go-oversized-result", WorkerName: new("go-oversized-result"),
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -225,7 +225,7 @@ func TestWorkerMeasuresAContractedResultAgainstItsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-contract-result-size", WorkerID: "go-contract-result-size", LeaseDuration: 5 * time.Second,
+		Queue: "go-contract-result-size", WorkerName: new("go-contract-result-size"), LeaseDuration: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +337,7 @@ func TestFastWorkerFailsOnlyTheOversizedMemberOfABatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "go-fast-oversized", WorkerID: "go-fast-oversized", Concurrency: 4,
+		Queue: "go-fast-oversized", WorkerName: new("go-fast-oversized"), Concurrency: 4,
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 	})
 	if err != nil {

@@ -283,6 +283,48 @@ class AutoConfigurationTest {
                     .hasStackTraceContaining("workhorse.data-source=false"));
   }
 
+  @Test
+  void refusesAnEmptyWorkerName() {
+    Contexts.runner()
+        .withPropertyValues("workhorse.worker.worker-name=")
+        .run(
+            context ->
+                assertThat(context)
+                    .getFailure()
+                    .hasMessageContaining("workhorse.worker.worker-name"));
+  }
+
+  @Test
+  void refusesTheRemovedWorkerIdEvenWithAName() {
+    for (String key :
+        List.of(
+            "workhorse.worker.worker-id",
+            "workhorse.worker.workerId",
+            "workhorse.worker.worker_id",
+            "WORKHORSE_WORKER_WORKERID")) {
+      for (String value : java.util.Arrays.asList("old", "", null)) {
+        Contexts.runner()
+            .withPropertyValues("workhorse.worker.worker-name=mail")
+            .withInitializer(
+                context ->
+                    context
+                        .getEnvironment()
+                        .getPropertySources()
+                        .addFirst(
+                            new org.springframework.core.env.MapPropertySource(
+                                "old", java.util.Collections.singletonMap(key, value))))
+            .run(
+                context ->
+                    assertThat(context)
+                        .getFailure()
+                        .as(key)
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage(
+                            "The SDK generates the worker ID. Remove workhorse.worker.worker-id. Use workhorse.worker.worker-name for a display label."));
+      }
+    }
+  }
+
   /**
    * SM-1902: {@code workhorse.worker.shared-heartbeats} is removed. In each relaxed form and with
    * each value, the context does not start, also when the starter selects no DataSource.

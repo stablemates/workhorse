@@ -13,7 +13,7 @@ require "stablemates/workhorse"
 
 W = Stablemates::Workhorse
 QUEUE = "log-probe"
-WORKER_ID = "log-probe-worker"
+WORKER_NAME = "log-probe-worker"
 FINAL_STATES = %w[succeeded failed canceled].freeze
 SETTLE_TIMEOUT = 30
 
@@ -28,7 +28,7 @@ begin
   fail = queue.enqueue("log-probe.fail", {}, queue: QUEUE, max_attempts: 1)
 
   # The gate turns off only the notification listener, so the worker runs polling-only.
-  worker = W::Worker.new(pool, queues: [QUEUE], concurrency: 1, polling_only: true, worker_id: WORKER_ID)
+  worker = W::Worker.new(pool, queues: [QUEUE], concurrency: 1, polling_only: true, worker_name: WORKER_NAME)
     .handle("log-probe.succeed") { |_payload, _context| {} }
     .handle("log-probe.fail") { |_payload, _context| raise "log probe failure" }
 

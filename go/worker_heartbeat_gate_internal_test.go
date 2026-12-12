@@ -196,7 +196,7 @@ func TestAGatedFusedCompletionDoesNotCountAsAnEmptyClaim(t *testing.T) {
 
 // SM-1576: a startup that cannot connect names the connection error, not only the budget.
 func TestAStartupThatCannotConnectNamesTheConnectionError(t *testing.T) {
-	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{Queue: "startup-error", WorkerID: "startup-error"})
+	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{Queue: "startup-error", WorkerName: new("startup-error")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Workhorse.Internal;
@@ -106,10 +107,36 @@ public sealed partial class Worker : IAsyncDisposable
             NameSizeLimitException.CheckQueueName(queue);
         }
 
-        WorkerId = options.WorkerId ?? $"{Environment.MachineName}-{Environment.ProcessId}-{Convert.ToHexStringLower(Guid.NewGuid().ToByteArray()[..4])}";
-        if (WorkerId.Length == 0)
+        var suffix = FormattableString.Invariant($"-{Environment.ProcessId}-{Guid.NewGuid():D}");
+        var host = new StringBuilder();
+        foreach (var rune in Environment.MachineName.EnumerateRunes())
         {
-            throw new ArgumentException("WorkerId must be a non-empty string", nameof(options));
+            if (host.Length == 200 - suffix.Length)
+            {
+                break;
+            }
+
+            host.Append(rune.IsAscii && (Rune.IsLetterOrDigit(rune) || rune.Value is '_' or '.' or '-') ? (char)rune.Value : '-');
+        }
+
+        WorkerId = host.Append(suffix).ToString();
+        if (options.WorkerName is { } name)
+        {
+            if (name.Length == 0 || name.Contains('\0'))
+            {
+                throw new ArgumentException("WorkerName must be non-empty Unicode text without U+0000", nameof(options));
+            }
+
+            try
+            {
+                _ = new UTF8Encoding(false, true).GetByteCount(name);
+            }
+            catch (EncoderFallbackException error)
+            {
+                throw new ArgumentException("WorkerName must be valid Unicode text", nameof(options), error);
+            }
+
+            _workerName = NameSizeLimitException.Check("worker name", name);
         }
 
         if (options.Concurrency is < 1 or > MaxConcurrency)
@@ -189,6 +216,8 @@ public sealed partial class Worker : IAsyncDisposable
 
     /// <summary>The worker's ID in the fleet registry.</summary>
     public string WorkerId { get; }
+
+    private readonly string? _workerName;
 
     /// <summary>The queues that the worker claims from, in claim order.</summary>
     public IReadOnlyList<string> Queues => _queues;

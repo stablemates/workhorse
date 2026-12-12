@@ -163,7 +163,7 @@ async fn one_shot(mode: &str) {
     let pool = deadpool_postgres::Pool::builder(manager).max_size(4).build().unwrap();
     let options = WorkerOptions {
         queues: vec![QUEUE.into()],
-        worker_id: Some("rust-stdout-log-child".into()),
+        worker_name: Some("rust-stdout-log-child".into()),
         polling_only: true,
         poll_interval: Some(Duration::from_millis(20)),
         ..WorkerOptions::default()

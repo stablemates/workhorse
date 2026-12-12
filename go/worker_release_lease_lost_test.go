@@ -30,7 +30,7 @@ func TestFailedReleaseReconciliationHasUnknownSpanOutcome(t *testing.T) {
 	}
 	exporter := installSpanExporter(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: "failed-release", WorkerID: "worker", PollingOnly: true, DisableRegistry: true,
+		Queue: "failed-release", WorkerName: new("worker"), PollingOnly: true, DisableRegistry: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func testALostLeaseOfARelease(t *testing.T, name, functions string) {
 	exporter := installSpanExporter(t)
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour, PollInterval: 10 * time.Millisecond,
 		Logger: debugJSONLogger(&logs),
 	})
@@ -198,7 +198,7 @@ func TestAFailedReleaseIsAnErrorOfTheRun(t *testing.T) {
 	}
 	reader := installMetricReader(t)
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: queueName, PollingOnly: true, DisableRegistry: true,
+		Queue: queueName, WorkerName: new(queueName), PollingOnly: true, DisableRegistry: true,
 		MaintenanceInterval: time.Hour,
 	})
 	if err != nil {

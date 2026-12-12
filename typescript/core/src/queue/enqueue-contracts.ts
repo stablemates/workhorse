@@ -376,7 +376,11 @@ export function maxAttemptsValue(value: number | undefined): number {
   return value;
 }
 
-function checkNameSize(kind: NameSizeLimitError["kind"], name: unknown, maxBytes: number): void {
+export function checkNameSize(
+  kind: NameSizeLimitError["kind"],
+  name: unknown,
+  maxBytes: number,
+): void {
   // A value that is not a string is left to the checks that read it as one.
   if (typeof name !== "string") return;
   const bytes = Buffer.byteLength(name, "utf8");

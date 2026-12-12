@@ -172,7 +172,7 @@ def run_phase(
     task_id = prepare_task(connection, fixture, phase)
     counters = Counters()
     worker = Worker(
-        pool, queue=queue_name(fixture), worker_id=f"python-{fixture['id']}", concurrency=1
+        pool, queue=queue_name(fixture), worker_name=f"python-{fixture['id']}", concurrency=1
     ).handle(
         fixture["taskType"],
         lambda payload, context: run_script(fixture, payload, context, counters),
@@ -183,7 +183,7 @@ def run_phase(
             workers[name] = Worker(
                 pool,
                 queue=fixture[field],
-                worker_id=f"python-{fixture['id']}-{suffix}",
+                worker_name=f"python-{fixture['id']}-{suffix}",
                 concurrency=1,
             ).handle(fixture["childTaskType"], lambda payload, _context: {"echo": payload})
     for index, step in enumerate(steps):
@@ -218,7 +218,7 @@ async def run_async_phase(
         worker = AsyncWorker.from_psycopg(
             pool,
             queue=queue_name(fixture),
-            worker_id=f"python-async-{fixture['id']}",
+            worker_name=f"python-async-{fixture['id']}",
             concurrency=1,
         )
 
@@ -235,7 +235,7 @@ async def run_async_phase(
                 workers[name] = AsyncWorker.from_psycopg(
                     pool,
                     queue=fixture[field],
-                    worker_id=f"python-async-{fixture['id']}-{suffix}",
+                    worker_name=f"python-async-{fixture['id']}-{suffix}",
                     concurrency=1,
                 )
                 workers[name].handle(fixture["childTaskType"], child)

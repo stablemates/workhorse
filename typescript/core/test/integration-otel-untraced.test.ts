@@ -78,7 +78,7 @@ describe("an untraced task", () => {
     expect(enqueueSpan).toBeDefined();
     const ran: string[] = [];
     const worker = new Worker(queue, {
-      workerId: "untraced-ambient",
+      workerName: "untraced-ambient",
       queue: "untraced-ambient",
     }).handle("untraced.ambient", async (_payload, context) => {
       ran.push(context.task.id);
@@ -116,7 +116,7 @@ describe("an untraced task", () => {
     const claimFast = vi.spyOn(queue, "claimFast");
     const completed = new Set<string>();
     const worker = new Worker(queue, {
-      workerId: "untraced-fused",
+      workerName: "untraced-fused",
       queue: "untraced-fused",
       concurrency: 2,
       pollMs: 5,

@@ -61,7 +61,7 @@ export function formatTable(
  */
 function terminalText(value: string): string {
   // eslint-disable-next-line no-control-regex -- the class names the characters to escape.
-  return value.replaceAll(/[\u0000-\u001f\u007f-\u009f]/g, (character) => {
+  return value.replaceAll(/[\u0000-\u001f\u007f-\u009f\p{Bidi_Control}]/gu, (character) => {
     if (character === "\n") return "\\n";
     if (character === "\r") return "\\r";
     if (character === "\t") return "\\t";
@@ -208,6 +208,7 @@ export function failuresTableRows(items: readonly DeadLetter[]): string[][] {
 
 export const WORKERS_TABLE_HEADERS = [
   "WORKER",
+  "NAME",
   "HOST",
   "PID",
   "QUEUE",
@@ -219,12 +220,13 @@ export const WORKERS_TABLE_HEADERS = [
 
 export function workersTableRows(workers: readonly WorkerRegistryEntry[]): string[][] {
   return workers.map((worker) => [
-    worker.workerId,
-    truncate(worker.hostname, 24),
+    terminalText(worker.workerId),
+    terminalText(worker.workerName ?? ""),
+    terminalText(truncate(worker.hostname, 24)),
     String(worker.pid),
-    worker.queues.join(", "),
+    terminalText(worker.queues.join(", ")),
     `${worker.activeSlots}/${worker.concurrency}`,
-    worker.paused ? `yes${worker.pausedBy ? ` (${worker.pausedBy})` : ""}` : "no",
+    worker.paused ? `yes${worker.pausedBy ? ` (${terminalText(worker.pausedBy)})` : ""}` : "no",
     worker.draining ? "yes" : "no",
     formatTimestamp(worker.lastHeartbeatAt),
   ]);

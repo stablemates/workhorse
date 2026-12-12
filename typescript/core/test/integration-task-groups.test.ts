@@ -117,7 +117,7 @@ describe("task groups", () => {
 
     let seen: TaskGroupLink | null = null;
     let payload: unknown;
-    const worker = new Worker(queue, { queue: "ctx-cb", workerId: "ctx-worker" });
+    const worker = new Worker(queue, { queue: "ctx-cb", workerName: "ctx-worker" });
     worker.handle("report", async (value, context) => {
       payload = value;
       seen = await context.taskGroup.get();
@@ -172,7 +172,7 @@ describe("task groups", () => {
       details: { reason: "sealed" },
     });
 
-    const worker = new Worker(queue, { queue: "member-add", workerId: "member-add-worker" });
+    const worker = new Worker(queue, { queue: "member-add", workerName: "member-add-worker" });
     worker.handle("member", async (payload: number, context) => {
       if (payload === 1) await context.taskGroup.add([member("member-add", 10)]);
       return null;
@@ -206,7 +206,7 @@ describe("task groups", () => {
     const { group } = await queue.taskGroup({}, (builder) =>
       builder.add([member("default-add", 1)]),
     );
-    const worker = new Worker(queue, { queue: "default-add", workerId: "default-add-worker" });
+    const worker = new Worker(queue, { queue: "default-add", workerName: "default-add-worker" });
     worker.handle("member", async (_payload: number, context) => {
       // The request names no queue, so the added member goes to the queue of its member task.
       await context.taskGroup.add([

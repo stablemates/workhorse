@@ -771,7 +771,7 @@ describe.each(integrationProviders)("$name built-package conformance", (provider
     const claim = vi.spyOn(provider.adapter.queue, "claimMany");
     const worker = provider.adapter
       .createWorker({
-        workerId: `${provider.name}-notification-worker`,
+        workerName: `${provider.name}-notification-worker`,
         pollMs: 15_000,
         registryIntervalMs: 0,
       })

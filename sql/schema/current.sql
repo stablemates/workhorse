@@ -708,11 +708,6 @@ CREATE TABLE IF NOT EXISTS workhorse.worker_registry (
   -- cannot tell "still running" from "started again" and the pause flag would be either
   -- indefinitely sticky or cleared by the very next heartbeat.
   instance_id uuid NOT NULL,
-  -- Where this worker is running, recorded independently of what it is called.
-  --
-  -- Identity and placement are different questions. A deployment that configures a stable
-  -- `workerId` gets a recognizable name but would otherwise lose any trace of which host or
-  -- process it lives on, which is the first thing an operator asks about a busy worker.
   hostname text NOT NULL CHECK (hostname <> ''),
   pid integer NOT NULL CHECK (pid > 0),
   -- The first queue remains materialized for callers of the version 1 registration contract.
@@ -767,7 +762,8 @@ CREATE TABLE IF NOT EXISTS workhorse.worker_registry (
   ),
   sdk_version text CHECK (
     sdk_version IS NULL OR (sdk_version <> '' AND char_length(sdk_version) <= 64)
-  )
+  ),
+  worker_name text CHECK (worker_name IS NULL OR octet_length(worker_name) BETWEEN 1 AND 256)
 );
 
 CREATE INDEX IF NOT EXISTS worker_registry_heartbeat_idx
@@ -10873,7 +10869,7 @@ $$;
 -- may be NULL, because the SQL protocol is callable directly and a client that reports nothing is
 -- a fact to record rather than a caller to reject. `worker_client_protocols_v1` keeps those rows
 -- in their own group for exactly that reason.
-CREATE OR REPLACE FUNCTION workhorse.register_worker_v1(
+CREATE OR REPLACE FUNCTION workhorse.register_worker_v2(
   p_worker_id text,
   p_instance_id uuid,
   p_hostname text,
@@ -10891,7 +10887,8 @@ CREATE OR REPLACE FUNCTION workhorse.register_worker_v1(
   p_draining boolean,
   p_client_protocol_version integer,
   p_sdk_language text,
-  p_sdk_version text
+  p_sdk_version text,
+  p_worker_name text
 )
 RETURNS boolean
 LANGUAGE plpgsql
@@ -10900,6 +10897,9 @@ DECLARE
   v_paused boolean;
   v_tombstone workhorse.worker_pause_tombstone%ROWTYPE;
 BEGIN
+  IF octet_length(p_worker_name) NOT BETWEEN 1 AND 256 THEN
+    RAISE EXCEPTION 'worker name must contain 1 to 256 UTF-8 bytes';
+  END IF;
   IF p_worker_id IS NULL OR p_worker_id = '' THEN
     RAISE EXCEPTION 'worker_id must not be empty';
   END IF;
@@ -10951,15 +10951,16 @@ BEGIN
     (worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name,
      concurrency, lease_ms, heartbeat_ms,
      poll_ms, maintenance_interval_ms, maintenance_routine_poll_ms, registry_interval_ms,
-     active_slots, draining, client_protocol_version, sdk_language, sdk_version)
+     active_slots, draining, client_protocol_version, sdk_language, sdk_version, worker_name)
   VALUES (p_worker_id, p_instance_id, p_hostname, p_pid, p_queue_names, p_schedule_namespaces,
           p_queue_names[1], p_concurrency,
           p_lease_ms, p_heartbeat_ms, p_poll_ms, p_maintenance_interval_ms,
           p_maintenance_routine_poll_ms, p_registry_interval_ms,
           COALESCE(p_active_slots, 0), COALESCE(p_draining, false),
-          p_client_protocol_version, p_sdk_language, p_sdk_version)
+          p_client_protocol_version, p_sdk_language, p_sdk_version, p_worker_name)
   ON CONFLICT (worker_id) DO UPDATE
     SET instance_id = EXCLUDED.instance_id,
+        worker_name = EXCLUDED.worker_name,
         hostname = EXCLUDED.hostname,
         pid = EXCLUDED.pid,
         queue_names = EXCLUDED.queue_names,
@@ -11040,6 +11041,37 @@ BEGIN
 
   RETURN v_paused;
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.register_worker_v1(
+  p_worker_id text,
+  p_instance_id uuid,
+  p_hostname text,
+  p_pid integer,
+  p_queue_names text[],
+  p_schedule_namespaces text[],
+  p_concurrency integer,
+  p_lease_ms integer,
+  p_heartbeat_ms integer,
+  p_poll_ms integer,
+  p_maintenance_interval_ms integer,
+  p_maintenance_routine_poll_ms integer,
+  p_registry_interval_ms integer,
+  p_active_slots integer,
+  p_draining boolean,
+  p_client_protocol_version integer,
+  p_sdk_language text,
+  p_sdk_version text
+)
+RETURNS boolean
+LANGUAGE sql
+AS $$
+  SELECT workhorse.register_worker_v2(
+    p_worker_id, p_instance_id, p_hostname, p_pid, p_queue_names, p_schedule_namespaces,
+    p_concurrency, p_lease_ms, p_heartbeat_ms, p_poll_ms, p_maintenance_interval_ms,
+    p_maintenance_routine_poll_ms, p_registry_interval_ms, p_active_slots, p_draining,
+    p_client_protocol_version, p_sdk_language, p_sdk_version, NULL
+  );
 $$;
 
 -- Remove one worker registration during graceful shutdown. A worker that is killed instead simply
@@ -24022,7 +24054,7 @@ CREATE OR REPLACE VIEW workhorse.dashboard_worker_registry_v1 AS
   SELECT worker_id, hostname, pid, queue_name, concurrency, lease_ms, heartbeat_ms, poll_ms,
          maintenance_interval_ms, maintenance_routine_poll_ms, registry_interval_ms, active_slots,
          draining, paused, started_at, last_heartbeat_at, queue_names, schedule_namespaces,
-         client_protocol_version, sdk_language, sdk_version
+         client_protocol_version, sdk_language, sdk_version, worker_name
     FROM workhorse.worker_registry;
 
 -- The number of task rows, estimated as the planner estimates a table. ANALYZE and VACUUM store
@@ -25133,7 +25165,7 @@ BEGIN
          AND worker_id IN (SELECT id FROM fleet)
        GROUP BY worker_id
     ), workers AS (
-      SELECT fleet.id, registry.worker_id IS NOT NULL AS registered,
+      SELECT fleet.id, registry.worker_name, registry.worker_id IS NOT NULL AS registered,
              registry.hostname, registry.pid, registry.queue_names, registry.schedule_namespaces,
              registry.concurrency,
              registry.active_slots, registry.draining, registry.paused, registry.started_at,
@@ -25155,7 +25187,7 @@ BEGIN
       'canManageWorkers', COALESCE((p_input->>'canManageWorkers')::boolean, false),
       'workers', COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
-          'id', id, 'queues', COALESCE(to_jsonb(queue_names), '[]'::jsonb),
+          'id', id, 'workerName', worker_name, 'queues', COALESCE(to_jsonb(queue_names), '[]'::jsonb),
           'scheduleNamespaces', COALESCE(to_jsonb(schedule_namespaces), '[]'::jsonb),
           'hostname', hostname, 'pid', pid, 'activeTasks', active_tasks,
           'concurrency', concurrency, 'activeSlots', active_slots,
@@ -26114,7 +26146,7 @@ AS $$
       ) stat
   ), workers AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
-             'id', worker_id,
+             'id', worker_id, 'workerName', worker_name,
              'queue', queue_names[1],
              'queues', to_jsonb(queue_names),
              'concurrency', concurrency,
@@ -29550,10 +29582,12 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (117, 'let a handler stop refill of a named budget'),
   (118, 'report the source of a redrive task type refusal and check new copies in dry runs'),
   (119, 'charge the full cost of a named budget at claim'),
-  (120, 'validate the budget cost of each task')
+  (120, 'validate the budget cost of each task'),
+  (121, 'add worker names to registration and dashboard reads'),
+  (122, 'validate worker names')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (120) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (122) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

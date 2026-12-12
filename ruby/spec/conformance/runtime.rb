@@ -146,7 +146,7 @@ module Conformance
       error.set_backtrace([]) unless declared["declaresStack"]
       sent = []
       with_pool do |pool|
-        subject = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{name}", polling_only: true,
+        subject = W::Worker.new(pool, queues: [name], worker_name: "ruby-#{name}", polling_only: true,
           disable_registry: true).handle("protocol.failure") { raise error }
         # PostgreSQL also redacts, so the envelope is checked before it leaves the worker.
         wrap_rows(subject) do |original, sql, params|
@@ -564,7 +564,7 @@ module Conformance
         end
       end
       with_pool(on_connect: hold_listen) do |pool|
-        subject = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}", disable_registry: true,
+        subject = W::Worker.new(pool, queues: [name], worker_name: "ruby-#{fixture["id"]}", disable_registry: true,
           shutdown_grace: JOIN_GRACE).handle(fixture["taskType"]) do |payload|
             handled << payload["task"]
             nil
@@ -865,7 +865,7 @@ module Conformance
       started = Concurrent::Array.new
       with_pool(6) do |pool|
         # The hot queue comes first, so the first plain claim asks it and its completions refill.
-        subject = W::Worker.new(pool, queues: [hot, cold], worker_id: "ruby-#{fixture["id"]}", polling_only: true,
+        subject = W::Worker.new(pool, queues: [hot, cold], worker_name: "ruby-#{fixture["id"]}", polling_only: true,
           disable_registry: true, concurrency: fixture["concurrency"], shutdown_grace: JOIN_GRACE)
           .handle(fixture["taskType"]) do |_payload, context|
           started << context.task.queue
@@ -899,7 +899,7 @@ module Conformance
       hot_starts = Concurrent::AtomicFixnum.new
       counts = nil
       with_pool(8) do |pool|
-        subject = W::Worker.new(pool, queues: [hot, cold], worker_id: "ruby-#{fixture["id"]}", polling_only: true,
+        subject = W::Worker.new(pool, queues: [hot, cold], worker_name: "ruby-#{fixture["id"]}", polling_only: true,
           disable_registry: true, poll_interval: fixture["pollMs"] / 1000.0, concurrency: fixture["concurrency"],
           shutdown_grace: JOIN_GRACE)
           .handle(fixture["taskType"]) do |_payload, _context|
@@ -1045,7 +1045,7 @@ module Conformance
       task_id = queue.enqueue(fixture["taskType"], {"index" => 1}, queue: name).task_id
       handled = Concurrent::Array.new
       with_pool do |pool|
-        older = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}-older", polling_only: true,
+        older = W::Worker.new(pool, queues: [name], worker_name: "ruby-#{fixture["id"]}-older", polling_only: true,
           disable_registry: true, lease: fixture["leaseMs"] / 1000.0, poll_interval: fixture["pollMs"] / 1000.0)
           .handle(fixture["registeredTaskType"]) { nil }
         evidence = lambda do
@@ -1070,7 +1070,7 @@ module Conformance
           "after the next pass the task had #{releases} release events")
         expect_state(task_id, fixture["expectedAfterRelease"])
 
-        newer = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}-newer", polling_only: true,
+        newer = W::Worker.new(pool, queues: [name], worker_name: "ruby-#{fixture["id"]}-newer", polling_only: true,
           disable_registry: true, lease: fixture["leaseMs"] / 1000.0).handle(fixture["taskType"]) do |payload|
           handled << payload
           nil
@@ -1117,7 +1117,7 @@ module Conformance
 
     # A listening worker with the slots of the fixture and a handler only for registeredTaskType.
     def release_worker(pool, name, fixture)
-      W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}", disable_registry: true,
+      W::Worker.new(pool, queues: [name], worker_name: "ruby-#{fixture["id"]}", disable_registry: true,
         concurrency: fixture["concurrency"], lease: fixture["leaseMs"] / 1000.0,
         poll_interval: fixture["pollMs"] / 1000.0, shutdown_grace: JOIN_GRACE)
         .handle(fixture["registeredTaskType"]) { nil }
@@ -1195,7 +1195,7 @@ module Conformance
         end
         succeeded = -> { Integer(value(fixture["succeededQuery"], name, fixture["registeredTaskType"]), 10) }
         with_pool do |pool|
-          subject = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}-#{tier}", disable_registry: true,
+          subject = W::Worker.new(pool, queues: [name], worker_name: "ruby-#{fixture["id"]}-#{tier}", disable_registry: true,
             concurrency: fixture["concurrency"], lease: fixture["leaseMs"] / 1000.0,
             poll_interval: fixture["pollMs"] / 1000.0, shutdown_grace: JOIN_GRACE)
             .handle(fixture["registeredTaskType"]) { nil }
@@ -1689,7 +1689,7 @@ module Conformance
         handled = Concurrent::AtomicFixnum.new
         statuses = Concurrent::Array.new
         with_pool do |pool|
-          subject = W::Worker.new(pool, queues: [name], worker_id: "ruby-#{fixture["id"]}-#{cause}",
+          subject = W::Worker.new(pool, queues: [name], worker_name: "ruby-#{fixture["id"]}-#{cause}",
             polling_only: true, disable_registry: true, poll_interval: 0.005, lease: fixture["leaseMs"] / 1000.0,
             heartbeat: fixture["heartbeatMs"] / 1000.0, maintenance_interval: ONE_TICK_INTERVAL)
           subject.handle(fixture["taskType"]) do
@@ -1744,7 +1744,7 @@ module Conformance
     def queue_name(fixture) = "runtime-#{fixture["id"]}"
 
     def worker(pool, fixture, **options)
-      W::Worker.new(pool, queues: [queue_name(fixture)], worker_id: "ruby-#{fixture["id"]}", polling_only: true,
+      W::Worker.new(pool, queues: [queue_name(fixture)], worker_name: "ruby-#{fixture["id"]}", polling_only: true,
         disable_registry: true, poll_interval: 0.005, **options)
     end
 

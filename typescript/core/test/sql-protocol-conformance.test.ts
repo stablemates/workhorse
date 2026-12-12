@@ -242,7 +242,7 @@ async function executeBatchRuntimeFixture(
   }
   const seen: string[] = [];
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     concurrency: fixture.concurrency,
     retryDelayMs: 0,
@@ -285,7 +285,7 @@ async function executeSuspensionReplayRuntimeFixture(
   let checkpointOperations = 0;
   const seen: string[] = [];
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     maintenanceIntervalMs: 100,
   })
@@ -349,7 +349,7 @@ async function executeSuspensionRaceRuntimeFixture(
   const handlerSignal = deferred<AbortSignal>();
   let runsAfterWait = 0;
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -416,7 +416,7 @@ async function executeCooperativeCancellationRuntimeFixture(
   const started = deferred();
   let abortReason: unknown;
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -527,7 +527,7 @@ async function executeExpirationRuntimeFixture(
   const handled: { id: string; attempt: number }[] = [];
   const handlerSignals: AbortSignal[] = [];
   const worker = new Worker(earlyTimerQueue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -673,7 +673,7 @@ async function executeLeaseLossRuntimeFixture(
     return heartbeatMany(...arguments_);
   });
   const worker = new Worker(withoutHeartbeatReservation(queue), {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -759,7 +759,7 @@ async function executeRefusedCompletionRuntimeFixture(
     // With an interval of one hour, only the tick before the claim runs. A later tick could settle
     // the changed boundary before the completion write.
     const worker = new Worker(queue, {
-      workerId: `runtime-${fixture.id}-${testCase.cause}`,
+      workerName: `runtime-${fixture.id}-${testCase.cause}`,
       queue: queueName,
       leaseMs: fixture.leaseMs,
       heartbeatMs: fixture.heartbeatMs,
@@ -854,7 +854,7 @@ async function executeHeartbeatCadenceRuntimeFixture(
     },
   });
   const worker = new Worker(delayedHeartbeatQueue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -925,7 +925,7 @@ async function executePollCadenceRuntimeFixture(
   const handled = deferred<void>();
   // The polling wrapper has no pool to lend a heartbeat connection from.
   const worker = new Worker(unreservedQueue(queue), {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     pollMs: fixture.pollMs,
     registryIntervalMs: 0,
@@ -1031,7 +1031,7 @@ async function executeSubscriptionRecoveryRuntimeFixture(
   const queue = new Queue(pool as unknown as Queryable);
   const handled: string[] = [];
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     registryIntervalMs: 0,
   }).handle(fixture.taskType, (payload) => {
@@ -1176,7 +1176,7 @@ async function executeGracefulDrainRuntimeFixture(
   );
   const releaseHandlers = deferred();
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     concurrency: fixture.concurrency,
     pollMs: 1,
@@ -1262,7 +1262,7 @@ async function executeSlotRefillRuntimeFixture(
   const started: Array<() => void> = [];
   let openHandlers = false;
   const worker = new Worker(unreservedQueue(queue), {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     concurrency: fixture.concurrency,
     registryIntervalMs: 0,
@@ -1348,7 +1348,7 @@ async function executeMissingHandlerRuntimeFixture(
   const queueName = `runtime-${fixture.id}`;
   const id = await queue.enqueue(fixture.taskType, { index: 1 }, { queue: queueName });
   const older = new Worker(queue, {
-    workerId: `runtime-${fixture.id}-older`,
+    workerName: `runtime-${fixture.id}-older`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     pollMs: fixture.pollMs,
@@ -1379,7 +1379,7 @@ async function executeMissingHandlerRuntimeFixture(
 
   const handled: unknown[] = [];
   const newer = new Worker(queue, {
-    workerId: `runtime-${fixture.id}-newer`,
+    workerName: `runtime-${fixture.id}-newer`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     registryIntervalMs: 0,
@@ -1404,7 +1404,7 @@ async function executeReleaseWaitRuntimeFixture(
   const id = await queue.enqueue(fixture.taskType, {}, { queue: queueName });
   // The worker listens on its queue, so each release wakes it. It has no handler for the task.
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     concurrency: fixture.concurrency,
     leaseMs: fixture.leaseMs,
@@ -1472,7 +1472,7 @@ async function executeReleaseRunRuntimeFixture(
   }
   const handled = await queue.enqueue(fixture.registeredTaskType, {}, { queue: queueName });
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     concurrency: fixture.concurrency,
     leaseMs: fixture.leaseMs,
@@ -1563,7 +1563,7 @@ async function executeTypeFilteredClaimRuntimeFixture(
         ])
       ).rows[0]!.succeeded;
     const worker = new Worker(queue, {
-      workerId: `runtime-${fixture.id}-${tier}`,
+      workerName: `runtime-${fixture.id}-${tier}`,
       queue: queueName,
       concurrency: fixture.concurrency,
       leaseMs: fixture.leaseMs,
@@ -1603,7 +1603,7 @@ async function executeJsonRoundTripRuntimeFixture(
   const id = await queue.enqueue(fixture.taskType, fixture.payload as Json, { queue: queueName });
   const received: unknown[] = [];
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     registryIntervalMs: 0,
   }).handle(fixture.taskType, async (payload) => {
@@ -1674,7 +1674,7 @@ async function executeCheckpointNoValueRuntimeFixture(
   let handlerRuns = 0;
   const checkpointValues: unknown[] = [];
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     registryIntervalMs: 0,
   }).handle(fixture.taskType, async (_payload, context) => {
@@ -1726,7 +1726,7 @@ async function executeOversizedResultRuntimeFixture(
     retryPolicy: { type: "fixed", delayMs: 0 },
   });
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     registryIntervalMs: 0,
   }).handle(fixture.taskType, async (zeros) => Array.from({ length: zeros as number }, () => 0));
@@ -1763,7 +1763,7 @@ async function executeOversizedCheckpointRuntimeFixture(
   let operations = 0;
   let handlerRuns = 0;
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     registryIntervalMs: 0,
   }).handle(fixture.taskType, async (zeros, context) => {
@@ -1812,7 +1812,7 @@ async function executeResultContractFailureRuntimeFixture(
     retryPolicy: { type: "fixed", delayMs: 0 },
   });
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     registryIntervalMs: 0,
   }).handle(fixture.taskType, async (payload) => payload);
@@ -1860,7 +1860,7 @@ async function executeShutdownCancellationRuntimeFixture(
   const started = deferred();
   let reason: unknown;
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     pollMs: 1,
     registryIntervalMs: 0,
@@ -2010,7 +2010,7 @@ async function executeQueueFairnessRuntimeFixture(
   );
   const started: string[] = [];
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queues: [hot, cold],
     concurrency: fixture.concurrency,
     registryIntervalMs: 0,
@@ -2056,7 +2056,7 @@ async function executeQueueFairnessCostRuntimeFixture(
   const counts = await withInjectedFunctionBody(database, fixture.injection, async () => {
     let hotStarts = 0;
     const worker = new Worker(queue, {
-      workerId: `runtime-${fixture.id}`,
+      workerName: `runtime-${fixture.id}`,
       queues: [hot, cold],
       concurrency: fixture.concurrency,
       pollMs: fixture.pollMs,
@@ -2115,7 +2115,7 @@ async function executeHeartbeatBusyRuntimeFixture(
   const release = deferred();
   let cancellations = 0;
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -2257,7 +2257,7 @@ async function executeHeartbeatFailureRuntimeFixture(
   const release = deferred();
   let cancellations = 0;
   const worker = new Worker(queue, {
-    workerId: `runtime-${fixture.id}`,
+    workerName: `runtime-${fixture.id}`,
     queue: queueName,
     leaseMs: fixture.leaseMs,
     heartbeatMs: fixture.heartbeatMs,
@@ -2336,7 +2336,7 @@ async function executeMaintenancePhaseErrorRuntimeFixture(
     const id = await queue.enqueue(fixture.taskType, {}, { queue: queueName });
     const telemetry: string[] = [];
     const worker = new Worker(queue, {
-      workerId: `runtime-${fixture.id}`,
+      workerName: `runtime-${fixture.id}`,
       queue: queueName,
       maintenanceIntervalMs: 100,
       registryIntervalMs: 0,
@@ -2399,7 +2399,7 @@ async function executeTracePropagationRuntimeFixture(
     expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/);
 
     const worker = new Worker(queue, {
-      workerId: `runtime-${fixture.id}`,
+      workerName: `runtime-${fixture.id}`,
       queue: queueName,
       registryIntervalMs: 0,
     }).handle(fixture.taskType, () => null);
@@ -2700,7 +2700,7 @@ describe("SQL protocol conformance fixtures", () => {
     expect(fixtures.compatibility).toContainEqual(
       expect.objectContaining({ id: "current", compatible: true }),
     );
-    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(28);
+    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(29);
   });
 
   // Recreating the compatibility database mid-test waits on the same cluster-wide checkpoint

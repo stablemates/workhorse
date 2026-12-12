@@ -28,10 +28,10 @@ class OperationsExamplesTest {
       String incidentId = "java-" + UUID.randomUUID();
       OperationsExamples.Pause pause =
           new OperationsExamples(dataSource)
-              .pauseWorker(new OperationsActor("dana@example.com"), incidentId);
+              .pauseWorker(new OperationsActor("dana@example.com"), incidentId, worker.workerId());
       assertTrue(
           pause.workers().stream()
-              .anyMatch(candidate -> candidate.workerId().equals("billing-worker-1")));
+              .anyMatch(candidate -> candidate.workerId().equals(worker.workerId())));
       WorkerPauseResult result = pause.result().orElseThrow();
       assertTrue(result.paused());
       assertEquals("dana@example.com", result.pausedBy());
@@ -45,14 +45,14 @@ class OperationsExamplesTest {
     Worker worker =
         Worker.builder(dataSource)
             .queues("operations-pause")
-            .workerId("billing-worker-1")
+            .workerName("billing-worker-1")
             .registryInterval(Duration.ofMillis(200))
             .build();
     worker.start();
     Admin admin = new Admin(ConnectionSource.of(dataSource));
     long deadline = System.nanoTime() + ExampleDatabase.WAIT.toNanos();
     while (admin.listWorkers().stream()
-        .noneMatch(candidate -> candidate.workerId().equals("billing-worker-1"))) {
+        .noneMatch(candidate -> candidate.workerId().equals(worker.workerId()))) {
       assertTrue(System.nanoTime() < deadline, "billing-worker-1 registers");
       Thread.sleep(50);
     }

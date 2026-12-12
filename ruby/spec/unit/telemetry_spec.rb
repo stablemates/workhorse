@@ -456,7 +456,7 @@ RSpec.describe "The worker log events" do
     end
 
     def worker(pool, **options)
-      W::Worker.new(pool, queues: %w[mail billing], worker_id: "log-worker", concurrency: 2, polling_only: true,
+      W::Worker.new(pool, queues: %w[mail billing], worker_name: "log-worker", concurrency: 2, polling_only: true,
         logger: logger, **options)
     end
 
@@ -467,16 +467,16 @@ RSpec.describe "The worker log events" do
 
       expect(logger.named("workhorse.handler.registered")).to eq([
         [:debug, "workhorse.handler.registered", "Task handler registered",
-          {"workhorse.worker.id" => "log-worker", "workhorse.task.type" => "send"}],
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.task.type" => "send"}],
         [:debug, "workhorse.handler.registered", "Batch task handler registered",
-          {"workhorse.worker.id" => "log-worker", "workhorse.task.type" => "digest", "workhorse.handler.batch.max_size" => 2,
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.task.type" => "digest", "workhorse.handler.batch.max_size" => 2,
            "workhorse.handler.batch.linger_ms" => 250}]
       ])
     end
 
     it "writes workhorse.worker.registered only on the first registration and on a change of state" do
       paused = "f"
-      pool = pool_class.new { |sql, _params| (sql == W::SqlCatalogue::REGISTER_WORKER_V1) ? [{"paused" => paused}] : [] }
+      pool = pool_class.new { |sql, _params| (sql == W::SqlCatalogue::REGISTER_WORKER_V2) ? [{"paused" => paused}] : [] }
       subject = worker(pool)
       subject.instance_variable_set(:@instance_id, "instance-1")
       3.times { subject.send(:refresh_registration, force: true) }
@@ -485,9 +485,9 @@ RSpec.describe "The worker log events" do
       subject.instance_variable_set(:@draining, true)
       subject.send(:refresh_registration, force: true)
 
-      base = {"workhorse.worker.id" => "log-worker", "workhorse.worker.queues" => %w[mail billing],
+      base = {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.queues" => %w[mail billing],
               "workhorse.worker.concurrency" => 2, "workhorse.worker.active_slots" => 0}
-      expect(pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V1 }).to eq(6)
+      expect(pool.statements.count { |sql, _| sql == W::SqlCatalogue::REGISTER_WORKER_V2 }).to eq(6)
       expect(logger.named("workhorse.worker.registered")).to eq([
         [:debug, "workhorse.worker.registered", "Worker registration changed",
           base.merge("workhorse.worker.draining" => false, "workhorse.worker.paused" => false)],
@@ -501,7 +501,7 @@ RSpec.describe "The worker log events" do
     it "writes workhorse.worker.registered again after a deregistration" do
       pool = pool_class.new do |sql, _params|
         case sql
-        when W::SqlCatalogue::REGISTER_WORKER_V1 then [{"paused" => "f"}]
+        when W::SqlCatalogue::REGISTER_WORKER_V2 then [{"paused" => "f"}]
         when W::SqlCatalogue::DEREGISTER_WORKER_V2 then [{"deregistered" => "t"}]
         else []
         end
@@ -519,7 +519,7 @@ RSpec.describe "The worker log events" do
       deregistered = "t"
       pool = pool_class.new do |sql, _params|
         case sql
-        when W::SqlCatalogue::REGISTER_WORKER_V1 then [{"paused" => "f"}]
+        when W::SqlCatalogue::REGISTER_WORKER_V2 then [{"paused" => "f"}]
         when W::SqlCatalogue::DEREGISTER_WORKER_V2 then [{"deregistered" => deregistered}]
         else []
         end
@@ -534,21 +534,21 @@ RSpec.describe "The worker log events" do
 
       expect(logger.named("workhorse.worker.deregistered")).to eq([
         [:debug, "workhorse.worker.deregistered", "Worker deregistered",
-          {"workhorse.worker.id" => "log-worker", "workhorse.worker.deregistered" => true}],
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.deregistered" => true}],
         [:debug, "workhorse.worker.deregistered", "Worker deregistered",
-          {"workhorse.worker.id" => "log-worker", "workhorse.worker.deregistered" => false}]
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.deregistered" => false}]
       ])
     end
 
     it "writes workhorse.worker.registration_failed with the queues and the error type" do
-      pool = pool_class.new { |sql, _params| raise "never-log-this" if sql == W::SqlCatalogue::REGISTER_WORKER_V1 }
+      pool = pool_class.new { |sql, _params| raise "never-log-this" if sql == W::SqlCatalogue::REGISTER_WORKER_V2 }
       subject = worker(pool, on_registration_error: ->(_error) {})
       subject.instance_variable_set(:@instance_id, "instance-1")
       subject.send(:refresh_registration, force: true)
 
       expect(logger.named("workhorse.worker.registration_failed")).to eq([
         [:info, "workhorse.worker.registration_failed", "Worker registration failed",
-          {"workhorse.worker.id" => "log-worker", "workhorse.worker.queues" => %w[mail billing],
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.queues" => %w[mail billing],
            "error.type" => "RuntimeError"}]
       ])
       expect(logger.records.join).not_to include("never-log-this")
@@ -556,7 +556,7 @@ RSpec.describe "The worker log events" do
 
     it "writes a remote pause and resume with the queues of the worker" do
       paused = "f"
-      pool = pool_class.new { |sql, _params| (sql == W::SqlCatalogue::REGISTER_WORKER_V1) ? [{"paused" => paused}] : [] }
+      pool = pool_class.new { |sql, _params| (sql == W::SqlCatalogue::REGISTER_WORKER_V2) ? [{"paused" => paused}] : [] }
       subject = worker(pool)
       subject.instance_variable_set(:@instance_id, "instance-1")
       subject.send(:refresh_registration, force: true)
@@ -565,7 +565,7 @@ RSpec.describe "The worker log events" do
       paused = "f"
       subject.send(:refresh_registration, force: true)
 
-      attributes = {"workhorse.worker.id" => "log-worker", "workhorse.worker.queues" => %w[mail billing]}
+      attributes = {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.queues" => %w[mail billing]}
       expect(logger.named("workhorse.worker.paused")).to eq([
         [:info, "workhorse.worker.paused", "Worker paused remotely", attributes]
       ])
@@ -576,11 +576,12 @@ RSpec.describe "The worker log events" do
 
     it "writes workhorse.task.claimed with the queue of the task" do
       claimed = Struct.new(:id, :type, :attempt, :queue).new(task, "send", 1, "mail")
-      worker(pool_class.new).send(:record_claimed, "mail", Process.clock_gettime(Process::CLOCK_MONOTONIC), [claimed])
+      subject = worker(pool_class.new)
+      subject.send(:record_claimed, "mail", Process.clock_gettime(Process::CLOCK_MONOTONIC), [claimed])
 
       expect(logger.named("workhorse.task.claimed")).to eq([
         [:debug, "workhorse.task.claimed", "Task claimed",
-          {"workhorse.worker.id" => "log-worker", "workhorse.task.id" => task, "workhorse.task.type" => "send",
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.task.id" => task, "workhorse.task.type" => "send",
            "workhorse.task.attempt" => 1, "workhorse.queue.name" => "mail"}]
       ])
     end
@@ -594,11 +595,12 @@ RSpec.describe "The worker log events" do
          "error" => "{\"message\":\"never-log-this\"}"}
       ]
       pool = pool_class.new { |sql, _params| (sql == W::SqlCatalogue::RUN_MAINTENANCE_V1) ? routines : [] }
-      worker(pool, disable_registry: true).send(:run_maintenance_pass, Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1e6)
+      subject = worker(pool, disable_registry: true)
+      subject.send(:run_maintenance_pass, Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1e6)
 
       expect(logger.named("workhorse.maintenance.completed")).to eq([["history_retention", 4], ["terminal_storage", 0]].map { |phase, rows|
         [:info, "workhorse.maintenance.completed", "Maintenance phase completed",
-          {"workhorse.worker.id" => "log-worker", "workhorse.maintenance.operation" => "background_routines",
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.maintenance.operation" => "background_routines",
            "workhorse.maintenance.phase" => phase, "workhorse.maintenance.rows_affected" => rows,
            "workhorse.maintenance.skipped_lock" => false}]
       })
@@ -618,7 +620,7 @@ RSpec.describe "The worker log events" do
       subject.stop
       runner.join(10)
 
-      queues = {"workhorse.worker.id" => "log-worker", "workhorse.worker.queues" => %w[mail billing]}
+      queues = {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.queues" => %w[mail billing]}
       expect(logger.named("workhorse.worker.started")).to eq([
         [:info, "workhorse.worker.started", "Worker started", queues.merge("workhorse.worker.concurrency" => 2)]
       ])
@@ -648,7 +650,7 @@ RSpec.describe "The worker log events" do
     it "writes workhorse.worker.started before the first workhorse.worker.registered" do
       pool = FakeLendingPool.new do |sql, _params|
         case sql
-        when W::SqlCatalogue::REGISTER_WORKER_V1 then [{"paused" => "f"}]
+        when W::SqlCatalogue::REGISTER_WORKER_V2 then [{"paused" => "f"}]
         when W::SqlCatalogue::DEREGISTER_WORKER_V2 then [{"deregistered" => "t"}]
         else []
         end
@@ -709,7 +711,7 @@ RSpec.describe "The worker log events" do
 
       expect(logger.named("workhorse.worker.polling_only")).to eq([
         [:warn, "workhorse.worker.polling_only", "Worker has no notification listener and dispatches by polling",
-          {"workhorse.worker.id" => "log-worker", "workhorse.worker.queues" => %w[mail billing],
+          {"workhorse.worker.id" => subject.worker_id, "workhorse.worker.queues" => %w[mail billing],
            "workhorse.worker.pool_max_size" => 3}]
       ])
     end

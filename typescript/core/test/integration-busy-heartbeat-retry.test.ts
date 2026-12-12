@@ -214,7 +214,7 @@ describe("busy heartbeat retry", () => {
     });
     const aborted: string[] = [];
     const worker = new Worker(shared ? unreservedQueue(queue) : queue, {
-      workerId: `busy-retry-${shared ? "shared" : "reserved"}-worker`,
+      workerName: `busy-retry-${shared ? "shared" : "reserved"}-worker`,
       queue: queueName,
       concurrency: 2,
       leaseMs: 30_000,
@@ -315,7 +315,7 @@ describe("busy heartbeat retry", () => {
     let abortedAt = 0;
     let reason: unknown;
     const worker = new Worker(queue, {
-      workerId: "busy-retry-watchdog-worker",
+      workerName: "busy-retry-watchdog-worker",
       queue: queueName,
       leaseMs,
       heartbeatMs,
@@ -379,7 +379,7 @@ describe("busy heartbeat retry", () => {
       release = resolve;
     });
     const worker = new Worker(queue, {
-      workerId: "busy-retry-failed-worker",
+      workerName: "busy-retry-failed-worker",
       queue: queueName,
       leaseMs: 30_000,
       heartbeatMs,
@@ -452,7 +452,7 @@ describe("busy heartbeat retry", () => {
     let claimedUntil: number | undefined;
     let renewedUntil: number | undefined;
     const worker = new Worker(queue, {
-      workerId: "busy-retry-short-worker",
+      workerName: "busy-retry-short-worker",
       queue: queueName,
       leaseMs: 30_000,
       heartbeatMs,
@@ -537,7 +537,7 @@ describe("busy heartbeat retry", () => {
       );
     });
     const worker = new Worker(queue, {
-      workerId: "busy-retry-left-worker",
+      workerName: "busy-retry-left-worker",
       queue: queueName,
       concurrency: 2,
       leaseMs: 30_000,
@@ -606,7 +606,7 @@ describe("busy heartbeat retry", () => {
       await queue.enqueue("scalar", {}, { queue: queueName });
       const scalar = vi.spyOn(queue, "heartbeatStatus");
       const worker = new Worker(unreserved ? unreservedQueue(queue) : queue, {
-        workerId: `busy-retry-no-scalar-${String(unreserved)}`,
+        workerName: `busy-retry-no-scalar-${String(unreserved)}`,
         queue: queueName,
         leaseMs: 1_000,
         // 100 ms is the smallest supported interval. The handler outlasts two rounds.

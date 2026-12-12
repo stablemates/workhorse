@@ -12,7 +12,7 @@ import (
 
 func newReservingWorker(t *testing.T) *Worker {
 	t.Helper()
-	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{Queue: "run-once", WorkerID: "run-once-worker"})
+	worker, err := NewWorker(unconnectedPool(t), WorkerOptions{Queue: "run-once", WorkerName: new("run-once-worker")})
 	if err != nil {
 		t.Fatal(err)
 	}

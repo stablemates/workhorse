@@ -14,7 +14,7 @@ const WORKER_PAUSE_COLUMNS = `worker_id, paused, paused_by, paused_reason,
   floor(extract(epoch FROM last_heartbeat_at) * 1000)::text AS last_heartbeat_at_ms`;
 const SET_WORKER_PAUSED = `SELECT ${WORKER_PAUSE_COLUMNS}
   FROM (${SQL_STATEMENTS["set_worker_paused_v1"]}) registry`;
-const LIST_WORKERS = `SELECT ${WORKER_PAUSE_COLUMNS}, instance_id, hostname, pid, queue_names,
+const LIST_WORKERS = `SELECT ${WORKER_PAUSE_COLUMNS}, worker_name, instance_id, hostname, pid, queue_names,
   schedule_namespaces, queue_name, concurrency, active_slots, draining,
   floor(extract(epoch FROM started_at) * 1000)::text AS started_at_ms
   FROM (${SQL_STATEMENTS["worker_registry__worker_registry"]}) registry
@@ -65,7 +65,7 @@ export class WorkerRegistryModule extends QueueModule {
    */
   async registerWorker(registration: WorkerRegistration): Promise<{ paused: boolean }> {
     const result = await this.context.database.query<{ paused: boolean }>(
-      SQL_STATEMENTS["register_worker_v1"],
+      SQL_STATEMENTS["register_worker_v2"],
       [
         registration.workerId,
         registration.instanceId,
@@ -85,9 +85,10 @@ export class WorkerRegistryModule extends QueueModule {
         PROTOCOL_VERSION,
         SDK_LANGUAGE,
         WORKHORSE_VERSION,
+        registration.workerName ?? null,
       ],
     );
-    const paused = expectOneRow(result, "workhorse.register_worker_v1").paused;
+    const paused = expectOneRow(result, "workhorse.register_worker_v2").paused;
     return { paused };
   }
 
@@ -154,6 +155,7 @@ export class WorkerRegistryModule extends QueueModule {
   async listWorkers(): Promise<WorkerRegistryEntry[]> {
     const result = await this.context.database.query<
       WorkerPauseRow & {
+        worker_name: string | null;
         instance_id: string;
         hostname: string;
         pid: number;
@@ -168,6 +170,7 @@ export class WorkerRegistryModule extends QueueModule {
     >(LIST_WORKERS);
     return result.rows.map((row) =>
       Object.assign(workerPauseResult(row), {
+        workerName: row.worker_name,
         instanceId: row.instance_id,
         hostname: row.hostname,
         pid: row.pid,

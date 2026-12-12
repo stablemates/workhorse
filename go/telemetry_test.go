@@ -49,7 +49,7 @@ func TestGoWorkerMetricsMatchTypeScriptInstrumentCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-metric-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-metric-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func emitGoFailureMetrics(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-catalog-failure", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-catalog-failure"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func emitGoBatchMetrics(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-catalog-batch", Concurrency: 1, LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-catalog-batch"), Concurrency: 1, LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func emitGoRecoveryMetrics(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-catalog-recovery", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-catalog-recovery"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func emitGoHeartbeatFailureMetric(
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-catalog-heartbeat", LeaseDuration: 30 * time.Second,
+		Queue: queueName, WorkerName: new("go-catalog-heartbeat"), LeaseDuration: 30 * time.Second,
 		HeartbeatInterval: 100 * time.Millisecond,
 	})
 	if err != nil {
@@ -333,7 +333,7 @@ func emitGoHeartbeatRoundFailureMetric(
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-catalog-heartbeat-round", LeaseDuration: 30 * time.Second,
+		Queue: queueName, WorkerName: new("go-catalog-heartbeat-round"), LeaseDuration: 30 * time.Second,
 		HeartbeatInterval: 100 * time.Millisecond,
 	})
 	if err != nil {
@@ -376,7 +376,7 @@ func emitGoHeartbeatLateRenewalMetric(
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-catalog-heartbeat-late", LeaseDuration: 3 * time.Second,
+		Queue: queueName, WorkerName: new("go-catalog-heartbeat-late"), LeaseDuration: 3 * time.Second,
 		HeartbeatInterval: 2 * time.Second,
 	})
 	if err != nil {
@@ -440,7 +440,7 @@ func TestGoWorkerMetricsDistinguishRetryFromTerminalFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-failure-metric-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-failure-metric-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -514,7 +514,7 @@ func TestGoWorkerContinuesTypeScriptTraceAndEmitsStructuredLogs(t *testing.T) {
 
 	var logs lockedBuffer
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-telemetry-worker",
+		Queue: queueName, WorkerName: new("go-telemetry-worker"),
 		LeaseDuration: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{
 			Level: slog.LevelDebug,
@@ -622,7 +622,7 @@ func TestGoHandlerSpanDescendsOnlyFromTheTaskTraceContext(t *testing.T) {
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-trace-parent-worker", LeaseDuration: time.Second,
+		Queue: queueName, WorkerName: new("go-trace-parent-worker"), LeaseDuration: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

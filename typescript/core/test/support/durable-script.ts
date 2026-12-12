@@ -62,7 +62,7 @@ export async function runDurableScriptPhase(options: {
     returnedSuspendingCalls: 0,
   };
   const worker = new Worker(queue, {
-    workerId: `${SDK}-${fixture.id}`,
+    workerName: `${SDK}-${fixture.id}`,
     queue: queueName,
     concurrency: 1,
     registryIntervalMs: 0,
@@ -76,7 +76,7 @@ export async function runDurableScriptPhase(options: {
   };
   const childWorker = (childQueueName: string, suffix: string, childTaskType: string) =>
     new Worker(new Queue(pool, childQueueName), {
-      workerId: `${SDK}-${fixture.id}-${suffix}`,
+      workerName: `${SDK}-${fixture.id}-${suffix}`,
       queue: childQueueName,
       concurrency: 1,
       registryIntervalMs: 0,

@@ -122,7 +122,7 @@ class JavaExamplesTest {
     try (Worker worker =
         new WorkerExamples(dataSource, ExampleProcess.mailer(), 3, Duration.ofSeconds(45))
             .withOptions()) {
-      assertEquals("email-worker-1", worker.workerId());
+      assertFalse("email-worker-1".equals(worker.workerId()));
       assertEquals(3, worker.concurrency());
       assertEquals(List.of("email", "billing"), worker.queues());
     }

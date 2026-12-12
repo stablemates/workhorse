@@ -3115,7 +3115,7 @@ pub workhorse::WorkerOptions::retry_delay: core::option::Option<workhorse::Retry
 pub workhorse::WorkerOptions::schedule_catchup_limit: i32
 pub workhorse::WorkerOptions::schedule_namespaces: alloc::vec::Vec<alloc::string::String>
 pub workhorse::WorkerOptions::shutdown_grace_period: core::time::Duration
-pub workhorse::WorkerOptions::worker_id: core::option::Option<alloc::string::String>
+pub workhorse::WorkerOptions::worker_name: core::option::Option<alloc::string::String>
 impl core::clone::Clone for workhorse::WorkerOptions
 pub fn workhorse::WorkerOptions::clone(&self) -> workhorse::WorkerOptions
 impl core::default::Default for workhorse::WorkerOptions
@@ -3165,6 +3165,7 @@ pub workhorse::WorkerRegistryEntry::queues: alloc::vec::Vec<alloc::string::Strin
 pub workhorse::WorkerRegistryEntry::reason: core::option::Option<alloc::string::String>
 pub workhorse::WorkerRegistryEntry::started_at: chrono::datetime::DateTime<chrono::offset::utc::Utc>
 pub workhorse::WorkerRegistryEntry::worker_id: alloc::string::String
+pub workhorse::WorkerRegistryEntry::worker_name: core::option::Option<alloc::string::String>
 impl core::clone::Clone for workhorse::WorkerRegistryEntry
 pub fn workhorse::WorkerRegistryEntry::clone(&self) -> workhorse::WorkerRegistryEntry
 impl core::cmp::Eq for workhorse::WorkerRegistryEntry

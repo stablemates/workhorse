@@ -43,7 +43,7 @@ public final class WorkerExamples {
             .queues("email", "billing")
             .concurrency(workerConcurrency)
             .lease(workerLease)
-            .workerId("email-worker-1")
+            .workerName("email-worker-1")
             .build();
     // docs:end
     return worker;

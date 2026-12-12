@@ -456,7 +456,7 @@ describe("TypeScript landing snippets", () => {
 
   it("operateFleet pauses only billing workers", async () => {
     const workers = ["billing", "email"].map(
-      (name) => new Worker(queue, { queue: name, workerId: `${name}-worker`, pollMs: 20 }),
+      (name) => new Worker(queue, { queue: name, workerName: `${name}-worker`, pollMs: 20 }),
     );
     const running = workers.map((worker) => worker.run());
     try {
@@ -468,7 +468,7 @@ describe("TypeScript landing snippets", () => {
       await runSnippet("operateFleet", { pool: harness.pool, Admin });
 
       const paused = (await admin.listWorkers())
-        .map((entry) => [entry.workerId, entry.paused])
+        .map((entry) => [entry.workerName, entry.paused])
         .toSorted();
       expect(paused).toEqual([
         ["billing-worker", true],

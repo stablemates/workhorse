@@ -72,7 +72,7 @@ class Harness:
             self.contexts.append(context)
             return implementation(payload, context)
 
-        return Worker(self.pool, queue="langgraph-fixture", worker_id=name).handle(
+        return Worker(self.pool, queue="langgraph-fixture", worker_name=name).handle(
             "langgraph.local-note", handle
         )
 

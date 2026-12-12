@@ -1234,7 +1234,7 @@ async function scheduleCadenceJitter(
   let loadTasksStarted = 0;
   let loadTasksCompleted = 0;
   const worker = new Worker(queue, {
-    workerId: `${context.queueName}-worker`,
+    workerName: `${context.queueName}-worker`,
     queue: context.queueName,
     concurrency: 4,
     leaseMs: 5_000,
@@ -1754,7 +1754,7 @@ async function cancellationLifecycle(
   });
   const activeWorker = new Worker(queue, {
     queue: context.queueName,
-    workerId: "cancel-active-worker",
+    workerName: "cancel-active-worker",
     leaseMs: Math.max(200, context.options.leaseMs * 4),
     heartbeatMs: 20,
     pollMs: 1,
@@ -2106,10 +2106,9 @@ async function deadlineTimeoutLifecycle(
 
   let deadlineReason: unknown;
   let deadlineClaim: ClaimedTask | undefined;
-  const deadlineWorkerId = "deadline-active-worker";
   const deadlineWorker = new Worker(queue, {
     queue: context.queueName,
-    workerId: deadlineWorkerId,
+    workerName: "deadline-active-worker",
     leaseMs: 500,
     heartbeatMs: 20,
     pollMs: 1,
@@ -2147,14 +2146,14 @@ async function deadlineTimeoutLifecycle(
   recordInvariant(
     assertions,
     "late completion after deadline terminalization is fenced",
-    await queue.complete(deadlineClaim, deadlineWorkerId, { late: true }),
+    await queue.complete(deadlineClaim, deadlineWorker.id, { late: true }),
     false,
   );
 
   let timeoutReason: unknown;
   const timeoutWorker = new Worker(queue, {
     queue: context.queueName,
-    workerId: "timeout-worker",
+    workerName: "timeout-worker",
     leaseMs: 500,
     heartbeatMs: 20,
     pollMs: 1,
@@ -2672,7 +2671,7 @@ async function crashBeforeCompletion(
     let boundaryHandlerRuns = 0;
     const worker = new Worker(queue, {
       queue: context.queueName,
-      workerId: `crash-${boundary.failpoint}`,
+      workerName: `crash-${boundary.failpoint}`,
       // A Worker requires a lease of at least 100 ms.
       leaseMs: Math.max(100, context.options.leaseMs),
       heartbeatMs: Math.max(1, Math.floor(Math.max(100, context.options.leaseMs) / 2)),
@@ -4176,7 +4175,7 @@ async function workerConcurrency(
     );
     worker = new Worker(unreservedQueue(operationalQueue(probe, context.queueName)), {
       concurrency,
-      workerId: `benchmark-concurrency-${concurrency}`,
+      workerName: `benchmark-concurrency-${concurrency}`,
       leaseMs,
       heartbeatMs,
       pollMs,
@@ -4393,7 +4392,7 @@ async function workerConcurrency(
       for (let workerIndex = 0; workerIndex < shape.workerCount; workerIndex += 1) {
         const worker = new Worker(unreservedQueue(operationalQueue(probe, context.queueName)), {
           concurrency: shape.concurrency,
-          workerId: `benchmark-topology-${profile.name}-${shape.name}-${workerIndex + 1}`,
+          workerName: `benchmark-topology-${profile.name}-${shape.name}-${workerIndex + 1}`,
           leaseMs,
           heartbeatMs,
           pollMs,
@@ -4480,7 +4479,7 @@ async function workerConcurrency(
     unreservedQueue(operationalQueue(firstNullProbe, context.queueName)),
     {
       concurrency: 4,
-      workerId: "benchmark-first-null",
+      workerName: "benchmark-first-null",
       leaseMs,
       heartbeatMs,
       pollMs: 1,
@@ -4516,7 +4515,7 @@ async function workerConcurrency(
   const pauseProbe = new QueryPressureProbe(context.pool);
   const pauseWorker = new Worker(unreservedQueue(operationalQueue(pauseProbe, context.queueName)), {
     concurrency: 4,
-    workerId: "benchmark-pause",
+    workerName: "benchmark-pause",
     leaseMs,
     heartbeatMs,
     pollMs: 1,
@@ -4552,7 +4551,7 @@ async function workerConcurrency(
     unreservedQueue(operationalQueue(shutdownProbe, context.queueName)),
     {
       concurrency: shutdownConcurrency,
-      workerId: "benchmark-shutdown",
+      workerName: "benchmark-shutdown",
       leaseMs,
       heartbeatMs,
       pollMs: 1,
@@ -4660,7 +4659,7 @@ async function batchDispatch(
     );
     worker = new Worker(unreservedQueue(operationalQueue(probe, cohortQueueName)), {
       concurrency: batchMaxSize,
-      workerId: `benchmark-batch-${mode}`,
+      workerName: `benchmark-batch-${mode}`,
       leaseMs,
       heartbeatMs,
       pollMs: 10,
@@ -4862,7 +4861,7 @@ async function batchDispatch(
     policyWorker = new Worker(policyQueue, {
       queue: policyQueueName,
       concurrency: batchMaxSize,
-      workerId: `benchmark-batch-policy-${policy}`,
+      workerName: `benchmark-batch-policy-${policy}`,
       leaseMs,
       heartbeatMs,
       registryIntervalMs: 0,
@@ -4927,14 +4926,13 @@ async function batchDispatch(
     { maxAttempts: 2 },
   );
   const peerId = await recoveryQueue.enqueue("batch-recovery", { member: "peer" });
-  const recoveryWorkerId = "benchmark-batch-recovery";
   let staleClaim: ClaimedTask | undefined;
   let recoveredMembers = 0;
   let replacementFenceAdvanced = false;
   const recoveryWorker = new Worker(recoveryQueue, {
     queue: recoveryQueueName,
     concurrency: 2,
-    workerId: recoveryWorkerId,
+    workerName: "benchmark-batch-recovery",
     leaseMs,
     heartbeatMs: leaseMs - 1,
     registryIntervalMs: 0,
@@ -4964,7 +4962,7 @@ async function batchDispatch(
     },
   );
   await recoveryWorker.runOnce();
-  const staleCompletionAccepted = await recoveryQueue.complete(staleClaim!, recoveryWorkerId, {
+  const staleCompletionAccepted = await recoveryQueue.complete(staleClaim!, recoveryWorker.id, {
     source: "stale",
   });
   const [recoveredTask, peerTask, recoveryHealth] = await Promise.all([
@@ -5254,7 +5252,7 @@ async function notificationDispatch(
     // The polling cohort's query-only database cannot lend a heartbeat connection. Both cohorts
     // heartbeat through the probe, so they differ only in notification support.
     const worker = new Worker(unreservedQueue(workerQueue), {
-      workerId: `benchmark-notification-${notifications ? "assisted" : "polling"}`,
+      workerName: `benchmark-notification-${notifications ? "assisted" : "polling"}`,
       pollMs: notifications ? notificationFallbackMs : pollingFallbackMs,
       registryIntervalMs: 0,
     }).handle("notification-dispatch", () => {
@@ -5551,7 +5549,7 @@ async function checkpointReplay(
     const replayHandlerMs: number[] = [];
     // The probe has no connect(), so heartbeats share it and appear as other statements.
     const worker = new Worker(unreservedQueue(queue), {
-      workerId: `benchmark-checkpoint-replay-${count}`,
+      workerName: `benchmark-checkpoint-replay-${count}`,
       leaseMs,
       heartbeatMs: leaseMs / 4,
       pollMs: 1,
@@ -5974,7 +5972,7 @@ async function hotGroupRun(
       workerList.push(
         new Worker(operationalQueue(pool, context.queueName), {
           concurrency,
-          workerId: `benchmark-hot-task-group-${index}`,
+          workerName: `benchmark-hot-task-group-${index}`,
           leaseMs: 60_000,
           heartbeatMs: 15_000,
           pollMs: 10,

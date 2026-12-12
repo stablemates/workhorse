@@ -44,7 +44,7 @@ impl Harness {
         let pool = deadpool_postgres::Pool::builder(manager).max_size(4).build().unwrap();
         let options = WorkerOptions {
             queues: vec![QUEUE.into()],
-            worker_id: Some(worker_id.into()),
+            worker_name: Some(worker_id.into()),
             polling_only: true,
             poll_interval: Some(Duration::from_millis(20)),
             ..WorkerOptions::default()
@@ -320,7 +320,7 @@ async fn the_lease_watchdog_record_names_its_task() {
     let pool = deadpool_postgres::Pool::builder(manager).max_size(4).build().unwrap();
     let options = WorkerOptions {
         queues: vec![QUEUE.into()],
-        worker_id: Some("worker-log-watchdog".into()),
+        worker_name: Some("worker-log-watchdog".into()),
         polling_only: true,
         poll_interval: Some(Duration::from_millis(20)),
         lease_duration: Duration::from_secs(1),
@@ -369,7 +369,7 @@ async fn the_lease_watchdog_record_names_its_task() {
     assert_eq!(fields.get("workhorse.task.type"), Some(&json!("log.ignores")));
     assert_eq!(fields.get("workhorse.task.attempt"), Some(&json!(1)));
     assert_eq!(fields.get("workhorse.queue.name"), Some(&json!(QUEUE)));
-    assert_eq!(fields.get("workhorse.worker.id"), Some(&json!("worker-log-watchdog")));
+    assert_eq!(fields.get("workhorse.worker.id"), Some(&json!(worker.worker_id())));
 }
 
 // [scoped subscriber] and [logger wins]: while a scoped subscriber is current on the thread of
@@ -420,7 +420,7 @@ async fn workers_on_one_pool_write_their_records_through_their_own_sinks() {
     let worker = |worker_id: &str, queue: &str, log: WorkerLog| {
         let options = WorkerOptions {
             queues: vec![queue.into()],
-            worker_id: Some(worker_id.into()),
+            worker_name: Some(worker_id.into()),
             polling_only: true,
             poll_interval: Some(Duration::from_millis(20)),
             lease_duration: Duration::from_secs(2),
@@ -508,7 +508,7 @@ async fn one_registration_transition_writes_exactly_one_record() {
     let worker_id = "worker-log-registration";
     let options = WorkerOptions {
         queues: vec![QUEUE.into()],
-        worker_id: Some(worker_id.into()),
+        worker_name: Some(worker_id.into()),
         polling_only: true,
         registry_interval: Duration::from_millis(100),
         ..WorkerOptions::default()
@@ -543,7 +543,7 @@ async fn one_registration_transition_writes_exactly_one_record() {
 
     let audit =
         AdminAudit { actor: "ops".into(), reason: "log test".into(), request_id: "pause".into() };
-    harness.admin.set_worker_paused(worker_id, true, &audit).await.unwrap().unwrap();
+    harness.admin.set_worker_paused(worker.worker_id(), true, &audit).await.unwrap().unwrap();
     wait_for("workhorse.worker.paused").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(registered().len(), 2, "{:?}", captured.names());

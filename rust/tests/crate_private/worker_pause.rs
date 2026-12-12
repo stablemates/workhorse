@@ -60,7 +60,7 @@ impl Harness {
 fn options() -> WorkerOptions {
     WorkerOptions {
         queues: vec![QUEUE.into()],
-        worker_id: Some(format!("rust-worker-{}", Uuid::new_v4())),
+        worker_name: Some(format!("rust-worker-{}", Uuid::new_v4())),
         polling_only: true,
         poll_interval: Some(Duration::from_millis(20)),
         ..WorkerOptions::default()
@@ -89,8 +89,8 @@ fn run(worker: &Worker) -> (oneshot::Sender<()>, tokio::task::JoinHandle<Result<
 async fn a_paused_worker_starts_no_claim_after_its_claims_in_flight_end() {
     let Some(harness) = harness("worker_paused").await else { return };
     let options = WorkerOptions { registry_interval: Duration::from_millis(100), ..options() };
-    let worker_id = options.worker_id.clone().unwrap();
     let worker = harness.worker(options);
+    let worker_id = worker.worker_id().to_owned();
     worker.handle("rust.echo", |payload: Value, _| async move { Ok(payload) });
     let (stop, running) = run(&worker);
     tokio::time::timeout(WAIT, async {

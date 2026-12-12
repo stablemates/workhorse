@@ -36,7 +36,7 @@ func main() {
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            workerID,
+		WorkerName:          new(workerID),
 		LeaseDuration:       leaseDuration,
 		HeartbeatInterval:   heartbeatInterval,
 		PollInterval:        5 * time.Millisecond,

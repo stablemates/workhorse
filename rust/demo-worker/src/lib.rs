@@ -26,7 +26,7 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const SCHEMA_RETRY: Duration = Duration::from_millis(500);
 
 /// Names the process the way the Go and Python demo workers do.
-pub fn worker_id() -> String {
+pub fn worker_name() -> String {
     let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
         .map(|name| name.trim().to_owned())
@@ -83,13 +83,13 @@ async fn shared_task(payload: Value, context: HandlerContext) -> Result<Value, H
 /// Builds the worker that serves the Rust queues, the fast-tier Rust queue, and the shared queue.
 pub fn build_worker(
     pool: Pool,
-    worker_id: String,
+    worker_name: String,
     poll_interval: Option<Duration>,
     listen_config: Option<workhorse::deadpool_postgres::tokio_postgres::Config>,
 ) -> Result<Worker, Error> {
     let mut options = WorkerOptions::default();
     options.queues = vec![RUST_QUEUE.into(), SHARED_QUEUE.into(), RUST_FAST_QUEUE.into()];
-    options.worker_id = Some(worker_id);
+    options.worker_name = Some(worker_name);
     options.concurrency = WORKER_CONCURRENCY;
     options.poll_interval = poll_interval;
     options.schedule_namespaces =

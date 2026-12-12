@@ -42,7 +42,7 @@ impl Harness {
         let pool = deadpool_postgres::Pool::builder(manager).max_size(6).build().unwrap();
         let mut options = WorkerOptions::default();
         options.queues = queues.iter().map(|queue| queue.to_string()).collect();
-        options.worker_id = Some(format!("rust-groups-{}", Uuid::new_v4()));
+        options.worker_name = Some(format!("rust-groups-{}", Uuid::new_v4()));
         options.polling_only = true;
         options.poll_interval = Some(Duration::from_millis(20));
         Worker::new(pool, options).unwrap()

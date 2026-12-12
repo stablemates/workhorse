@@ -144,7 +144,7 @@ func TestHeartbeatRoundFailedRecord(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			worker, output := stdoutCaptureWorker(t, "warn", WorkerOptions{
-				Queue: "busy-heartbeat", WorkerID: "round-failed-worker",
+				Queue: "busy-heartbeat", WorkerName: new("round-failed-worker"),
 				LeaseDuration: 10 * time.Second, HeartbeatInterval: 20 * time.Millisecond,
 			})
 			// The record does not depend on the metric, so the test turns the metric off.
@@ -173,7 +173,7 @@ func TestHeartbeatRoundFailedRecord(t *testing.T) {
 				t.Fatalf("record = %v", record)
 			}
 			want := map[string]any{
-				workerIDAttribute:        "round-failed-worker",
+				workerIDAttribute:        worker.WorkerID(),
 				heartbeatReasonAttribute: test.reason,
 				errorTypeAttribute:       test.errorType,
 			}

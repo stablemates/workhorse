@@ -72,9 +72,9 @@ def test_shared_task_identifies_python_runtime() -> None:
     }
 
 
-def test_worker_identity_exposes_runtime_and_stays_process_unique() -> None:
-    first = demo_worker.worker_id()
-    second = demo_worker.worker_id()
+def test_worker_nameentity_exposes_runtime_and_stays_process_unique() -> None:
+    first = demo_worker.worker_name()
+    second = demo_worker.worker_name()
 
     assert first.startswith("demo-python-")
     assert second.startswith("demo-python-")

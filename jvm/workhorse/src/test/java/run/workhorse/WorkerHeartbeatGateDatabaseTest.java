@@ -237,7 +237,7 @@ class WorkerHeartbeatGateDatabaseTest {
     Worker.Builder builder =
         Worker.builder(gate.dataSource())
             .queues(queueName)
-            .workerId("jvm-gate")
+            .workerName("jvm-gate")
             .pollingOnly(true)
             .pollInterval(poll)
             .disableRegistry(true)
@@ -330,7 +330,7 @@ class WorkerHeartbeatGateDatabaseTest {
     Worker worker =
         Worker.builder(gate.dataSource())
             .queues(queueName)
-            .workerId("jvm-gate")
+            .workerName("jvm-gate")
             .pollingOnly(true)
             .pollInterval(Duration.ofSeconds(5))
             .disableRegistry(true)

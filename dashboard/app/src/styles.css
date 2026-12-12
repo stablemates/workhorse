@@ -287,22 +287,18 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* A worker name truncates instead of wrapping, so the identity block sets the column's width and
-   the full name lives in its popover. */
 .dashboard-table--workers :is(th, td):first-child {
-  min-width: 8rem;
+  min-width: 12rem;
 }
 
 .workers-table__identity {
-  max-width: 10.5rem;
+  max-width: 18rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
-.workers-table__name {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.workers-table__name code {
+  white-space: normal;
 }
 
 .dashboard-table--queues :is(th, td):nth-child(2),

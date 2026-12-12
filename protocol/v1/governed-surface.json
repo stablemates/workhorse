@@ -1885,6 +1885,51 @@
       ],
       "returns": "boolean"
     },
+    "register_worker_v2": {
+      "arguments": [
+        "text",
+        "uuid",
+        "text",
+        "integer",
+        "text[]",
+        "text[]",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "integer",
+        "boolean",
+        "integer",
+        "text",
+        "text",
+        "text"
+      ],
+      "argumentNames": [
+        "p_worker_id",
+        "p_instance_id",
+        "p_hostname",
+        "p_pid",
+        "p_queue_names",
+        "p_schedule_namespaces",
+        "p_concurrency",
+        "p_lease_ms",
+        "p_heartbeat_ms",
+        "p_poll_ms",
+        "p_maintenance_interval_ms",
+        "p_maintenance_routine_poll_ms",
+        "p_registry_interval_ms",
+        "p_active_slots",
+        "p_draining",
+        "p_client_protocol_version",
+        "p_sdk_language",
+        "p_sdk_version",
+        "p_worker_name"
+      ],
+      "returns": "boolean"
+    },
     "release_owned_v1": {
       "arguments": ["uuid", "text", "bigint"],
       "argumentNames": ["p_task_id", "p_worker_id", "p_fence_token"],
@@ -3438,7 +3483,8 @@
         "sdk_language": "text",
         "sdk_version": "text",
         "started_at": "timestamptz",
-        "worker_id": "text"
+        "worker_id": "text",
+        "worker_name": "text"
       }
     },
     "fast_task_outcome": {
@@ -3845,7 +3891,8 @@
         "sdk_language": "text",
         "sdk_version": "text",
         "started_at": "timestamptz",
-        "worker_id": "text"
+        "worker_id": "text",
+        "worker_name": "text"
       }
     }
   },

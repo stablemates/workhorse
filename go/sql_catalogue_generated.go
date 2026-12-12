@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 120
-	maximumSchemaVersion   = 120
+	minimumSchemaVersion   = 121
+	maximumSchemaVersion   = 122
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -32,6 +32,12 @@ var internalStatementRegistry = map[string]string{
        $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,
        $12::integer, $13::integer, $14::integer, $15::boolean,
        $16::integer, $17::text, $18::text
+     ) AS paused`,
+	"register_worker_v2": `SELECT workhorse.register_worker_v2(
+       $1::text, $2::uuid, $3::text, $4::integer, $5::text[], $6::text[],
+       $7::integer, $8::integer, $9::integer, $10::integer, $11::integer,
+       $12::integer, $13::integer, $14::integer, $15::boolean,
+       $16::integer, $17::text, $18::text, $19::text
      ) AS paused`,
 	"run_maintenance_v1":           `SELECT * FROM workhorse.run_maintenance_v1($1::timestamptz)`,
 	"schema_version":               `SELECT version FROM workhorse.schema_version ORDER BY version`,
@@ -384,7 +390,7 @@ var internalStatementRegistry = map[string]string{
 	"get_maintenance_policy_v1": `SELECT (policy).* FROM workhorse.get_maintenance_policy_v1() policy`,
 	"set_worker_paused_v1":      `SELECT * FROM workhorse.set_worker_paused_v1($1::text, $2::boolean, $3::text, $4::text, $5::text)`,
 	"worker_registry__worker_registry": `SELECT worker_id, instance_id, hostname, pid, queue_names, schedule_namespaces, queue_name, concurrency, active_slots, draining, paused, paused_by,
-              paused_reason, paused_at, started_at, last_heartbeat_at
+              paused_reason, paused_at, started_at, last_heartbeat_at, worker_name
          FROM workhorse.worker_registry
         ORDER BY last_heartbeat_at DESC, worker_id`,
 	"prune_worker_registry_v1":   `SELECT workhorse.prune_worker_registry_v1(make_interval(secs => $1::double precision)) AS count`,
@@ -981,7 +987,7 @@ var adminStatementRegistry = map[string]string{
               (parameters.cursor_created_at, parameters.cursor_task_id, parameters.cursor_name)
         ORDER BY created_at, task_id, signal_name LIMIT (SELECT page_limit FROM parameters)`,
 	"list_waits":              `SELECT task_id::text task_id,wait_name,mode,duration_ms::text duration_ms,requested_wake_at,wake_at,attempt,fence_token::text fence_token,worker_id,created_at FROM workhorse.task_wait WHERE task_id=$1::uuid ORDER BY created_at,wait_name`,
-	"list_workers":            `SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id`,
+	"list_workers":            `SELECT worker_id,instance_id,hostname,pid,queue_names,schedule_namespaces,queue_name,concurrency,active_slots,draining,paused,paused_by,paused_reason,paused_at,started_at,last_heartbeat_at,worker_name FROM workhorse.worker_registry ORDER BY last_heartbeat_at DESC,worker_id`,
 	"purge_queue":             `SELECT deleted_count FROM workhorse.purge_queue_v1($1::text,$2::text,$3::text,$4::text)`,
 	"redrive":                 `SELECT status,source_task_id::text source_task_id,target_task_id::text target_task_id,source_state,target_state,requested_at FROM workhorse.redrive_v1($1::uuid,$2::text,$3::text,$4::text)`,
 	"redrive_many":            `SELECT status,source_task_id::text source_task_id,target_task_id::text target_task_id,source_state,target_state,requested_at,source_finished_at_cursor,has_more FROM workhorse.redrive_many_v1($1::jsonb,$2::integer,$3::boolean,$4::text,$5::text,$6::text,$7::timestamptz,$8::uuid) ORDER BY ordinal`,

@@ -167,7 +167,7 @@ def run_sync() -> None:
                 worker = Worker(
                     pool,
                     queue=QUEUE,
-                    worker_id=f"wh-bench-python-sync-{os.getpid()}-{index}",
+                    worker_name=f"wh-bench-python-sync-{os.getpid()}-{index}",
                     concurrency=CONCURRENCY,
                     heartbeat_ms=HEARTBEAT_MS,
                     lease_ms=LEASE_MS,
@@ -245,7 +245,7 @@ async def run_async(variant: str) -> None:
     for index in range(WORKERS):
         options: dict[str, Any] = {
             "queue": QUEUE,
-            "worker_id": f"wh-bench-python-{variant}-{os.getpid()}-{index}",
+            "worker_name": f"wh-bench-python-{variant}-{os.getpid()}-{index}",
             "concurrency": CONCURRENCY,
             "heartbeat_ms": HEARTBEAT_MS,
             "lease_ms": LEASE_MS,

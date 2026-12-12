@@ -1188,7 +1188,7 @@ describe("cold history export", () => {
     const at = (daysAgo: number, hours = 0) => new Date(utcDay(daysAgo).getTime() + hours * hour);
     await admin.setQueueTier("cold-export-pruned", "fast", adminAudit("move to the fast tier"));
     const ids: string[] = [];
-    const worker = new Worker(queue, { workerId: "pruned", queue: "cold-export-pruned" }).handle(
+    const worker = new Worker(queue, { workerName: "pruned", queue: "cold-export-pruned" }).handle(
       "pruned",
       () => ({ ok: true }),
     );

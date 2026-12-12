@@ -151,7 +151,7 @@ public final class ConnectionBudgetProbe {
         Worker.Builder builder =
             Worker.builder(dataSource)
                 .queues(setting("WH_BENCH_QUEUE"))
-                .workerId("wh-bench-jvm-" + ProcessHandle.current().pid() + "-" + index)
+                .workerName("wh-bench-jvm-" + ProcessHandle.current().pid() + "-" + index)
                 .concurrency(count("WH_BENCH_CONCURRENCY"))
                 .heartbeat(Duration.ofMillis(count("WH_BENCH_HEARTBEAT_MS")))
                 .lease(Duration.ofMillis(count("WH_BENCH_LEASE_MS")))

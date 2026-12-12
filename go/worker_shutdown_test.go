@@ -31,7 +31,7 @@ func TestWorkerReturnsWhenAHandlerIgnoresItsCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-abandon-worker",
+		Queue: queueName, WorkerName: new("shutdown-abandon-worker"),
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 100 * time.Millisecond,
 	})
@@ -89,7 +89,7 @@ func TestWorkerWaitsForAHandlerThatHonoursItsCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-unwind-worker",
+		Queue: queueName, WorkerName: new("shutdown-unwind-worker"),
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 100 * time.Millisecond,
 	})
@@ -149,7 +149,7 @@ func TestWorkerReturnsTheErrorOfAReleaseThatFailsAfterTheCancellation(t *testing
 		t.Fatal(err)
 	}
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-release-fails-worker",
+		Queue: queueName, WorkerName: new("shutdown-release-fails-worker"),
 		LeaseDuration: 5 * time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: 100 * time.Millisecond,
 	})
@@ -214,7 +214,7 @@ func TestWorkerReturnsWhenHandlersHoldEveryPoolConnection(t *testing.T) {
 	}
 	const gracePeriod = 200 * time.Millisecond
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "shutdown-pool-worker", Concurrency: 8,
+		Queue: queueName, WorkerName: new("shutdown-pool-worker"), Concurrency: 8,
 		LeaseDuration: time.Second, PollInterval: 5 * time.Millisecond,
 		ShutdownGracePeriod: gracePeriod,
 	})

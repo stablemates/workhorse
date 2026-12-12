@@ -267,14 +267,14 @@ module Stablemates
       RETRY_DELAY_REFUSAL = "retry_delay must be a finite Numeric count of seconds between 0 and 2147483.647"
       private_constant :RETRY_DELAY_RANGE, :RETRY_DELAY_REFUSAL
 
-      # register_worker_v1 takes each maintenance, routine, and registry interval as a PostgreSQL
+      # register_worker_v2 takes each maintenance, routine, and registry interval as a PostgreSQL
       # integer, and its check refuses a value below 100 ms. Every SDK accepts this range (ADR 0112).
       INTERVAL_RANGE = (100..2_147_483_647)
       private_constant :INTERVAL_RANGE
 
       attr_reader :worker_id, :queues, :concurrency, :cohorts
 
-      def initialize(pool, queues: ["default"], worker_id: nil, concurrency: 1, lease: 30, heartbeat: nil,
+      def initialize(pool, queues: ["default"], worker_name: nil, concurrency: 1, lease: 30, heartbeat: nil,
         poll_interval: nil, polling_only: false, maintenance_interval: 1, maintenance_routine_interval: 60,
         registry_interval: 5, disable_registry: false, schedule_namespaces: [], schedule_catchup_limit: 100,
         shutdown_grace: 25, retry_delay: nil, on_registration_error: nil, on_notification_error: nil,
@@ -297,8 +297,28 @@ module Stablemates
 
         @concurrency = concurrency
         @cohorts = dispatch_cohorts(cohorts, pool, polling_only)
-        @worker_id = worker_id || "#{Socket.gethostname}-#{Process.pid}-#{SecureRandom.hex(4)}"
-        raise ArgumentError, "worker_id must be a non-empty String" unless @worker_id.is_a?(String) && !@worker_id.empty?
+        unless worker_name.nil?
+          raise ArgumentError, "worker_name must be a String" unless worker_name.is_a?(String)
+
+          begin
+            @worker_name = if worker_name.encoding == Encoding::BINARY
+              worker_name.dup.force_encoding(Encoding::UTF_8)
+            else
+              worker_name.encode(Encoding::UTF_8)
+            end
+          rescue EncodingError
+            raise ArgumentError, "worker_name must be valid Unicode text"
+          end
+          @worker_name.freeze
+          if !@worker_name.valid_encoding? || @worker_name.empty? || @worker_name.include?("\0")
+            raise ArgumentError, "worker_name must be non-empty Unicode text without U+0000"
+          end
+          NameSizeLimitError.check("worker name", @worker_name)
+        end
+        @pid = Process.pid
+        suffix = "-#{@pid}-#{SecureRandom.uuid}"
+        host = Socket.gethostname.dup.force_encoding(Encoding::UTF_8).scrub("-").gsub(/[^A-Za-z0-9_.-]/, "-")
+        @worker_id = (host[0, 200 - suffix.length] + suffix).freeze
 
         @lease_ms = Values.milliseconds(lease, "lease", 100..86_400_000)
         @heartbeat_ms = heartbeat.nil? ? [100, @lease_ms / 3].max : Values.milliseconds(heartbeat, "heartbeat", 1..)
@@ -401,6 +421,7 @@ module Stablemates
 
       # Claims one batch, runs it, and returns whether a handled task ran.
       def run_once
+        check_pid
         version = @stop_version.value
         @log_route.seal
         @run_lock.synchronize { run_loop(false, version) }
@@ -456,14 +477,13 @@ module Stablemates
         @batch_coordinators.delete(task_type)
       end
 
-      # Raises the ArgumentError of a keyword that +initialize+ does not take. Any keyword other
-      # than the removed +shared_heartbeats+ gets the message Ruby gives for an unknown keyword, and
-      # it comes first, so the removal message never hides a typo. The removed option alone gets a
-      # message that names its replacement.
       def refuse_removed_options(removed)
-        unknown = removed.keys - [:shared_heartbeats]
+        unknown = removed.keys - [:shared_heartbeats, :worker_id]
         unless unknown.empty?
           raise ArgumentError, "unknown keyword#{"s" if unknown.size > 1}: #{unknown.map(&:inspect).join(", ")}"
+        end
+        if removed.key?(:worker_id)
+          raise ArgumentError, "The SDK generates the worker ID. Remove worker_id. Use worker_name for a display label."
         end
         raise ArgumentError, SHARED_HEARTBEATS_REMOVED unless removed.empty?
       end
@@ -511,11 +531,16 @@ module Stablemates
 
       def stop_requested?(version) = @stop_version.value != version
 
+      def check_pid
+        raise WorkerStartupError, "Construct the worker in the child process after the fork." if @pid != Process.pid
+      end
+
       def stop_version = @stop_version.value
 
       # Runs until a +stop+ issued after +version+ was read. The process helpers read the version
       # before they trap signals, so a signal that arrives before the loop starts still stops it.
       def run_from(version)
+        check_pid
         @log_route.seal
         warn_small_active_record_pool
         @run_lock.synchronize { run_loop(true, version) }
@@ -1617,11 +1642,11 @@ module Stablemates
         @last_registry_at = now
         active = @active.size
         begin
-          rows = @executor.rows(SqlCatalogue::REGISTER_WORKER_V1, [
+          rows = @executor.rows(SqlCatalogue::REGISTER_WORKER_V2, [
             @worker_id, @instance_id, Socket.gethostname, Process.pid.to_s, Values.text_array(@queues, "queues"),
             Values.text_array(@schedule_namespaces, "schedule_namespaces"), @concurrency.to_s, @lease_ms.to_s,
             @heartbeat_ms.to_s, @poll_ms.to_s, @maintenance_ms.to_s, @routine_ms.to_s, @registry_ms.to_s,
-            active.to_s, @draining.to_s, PROTOCOL, LANGUAGE, VERSION
+            active.to_s, @draining.to_s, PROTOCOL, LANGUAGE, VERSION, @worker_name
           ])
         rescue => e
           log(:info, "workhorse.worker.registration_failed", "Worker registration failed",

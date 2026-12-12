@@ -345,7 +345,7 @@ describe("released Knex native route and Objection recipe", () => {
       }),
     );
     const worker = new Worker(new Queue(workerPool), {
-      workerId: "separate-knex-worker",
+      workerName: "separate-knex-worker",
       pollMs: 1,
     }).handle("account.created", handled);
     try {

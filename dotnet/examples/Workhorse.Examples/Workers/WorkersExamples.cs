@@ -32,7 +32,7 @@ public sealed class WorkersExamples(NpgsqlDataSource dataSource, IMailer mailer,
             Queues = ["email", "billing"],
             Concurrency = workerConcurrency,
             Lease = workerLease,
-            WorkerId = "email-worker-1",
+            WorkerName = "email-worker-1",
         });
         // docs:end
         return worker;

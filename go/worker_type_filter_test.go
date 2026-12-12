@@ -45,7 +45,7 @@ func TestTypeFilterWorkerReachesAHandledTaskBehindAHigherPriorityUnhandledTask(t
 				t.Fatal(err)
 			}
 			worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-				Queue: queueName, WorkerID: "go-type-filter-" + string(tier),
+				Queue: queueName, WorkerName: new("go-type-filter-" + string(tier)),
 				LeaseDuration: 5 * time.Second, DisableRegistry: true,
 			})
 			if err != nil {

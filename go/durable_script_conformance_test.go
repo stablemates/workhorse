@@ -174,7 +174,7 @@ func runDurableScriptPhase(t *testing.T, databaseURL string, fixture durableScri
 	}
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-		Queue: queueName, WorkerID: "go-" + fixture.ID, Concurrency: 1, DisableRegistry: true,
+		Queue: queueName, WorkerName: new("go-" + fixture.ID), Concurrency: 1, DisableRegistry: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func runDurableScriptPhase(t *testing.T, databaseURL string, fixture durableScri
 			continue
 		}
 		childWorker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
-			Queue: children.queue, WorkerID: "go-" + fixture.ID + children.suffix, Concurrency: 1,
+			Queue: children.queue, WorkerName: new("go-" + fixture.ID + children.suffix), Concurrency: 1,
 			DisableRegistry: true,
 		})
 		if err != nil {

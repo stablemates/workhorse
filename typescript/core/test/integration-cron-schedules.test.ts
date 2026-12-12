@@ -589,11 +589,11 @@ describe("cron schedules", () => {
     const occurrenceAt = await firstOccurrenceAfterSync("integration");
     const [firstQueue, secondQueue] = orderedScheduleEvaluationQueues(occurrenceAt, occurrenceAt);
     const first = new Worker(firstQueue, {
-      workerId: "scheduler-a",
+      workerName: "scheduler-a",
       scheduleNamespaces: ["integration"],
     }).handle("cron-tick", () => ({ worker: "a" }));
     const second = new Worker(secondQueue, {
-      workerId: "scheduler-b",
+      workerName: "scheduler-b",
       scheduleNamespaces: ["integration"],
     }).handle("cron-tick", () => ({ worker: "b" }));
 
@@ -798,7 +798,7 @@ describe("cron schedules", () => {
     // Each schedule pass starts at least 1.5 seconds after the previous one, which is far more
     // than the 200 millisecond maintenance interval but inside the supported delay.
     const worker = new Worker(slowQueue, {
-      workerId: `slow-maintenance-${randomUUID()}`,
+      workerName: `slow-maintenance-${randomUUID()}`,
       scheduleNamespaces: [namespace],
       maintenanceIntervalMs: 200,
       maintenanceRoutinePollMs: 200,
@@ -1229,11 +1229,11 @@ describe("cron schedules", () => {
       secondOccurrenceAt,
     );
     const first = new Worker(firstQueue, {
-      workerId: "scheduler-a",
+      workerName: "scheduler-a",
       scheduleNamespaces: ["adjacent"],
     }).handle("cron-adjacent", () => ({ worker: "a" }));
     const second = new Worker(secondQueue, {
-      workerId: "scheduler-b",
+      workerName: "scheduler-b",
       scheduleNamespaces: ["adjacent"],
     }).handle("cron-adjacent", () => ({ worker: "b" }));
 
@@ -1273,12 +1273,12 @@ describe("cron schedules", () => {
     const occurrenceA = await firstOccurrenceAfterSync("integration-a");
     const occurrenceB = await firstOccurrenceAfterSync("integration-b");
     const first = new Worker(new ScheduleEvaluationQueue(pool, occurrenceA), {
-      workerId: "scheduler-namespace-a",
+      workerName: "scheduler-namespace-a",
       queue: "schedule-a",
       scheduleNamespaces: ["integration-a"],
     }).handle("cron-a", () => null);
     const second = new Worker(new ScheduleEvaluationQueue(pool, occurrenceB), {
-      workerId: "scheduler-namespace-b",
+      workerName: "scheduler-namespace-b",
       queue: "schedule-b",
       scheduleNamespaces: ["integration-b"],
     }).handle("cron-b", () => null);
@@ -1309,7 +1309,7 @@ describe("cron schedules", () => {
       "UPDATE workhorse.schedule_definition SET last_evaluated_at = clock_timestamp() - interval '2 hours' WHERE namespace = 'integration'",
     );
     const worker = new Worker(queue, {
-      workerId: "hashed-schedule-worker",
+      workerName: "hashed-schedule-worker",
       scheduleNamespaces: ["integration"],
     }).handle("cron-tick", () => null);
 
@@ -2105,7 +2105,7 @@ describe("cron schedules", () => {
     const worker = new Worker(
       new ScheduleEvaluationQueue(pool, occurrenceAt, { after: () => (progress.passes += 1) }),
       {
-        workerId: "schedule-isolation",
+        workerName: "schedule-isolation",
         queue: "worker-good",
         scheduleNamespaces: ["worker-isolation"],
         maintenanceIntervalMs: 200,

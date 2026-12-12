@@ -160,7 +160,7 @@ def test_unstorable_failure_settles_by_its_retry_policy(
         raise PaymentDeclined("card\x00declined \ud800")
 
     worker = Worker(
-        worker_pool, queue=queue_name, worker_id=queue_name, registry_interval_ms=0
+        worker_pool, queue=queue_name, worker_name=queue_name, registry_interval_ms=0
     ).handle(TASK, handle)
     for _ in range(2):
         worker.run_once()

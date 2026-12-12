@@ -141,7 +141,7 @@ def test_no_claim_runs_while_the_heartbeat_connection_is_missing(
         worker = Worker(
             pool,
             queue=queue,
-            worker_id=queue,
+            worker_name=queue,
             concurrency=2,
             heartbeat_ms=HEARTBEAT_MS,
             # The outage must never expire the first lease, so this lease outlasts the test.
@@ -314,7 +314,7 @@ def test_the_last_sync_worker_releases_the_hub_of_its_pool(database_url: str) ->
     queue = f"hub-release-{uuid4().hex[:8]}"
     with ConnectionPool(database_url, min_size=0, max_size=4, kwargs={"autocommit": True}) as pool:
         workers = [
-            Worker(pool, queue=queue, worker_id=f"{queue}-{index}", heartbeat_ms=HEARTBEAT_MS)
+            Worker(pool, queue=queue, worker_name=f"{queue}-{index}", heartbeat_ms=HEARTBEAT_MS)
             for index in range(2)
         ]
         threads = [threading.Thread(target=worker.run) for worker in workers]
@@ -1117,7 +1117,7 @@ def test_a_sync_worker_starts_and_polls_while_listen_stalls(
         ConnectionPool(database_url, min_size=0, max_size=3, kwargs={"autocommit": True}) as pool,
     ):
         worker = Worker(
-            pool, queue=queue, worker_id=queue, heartbeat_ms=HEARTBEAT_MS, poll_ms=100
+            pool, queue=queue, worker_name=queue, heartbeat_ms=HEARTBEAT_MS, poll_ms=100
         ).handle(TASK_TYPE, lambda _payload, _context: {"ok": True})
         thread = threading.Thread(target=worker.run)
         thread.start()
@@ -1155,12 +1155,12 @@ async def test_an_async_worker_starts_and_polls_while_listen_stalls(
         )
         await pool.open()
         worker = AsyncWorker.from_psycopg(
-            pool, queue=queue, worker_id=queue, heartbeat_ms=HEARTBEAT_MS, poll_ms=100
+            pool, queue=queue, worker_name=queue, heartbeat_ms=HEARTBEAT_MS, poll_ms=100
         )
     else:
         pool = await asyncpg.create_pool(database_url, min_size=0, max_size=3)
         worker = AsyncWorker.from_asyncpg(
-            pool, queue=queue, worker_id=queue, heartbeat_ms=HEARTBEAT_MS, poll_ms=100
+            pool, queue=queue, worker_name=queue, heartbeat_ms=HEARTBEAT_MS, poll_ms=100
         )
 
     async def handler(_payload: Any, _context: Any) -> dict[str, bool]:

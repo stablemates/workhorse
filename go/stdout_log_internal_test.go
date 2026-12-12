@@ -679,7 +679,7 @@ func stdoutRecordsOf(t *testing.T, output *fakeStdoutOutput, event string) []map
 // standard output at WARN, though the worker writes it at slog.LevelError (ADR 0131 section 4.3).
 func TestStdoutLogWritesAFailedReporterAtWarn(t *testing.T) {
 	worker, output := stdoutCaptureWorker(t, "warn", WorkerOptions{
-		WorkerID:            "reporter-worker",
+		WorkerName:          new("reporter-worker"),
 		OnRegistrationError: func(error) { panic("alert client is offline") },
 	})
 	worker.refreshRegistration(context.Background(), failingRegistryExecutor{}, false)
@@ -694,7 +694,7 @@ func TestStdoutLogWritesAFailedReporterAtWarn(t *testing.T) {
 	}
 	attributes := stdoutAttributes(record)
 	if attributes[workerReporterAttribute] != "registration_error" || attributes[errorTypeAttribute] != "string" ||
-		attributes[workerIDAttribute] != "reporter-worker" {
+		attributes[workerIDAttribute] != worker.WorkerID() {
 		t.Fatalf("attributes = %v", attributes)
 	}
 }
@@ -704,7 +704,7 @@ func TestStdoutLogWritesAFailedReporterAtWarn(t *testing.T) {
 // request body. TestWorkerTaskLogEvents checks the two child task bodies on a database.
 func TestStdoutLogGivesTheBodyOfEachCallSite(t *testing.T) {
 	worker, output := stdoutCaptureWorker(t, "debug", WorkerOptions{
-		WorkerID:            "body-worker",
+		WorkerName:          new("body-worker"),
 		Concurrency:         2,
 		OnRegistrationError: func(error) { panic("alert client is offline") },
 	})
@@ -748,7 +748,7 @@ func TestStdoutLogLoggerOfTheApplicationWins(t *testing.T) {
 	output := &fakeStdoutOutput{}
 	t.Cleanup(UseStdoutLogOutputForTest(output))
 	var logs internalLogBuffer
-	worker := loggingWorker(t, &logs, WorkerOptions{WorkerID: "logger-wins"})
+	worker := loggingWorker(t, &logs, WorkerOptions{WorkerName: new("logger-wins")})
 	worker.Handle("single", func(context.Context, any, *HandlerContext) (any, error) { return nil, nil })
 	if len(logs.records(t, handlerRegisteredEvent)) != 1 {
 		t.Fatal("the logger of the application got no record")

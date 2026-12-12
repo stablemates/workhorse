@@ -60,7 +60,7 @@ func TestWorkerRunsTasksClaimedBeforeALaterQueueFails(t *testing.T) {
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queues:              []string{healthyQueue, failingQueue},
-		WorkerID:            "go-partial-claims-worker",
+		WorkerName:          new("go-partial-claims-worker"),
 		Concurrency:         2,
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
@@ -121,7 +121,7 @@ func TestWorkerStopsWhenAClaimFailsWithoutClaimingATask(t *testing.T) {
 
 	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
 		Queue:               queueName,
-		WorkerID:            "go-failing-claim-worker",
+		WorkerName:          new("go-failing-claim-worker"),
 		LeaseDuration:       time.Second,
 		HeartbeatInterval:   100 * time.Millisecond,
 		PollInterval:        10 * time.Millisecond,
