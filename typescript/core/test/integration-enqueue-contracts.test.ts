@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { Client, type PoolClient, type QueryResultRow } from "pg";
+import { Client, DatabaseError, type PoolClient, type QueryResultRow } from "pg";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   DEFAULT_IDEMPOTENCY_SCOPE,
@@ -181,6 +181,42 @@ async function storedExecutionTimeout(id: string): Promise<string | null> {
 }
 
 describe("enqueue contracts", () => {
+  it("keeps the pg error when a new cost exceeds the configured burst", async () => {
+    const budget = "invoices";
+    await queue.syncBudgets("payments", [
+      { name: budget, rate: { limit: 1, intervalMs: 1000, burst: 1 } },
+    ]);
+    const result = queue.enqueue("invoice.send", null, { budget, budgetCost: 2 });
+    await expect(result).rejects.toBeInstanceOf(DatabaseError);
+    await expect(result).rejects.toMatchObject({
+      code: "P0001",
+      message: "budgetCost exceeds the configured budget burst",
+    });
+  });
+
+  it.each([undefined, 1, 2])(
+    "leaves the budget name byte limit to PostgreSQL for cost %s",
+    async (budgetCost) => {
+      const budget = "é".repeat(128);
+      const options = budgetCost === undefined ? { budget } : { budget, budgetCost };
+      const taskId = await queue.enqueue("invoice.send", null, options);
+      expect(await admin.getTask(taskId)).toMatchObject({ budget, budgetCost: budgetCost ?? 1 });
+      await expect(
+        queue.enqueue("invoice.send", null, { ...options, budget: `${budget}a` }),
+      ).rejects.toMatchObject({
+        code: "P0001",
+        message: "budget must contain between 1 and 256 UTF-8 bytes",
+      });
+    },
+  );
+
+  it("keeps the server check for an empty budget without a cost", async () => {
+    await expect(queue.enqueue("invoice.send", null, { budget: "" })).rejects.toMatchObject({
+      code: "P0001",
+      message: "budget must contain between 1 and 256 UTF-8 bytes",
+    });
+  });
+
   it("uses the synchronized contract cache for one-statement batch enqueue", async () => {
     let queryCount = 0;
     const countedDatabase: Queryable = {

@@ -409,6 +409,10 @@ names are your application's own names by default; select aliases, such as q3 an
 must hide them, and keep the alias map. Application error names are aliases by default, and error
 messages are off by default, because your application can put any text in them.
 
+For a task that names a budget, `taskSettings.budgetCost` gives the cost of each start. Compare it
+with the burst in `budgets` to find tasks that cannot start at the current limit. The default cost
+is 1. Without a named budget, the cost is null.
+
 <a id="opentelemetry"></a>
 
 ## Collect traces, logs, and metrics

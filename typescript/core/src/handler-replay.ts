@@ -1,5 +1,6 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { WorkhorseError } from "./errors.js";
+import { childOptionsForComparison, childSetForComparison } from "./queue/budget-cost.js";
 import type {
   CheckpointOptions,
   ChildOutcome,
@@ -506,7 +507,7 @@ class Replay {
     const requested = childRequestJson(request);
     const stored = this.stored("child", request.name);
     if (stored === undefined) return;
-    if (requested !== childRequestJson(stored)) {
+    if (requested !== storedChildRequestJson(stored)) {
       this.fail("conflict", at, "the child request differs from the stored request");
     }
     if (stored.set !== set) {
@@ -560,7 +561,7 @@ class Replay {
     this.throwProblem();
     const names = children.map(({ name }) => name);
     if (new Set(names).size !== names.length) throw new TypeError("Child names must be unique");
-    const requested = toJson({ children, mode });
+    const requested = toJson({ children: childSetForComparison(children), mode });
     if (this.childSetRequest === undefined) {
       this.childSetRequest = requested;
     } else if (this.childSetRequest !== requested) {
@@ -614,8 +615,20 @@ function joinCall(set: ChildJoinMode | undefined): string {
   return set === "settled" ? "runChildren" : "runChildrenAll";
 }
 
-function childRequestJson(request: { type: string; payload: unknown; options?: unknown }): string {
-  return toJson({ type: request.type, payload: request.payload, options: request.options ?? {} });
+function childRequestJson({ type, payload, options }: ChildTaskRequest): string {
+  return toJson({ type, payload, options: childOptionsForComparison(options) });
+}
+
+function storedChildRequestJson({ type, payload, options = {} }: DurableStateChild): string {
+  if (
+    options &&
+    typeof options === "object" &&
+    !Array.isArray(options) &&
+    (options.budgetCost === null || options.budgetCost === 1)
+  ) {
+    return toJson({ type, payload, options: { ...options, budgetCost: undefined } });
+  }
+  return toJson({ type, payload, options: options ?? {} });
 }
 
 // This writes the JSON.stringify text of a value with the keys of each object in sorted order, so

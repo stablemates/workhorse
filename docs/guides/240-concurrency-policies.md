@@ -216,7 +216,9 @@ A synchronization waits for each claim that admits work against a budget that it
 removes. Thus, a claim checks the room and charges the rate under one definition. A new definition
 applies from the next claim.
 
-A budget also counts only valid leases. If a lease expires, the budget gets its capacity back. A
+A budget counts each valid lease once, even if the
+[cost per start](250-rate-limits.md#charge-a-different-cost-for-each-start) exceeds one token.
+If a lease expires, the budget gets its capacity back. A
 release wakes each queue that has ready work that names the budget. A claim passes over a full
 budget inside the same limited window that it uses for keys. Thus, other work in the queue
 continues.
@@ -225,10 +227,10 @@ If a worker asks for several tasks, it can get fewer tasks than the limits allow
 batch in rounds. Each round ranks each ready task in its key and in its budget. A task with a
 limited key and a limited budget can get a key rank but miss its budget rank. Then the round leaves
 another task of that key waiting, although the key had room. Workhorse never admits more than a
-limit allows, and a later round or claim takes the waiting task.
+limit allows. A later round or claim can take the waiting task.
 
-`Queue.health()` reports each budget under `budgetPolicies`: its active count, its blocked ready
-work, and if it is full. `Queue.budgetStatuses` returns the same data alone. The only label on the
+In TypeScript, `Queue.health()` reports each budget under `budgetPolicies`: its active count,
+blocked ready work and saturation. `Queue.budgetStatuses` returns the same data alone. The only label on the
 budget gauges in OpenTelemetry is the budget name.
 
 <details>
@@ -254,9 +256,9 @@ first round of a batch waits for a budget lock. A budget the claim did not lock 
 
 **Release.** `notify_budget_capacity_v1` wakes at most 100 waiting queues per release.
 
-**Status.** `budget_status_v1` reports at most 100 budgets. Each row has `active`,
-`availableTokens`, `saturated`, `blockedReady`, `nextEligibleAt`, `sampleCapped`, and
-`budgetSetCapped`.
+**Status.** `budget_status_v2` reports at most 100 budgets. The TypeScript fields include `active`,
+`availableTokens`, `saturated`, `blockedReady`, `waitingForTokens`, `aboveBurst`, `nextEligibleAt`,
+`sampleCapped` and `budgetSetCapped`.
 
 **OpenTelemetry**, with `workhorse.budget.name` as the only dimension:
 `workhorse.budget.concurrency.limit`, `workhorse.budget.concurrency.active`,

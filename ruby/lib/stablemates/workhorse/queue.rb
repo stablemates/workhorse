@@ -424,7 +424,7 @@ module Stablemates
         input = task_input(request, check_type: false)
         input["queue"] = stored_queue || parent.queue if request.queue.nil? || request.queue.empty?
         input["deadline"] = request.deadline && Values.timestamp(request.deadline, "deadline")
-        input["budget"] = optional_bytes(request.budget, MAX_NAME_BYTES, "budget")
+        apply_budget(input, request)
         input["executionTimeoutMs"] = execution_timeout(request.execution_timeout)
         input["prerequisiteTaskId"] = nil
         input["dependencies"] = nil
@@ -548,7 +548,7 @@ module Stablemates
         keyed = request.idempotency || request.debounce || request.throttle
         input["runAt"] = Values.timestamp(request.run_at || now, "run at") if request.run_at || !keyed
         input["deadline"] = request.deadline && Values.timestamp(request.deadline, "deadline")
-        input["budget"] = optional_bytes(request.budget, MAX_NAME_BYTES, "budget")
+        apply_budget(input, request)
         input["executionTimeoutMs"] = execution_timeout(request.execution_timeout)
         input["prerequisiteTaskId"] = nil
         input["dependencies"] = request.dependencies && dependencies_document(request.dependencies)
@@ -557,6 +557,15 @@ module Stablemates
         input["debounce"] = debounce_document(request.debounce) if request.debounce
         input["throttle"] = throttle_document(request.throttle) if request.throttle
         input
+      end
+
+      def apply_budget(input, request)
+        input["budget"] = optional_bytes(request.budget, MAX_NAME_BYTES, "budget")
+        return if request.budget_cost.nil?
+        raise ArgumentError, "budget_cost requires a named budget" unless input["budget"]
+
+        cost = integer(request.budget_cost, 1..1_000_000, "budget_cost")
+        input["budgetCost"] = cost if cost > 1
       end
 
       # The protocol value of an execution timeout. An exact zero means no timeout, as nil does. A

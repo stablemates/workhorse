@@ -39,7 +39,7 @@ No schema change is necessary.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
-Migration 0119 moves the schema to version 118. This release requires schema 118 or later.
+Migration 0119 moves the schema to version 118.
 Run `workhorse schema migrate` before you roll out the new processes.
 If a new copy needs a task type above 256 UTF-8 bytes, a dry run and execution both refuse the
 page. The SDK reports `*RedriveNameSizeLimitError`
@@ -54,8 +54,18 @@ Full-tier handlers, including batch handlers, can call `handler.Cooldown(budgetN
 The `time.Duration` must round to 1 through 86,400,000 milliseconds, half up. The call returns
 the `*time.Time` when refill starts again, or `nil` if the budget does not exist or has no rate limit.
 
-Migration 0118 moves the schema to version 117. The SDK requires version 118.
+Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
+The SDK requires schema version 120.
 Run `workhorse schema migrate` before you deploy this release.
+
+### Set the cost of a task for a named budget
+
+On the full tier, use `EnqueueOptions{Budget: "vendor", BudgetCost: new(2)}` to set a cost of 2.
+The cost must be an integer from 1 to 1,000,000 and requires a named budget. The default is 1.
+If the cost is 1 or you omit it, the SDK sends the same request as before.
+
+Each keyed `EnqueueOptions` literal still compiles. If a literal sets fields by position,
+name each field before you upgrade.
 
 ### Schedule catch-up and the dashboard activity chart
 

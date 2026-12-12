@@ -647,6 +647,14 @@ pub(crate) fn validate_options(options: &EnqueueOptions) -> Result<(), &'static 
     if !(0..=MAX_ATTEMPTS_LIMIT).contains(&options.max_attempts) {
         return Err("max attempts must be between 1 and 100, or 0 for the default");
     }
+    if let Some(cost) = options.budget_cost {
+        if options.budget.as_deref().is_none_or(str::is_empty) {
+            return Err("budget cost requires a named budget");
+        }
+        if !(1..=1_000_000).contains(&cost) {
+            return Err("budget cost must be between 1 and 1000000");
+        }
+    }
     if options.debounce.is_some() && options.run_at.is_some() {
         return Err("debounced enqueue uses its PostgreSQL-owned window instead of run at");
     }
@@ -760,7 +768,14 @@ pub(crate) fn timestamp(value: DateTime<Utc>) -> Value {
     Value::String(value.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
 }
 
-pub(crate) fn non_empty(value: Option<&str>) -> Value {
+pub(crate) fn insert_budget(input: &mut Map<String, Value>, options: &EnqueueOptions) {
+    input.insert("budget".into(), non_empty(options.budget.as_deref()));
+    if let Some(cost) = options.budget_cost.filter(|cost| *cost > 1) {
+        input.insert("budgetCost".into(), cost.into());
+    }
+}
+
+fn non_empty(value: Option<&str>) -> Value {
     value.filter(|value| !value.is_empty()).map_or(Value::Null, Value::from)
 }
 

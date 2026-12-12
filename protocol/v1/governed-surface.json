@@ -66,6 +66,47 @@
         "updated_at": "timestamptz"
       }
     },
+    "budget_status_v2": {
+      "arguments": ["text[]"],
+      "argumentNames": ["p_budget_names"],
+      "returnsColumnOrder": [
+        "namespace",
+        "budget_name",
+        "max_active",
+        "rate_limit",
+        "rate_interval_ms",
+        "rate_burst",
+        "updated_at",
+        "active",
+        "available_tokens",
+        "saturated",
+        "blocked_ready",
+        "next_eligible_at",
+        "sample_capped",
+        "budget_set_capped",
+        "waiting_for_tokens",
+        "above_burst"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "above_burst": "text",
+        "active": "text",
+        "available_tokens": "text",
+        "blocked_ready": "text",
+        "budget_name": "text",
+        "budget_set_capped": "boolean",
+        "max_active": "integer",
+        "namespace": "text",
+        "next_eligible_at": "timestamptz",
+        "rate_burst": "integer",
+        "rate_interval_ms": "integer",
+        "rate_limit": "integer",
+        "sample_capped": "boolean",
+        "saturated": "boolean",
+        "updated_at": "timestamptz",
+        "waiting_for_tokens": "text"
+      }
+    },
     "cancel_task_group_v1": {
       "arguments": ["uuid", "text", "text", "text"],
       "argumentNames": ["p_group_id", "p_requested_by", "p_reason", "p_request_id"],
@@ -3570,6 +3611,7 @@
     "task": {
       "kind": "table",
       "columns": {
+        "budget_cost": "integer",
         "budget_name": "text",
         "concurrency_key": "text",
         "contract_version": "text",
@@ -3692,6 +3734,7 @@
       "columns": {
         "admission_shard": "smallint",
         "attempt_timeout_at": "timestamptz",
+        "budget_cost": "integer",
         "budget_name": "text",
         "cancel_reason": "text",
         "cancel_requested_at": "timestamptz",
@@ -3816,8 +3859,11 @@
       "bound_error_envelope_v1",
       "budget_admission_v1",
       "budget_bucket_v1",
+      "budget_cost_internal_v1",
       "cancellation_envelope_v1",
       "canonical_enqueue_fingerprint_v1",
+      "check_budget_burst_internal_v1",
+      "child_budget_identity_internal_v1",
       "claim_one_v1",
       "claim_policy_batch_v1",
       "claim_policy_batch_v2",

@@ -26,7 +26,7 @@ The next value tries again. The two enqueue counters also retry separately withi
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
-Migration 0119 moves the schema to version 118. This release requires schema 118 or later.
+Migration 0119 moves the schema to version 118.
 Run `workhorse schema migrate` before you roll out the new processes.
 If a new copy needs a task type above 256 UTF-8 bytes, a dry run and execution both refuse the
 page. The SDK reports `Error::RedriveNameSizeLimit`
@@ -42,8 +42,16 @@ The SDK rounds the `Duration` to the nearest millisecond, half up. Use 1 through
 The call returns the `DateTime<Utc>` when the budget starts to refill. If the budget does not
 exist or has no rate limit, the call returns `Ok(None)`.
 
-Migration 0118 moves the schema to version 117. The SDK requires version 118.
+Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
+The SDK requires schema version 120.
 Run `workhorse schema migrate` before you deploy this release.
+
+### Set the cost of a task for a named budget
+
+On the full tier, set `EnqueueOptions.budget_cost` to `Some(2)` to set a cost of 2 for the
+budget in `EnqueueOptions.budget`.
+The cost must be an integer from 1 to 1,000,000 and requires a named budget. The default is 1.
+If the cost is 1 or you omit it, the SDK sends the same request as before.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 

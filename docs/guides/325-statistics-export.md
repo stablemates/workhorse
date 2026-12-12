@@ -96,6 +96,9 @@ the first bucket that still exists, the reads that hit their limit, and the rows
 budget removed. Settings are current values, and they can differ from the values that were in
 effect during the window.
 
+For a task that names a budget, `taskSettings.budgetCost` gives the cost of each start. Compare it
+with the burst in `budgets` to find tasks that cannot start at the current limit.
+
 The error tables read only the newest recorded attempts. At about 3,500 failing attempts an hour,
 they cover about 14 hours. So compare error hours with statistics hours only inside the error-hour
 interval that `coverage` gives.
@@ -122,6 +125,7 @@ interval that `coverage` gives.
   So `coverage.stats.from` can be before `coverage.stats.earliestBucket`.
 - `coverage.observed.errorHours`: complete UTC hours; inside it, a missing (hour, pair, error) row
   means zero failing attempts.
+- `taskSettings.budgetCost` is null without a named budget. The default with a budget is 1.
 - Size budget: 15,000,000 bytes in SQL and 16 MiB for the final file. A cut is listed in
   `coverage.size.truncated`.
 

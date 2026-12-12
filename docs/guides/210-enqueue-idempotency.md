@@ -195,6 +195,7 @@ Catch the error outside that transaction, as
 `dependencies`, `ttlMs`.
 
 - Tags are deduplicated and sorted, so their order does not matter.
+- An omitted `budgetCost` and a cost of 1 are equal. A different cost conflicts on `budget`.
 - The retry policy and dependencies are normalized before comparison.
 - An omitted `runAt` stays omitted. It does not capture the time of the request.
 - `runAt` and `deadline` compare as instants. The session time zone of the request does not

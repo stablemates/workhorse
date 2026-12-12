@@ -108,6 +108,7 @@ class EnqueueOptions:
     debounce: Debounce | None = None
     throttle: Throttle | None = None
     dependencies: Dependencies | None = None
+    budget_cost: int | None = None
 
 
 @dataclass(frozen=True)

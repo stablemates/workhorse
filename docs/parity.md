@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 118. It owns one question: which language can use which capability today. What each
+version 120. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -72,6 +72,7 @@ caller-owned tx" cell describes the `Workhorse` package, so EF Core 10 does not 
 | Rate-limit policy management               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Minimum claim interval factory             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Named budget management                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Weighted named budget admission            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Recurring schedule definition sync         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Payload and result contracts               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Compatibility refusal before mutation      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -784,6 +785,50 @@ A worker just ran that member task, so a worker serves its queue. The queue of a
 agrees for the same reason. If a child task request names no queue, all seven SDKs put the child in
 the queue of the parent task. [ADR
 0097](decisions/0097-put-work-that-a-handler-creates-on-the-queue-of-its-task.md) records the rule.
+
+### Named budget costs
+
+All seven SDKs can set the [cost of a named budget](architecture/data-model.md#naming-a-budget-on-a-task)
+at enqueue. An explicit cost requires a nonempty name, even for 1. Each SDK checks the name before
+the cost range. The cost must be an integer from 1 through 1,000,000. The SDK omits a cost of 1.
+
+| SDK             | Option                        | Local error for a missing name or an invalid cost   | Database error for a cost above the burst                          |
+| --------------- | ----------------------------- | --------------------------------------------------- | ------------------------------------------------------------------ |
+| TypeScript      | `budgetCost?: number`         | `TypeError` for the name, `RangeError` for the cost | `DatabaseError` with `pg`                                          |
+| Python          | `budget_cost: int \| None`    | `ValueError`                                        | `psycopg.errors.RaiseException` or `asyncpg.exceptions.RaiseError` |
+| Go              | `BudgetCost *int`             | Wraps `ErrInvalidEnqueueOptions`                    | `*pgconn.PgError` with pgx                                         |
+| Rust            | `budget_cost: Option<i32>`    | `Error::InvalidArgument`                            | `Error::Postgres` with tokio-postgres, `Error::Database` with SQLx |
+| Ruby            | `budget_cost:`                | `ArgumentError`                                     | `Stablemates::Workhorse::DatabaseError` with a `PG::Error` cause   |
+| Java and Kotlin | `Builder.budgetCost(Integer)` | `IllegalArgumentException`                          | `DatabaseException` with an `SQLException` cause                   |
+| .NET            | `BudgetCost` (`int?`)         | `ArgumentException`                                 | `DatabaseException` with an inner `PostgresException`              |
+
+TypeScript treats `undefined` as omission. It rejects `null` for a new cost, even with a name.
+Python accepts `int` but not `bool`. Ruby requires `Integer`. Neither accepts a float such as
+`2.0`. Python `None` and Ruby `nil` omit the cost. The other SDKs also
+omit their native absent value.
+
+For a task budget, Ruby, Java, Kotlin and .NET check the 256-byte UTF-8 limit locally. TypeScript,
+Python, Go and Rust leave that limit to PostgreSQL, with or without a cost. Without a cost, Go,
+Rust, Ruby, Java, Kotlin and .NET treat an empty name as absent. TypeScript and Python send the
+empty name to PostgreSQL, which rejects it.
+
+PostgreSQL checks replay before it checks the current burst. An exact replay can therefore succeed
+after a burst reduction. For new work above the burst, PostgreSQL raises SQLSTATE `P0001` with
+`budgetCost exceeds the configured budget burst`. Other errors also use `P0001`. The policy can
+change after local validation, so the SDK keeps its database error instead of adding a cost error.
+The table names the usual drivers and wrappers. Other adapters can return different errors.
+Redrive copies the budget name and cost. Both a dry run and execution check the current burst
+only for new copies on the page, after the request conflict and task type checks. A cost above
+the burst gives the same database error, not a name size error. An exact replay skips this check.
+See [ADR 0136](decisions/0136-charge-the-full-cost-of-a-named-budget-at-claim.md).
+
+Only TypeScript reports `waitingForTokens` and `aboveBurst` as typed fields in `Queue.budgetStatuses`
+and `Queue.health()`. Only its `Admin.getTask` returns `TaskSnapshot.budget` and `TaskSnapshot.budgetCost`.
+For a task with a budget, `workhorse admin task <task-id> --json` includes both fields. The text
+output omits them. In offline child replay, `replayHandler` treats an absent, null or unit stored
+cost as 1. A different cost gives a replay conflict. Offline replay cannot check the live burst.
+
+### Shared cooldown
 
 A full-tier handler or batch member in every SDK can stop refill of a named budget. TypeScript and
 Python take integer milliseconds. Go, Rust, Ruby, Java, Kotlin and C# take a duration. The call

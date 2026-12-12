@@ -16,12 +16,12 @@ module Stablemates
     EnqueueRequest = Data.define(
       :task_type, :payload, :queue, :priority, :concurrency_key, :budget, :run_at, :deadline,
       :execution_timeout, :max_attempts, :retry_policy, :tags, :idempotency, :debounce, :throttle,
-      :dependencies
+      :dependencies, :budget_cost
     ) do
       def initialize(task_type:, payload:, queue: nil, priority: nil, concurrency_key: nil, budget: nil,
         run_at: nil, deadline: nil, execution_timeout: nil, max_attempts: nil,
         retry_policy: nil, tags: nil, idempotency: nil, debounce: nil, throttle: nil,
-        dependencies: nil)
+        dependencies: nil, budget_cost: nil)
         super
       end
     end

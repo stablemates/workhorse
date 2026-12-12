@@ -919,7 +919,7 @@ describe("schema migrations", () => {
   // request with it. A child that schema 109 (1.1.0) created must replay to its result after
   // migrations 0111 and 0112, also when its queue gets a default retry policy (ADR 0130). The
   // queue default goes into the child task, not into the stored request.
-  it("replays a durable child that schema 109 created after the queue gets a default retry policy", async () => {
+  it("replays a schema 109 child with a unit budget cost after the queue gets a retry policy", async () => {
     await releaseDatabase.pool.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
     await releaseDatabase.pool.query(
       await readFile(path.join(repository, "sql", "releases", "0109.sql"), "utf8"),
@@ -941,6 +941,7 @@ describe("schema migrations", () => {
           ...queues,
           request: {
             queue: queues.childQueue,
+            budget: "provider",
             type: "test",
             payload: {},
             ...(policy === null ? {} : { retryPolicy: policy }),
@@ -969,6 +970,7 @@ describe("schema migrations", () => {
     }
 
     for (const [index, { replay, policy }] of cases.entries()) {
+      replay.request.budgetCost = policy ? 1 : null;
       const replayed = await replayChild(releaseDatabase.pool, replay, created[index]!);
       expect(replayed).toEqual({
         status: "completed",

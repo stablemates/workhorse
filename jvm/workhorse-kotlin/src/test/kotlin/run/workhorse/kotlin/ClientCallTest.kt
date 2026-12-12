@@ -81,6 +81,29 @@ class ClientCallTest {
   }
 
   @Test
+  fun enqueueSuspendRejectsAZeroBudgetCost() {
+    val queue = Queue(ConnectionSource.of(ScratchDataSource(true)))
+    val options = EnqueueOptions.builder().budget("vendor").budgetCost(0).build()
+    val error =
+      assertThrows<IllegalArgumentException> {
+        runBlocking { queue.enqueueSuspend("kotlin.cost", null, options) }
+      }
+    assertTrue(error.message.orEmpty().contains("budget cost"))
+  }
+
+  @Test
+  fun enqueueSuspendStoresTheBudgetCost() {
+    val queue = Queue(ConnectionSource.of(ScratchDataSource(true)))
+    val options = EnqueueOptions.builder().budget("vendor").budgetCost(4).build()
+    val taskId = runBlocking { queue.enqueueSuspend("kotlin.cost", null, options).taskId }
+    ScratchDatabase.connect().use { connection ->
+      val sql =
+        "SELECT budget_cost FROM workhorse.task WHERE id = ?::uuid AND budget_name = 'vendor'"
+      assertEquals("4", single(connection, sql, taskId.toString()))
+    }
+  }
+
+  @Test
   fun aBoundCallFinishesThroughACancellationWithNoInterrupt() {
     val started = CountDownLatch(1)
     val cancelled = CountDownLatch(1)

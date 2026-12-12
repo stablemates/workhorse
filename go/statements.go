@@ -319,6 +319,8 @@ const (
 	enqueueRequestErrorFormat          = "enqueue request %d: %w"
 	keyedModesCombinedMessage          = "%w: cannot combine idempotency, debounce, or throttle"
 	priorityRangeMessage               = "%w: priority must be between 0 and 100"
+	budgetCostRequiresBudgetMessage    = "%w: budget cost requires a named budget"
+	budgetCostRangeMessage             = "%w: budget cost must be between 1 and %d"
 	nameSizeLimitErrorFormat           = "%s must contain at most %d UTF-8 bytes, but it contains %d"
 	taskTypeNameKind                   = "task type"
 	queueNameKind                      = "queue name"

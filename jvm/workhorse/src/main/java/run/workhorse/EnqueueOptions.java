@@ -31,6 +31,7 @@ import run.workhorse.internal.Values;
  * @param debounce the keyed debounce, or {@code null}
  * @param throttle the keyed throttle, or {@code null}
  * @param dependencies the prerequisite tasks, or {@code null}
+ * @param budgetCost the cost against the named budget, 1 to 1,000,000, or {@code null} for 1
  */
 public record EnqueueOptions(
     @Nullable String queue,
@@ -46,13 +47,48 @@ public record EnqueueOptions(
     @Nullable Idempotency idempotency,
     @Nullable Debounce debounce,
     @Nullable Throttle throttle,
-    @Nullable Dependencies dependencies) {
+    @Nullable Dependencies dependencies,
+    @Nullable Integer budgetCost) {
   private static final EnqueueOptions DEFAULTS = builder().build();
 
   /** Copies the tags, and copies the retry policy into an unmodifiable map. */
   public EnqueueOptions {
     retryPolicy = Values.deepCopy(retryPolicy);
     tags = List.copyOf(tags);
+  }
+
+  /** The earlier constructor uses the default cost of 1. */
+  public EnqueueOptions(
+      @Nullable String queue,
+      @Nullable Integer priority,
+      @Nullable String concurrencyKey,
+      @Nullable String budget,
+      @Nullable Instant runAt,
+      @Nullable Instant deadline,
+      @Nullable Duration executionTimeout,
+      @Nullable Integer maxAttempts,
+      @Nullable Map<String, ?> retryPolicy,
+      List<String> tags,
+      @Nullable Idempotency idempotency,
+      @Nullable Debounce debounce,
+      @Nullable Throttle throttle,
+      @Nullable Dependencies dependencies) {
+    this(
+        queue,
+        priority,
+        concurrencyKey,
+        budget,
+        runAt,
+        deadline,
+        executionTimeout,
+        maxAttempts,
+        retryPolicy,
+        tags,
+        idempotency,
+        debounce,
+        throttle,
+        dependencies,
+        null);
   }
 
   /** The options with every default. */
@@ -72,6 +108,7 @@ public record EnqueueOptions(
         .priority(priority)
         .concurrencyKey(concurrencyKey)
         .budget(budget)
+        .budgetCost(budgetCost)
         .runAt(runAt)
         .deadline(deadline)
         .executionTimeout(executionTimeout)
@@ -90,6 +127,7 @@ public record EnqueueOptions(
     private @Nullable Integer priority;
     private @Nullable String concurrencyKey;
     private @Nullable String budget;
+    private @Nullable Integer budgetCost;
     private @Nullable Instant runAt;
     private @Nullable Instant deadline;
     private @Nullable Duration executionTimeout;
@@ -124,6 +162,12 @@ public record EnqueueOptions(
     /** Sets the named budget. */
     public Builder budget(@Nullable String budget) {
       this.budget = budget;
+      return this;
+    }
+
+    /** Sets the cost against the named budget. */
+    public Builder budgetCost(@Nullable Integer budgetCost) {
+      this.budgetCost = budgetCost;
       return this;
     }
 
@@ -209,7 +253,8 @@ public record EnqueueOptions(
           idempotency,
           debounce,
           throttle,
-          dependencies);
+          dependencies,
+          budgetCost);
     }
   }
 }

@@ -92,6 +92,7 @@ def test_serializes_every_shared_request_fixture_and_returns_the_canonical_resul
                 priority=options.get("priority", 0),
                 concurrency_key=options.get("concurrencyKey"),
                 budget=options.get("budget"),
+                budget_cost=options.get("budgetCost"),
                 execution_timeout_ms=options.get("executionTimeoutMs"),
                 max_attempts=options.get("maxAttempts", 25),
                 retry_policy=options.get("retryPolicy"),
@@ -133,6 +134,52 @@ def test_sends_no_execution_timeout_for_an_omitted_or_zero_value(
 
     assert root["executionTimeoutMs"] == expected
     assert child["executionTimeoutMs"] == expected
+
+
+@pytest.mark.parametrize("cost", [None, 1, 2, 1_000_000])
+def test_sends_only_a_nondefault_budget_cost(cost: int | None) -> None:
+    options = EnqueueOptions(budget="vendor", budget_cost=cost)
+    parent = cast(Any, SimpleNamespace(queue="parents", trace_context=None))
+
+    root = serialize_request(EnqueueRequest("call", {}, options), "default")
+    child = serialize_child_request(parent, "call.child", {}, options)
+
+    for request in (root, child):
+        assert request["budget"] == "vendor"
+        if cost is None or cost == 1:
+            assert "budgetCost" not in request
+        else:
+            assert request["budgetCost"] == cost
+
+
+@pytest.mark.parametrize(
+    ("budget", "cost"),
+    [
+        (None, 0),
+        (None, 1),
+        ("", 2),
+        ("vendor", 0),
+        ("vendor", -1),
+        ("vendor", 1_000_001),
+        ("vendor", True),
+        ("vendor", 1.0),
+        ("vendor", 1.5),
+        ("vendor", "2"),
+    ],
+)
+def test_refuses_an_invalid_budget_cost_before_enqueue(budget: str | None, cost: Any) -> None:
+    options = EnqueueOptions(budget=budget, budget_cost=cost)
+    parent = cast(Any, SimpleNamespace(queue="parents", trace_context=None))
+    connection = Connection([])
+    message = "budget_cost must be" if budget else "budget_cost requires a named budget"
+
+    with pytest.raises(ValueError, match=message):
+        Queue(connection).enqueue_many(
+            [EnqueueRequest("ok", {}), EnqueueRequest("call", {}, options)]
+        )
+    with pytest.raises(ValueError, match=message):
+        serialize_child_request(parent, "call.child", {}, options)
+    assert connection.calls == []
 
 
 @pytest.mark.parametrize(("max_attempts", "expected"), [(0, 25), (1, 1), (25, 25), (100, 100)])

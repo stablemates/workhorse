@@ -437,7 +437,7 @@ export const STATS_EXPORT_DICTIONARY: StatsExportDictionary = {
         rateLimit: setting(
           "count",
           "task",
-          "Starts allowed per interval.",
+          "Tokens added per interval. A start uses the number of tokens in taskSettings.budgetCost.",
           "Null when the budget has no rate.",
         ),
         rateIntervalMs: setting(
@@ -573,6 +573,12 @@ export const STATS_EXPORT_DICTIONARY: StatsExportDictionary = {
           "none",
           "none",
           "The budget of the row, as an export-local budgetId. budgets.budgetId uses the same numbers; a budget that has no budgets row has an id too.",
+          "Null when budget is null.",
+        ),
+        budgetCost: setting(
+          "count",
+          "none",
+          "Tokens per start from the named budget when it has a rate. The default is 1.",
           "Null when budget is null.",
         ),
       },

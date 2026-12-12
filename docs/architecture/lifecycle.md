@@ -971,7 +971,8 @@ No transaction stays open while user code runs.
 
 #### Claim clock
 
-`claim_policy_batch_v2` and `claim_one_v1` read `clock_timestamp()` two times in each claim round:
+`claim_policy_batch_v2` reads `clock_timestamp()` two times in each claim round, including a
+full-tier claim from `claim_one_v1`:
 
 1. Admission reads the clock after its advisory locks. The active-lease count, the deadline filter of
    the ready window, the deadline test of the activating update, the token room, and the charge of
@@ -1185,9 +1186,8 @@ If the first 100 ready rows of the queue name budgets, `claim_policy_batch_v2` a
 exclusive advisory lock for each budget name. It takes them in name order, before it reads the
 clock. See [`budget`](data-model.md#budget-and-budget_bucket).
 
-- It checks each candidate with `budget_admission_v1`. Thus the claim skips a saturated budget
-  inside the same 100-row window.
-- It reads budget room together with shard room.
+- It checks the available tokens and the free concurrency slots separately for each locked budget.
+  It can skip a blocked budget inside the same 100-row window.
 - Claims of unrelated budgets do not serialize.
 - A queue with no budget-named ready work takes no budget lock.
 - A claim that skips a saturated budget locks no ready row.
@@ -1242,8 +1242,7 @@ every shard. The batch then runs rounds. Each round:
 2. In the first round, takes the first shard lock that it can get at once, starting at the home
    shard. If every shard is already locked, it waits for the home shard. If a batch must not wait
    for locks, it returns nothing instead and publishes the queue on `workhorse_tasks`.
-3. Reads the clock once. The first round also prunes up to 100 fully refilled key buckets, as
-   `claim_one_v1` does.
+3. Reads the clock once. The first round also prunes up to 100 fully refilled key buckets.
 4. Reads every shard's room and refilled tokens:
    - A shard's room is its concurrency share minus its unexpired active leases.
    - A shard's tokens are its refilled balance, capped at its rate share.
@@ -1261,21 +1260,24 @@ every shard. The batch then runs rounds. Each round:
    round with no room ends the batch.
 6. Reads the first 100 admissible ready rows without locking, in priority, sequence, and
    task-identity order. It computes each key's room from `max_active_per_key` and the key bucket. It
-   computes the room of each locked budget from `budget.max_active` and `budget_bucket`. A budget
-   that the claim never locked has no room. A row fits if its rank within its key and its rank
-   within its budget are both within that room. A round with no `max_active_per_key`, no
+   skips a budget that the claim did not lock. For each locked budget, it skips rows whose cost
+   exceeds the burst. Among otherwise eligible rows, the count through this row must fit the
+   free slots under `budget.max_active`. The sum of costs through this row must fit the tokens in
+   `budget_bucket`. See [Counting and charging](data-model.md#counting-and-charging).
+   A round with no `max_active_per_key`, no
    `per_key_limit`, and no locked budget skips the window instead. Such a direct round locks the
    first ready rows, up to the room of the queue, with `FOR NO KEY UPDATE SKIP LOCKED`. It keeps
    them up to the first row that names a budget. Reading past a budget that the claim never locked
    has no bound. It ends the batch after step 8.
-7. Locks fitting rows, up to the room of the queue, with `FOR NO KEY UPDATE SKIP LOCKED`, as
-   `claim_one_v1` does. Thus the key-share lock of a dependent enqueue hides no ready row. It
+7. Locks fitting rows, up to the room of the queue, with `FOR NO KEY UPDATE SKIP LOCKED`.
+   Thus the key-share lock of a dependent enqueue hides no ready row. It
    allocates their fences from `fence_token_seq` in ascending order, activates them in one update,
    and appends one claim event per row. The update sets `admission_shard` for each row. It fills
    the room of the held shards in held order. If no concurrency policy applies, every row takes the
    first held shard.
 8. Charges the held shards, in held order, each key bucket, and each budget bucket once for the
-   starts that it admitted. A shard gives at most the tokens that it holds. A missing bucket starts
+   starts that it admitted. Only the named bucket charges the sum of the costs instead of the
+   number of starts. A shard gives at most the tokens that it holds. A missing bucket starts
    full. Refill never runs from a clock ahead of the claim.
 
 A round returns its rows in fence order. The batch stops in these cases:
@@ -1491,7 +1493,9 @@ rendezvous. The batch is not an atomic admission unit. Every admitted task in th
 
 - one worker slot;
 - one queue or keyed active count;
-- one queue rate token and one keyed rate token, when the matching policy applies.
+- one queue rate token and one keyed rate token, when the matching policy applies;
+- one active slot under a named concurrency limit and the full cost under a named rate limit,
+  when each limit applies.
 
 Thus a policy can produce a partial batch. During linger time, each admitted task in the batch
 continues to consume its lease and policy capacity. Priority controls PostgreSQL admission first.

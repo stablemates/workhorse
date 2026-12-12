@@ -425,6 +425,63 @@ describe("replayHandler", () => {
     expect(report.outcome).toEqual({ status: "suspended", at: { kind: "child", name: "label" } });
   });
 
+  const storedUnitCosts: Json[] = [
+    { budget: "vendor" },
+    { budget: "vendor", budgetCost: null },
+    { budget: "vendor", budgetCost: 1 },
+  ];
+  it.each(storedUnitCosts)(
+    "replays a child with a stored unit cost of %j but refuses a changed cost",
+    async (options) => {
+      const state: DurableState = {
+        children: {
+          label: {
+            type: "label.print",
+            payload: null,
+            options,
+            outcome: { status: "succeeded", result: "ok" },
+          },
+        },
+      };
+      const replay = (budgetCost: number) =>
+        replayHandler(
+          async (_, context) =>
+            context.runChild("label", "label.print", null, { budget: "vendor", budgetCost }),
+          null,
+          state,
+        );
+      expect((await replay(1)).outcome).toEqual({ status: "completed", result: "ok" });
+      expect((await replayError(replay(2))).problem.reason).toBe("conflict");
+    },
+  );
+
+  it("joins overlapping child sets when one request omits the unit cost", async () => {
+    const child = { name: "label", type: "label.print", payload: null };
+    const options = { budget: "vendor" };
+    const report = await replayHandler(
+      async (_, context) =>
+        Promise.all([
+          context.runChildrenAll([{ ...child, options }]),
+          context.runChildrenAll([{ ...child, options: { ...options, budgetCost: 1 } }]),
+        ]),
+      null,
+      {
+        children: {
+          label: {
+            ...child,
+            options,
+            set: "all_success",
+            outcome: { status: "succeeded", result: "ok" },
+          },
+        },
+      },
+    );
+    expect(report.outcome).toEqual({
+      status: "completed",
+      result: [{ label: "ok" }, { label: "ok" }],
+    });
+  });
+
   it("returns stored child set outcomes and accepts a fixture from JSON", async () => {
     const fixture = JSON.stringify({
       children: {

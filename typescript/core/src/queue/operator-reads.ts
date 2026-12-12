@@ -211,6 +211,8 @@ type BudgetStatusRow = BudgetRow & {
   available_tokens: string | null;
   saturated: boolean;
   blocked_ready: string;
+  waiting_for_tokens?: string;
+  above_burst?: string;
   next_eligible_at: Date | string | null;
   sample_capped: boolean;
   budget_set_capped: boolean;
@@ -571,6 +573,10 @@ function budgetStatus(row: BudgetStatusRow): BudgetStatus {
     availableTokens,
     saturated: row.saturated,
     blockedReady: Number(row.blocked_ready),
+    ...(row.waiting_for_tokens === undefined
+      ? {}
+      : { waitingForTokens: Number(row.waiting_for_tokens) }),
+    ...(row.above_burst === undefined ? {} : { aboveBurst: Number(row.above_burst) }),
     cooldownUntil,
     nextEligibleAt,
     sampleCapped: row.sample_capped,
@@ -890,7 +896,7 @@ export class OperatorReadsModule extends QueueModule {
 
   async budgetStatuses(budgetNames: readonly string[] = []): Promise<BudgetStatus[]> {
     const result = await this.context.database.query<BudgetStatusRow>(
-      SQL_STATEMENTS["budget_status_v1"],
+      SQL_STATEMENTS["budget_status_v2"],
       [budgetNames],
     );
     return result.rows.map(budgetStatus);
@@ -1150,6 +1156,8 @@ export class OperatorReadsModule extends QueueModule {
       queue_name: string;
       task_type: string;
       concurrency_key: string | null;
+      budget_name: string | null;
+      budget_cost: number | null;
       priority: number;
       payload: Json;
       contract_version: string | null;
@@ -1192,6 +1200,7 @@ export class OperatorReadsModule extends QueueModule {
       queue: row.queue_name,
       type: row.task_type,
       concurrencyKey: row.concurrency_key,
+      ...(row.budget_name ? { budget: row.budget_name, budgetCost: row.budget_cost ?? 1 } : {}),
       priority: row.priority,
       payload: row.payload,
       contractVersion: row.contract_version,

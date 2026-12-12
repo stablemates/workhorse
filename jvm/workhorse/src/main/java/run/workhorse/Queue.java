@@ -842,7 +842,7 @@ public final class Queue {
     }
     Instant deadline = options.deadline();
     input.put("deadline", deadline == null ? null : Values.timestamp(deadline));
-    input.put("budget", optionalBytes(options.budget(), MAX_NAME_BYTES, "budget"));
+    putBudget(input, options);
     input.put("executionTimeoutMs", executionTimeout(options.executionTimeout()));
     input.put("prerequisiteTaskId", null);
     input.put("dependencies", null);
@@ -1774,7 +1774,7 @@ public final class Queue {
     }
     Instant deadline = options.deadline();
     input.put("deadline", deadline == null ? null : Values.timestamp(deadline));
-    input.put("budget", optionalBytes(options.budget(), MAX_NAME_BYTES, "budget"));
+    putBudget(input, options);
     input.put("executionTimeoutMs", executionTimeout(options.executionTimeout()));
     input.put("prerequisiteTaskId", null);
     Dependencies dependencies = options.dependencies();
@@ -1790,6 +1790,21 @@ public final class Queue {
       input.put("throttle", throttleDocument(options.throttle()));
     }
     return input;
+  }
+
+  private static void putBudget(Map<String, @Nullable Object> input, EnqueueOptions options) {
+    String budget = optionalBytes(options.budget(), MAX_NAME_BYTES, "budget");
+    input.put("budget", budget);
+    Integer cost = options.budgetCost();
+    if (cost == null) {
+      return;
+    }
+    if (budget == null) {
+      throw new IllegalArgumentException("budget cost requires a named budget");
+    }
+    if (range(cost, 1, MAX_POLICY_VALUE, "budget cost") > 1) {
+      input.put("budgetCost", cost);
+    }
   }
 
   private static void validateOptions(EnqueueOptions options) {

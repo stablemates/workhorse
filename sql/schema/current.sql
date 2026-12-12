@@ -849,6 +849,9 @@ CREATE TABLE IF NOT EXISTS workhorse.task (
   priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 100),
   budget_name text CONSTRAINT task_budget_name_check CHECK (
     budget_name IS NULL OR (budget_name <> '' AND octet_length(budget_name) <= 256)
+  ),
+  budget_cost integer CONSTRAINT task_budget_cost_check CHECK (
+    budget_cost IS NULL OR (budget_name IS NOT NULL AND budget_cost BETWEEN 1 AND 1000000)
   )
 );
 -- GIN indexes array elements so overlap and containment tag filters avoid scanning every task row.
@@ -1503,6 +1506,9 @@ CREATE TABLE IF NOT EXISTS workhorse.task_runtime (
   -- The admission shard whose capacity an active lease counts against (ADR 0082). A lease counts
   -- against this value modulo the queue's shard count, and a null value counts against shard 0.
   admission_shard smallint,
+  budget_cost integer CONSTRAINT task_runtime_budget_cost_check CHECK (
+    budget_cost IS NULL OR (budget_name IS NOT NULL AND budget_cost BETWEEN 1 AND 1000000)
+  ),
   CHECK (wait_name IS NULL OR (wait_name <> '' AND char_length(wait_name) <= 200)),
   CHECK (
     (cancel_requested_at IS NULL AND cancel_requested_by IS NULL AND cancel_reason IS NULL)
@@ -5016,7 +5022,7 @@ BEGIN
           ) pressure
          ORDER BY policy.queue_name LIMIT 100
         ), budget_policies AS (
-          SELECT * FROM workhorse.budget_status_v1(ARRAY[]::text[])
+          SELECT * FROM workhorse.budget_status_v2(ARRAY[]::text[])
         ), partition_days AS (
           -- Workhorse demands prepared storage for today and the three days after it. Preparation
           -- covers a longer horizon so this window can never outrun it; see
@@ -8100,7 +8106,7 @@ $$;
 -- Bounded budget observation shared by queue_health_v1 and the operator read. At most 100 budgets
 -- are reported, and at most 101 ready rows per budget are sampled for blocked depth. Raw
 -- concurrency keys never appear.
-CREATE OR REPLACE FUNCTION workhorse.budget_status_v1(p_budget_names text[])
+CREATE OR REPLACE FUNCTION workhorse.budget_status_v2(p_budget_names text[])
 RETURNS TABLE (
   namespace text,
   budget_name text,
@@ -8115,7 +8121,9 @@ RETURNS TABLE (
   blocked_ready text,
   next_eligible_at timestamptz,
   sample_capped boolean,
-  budget_set_capped boolean
+  budget_set_capped boolean,
+  waiting_for_tokens text,
+  above_burst text
 )
 LANGUAGE sql
 STABLE
@@ -8159,7 +8167,8 @@ AS $$
          budget.active::text,
          budget.available_tokens::text,
          budget.saturated,
-         CASE WHEN budget.saturated THEN waiting.sampled ELSE 0 END::text AS blocked_ready,
+         CASE WHEN budget.saturated THEN waiting.sampled
+              ELSE waiting.waiting_for_tokens + waiting.above_burst END::text AS blocked_ready,
          CASE WHEN budget.available_tokens < 1 THEN budget.refill_baseline + make_interval(
            secs => CEIL(
              (1 - budget.available_tokens) * budget.rate_interval_ms::numeric
@@ -8167,12 +8176,16 @@ AS $$
            )::double precision / 1000
          ) END AS next_eligible_at,
          waiting.sampled > 100 AS sample_capped,
-         (SELECT count(*) FROM budgets) > 100 AS budget_set_capped
+         (SELECT count(*) FROM budgets) > 100 AS budget_set_capped,
+         waiting.waiting_for_tokens::text, waiting.above_burst::text
     FROM evaluated budget
     CROSS JOIN LATERAL (
-      SELECT count(*)::integer AS sampled
+      SELECT count(*)::integer AS sampled,
+             count(*) FILTER (WHERE sample.cost <= budget.rate_burst
+                                AND sample.cost > budget.available_tokens) AS waiting_for_tokens,
+             count(*) FILTER (WHERE sample.cost > budget.rate_burst) AS above_burst
         FROM (
-          SELECT runtime.task_id
+          SELECT COALESCE(runtime.budget_cost, 1) AS cost
             FROM workhorse.task_runtime runtime
            WHERE runtime.state = 'ready' AND runtime.budget_name = budget.budget_name
            LIMIT 101
@@ -8180,6 +8193,34 @@ AS $$
     ) waiting
    ORDER BY budget.budget_name
    LIMIT 100;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.budget_status_v1(p_budget_names text[])
+RETURNS TABLE (
+  namespace text,
+  budget_name text,
+  max_active integer,
+  rate_limit integer,
+  rate_interval_ms integer,
+  rate_burst integer,
+  updated_at timestamptz,
+  active text,
+  available_tokens text,
+  saturated boolean,
+  blocked_ready text,
+  next_eligible_at timestamptz,
+  sample_capped boolean,
+  budget_set_capped boolean
+)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT namespace, budget_name, max_active, rate_limit, rate_interval_ms, rate_burst,
+         updated_at, active, available_tokens, saturated,
+         CASE WHEN saturated THEN blocked_ready ELSE '0' END,
+         next_eligible_at, sample_capped, budget_set_capped
+    FROM workhorse.budget_status_v2(p_budget_names)
+   ORDER BY budget_name;
 $$;
 
 -- Take the shared tier lock of every named queue, in a fixed order, and return the fast-tier ones.
@@ -8420,6 +8461,42 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.budget_cost_internal_v1(p_request jsonb)
+RETURNS integer
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+AS $$
+DECLARE
+  v_cost numeric;
+BEGIN
+  IF p_request->>'budgetCost' IS NULL THEN RETURN NULL; END IF;
+  IF jsonb_typeof(p_request->'budget') IS DISTINCT FROM 'string' OR p_request->>'budget' = '' THEN
+    RAISE EXCEPTION 'budgetCost requires a named budget';
+  END IF;
+  IF jsonb_typeof(p_request->'budgetCost') = 'number' THEN
+    v_cost := (p_request->>'budgetCost')::numeric;
+  END IF;
+  IF v_cost IS NULL OR v_cost <> trunc(v_cost) OR v_cost NOT BETWEEN 1 AND 1000000 THEN
+    RAISE EXCEPTION 'budgetCost must be an integer between 1 and 1000000';
+  END IF;
+  RETURN NULLIF(v_cost::integer, 1);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.check_budget_burst_internal_v1(p_budget text, p_cost integer)
+RETURNS void
+LANGUAGE plpgsql STRICT
+AS $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM workhorse.budget budget
+     WHERE budget.budget_name = p_budget AND budget.rate_limit IS NOT NULL
+       AND budget.rate_burst < p_cost
+  ) THEN
+    RAISE EXCEPTION 'budgetCost exceeds the configured budget burst';
+  END IF;
+END;
+$$;
+
 -- The core batch insert path. Accept up to 1,000 tasks atomically. Scoped idempotency keys are
 -- resolved in ordinal order through their unique index before any durable task side effects. Exact
 -- replays return the original identity; material mismatches abort the whole statement with SQLSTATE
@@ -8443,6 +8520,7 @@ DECLARE
   v_task_type text;
   v_concurrency_key text;
   v_budget_name text;
+  v_budget_cost integer;
   v_priority numeric;
   v_payload jsonb;
   v_contract_version text;
@@ -8628,6 +8706,7 @@ BEGIN
     v_task_type := v_request->>'type';
     v_concurrency_key := v_request->>'concurrencyKey';
     v_budget_name := v_request->>'budget';
+    v_budget_cost := workhorse.budget_cost_internal_v1(v_request);
     v_priority := COALESCE((v_request->>'priority')::numeric, 0);
     v_payload := COALESCE(v_request->'payload', 'null'::jsonb);
     v_contract_version := v_request->>'contractVersion';
@@ -8952,7 +9031,7 @@ BEGIN
           ) END,
         'ttlMs', v_ttl_ms
       ) || CASE WHEN v_budget_name IS NULL THEN '{}'::jsonb
-           ELSE jsonb_build_object('budget', v_budget_name) END;
+           ELSE jsonb_strip_nulls(jsonb_build_object('budget', v_budget_name, 'budgetCost', v_budget_cost)) END;
       v_request_digest := workhorse.sha256_hex_v1(v_fingerprint::text);
 
       LOOP
@@ -8995,8 +9074,11 @@ BEGIN
           IF v_stored_fingerprint <> v_fingerprint THEN
             SELECT COALESCE(array_agg(field ORDER BY field COLLATE "C"), '{}')
               INTO v_conflicting_fields
-              FROM jsonb_object_keys(v_fingerprint) field
-             WHERE v_stored_fingerprint->field IS DISTINCT FROM v_fingerprint->field;
+              FROM (
+                SELECT DISTINCT CASE WHEN key = 'budgetCost' THEN 'budget' ELSE key END AS field
+                  FROM jsonb_object_keys(v_stored_fingerprint || v_fingerprint) key
+                 WHERE v_stored_fingerprint->key IS DISTINCT FROM v_fingerprint->key
+              ) differences;
             v_diagnostic := jsonb_build_object(
               'scope', v_scope,
               'keyPreview', v_key_preview,
@@ -9030,6 +9112,9 @@ BEGIN
       v_retry_policy := v_queue_retry_policies->v_queue_name;
     END IF;
 
+    IF v_is_new AND v_budget_cost IS NOT NULL THEN
+      PERFORM workhorse.check_budget_burst_internal_v1(v_budget_name, v_budget_cost);
+    END IF;
     IF v_is_new AND v_is_fast THEN
       -- Fast-tier rows are collected here and written after the loop, one statement per table.
       v_fast_task.id := task_id;
@@ -9106,6 +9191,7 @@ BEGIN
       v_full_task.deadline_at := v_deadline_at;
       v_full_task.execution_timeout_ms := v_execution_timeout_ms::bigint;
       v_full_task.budget_name := v_budget_name;
+      v_full_task.budget_cost := v_budget_cost;
       v_full_tasks := array_append(v_full_tasks, v_full_task);
 
       v_full_runtime := NULL;
@@ -9121,6 +9207,7 @@ BEGIN
         THEN nextval('workhorse.ready_sequence_seq') END;
       v_full_runtime.deadline_at := v_deadline_at;
       v_full_runtime.budget_name := v_budget_name;
+      v_full_runtime.budget_cost := v_budget_cost;
       v_full_runtime.pending_prerequisites := v_pending_edges;
       v_full_runtime.dependency_rejected := false;
       v_full_runtimes := array_append(v_full_runtimes, v_full_runtime);
@@ -9175,23 +9262,23 @@ BEGIN
       id, queue_name, task_type, concurrency_key, priority, payload, contract_version,
       payload_max_bytes, result_max_bytes,
       payload_redact_keys, result_redact_keys, trace_context, tags, max_attempts, retry_policy,
-      deadline_at, execution_timeout_ms, budget_name
+      deadline_at, execution_timeout_ms, budget_name, budget_cost
     )
     SELECT buffered.id, buffered.queue_name, buffered.task_type, buffered.concurrency_key,
            buffered.priority, buffered.payload, buffered.contract_version,
            buffered.payload_max_bytes, buffered.result_max_bytes,
            buffered.payload_redact_keys, buffered.result_redact_keys, buffered.trace_context,
            buffered.tags, buffered.max_attempts, buffered.retry_policy,
-           buffered.deadline_at, buffered.execution_timeout_ms, buffered.budget_name
+           buffered.deadline_at, buffered.execution_timeout_ms, buffered.budget_name, buffered.budget_cost
       FROM unnest(v_full_tasks) WITH ORDINALITY buffered
      ORDER BY buffered.ordinality;
     INSERT INTO workhorse.task_runtime(
       task_id, queue_name, concurrency_key, priority, state, current_attempt, run_at, ready_at,
-      sequence, deadline_at, budget_name, pending_prerequisites, dependency_rejected
+      sequence, deadline_at, budget_name, budget_cost, pending_prerequisites, dependency_rejected
     )
     SELECT buffered.task_id, buffered.queue_name, buffered.concurrency_key, buffered.priority,
            buffered.state, buffered.current_attempt, buffered.run_at, buffered.ready_at,
-           buffered.sequence, buffered.deadline_at, buffered.budget_name,
+           buffered.sequence, buffered.deadline_at, buffered.budget_name, buffered.budget_cost,
            buffered.pending_prerequisites, buffered.dependency_rejected
       FROM unnest(v_full_runtimes) WITH ORDINALITY buffered
      ORDER BY buffered.ordinality;
@@ -9348,6 +9435,7 @@ DECLARE
   v_retry_policy jsonb;
   v_fast boolean;
   v_queue_retry_policy jsonb;
+  v_budget_cost integer := workhorse.budget_cost_internal_v1(p_request);
   v_fingerprint jsonb;
   v_stored_digest text;
   v_request_digest text;
@@ -9502,6 +9590,7 @@ BEGIN
         END IF;
     END;
 
+    PERFORM workhorse.check_budget_burst_internal_v1(v_normalized->>'budget', v_budget_cost);
     v_tags := ARRAY(
       SELECT jsonb_array_elements_text(COALESCE(v_normalized->'tags', '[]'::jsonb))
     );
@@ -9540,7 +9629,7 @@ BEGIN
       'priority', COALESCE((v_normalized->>'priority')::integer, 0),
       'ttlMs', v_window_ms
     ) || CASE WHEN v_normalized->>'budget' IS NULL THEN '{}'::jsonb
-         ELSE jsonb_build_object('budget', v_normalized->>'budget') END;
+         ELSE jsonb_strip_nulls(jsonb_build_object('budget', v_normalized->>'budget', 'budgetCost', v_budget_cost)) END;
     v_stored_digest := workhorse.sha256_hex_v1(v_existing.request_fingerprint::text);
     v_request_digest := workhorse.sha256_hex_v1(v_fingerprint::text);
     -- A replacement without a retry policy gets the default of its queue, as a new task does
@@ -9566,7 +9655,8 @@ BEGIN
       retry_policy = v_retry_policy,
       deadline_at = (v_normalized->>'deadline')::timestamptz,
       execution_timeout_ms = (v_normalized->>'executionTimeoutMs')::bigint,
-      budget_name = v_normalized->>'budget'
+      budget_name = v_normalized->>'budget',
+      budget_cost = v_budget_cost
     WHERE id = v_existing.task_id;
 
     v_state := CASE WHEN v_run_at <= v_now THEN 'ready' ELSE 'scheduled' END;
@@ -9579,6 +9669,7 @@ BEGIN
       queue_name = v_normalized->>'queue',
       concurrency_key = v_normalized->>'concurrencyKey',
       budget_name = v_normalized->>'budget',
+      budget_cost = v_budget_cost,
       priority = COALESCE((v_normalized->>'priority')::integer, 0),
       state = v_state,
       run_at = v_run_at,
@@ -10286,19 +10377,21 @@ BEGIN
   ELSIF v_target_fast AND v_task.budget_name IS NOT NULL THEN
     PERFORM workhorse.reject_fast_feature_v1(v_task.queue_name, 'budgets');
   END IF;
+  PERFORM workhorse.check_budget_burst_internal_v1(v_task.budget_name, v_task.budget_cost);
 
   target_task_id := gen_random_uuid();
   INSERT INTO workhorse.task(
     id, queue_name, task_type, concurrency_key, priority, payload, contract_version,
     payload_max_bytes, result_max_bytes,
     payload_redact_keys, result_redact_keys, tags, max_attempts, retry_policy,
-    deadline_at, execution_timeout_ms, budget_name
+    deadline_at, execution_timeout_ms, budget_name, budget_cost
   ) VALUES (
     target_task_id, v_task.queue_name, v_task.task_type, v_task.concurrency_key, v_task.priority,
     v_task.payload, v_task.contract_version,
     v_task.payload_max_bytes, v_task.result_max_bytes,
     v_task.payload_redact_keys, v_task.result_redact_keys, v_task.tags,
-    v_task.max_attempts, v_task.retry_policy, NULL, v_task.execution_timeout_ms, v_task.budget_name
+    v_task.max_attempts, v_task.retry_policy, NULL, v_task.execution_timeout_ms,
+    v_task.budget_name, v_task.budget_cost
   );
   IF v_target_fast THEN
     INSERT INTO workhorse.fast_task_runtime(
@@ -10314,10 +10407,10 @@ BEGIN
   ELSE
     INSERT INTO workhorse.task_runtime(
       task_id, queue_name, concurrency_key, priority, state, current_attempt, run_at, ready_at, sequence,
-      deadline_at, budget_name
+      deadline_at, budget_name, budget_cost
     ) VALUES (
       target_task_id, v_task.queue_name, v_task.concurrency_key, v_task.priority, 'ready', 1, v_now, v_now,
-      nextval('workhorse.ready_sequence_seq'), NULL, v_task.budget_name
+      nextval('workhorse.ready_sequence_seq'), NULL, v_task.budget_name, v_task.budget_cost
     );
   END IF;
   INSERT INTO workhorse.task_redrive(
@@ -10453,7 +10546,9 @@ BEGIN
   FOR v_candidate IN
     WITH candidates AS MATERIALIZED (
       SELECT outcome.task_id, outcome.finished_at,
-             CASE WHEN p_dry_run THEN octet_length(task.task_type) END AS type_bytes
+             CASE WHEN p_dry_run THEN octet_length(task.task_type) END AS type_bytes,
+             CASE WHEN p_dry_run THEN task.budget_name END AS budget_name,
+             CASE WHEN p_dry_run THEN task.budget_cost END AS budget_cost
         FROM (
           SELECT full_outcome.task_id, full_outcome.finished_at, full_outcome.error
             FROM workhorse.task_outcome full_outcome
@@ -10477,6 +10572,7 @@ BEGIN
        LIMIT p_limit + 1
     )
     SELECT candidate.task_id, candidate.finished_at, candidate.type_bytes,
+           candidate.budget_name, candidate.budget_cost,
            redrive.target_task_id, redrive.request_fingerprint, redrive.request_id_preview,
            redrive.request_id_digest, redrive.request_id_length,
            (SELECT count(*) FROM candidates) > p_limit AS has_more
@@ -10515,6 +10611,8 @@ BEGIN
         RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes' USING
           DETAIL = v_diagnostic,
           HINT = v_diagnostic;
+      ELSIF v_candidate.target_task_id IS NULL AND v_candidate.budget_cost IS NOT NULL THEN
+        PERFORM workhorse.check_budget_burst_internal_v1(v_candidate.budget_name, v_candidate.budget_cost);
       END IF;
       status := 'eligible';
       source_task_id := v_candidate.task_id;
@@ -12766,6 +12864,7 @@ DECLARE
   v_rate_policy workhorse.rate_limit_policy%ROWTYPE;
   v_budget_name text;
   v_budget_names text[] := '{}';
+  v_waiting_budgets text[] := '{}';
   v_first_round boolean := true;
   v_now timestamptz;
   v_expires timestamptz;
@@ -12781,6 +12880,7 @@ DECLARE
   v_ids uuid[];
   v_keys text[];
   v_budgets text[];
+  v_budget_costs integer[];
   v_total integer := 0;
   v_direct boolean;
   v_index integer;
@@ -13141,8 +13241,9 @@ BEGIN
       -- execution budget is over, so the read stays at 1,000 rows. The window then drops such a
       -- row. A row that the filter skips gets no key rank and
       -- no budget rank, so it changes no admission count.
-      WITH ready_head AS MATERIALIZED (
-        SELECT runtime.task_id, runtime.concurrency_key, runtime.budget_name, runtime.priority,
+      WITH RECURSIVE ready_head AS MATERIALIZED (
+        SELECT runtime.task_id, runtime.concurrency_key, runtime.budget_name, runtime.budget_cost,
+               runtime.priority,
                runtime.sequence, task.task_type, runtime.deadline_at, runtime.execution_used_ms,
                task.execution_timeout_ms
           FROM workhorse.task_runtime runtime
@@ -13160,7 +13261,8 @@ BEGIN
          ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
          LIMIT v_head
       ), ready_window AS MATERIALIZED (
-        SELECT head.task_id, head.concurrency_key, head.budget_name, head.priority, head.sequence
+        SELECT head.task_id, head.concurrency_key, head.budget_name, head.budget_cost,
+               head.priority, head.sequence
           FROM ready_head head
          WHERE p_task_types IS NULL OR (
            head.task_type = ANY (p_task_types)
@@ -13203,17 +13305,18 @@ BEGIN
       ), budget_room AS (
         -- A budget this claim never locked has no room, whether or not it exists.
         SELECT names.budget_name, CASE
-          WHEN NOT (names.budget_name = ANY(v_budget_names)) THEN 0
-          WHEN budget.budget_name IS NULL THEN NULL
-          ELSE LEAST(
+          WHEN NOT (names.budget_name = ANY(v_budget_names))
+            OR names.budget_name = ANY(v_waiting_budgets) THEN 0
+          WHEN budget.max_active IS NOT NULL THEN
             budget.max_active - (
               SELECT count(*)::integer
                 FROM workhorse.task_runtime active
                WHERE active.state = 'active'
                  AND active.budget_name = names.budget_name
                  AND active.expires_at > v_now
-            ),
-            CASE WHEN budget.rate_limit IS NOT NULL THEN floor(LEAST(
+            )
+        END AS room, budget.rate_burst,
+        CASE WHEN budget.rate_limit IS NOT NULL THEN floor(LEAST(
               budget.rate_burst::numeric,
               COALESCE(
                 bucket.tokens + GREATEST(
@@ -13222,9 +13325,7 @@ BEGIN
                 ) * budget.rate_limit::numeric / budget.rate_interval_ms::numeric,
                 budget.rate_burst::numeric
               )
-            ))::integer END
-          )
-        END AS room
+            ))::integer END AS tokens
           FROM (
             SELECT DISTINCT ready.budget_name FROM ready_window ready
              WHERE ready.budget_name IS NOT NULL
@@ -13232,31 +13333,71 @@ BEGIN
           LEFT JOIN workhorse.budget budget ON budget.budget_name = names.budget_name
           LEFT JOIN workhorse.budget_bucket bucket ON bucket.budget_name = names.budget_name
       ), eligible AS (
-        SELECT ready.task_id, ready.concurrency_key, ready.budget_name, ready.priority,
-               ready.sequence, key_room.room AS key_room, budget_room.room AS budget_room
+        SELECT ready.*, key_room.room AS key_room, budget_room.room AS budget_room,
+               budget_room.tokens, COALESCE(ready.budget_cost > budget_room.tokens, false) AS waits,
+               row_number() OVER (
+                 PARTITION BY ready.concurrency_key
+                 ORDER BY ready.priority DESC, ready.sequence, ready.task_id
+               ) AS key_rank
           FROM ready_window ready
           LEFT JOIN key_room ON key_room.concurrency_key = ready.concurrency_key
           LEFT JOIN budget_room ON budget_room.budget_name = ready.budget_name
          WHERE COALESCE(key_room.room, 1) >= 1 AND COALESCE(budget_room.room, 1) >= 1
+           AND COALESCE(budget_room.tokens, 1) >= 1
+           AND (budget_room.rate_burst IS NULL
+             OR COALESCE(ready.budget_cost, 1) <= budget_room.rate_burst)
+      ), candidates AS MATERIALIZED (
+        SELECT eligible.task_id, eligible.concurrency_key, eligible.key_room,
+               eligible.budget_name, eligible.waits, row_number() OVER (
+                 ORDER BY eligible.priority DESC, eligible.sequence, eligible.task_id
+               ) AS position
+          FROM eligible
+         WHERE (v_policy.max_active_per_key IS NOT NULL OR v_rate_policy.per_key_limit IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM eligible shortage WHERE shortage.waits)
+      ), key_order(position, task_id, used_keys, waiting_budgets, admitted) AS (
+        SELECT 0::bigint, NULL::uuid, '{}'::text[], '{}'::text[], false
+        UNION ALL
+        SELECT candidate.position, candidate.task_id,
+               CASE WHEN room.available AND NOT candidate.waits AND candidate.key_room IS NOT NULL
+                 THEN prior.used_keys || candidate.concurrency_key ELSE prior.used_keys END,
+               CASE WHEN room.available AND candidate.waits
+                 THEN prior.waiting_budgets || candidate.budget_name ELSE prior.waiting_budgets END,
+               room.available AND NOT candidate.waits
+          FROM key_order prior
+          JOIN candidates candidate ON candidate.position = prior.position + 1
+          CROSS JOIN LATERAL (
+            SELECT (candidate.budget_name IS NULL
+                    OR NOT (candidate.budget_name = ANY(prior.waiting_budgets)))
+               AND (candidate.key_room IS NULL OR candidate.key_room >
+                    cardinality(array_positions(prior.used_keys, candidate.concurrency_key))) AS available
+          ) room
       ), ranked AS (
         SELECT eligible.*,
-               row_number() OVER (
-                 PARTITION BY eligible.concurrency_key
-                 ORDER BY eligible.priority DESC, eligible.sequence, eligible.task_id
-               ) AS key_rank,
-               row_number() OVER (
-                 PARTITION BY eligible.budget_name
-                 ORDER BY eligible.priority DESC, eligible.sequence, eligible.task_id
-               ) AS budget_rank
+               row_number() OVER budget_order AS budget_rank,
+               sum(COALESCE(eligible.budget_cost, 1)) OVER budget_order AS token_cost
           FROM eligible
+          LEFT JOIN key_order ON key_order.task_id = eligible.task_id
+         WHERE COALESCE(key_order.admitted,
+                        eligible.key_room IS NULL OR eligible.key_rank <= eligible.key_room)
+        WINDOW budget_order AS (
+          PARTITION BY eligible.budget_name
+          ORDER BY eligible.priority DESC, eligible.sequence, eligible.task_id
+          ROWS UNBOUNDED PRECEDING
+        )
+      ), fits AS MATERIALIZED (
+        SELECT ranked.* FROM ranked
+         WHERE (ranked.budget_room IS NULL OR ranked.budget_rank <= ranked.budget_room)
+           AND (ranked.tokens IS NULL OR ranked.token_cost <= ranked.tokens)
       ), picked AS (
-        SELECT runtime.task_id, ranked.priority, ranked.sequence
-          FROM ranked
-          JOIN workhorse.task_runtime runtime ON runtime.task_id = ranked.task_id
+        SELECT runtime.task_id, fits.priority, fits.sequence
+          FROM fits
+          JOIN workhorse.task_runtime runtime ON runtime.task_id = fits.task_id
          WHERE runtime.state = 'ready'
-           AND (ranked.key_room IS NULL OR ranked.key_rank <= ranked.key_room)
-           AND (ranked.budget_room IS NULL OR ranked.budget_rank <= ranked.budget_room)
-         ORDER BY ranked.priority DESC, ranked.sequence, ranked.task_id
+           AND runtime.queue_name = p_queue_name
+           AND runtime.budget_name IS NOT DISTINCT FROM fits.budget_name
+           AND runtime.budget_cost IS NOT DISTINCT FROM fits.budget_cost
+           AND runtime.concurrency_key IS NOT DISTINCT FROM fits.concurrency_key
+         ORDER BY fits.priority DESC, fits.sequence, fits.task_id
          FOR NO KEY UPDATE OF runtime SKIP LOCKED
          LIMIT v_take
       )
@@ -13265,13 +13406,13 @@ BEGIN
                 FROM picked),
              (SELECT count(*)::integer FROM ready_window),
              (SELECT COALESCE(bool_or(eligible.key_room IS NOT NULL
-                                      AND eligible.budget_room IS NOT NULL), false)
+                                      AND (eligible.budget_room IS NOT NULL
+                                        OR eligible.tokens IS NOT NULL)), false)
                 FROM eligible),
-             (SELECT count(*)::integer FROM ranked
-               WHERE (ranked.key_room IS NULL OR ranked.key_rank <= ranked.key_room)
-                 AND (ranked.budget_room IS NULL OR ranked.budget_rank <= ranked.budget_room)),
-             (SELECT count(*)::integer FROM ready_head)
-        INTO v_picked, v_window, v_mixed, v_fit, v_scanned;
+             (SELECT count(*)::integer FROM fits),
+             (SELECT count(*)::integer FROM ready_head),
+             v_waiting_budgets || (SELECT waiting_budgets FROM key_order ORDER BY position DESC LIMIT 1)
+        INTO v_picked, v_window, v_mixed, v_fit, v_scanned, v_waiting_budgets;
     END IF;
     v_claimed := COALESCE(cardinality(v_picked), 0);
     EXIT WHEN v_claimed = 0;
@@ -13328,7 +13469,7 @@ BEGIN
          AND task.id = runtime.task_id
          AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
       RETURNING runtime.task_id, runtime.current_attempt, runtime.fence_token,
-                runtime.concurrency_key, runtime.budget_name
+                runtime.concurrency_key, runtime.budget_name, runtime.budget_cost
     ), events AS (
       INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
       SELECT activated.task_id, activated.current_attempt, 'claimed',
@@ -13341,8 +13482,9 @@ BEGIN
     )
     SELECT array_agg(activated.task_id ORDER BY activated.fence_token),
            array_agg(activated.concurrency_key ORDER BY activated.fence_token),
-           array_agg(activated.budget_name ORDER BY activated.fence_token)
-      INTO v_ids, v_keys, v_budgets
+           array_agg(activated.budget_name ORDER BY activated.fence_token),
+           array_agg(activated.budget_cost ORDER BY activated.fence_token)
+      INTO v_ids, v_keys, v_budgets, v_budget_costs
       FROM activated;
     v_claimed := COALESCE(cardinality(v_ids), 0);
 
@@ -13410,11 +13552,11 @@ BEGIN
                  0::numeric,
                  extract(epoch FROM v_lease_at - bucket.refilled_at) * 1000
                ) * budget.rate_limit::numeric / budget.rate_interval_ms::numeric
-             ) - started.starts,
+             ) - started.cost,
              refilled_at = GREATEST(v_lease_at, bucket.refilled_at)
         FROM workhorse.budget budget, (
-          SELECT claimed.budget_name, count(*)::integer AS starts
-            FROM unnest(v_budgets) AS claimed(budget_name)
+          SELECT claimed.budget_name, sum(COALESCE(claimed.budget_cost, 1)) AS cost
+            FROM unnest(v_budgets, v_budget_costs) AS claimed(budget_name, budget_cost)
            WHERE claimed.budget_name IS NOT NULL
            GROUP BY claimed.budget_name
         ) started
@@ -13474,23 +13616,6 @@ AS $$
   );
 $$;
 
--- Claim one task. A fast-tier queue branches to fast_claim_v1, and a queue with a concurrency or
--- rate-limit policy admits through claim_policy_batch_v1 with a limit of one (ADR 0082). This body
--- claims from a queue with no policy. Concurrency remains a dispatch budget rather than a guarantee
--- that expired handler code has stopped executing, and a claim inspects at most the
--- highest-priority 100 ready rows. Budget capacity is counted across queues (ADR 0067), so a claim
--- locks every budget named in its priority window, one advisory lock per budget name, before it
--- reads the clock. It takes those locks in name order so two claims that share budgets cannot
--- deadlock. A claim that already holds budget locks from an earlier claim in the same transaction
--- passes p_wait_for_budgets = false: it takes only the locks it can get without waiting and leaves
--- rows naming any other budget for a later claim.
--- A claim whose window names a locked budget reads the window without locking and locks only the
--- candidate it takes (SM-801), so a claim that admits nothing writes no row lock. The admission
--- decision cannot go stale between that read and the lock, because a budget holds its advisory lock
--- until this transaction ends. A claim with no budget lock keeps the one-row fast path, which locks
--- the first ready row it can take. That row holds the line when it names a budget this claim never
--- locked, because reading past it has no bound.
--- No claim path calls it since SM-948; it remains a protocol function that claims one task.
 CREATE OR REPLACE FUNCTION workhorse.claim_one_v1(
   p_queue_name text,
   p_worker_id text,
@@ -13507,15 +13632,6 @@ CREATE OR REPLACE FUNCTION workhorse.claim_one_v1(
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  v_runtime workhorse.task_runtime%ROWTYPE;
-  v_budget_name text;
-  v_budget_names text[] := '{}';
-  v_task_id uuid;
-  v_candidate_budget text;
-  v_fence bigint;
-  v_now timestamptz;
-  v_expires timestamptz;
-  v_lease_at timestamptz;
   v_control workhorse.queue_control%ROWTYPE;
 BEGIN
   IF p_worker_id IS NULL OR p_worker_id = '' THEN RAISE EXCEPTION 'worker_id must not be empty'; END IF;
@@ -13542,150 +13658,9 @@ BEGIN
     END IF;
     RETURN;
   END IF;
-  -- Shared queue locks allow unrelated claims to overlap while serializing first policy creation
-  -- and pruning against deployment synchronization for this queue. A queue with a policy admits
-  -- through its admission shards.
-  PERFORM pg_advisory_xact_lock_shared(
-    hashtextextended('workhorse:concurrency-policy:' || p_queue_name, 0)
+  RETURN QUERY SELECT * FROM workhorse.claim_policy_batch_v1(
+    p_queue_name, p_worker_id, 1, p_lease_ms, p_wait_for_budgets
   );
-  PERFORM pg_advisory_xact_lock_shared(
-    hashtextextended('workhorse:rate-limit-policy:' || p_queue_name, 0)
-  );
-  IF EXISTS (
-    SELECT 1 FROM workhorse.concurrency_policy policy WHERE policy.queue_name = p_queue_name
-  ) OR EXISTS (
-    SELECT 1 FROM workhorse.rate_limit_policy policy WHERE policy.queue_name = p_queue_name
-  ) THEN
-    RETURN QUERY SELECT * FROM workhorse.claim_policy_batch_v1(
-      p_queue_name, p_worker_id, 1, p_lease_ms, p_wait_for_budgets
-    );
-    RETURN;
-  END IF;
-  -- Budget admission counts across queues. Lock each budget the priority window can name, in name
-  -- order, before reading the clock. The window may still reach a row whose budget committed after
-  -- this sample; that row is not admitted, because its lock was never taken in order.
-  FOR v_budget_name IN
-    SELECT DISTINCT sample.budget_name
-      FROM (
-        SELECT runtime.budget_name
-          FROM workhorse.task_runtime runtime
-         WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-         ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
-         LIMIT 100
-      ) sample
-     WHERE sample.budget_name IS NOT NULL
-     ORDER BY sample.budget_name
-  LOOP
-    IF p_wait_for_budgets THEN
-      PERFORM pg_advisory_xact_lock(hashtextextended('workhorse:budget:' || v_budget_name, 0));
-    ELSIF NOT pg_try_advisory_xact_lock(
-      hashtextextended('workhorse:budget:' || v_budget_name, 0)
-    ) THEN
-      CONTINUE;
-    END IF;
-    v_budget_names := v_budget_names || v_budget_name;
-  END LOOP;
-  v_now := clock_timestamp();
-  v_fence := nextval('workhorse.fence_token_seq');
-  IF cardinality(v_budget_names) = 0 THEN
-    -- No admission rule passes over a row here, so the first ready row this claim can lock is the
-    -- row it takes. SKIP LOCKED walks past rows other claims already hold. A row whose budget
-    -- committed after this claim sampled its budget names holds the line rather than being passed
-    -- over, because reading past it has no bound.
-    SELECT runtime.task_id, runtime.budget_name INTO v_task_id, v_candidate_budget
-      FROM workhorse.task_runtime runtime
-      JOIN workhorse.task task ON task.id = runtime.task_id
-     WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-       AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
-       AND (task.execution_timeout_ms IS NULL
-         OR runtime.execution_used_ms < task.execution_timeout_ms)
-       AND NOT EXISTS (
-         SELECT 1 FROM workhorse.queue_control control
-          WHERE control.queue_name = p_queue_name AND control.paused
-       )
-     ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
-     FOR NO KEY UPDATE OF runtime SKIP LOCKED
-     LIMIT 1;
-    IF v_candidate_budget IS NOT NULL THEN RETURN; END IF;
-  ELSE
-    -- A budget can pass over a row, so the window reads without locking and only the chosen
-    -- candidate is locked. A claim that admits nothing leaves every sampled row unlocked.
-    WITH ready_window AS MATERIALIZED (
-      SELECT runtime.task_id, runtime.concurrency_key, runtime.budget_name, runtime.priority,
-             runtime.sequence
-        FROM workhorse.task_runtime runtime
-        JOIN workhorse.task task ON task.id = runtime.task_id
-       WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-         AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
-         AND (task.execution_timeout_ms IS NULL
-           OR runtime.execution_used_ms < task.execution_timeout_ms)
-         AND NOT EXISTS (
-           SELECT 1 FROM workhorse.queue_control control
-            WHERE control.queue_name = p_queue_name AND control.paused
-         )
-       ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
-       LIMIT 100
-    ), admissible AS (
-      SELECT ready.task_id, ready.priority, ready.sequence
-        FROM ready_window ready
-       WHERE CASE
-           WHEN ready.budget_name IS NULL THEN true
-           WHEN ready.budget_name = ANY(v_budget_names)
-             THEN workhorse.budget_admission_v1(ready.budget_name, v_now)
-           ELSE false
-         END
-    )
-    SELECT runtime.task_id INTO v_task_id
-      FROM admissible
-      JOIN workhorse.task_runtime runtime ON runtime.task_id = admissible.task_id
-     WHERE runtime.state = 'ready'
-     ORDER BY admissible.priority DESC, admissible.sequence, admissible.task_id
-     FOR NO KEY UPDATE OF runtime SKIP LOCKED
-     LIMIT 1;
-  END IF;
-  IF v_task_id IS NULL THEN RETURN; END IF;
-
-  -- The lease starts from a clock sample taken after the row lock. The lock can wait for the update
-  -- chain of a concurrent transaction, and a lease from the sample before that wait could already
-  -- be over when the worker gets the task. The budget bucket refills from its stored row, so it
-  -- charges at the same instant.
-  -- The foreign key check of the claim event takes a key-share lock on the task row, and that lock
-  -- can wait. The claim takes the same lock before the sample, so the check later finds it held.
-  PERFORM 1 FROM workhorse.task task WHERE task.id = v_task_id FOR KEY SHARE;
-  v_lease_at := clock_timestamp();
-  v_expires := v_lease_at + make_interval(secs => p_lease_ms::double precision / 1000.0);
-  UPDATE workhorse.task_runtime runtime
-     SET state = 'active', fence_token = v_fence, worker_id = p_worker_id,
-         acquired_at = v_lease_at, heartbeat_at = v_lease_at, expires_at = v_expires,
-         ready_at = NULL, sequence = NULL, wait_name = NULL,
-         attempt_started_at = COALESCE(runtime.attempt_started_at, v_lease_at),
-         attempt_timeout_at = CASE
-           WHEN task.execution_timeout_ms IS NULL THEN NULL
-           ELSE v_lease_at + make_interval(secs =>
-             (task.execution_timeout_ms - runtime.execution_used_ms)::double precision / 1000.0)
-         END,
-         error = NULL, updated_at = v_lease_at
-    FROM workhorse.task task
-   WHERE runtime.task_id = v_task_id AND runtime.state = 'ready' AND task.id = runtime.task_id
-     AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
-  RETURNING runtime.* INTO v_runtime;
-  IF NOT FOUND THEN RETURN; END IF;
-
-  IF v_runtime.budget_name IS NOT NULL THEN
-    PERFORM * FROM workhorse.budget_bucket_v1(v_runtime.budget_name, v_lease_at, true);
-  END IF;
-
-  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
-    VALUES (v_runtime.task_id, v_runtime.current_attempt, 'claimed',
-      jsonb_build_object('worker_id', p_worker_id, 'fence_token', v_fence::text, 'expires_at', v_expires));
-  RETURN QUERY
-    SELECT task.id, task.task_type, task.priority, task.payload, task.contract_version, task.result_max_bytes,
-           cardinality(task.payload_redact_keys) > 0 OR cardinality(task.result_redact_keys) > 0,
-           task.trace_context,
-           v_runtime.current_attempt, task.max_attempts,
-           task.retry_policy, task.deadline_at, task.execution_timeout_ms,
-           v_runtime.attempt_timeout_at, v_fence, v_expires
-      FROM workhorse.task task WHERE task.id = v_runtime.task_id;
 END;
 $$;
 
@@ -15699,6 +15674,14 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.child_budget_identity_internal_v1(p_request jsonb)
+RETURNS jsonb
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+  SELECT CASE WHEN p_request->'budgetCost' IN ('null'::jsonb, '1'::jsonb)
+              THEN p_request - 'budgetCost' ELSE p_request END;
+$$;
+
 -- Create one child and suspend its exact active parent generation in the same transaction. A
 -- replay after the child succeeds returns its retained result and marks the join exactly once.
 CREATE OR REPLACE FUNCTION workhorse.create_single_child_v1(
@@ -15768,7 +15751,8 @@ BEGIN
       );
       RETURN;
     END IF;
-    IF v_edge.request_fingerprint <> p_request THEN
+    IF workhorse.child_budget_identity_internal_v1(v_edge.request_fingerprint)
+       <> workhorse.child_budget_identity_internal_v1(p_request) THEN
       RETURN QUERY VALUES (
         'conflict'::text, v_edge.child_task_id,
         (SELECT task_type FROM workhorse.task WHERE id = v_edge.child_task_id),
@@ -16009,7 +15993,8 @@ BEGIN
       );
       RETURN;
     END IF;
-    IF v_edge.request_fingerprint <> p_request THEN
+    IF workhorse.child_budget_identity_internal_v1(v_edge.request_fingerprint)
+       <> workhorse.child_budget_identity_internal_v1(p_request) THEN
       RETURN QUERY VALUES (
         'conflict'::text, v_edge.child_task_id,
         (SELECT task_type FROM workhorse.task WHERE id = v_edge.child_task_id),
@@ -16298,7 +16283,9 @@ BEGIN
       SELECT 1 FROM jsonb_array_elements(p_children) input(item)
       LEFT JOIN workhorse.task_child edge
         ON edge.parent_task_id = p_parent_task_id AND edge.child_name = item->>'name'
-      WHERE edge.child_task_id IS NULL OR edge.request_fingerprint <> item->'request'
+      WHERE edge.child_task_id IS NULL
+         OR workhorse.child_budget_identity_internal_v1(edge.request_fingerprint)
+           <> workhorse.child_budget_identity_internal_v1(item->'request')
     ) OR EXISTS (
       SELECT 1 FROM workhorse.task_child edge
        WHERE edge.parent_task_id = p_parent_task_id AND NOT edge.created_as_set
@@ -16642,7 +16629,9 @@ BEGIN
       SELECT 1 FROM jsonb_array_elements(p_children) input(item)
       LEFT JOIN workhorse.task_child edge
         ON edge.parent_task_id = p_parent_task_id AND edge.child_name = item->>'name'
-      WHERE edge.child_task_id IS NULL OR edge.request_fingerprint <> item->'request'
+      WHERE edge.child_task_id IS NULL
+         OR workhorse.child_budget_identity_internal_v1(edge.request_fingerprint)
+           <> workhorse.child_budget_identity_internal_v1(item->'request')
     ) OR EXISTS (
       SELECT 1 FROM workhorse.task_child edge
        WHERE edge.parent_task_id = p_parent_task_id AND NOT edge.created_as_set
@@ -26951,6 +26940,7 @@ BEGIN
            task.execution_timeout_ms, task.deadline_at IS NOT NULL AS has_deadline,
            task.priority,
            workhorse.stats_export_label_key_internal_v1(task.budget_name) AS budget_name,
+           CASE WHEN task.budget_name IS NOT NULL THEN COALESCE(task.budget_cost, 1) END AS budget_cost,
            workhorse.stats_export_label_key_internal_v1(task.concurrency_key) AS concurrency_key,
            task.created_at, task.id
       FROM workhorse.task task
@@ -27002,22 +26992,22 @@ BEGIN
       FROM task_kept
   ), combination AS (
     SELECT q, k, t, max_attempts, retry_policy, execution_timeout_ms, has_deadline, priority,
-           budget_name, count(*) AS tasks,
+           budget_name, budget_cost, count(*) AS tasks,
            row_number() OVER (
              PARTITION BY q, k, t
              ORDER BY count(*) DESC, max_attempts, priority, execution_timeout_ms NULLS FIRST,
-                      has_deadline, budget_name COLLATE "C" NULLS FIRST,
+                      has_deadline, budget_name COLLATE "C" NULLS FIRST, budget_cost NULLS FIRST,
                       retry_policy::text COLLATE "C" NULLS FIRST
            ) AS position
       FROM task_pair
      GROUP BY q, k, t, max_attempts, retry_policy, execution_timeout_ms, has_deadline, priority,
-              budget_name
+              budget_name, budget_cost
   ), setting_row AS (
     SELECT q, k, t, 'top' AS combination, position, max_attempts, retry_policy,
-           execution_timeout_ms, has_deadline, priority, budget_name, tasks
+           execution_timeout_ms, has_deadline, priority, budget_name, budget_cost, tasks
       FROM combination WHERE position <= 5
      UNION ALL
-    SELECT q, k, t, 'other', 6, NULL, NULL, NULL, NULL, NULL, NULL, sum(tasks)
+    SELECT q, k, t, 'other', 6, NULL, NULL, NULL, NULL, NULL, NULL, NULL, sum(tasks)
       FROM combination WHERE position > 5
      GROUP BY q, k, t
   ), key_count AS (
@@ -27035,7 +27025,8 @@ BEGIN
   SELECT COALESCE((
            -- bn: the key of the budget name, for the budgetId that the assembly gives it.
            SELECT jsonb_agg(jsonb_build_object(
-                    'q', q, 'k', k, 't', t, 'o', position, 'bn', budget_name, 'v', jsonb_build_array(
+                    'q', q, 'k', k, 't', t, 'o', position, 'bn', budget_name, 'bc', budget_cost,
+                    'v', jsonb_build_array(
                       combination, max_attempts, retry_policy, execution_timeout_ms,
                       has_deadline, priority,
                       workhorse.stats_export_text_internal_v1(budget_name, c_label_bytes),
@@ -27663,6 +27654,7 @@ BEGIN
           ('taskSettings', 9, 'tasks', 'integer', 'count', 'task', false),
           ('taskSettings', 10, 'source', 'text', 'none', 'none', false),
           ('taskSettings', 11, 'budgetId', 'integer', 'none', 'none', true),
+          ('taskSettings', 12, 'budgetCost', 'integer', 'count', 'none', true),
           ('keySpread', 1, 'pairId', 'integer', 'none', 'none', false),
           ('keySpread', 2, 'tasks', 'integer', 'count', 'task', false),
           ('keySpread', 3, 'tasksWithoutKey', 'integer', 'count', 'task', false),
@@ -27717,7 +27709,7 @@ BEGIN
       )
   ), setting_in AS (
     SELECT jsonb_build_array(row->>'q', row->>'k', row->>'t') AS key, row->'v' AS v,
-           row->>'bn' AS budget_name
+           row->>'bn' AS budget_name, row->'bc' AS budget_cost
       FROM jsonb_array_elements(v_settings) row
   ), spread_in AS (
     SELECT jsonb_build_array(row->>'q', row->>'k', row->>'t') AS key, row->'v' AS v
@@ -27825,7 +27817,7 @@ BEGIN
     SELECT 4, CASE WHEN (setting_in.v->>0) = 'other' THEN 0 ELSE 1 END * 1000000000000
                 - pair.id * 10 - 1,
            'taskSettings',
-           jsonb_build_array(pair.id) || setting_in.v || jsonb_build_array(budget_number.id),
+           jsonb_build_array(pair.id) || setting_in.v || jsonb_build_array(budget_number.id, setting_in.budget_cost),
            NULL, pair.id
       FROM setting_in
       JOIN pair ON pair.key = setting_in.key
@@ -29556,10 +29548,12 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (115, 'return the greatest instant as the latest occurrence of a schedule'),
   (116, 'use the task list worker in the dashboard activity chart'),
   (117, 'let a handler stop refill of a named budget'),
-  (118, 'report the source of a redrive task type refusal and check new copies in dry runs')
+  (118, 'report the source of a redrive task type refusal and check new copies in dry runs'),
+  (119, 'charge the full cost of a named budget at claim'),
+  (120, 'validate the budget cost of each task')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (118) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (120) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 118
-	maximumSchemaVersion   = 118
+	minimumSchemaVersion   = 120
+	maximumSchemaVersion   = 120
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -39,7 +39,7 @@ var internalStatementRegistry = map[string]string{
 	"sync_rate_limit_policies_v1":  `SELECT * FROM workhorse.sync_rate_limit_policies_v1($1::text, $2::jsonb, $3::boolean)`,
 	"sync_budgets_v1":              `SELECT * FROM workhorse.sync_budgets_v1($1::text, $2::jsonb, $3::boolean)`,
 	"list_budgets":                 `SELECT namespace, budget_name, max_active, rate_limit, rate_interval_ms, rate_burst, updated_at FROM workhorse.budget, (SELECT $1::text[] AS names) AS filter WHERE cardinality(filter.names) = 0 OR budget_name = ANY(filter.names) ORDER BY budget_name`,
-	"budget_status_v1":             `SELECT * FROM workhorse.budget_status_v1($1::text[])`,
+	"budget_status_v2":             `SELECT * FROM workhorse.budget_status_v2($1::text[])`,
 	"sync_schedule_definitions_v2": `SELECT workhorse.sync_schedule_definitions_v2($1::text, $2::jsonb, $3::boolean)`,
 	"tick_v1":                      `SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)`,
 	"run_task_now_v1":              `SELECT status, state, run_at FROM workhorse.run_task_now_v1($1::uuid, $2::text, $3::text, $4::text)`,
@@ -266,7 +266,7 @@ var internalStatementRegistry = map[string]string{
         WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid
         ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id
         LIMIT $2::integer`,
-	"redact_top_level_keys_v1": `SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority,
+	"redact_top_level_keys_v1": `SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,
               workhorse.redact_top_level_keys_v1(j.payload, j.payload_redact_keys) AS payload,
               j.contract_version, j.tags, j.retry_policy,
               j.deadline_at, j.execution_timeout_ms::text,
@@ -874,7 +874,7 @@ var protocolStatementRegistry = map[string]string{
 
 var adminStatementRegistry = map[string]string{
 	"get_checkpoint": `SELECT task_id::text task_id,checkpoint_name,checkpoint_value,attempt,fence_token::text fence_token,worker_id,created_at,input_fingerprint FROM workhorse.task_checkpoint WHERE task_id=$1::uuid AND checkpoint_name=$2::text`,
-	"get_task": `SELECT j.id::text AS id, j.queue_name, j.task_type, j.concurrency_key, j.priority,
+	"get_task": `SELECT j.id::text AS id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,
               workhorse.redact_top_level_keys_v1(j.payload, j.payload_redact_keys) AS payload,
               j.contract_version, j.tags, j.retry_policy, j.deadline_at,
               j.execution_timeout_ms::text, COALESCE(r.state,

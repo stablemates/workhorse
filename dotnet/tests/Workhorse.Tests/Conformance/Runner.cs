@@ -514,6 +514,7 @@ internal sealed class Runner(Catalogue catalogue, IReadOnlyList<Ledger.Entry> en
                 "priority" => translated with { Priority = Int(value) },
                 "concurrencyKey" => translated with { ConcurrencyKey = (string?)value },
                 "budget" => translated with { Budget = (string?)value },
+                "budgetCost" => translated with { BudgetCost = Int(value) },
                 "maxAttempts" => translated with { MaxAttempts = Int(value) },
                 "retryPolicy" => translated with { RetryPolicy = RetryPolicy(value) },
                 "executionTimeoutMs" => translated with { ExecutionTimeout = TimeSpan.FromMilliseconds((long)value!) },

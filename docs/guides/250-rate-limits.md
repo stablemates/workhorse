@@ -60,7 +60,8 @@ tokens after an idle period. Thus, a quiet hour gives a limited number of immedi
 To prevent a burst of claims after idle time, set a minimum interval between claims. For example,
 `RateLimit.every(1_000)` in TypeScript lets PostgreSQL admit one claim. The same bucket cannot
 admit another claim for at least one second. Use this setting for a queue `rate`, a `perKey`
-bucket, or the `rate` of a shared budget. A retry needs another token.
+bucket, or the `rate` of a shared budget. A retry needs another token. For a shared budget,
+use this setting only if each start costs one token.
 
 The interval separates claim admissions, not handler starts or HTTP requests. A worker can delay
 the first handler after its claim. The next handler can then start soon after the first one.
@@ -112,13 +113,13 @@ multiplication. For example, `BigDecimal("0.5005")` gives 501 ms, but `0.5005` g
 3. It adds `elapsed_ms * limit / interval_ms`.
 4. It caps the result at `burst`.
 
-A start needs one whole token.
+A start needs one whole token from each applicable queue and key bucket.
 
 **Consumption.**
 
-- One admitted start consumes one token in the claim transaction.
+- The claim consumes one token from each applicable queue and key bucket for each start.
 - Completion, failure, cancellation, durable suspension, and lease expiry never refund a token.
-- A queue without a `rate_limit_policy` row has no start limit.
+- A queue without a `rate_limit_policy` row has no queue rate limit. A named budget can still apply.
 
 More detail: [Data model: Consumption and cleanup](../architecture/data-model.md#consumption-and-cleanup), [Data model: Policy columns](../architecture/data-model.md#policy-columns), and [Data model: Bucket state](../architecture/data-model.md#bucket-state).
 
@@ -321,8 +322,8 @@ PostgreSQL refills a budget in the same way as a queue bucket. A task names its 
 queue. It has no bucket for each key. If a task names a budget that has no definition, the task
 starts without a budget limit.
 
-`Queue.budgetStatuses` shows the available tokens of the budget and the sampled ready tasks that
-wait for it. `Queue.health()` shows the same facts.
+In TypeScript, `Queue.budgetStatuses` shows the available tokens and the sampled ready tasks that
+wait for the budget. `Queue.health()` shows the same facts.
 
 <details>
 <summary>Reference: budgets with a rate</summary>
@@ -337,13 +338,102 @@ wait for it. `Queue.health()` shows the same facts.
 - `budget_name` is 1 to 256 UTF-8 bytes.
 - `budget_bucket` holds one row per budget with the refill arithmetic of `rate_limit_bucket_v1`.
   Deleting a budget cascades to its bucket.
-- A claim probes `budget_bucket_v1(budget_name, now, false)` without consuming. After its runtime
-  update selects a candidate, `budget_bucket_v1(budget_name, now, true)` consumes one token.
-- `Queue.budgetStatuses(budgetNames)` reports at most 100 budgets. Each row carries
-  `availableTokens`, null without a rate, and `blockedReady`, zero unless the budget is saturated.
+- A claim charges only the tasks it starts. Each start costs one token by default.
+- In TypeScript, `Queue.budgetStatuses(budgetNames)` reports at most 100 budgets. Each row carries
+  `availableTokens`, null without a rate, and `blockedReady`, the sampled tasks the budget blocks.
 - `QueueHealth.budgetPolicies` carries the same rows.
 
 More detail: [Data model: Synchronization](../architecture/data-model.md#synchronization-2), [Data model: Counting and charging](../architecture/data-model.md#counting-and-charging), [Data model: Naming a budget on a task](../architecture/data-model.md#naming-a-budget-on-a-task), and [Data model: Status and telemetry](../architecture/data-model.md#status-and-telemetry-1).
+
+</details>
+
+## Charge a different cost for each start
+
+**Example.** The provider counts records, not requests. An `invoices` task sends four records in
+one request. The burst allows ten records at once. The bucket then adds one token each second.
+
+```ts
+await queue.syncBudgets("payments", [
+  { name: "provider", rate: { limit: 60, intervalMs: 60_000, burst: 10 } },
+]);
+await queue.enqueue(
+  "invoices",
+  { ids: [11, 12, 13, 14] },
+  { queue: "invoices", budget: "provider", budgetCost: 4 },
+);
+```
+
+1. Earlier starts leave three tokens in `provider`.
+2. A worker tries to claim the task. The task stays `ready`. The balance stays at three tokens.
+3. After one second, the bucket holds four tokens if no other queue used them.
+4. The worker claims the task and uses all four tokens.
+
+Use `budgetCost` for a strict quota. Each start, including a retry, needs the full cost. Workhorse
+never borrows or refunds tokens. The cost applies only to the named rate. The queue and key each
+count one start. Each concurrency limit counts one active task. A budget without a rate charges
+no tokens.
+
+If the key has room and a task waits for refill, cheaper tasks for that budget wait for the
+rest of that claim. A task whose key has no room does not hold up the budget. Workhorse does
+not guarantee fairness across keys or queues. Another queue can use each refill and leave an
+expensive task waiting indefinitely. Use separate budgets if each queue must make progress.
+
+<details>
+<summary>Reference: cost and claim order</summary>
+
+- `EnqueueOptions.budgetCost` requires `budget`. It accepts an integer from 1 through 1,000,000.
+  The default is 1. All seven SDKs let you set this cost.
+- Only TypeScript returns `TaskSnapshot.budget` and `TaskSnapshot.budgetCost` from `Admin.getTask`.
+  If the task names a budget, `workhorse admin task <task-id> --json` includes both fields.
+  The text output omits them.
+- The claim checks at most 100 candidates in priority, sequence and task ID order. For each budget,
+  it counts otherwise eligible tasks against concurrency and sums their costs against tokens.
+  It skips costs above the burst in both tests.
+- An omitted cost and a cost of 1 give the same fingerprint. A change conflicts on `budget`.
+  Redrive copies the name and cost. In TypeScript, offline `replayHandler` also treats a stored
+  null child cost as 1. It checks the request, not the current burst.
+
+More detail: [Data model: Naming a budget on a task](../architecture/data-model.md#naming-a-budget-on-a-task) and [Data model: Counting and charging](../architecture/data-model.md#counting-and-charging).
+
+</details>
+
+## Find tasks that cannot start
+
+**Example.** The operator reduces the burst of `provider` from ten tokens to three.
+
+1. A ready `invoices` task still costs four tokens. Even a full bucket cannot pay for it.
+2. The next claim skips it and can start a cheaper task in the same window.
+3. The operator sees the task in the `aboveBurst` count and raises the burst to four.
+
+In TypeScript, check `Queue.budgetStatuses` or `Queue.health()`. If `waitingForTokens` is positive,
+some tasks need more tokens than the bucket holds. If `aboveBurst` is positive, refill alone cannot help.
+Raise the burst or cancel the affected tasks. If they fill the claim window, the worker cannot
+reach later tasks.
+
+Workhorse rejects new tasks, replacements and redrives that cost more than the current burst.
+An exact replay of an earlier enqueue still returns the original task.
+
+<details>
+<summary>Reference: blocked starts</summary>
+
+- PostgreSQL checks replay before the current burst. For new work above the burst, it raises
+  SQLSTATE `P0001` with `budgetCost exceeds the configured budget burst`. Other errors also use
+  `P0001`. Do not use the code alone to identify this error.
+- Only the database knows the current policy. The SDK reports a database error, not a cost
+  validation error. The usual drivers return `DatabaseError` in TypeScript with `pg`,
+  `RaiseException` with Psycopg, `RaiseError` with asyncpg and `*pgconn.PgError` with pgx.
+  Rust reports `Error::Postgres` with tokio-postgres or `Error::Database` with SQLx. Ruby wraps
+  the error in `DatabaseError`. Java, Kotlin and .NET use `DatabaseException`. Other adapters
+  can return different errors.
+- A claim cannot see past 100 candidates that all exceed their bursts.
+- `budget_status_v2` and `queue_health_v1` sample at most 101 ready rows per budget. The counts
+  describe that sample, not the next task. `blockedReady` includes `waitingForTokens`,
+  `aboveBurst` and tasks that wait for concurrency capacity. Each task counts at most once.
+- With `budget_status_v2`, `blockedReady` can be positive when `saturated` is false. The older
+  `budget_status_v1` tests for one token and reports zero blocked tasks unless the budget is saturated.
+- `nextEligibleAt` still refers to one token, not the full cost of a task.
+
+More detail: [Data model: Counting and charging](../architecture/data-model.md#counting-and-charging), [Data model: Naming a budget on a task](../architecture/data-model.md#naming-a-budget-on-a-task) and [Data model: Status and telemetry](../architecture/data-model.md#status-and-telemetry-1).
 
 </details>
 
@@ -354,7 +444,7 @@ More detail: [Data model: Synchronization](../architecture/data-model.md#synchro
 1. An `invoices` handler gets HTTP 429 with `Retry-After: 30`.
 2. It calls `await context.cooldown("provider", 30_000)`.
 3. Workers stop new starts that name `provider` on both queues. Active tasks continue.
-4. After the cooldown, the empty bucket starts to refill. The next start needs a whole token.
+4. After the cooldown, the empty bucket starts to refill. The next start needs its full cost.
 
 Use the budget of the account that the provider limits. It can differ from the budget of this
 task. A shorter delay cannot reduce the deadline. The call does not retry the request or the task.

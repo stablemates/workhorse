@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 118;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 118;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 120;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 120;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -90,7 +90,7 @@ pub const GET_CHECKPOINT: &str = r#"SELECT task_id::text task_id,checkpoint_name
 pub const GET_CONTRACT_DEFINITION_V1: &str = r#"SELECT (definition).* FROM workhorse.get_contract_definition_v1($1::text, $2::text) definition"#;
 
 /// `get_task` (admin)
-pub const GET_TASK: &str = r#"SELECT j.id::text AS id, j.queue_name, j.task_type, j.concurrency_key, j.priority,
+pub const GET_TASK: &str = r#"SELECT j.id::text AS id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,
               workhorse.redact_top_level_keys_v1(j.payload, j.payload_redact_keys) AS payload,
               j.contract_version, j.tags, j.retry_policy, j.deadline_at,
               j.execution_timeout_ms::text, COALESCE(r.state,
@@ -343,8 +343,8 @@ pub const SYNC_BUDGETS_V1: &str =
 /// `list_budgets` (internal)
 pub const LIST_BUDGETS: &str = r#"SELECT namespace, budget_name, max_active, rate_limit, rate_interval_ms, rate_burst, updated_at FROM workhorse.budget, (SELECT $1::text[] AS names) AS filter WHERE cardinality(filter.names) = 0 OR budget_name = ANY(filter.names) ORDER BY budget_name"#;
 
-/// `budget_status_v1` (internal)
-pub const BUDGET_STATUS_V1: &str = r#"SELECT * FROM workhorse.budget_status_v1($1::text[])"#;
+/// `budget_status_v2` (internal)
+pub const BUDGET_STATUS_V2: &str = r#"SELECT * FROM workhorse.budget_status_v2($1::text[])"#;
 
 /// `sync_schedule_definitions_v2` (internal)
 pub const SYNC_SCHEDULE_DEFINITIONS_V2: &str =
@@ -645,7 +645,7 @@ pub const TASK_CHILD: &str = r#"SELECT edge.parent_task_id, edge.child_task_id, 
         LIMIT $2::integer"#;
 
 /// `redact_top_level_keys_v1` (internal)
-pub const REDACT_TOP_LEVEL_KEYS_V1: &str = r#"SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority,
+pub const REDACT_TOP_LEVEL_KEYS_V1: &str = r#"SELECT j.id, j.queue_name, j.task_type, j.concurrency_key, j.priority, j.budget_name, j.budget_cost,
               workhorse.redact_top_level_keys_v1(j.payload, j.payload_redact_keys) AS payload,
               j.contract_version, j.tags, j.retry_policy,
               j.deadline_at, j.execution_timeout_ms::text,

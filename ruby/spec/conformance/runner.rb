@@ -473,6 +473,7 @@ module Conformance
         when "priority" then [:priority, value]
         when "concurrencyKey" then [:concurrency_key, value]
         when "budget" then [:budget, value]
+        when "budgetCost" then [:budget_cost, value]
         when "maxAttempts" then [:max_attempts, value]
         when "retryPolicy" then [:retry_policy, retry_policy(value)]
         when "executionTimeoutMs" then [:execution_timeout, value / 1000.0]

@@ -1,5 +1,10 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { FastTierUnsupportedError } from "./errors.js";
+import {
+  budgetCostValue,
+  childOptionsForComparison,
+  childSetForComparison,
+} from "./queue/budget-cost.js";
 import { CheckpointInputConflictError } from "./queue/checkpoints-progress-waits.js";
 import { ChildConflictError, validateChildSetOptions } from "./queue/child-tasks.js";
 import { checkedOptions } from "./queue/enqueue-contracts.js";
@@ -48,7 +53,9 @@ function canonicalJsonKey(value: unknown): string | undefined {
 
 /** Give back child options with a checked plain copy of the retry policy. */
 function checkedChildOptions(options: ChildTaskOptions | undefined): ChildTaskOptions | undefined {
-  return options === undefined ? undefined : checkedOptions(options, "Child options");
+  if (options === undefined) return undefined;
+  budgetCostValue(options);
+  return checkedOptions(options, "Child options");
 }
 
 /**
@@ -366,7 +373,7 @@ function createDurableHandlerContext(
   ): Promise<TResult> => {
     let request: string | undefined;
     try {
-      request = canonicalJsonKey({ type, payload, options: options ?? {} });
+      request = canonicalJsonKey({ type, payload, options: childOptionsForComparison(options) });
     } catch (error) {
       return Promise.reject(error);
     }
@@ -409,7 +416,7 @@ function createDurableHandlerContext(
   ): Promise<TJoined> => {
     let request: string | undefined;
     try {
-      request = canonicalJsonKey({ children, mode });
+      request = canonicalJsonKey({ children: childSetForComparison(children), mode });
     } catch (error) {
       return Promise.reject(error);
     }

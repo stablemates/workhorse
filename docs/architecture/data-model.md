@@ -423,6 +423,11 @@ The stored canonical fingerprint covers:
 - explicitly supplied `runAt`
 - `deadline` and `executionTimeoutMs`
 - `budget`, only when the request names one
+- `budgetCost`, only for a cost greater than 1
+
+An explicit cost of 1 and an omitted cost keep the same fingerprint as before schema version 119.
+A different cost puts `budget` in `conflictingFields`, not a new field name. For a child replay,
+`child_budget_identity_internal_v1` treats an absent cost, a null cost and a cost of 1 as equal.
 
 An omitted `runAt` stays omitted for keyed immediate ingress instead of capturing the classification
 timestamp.
@@ -1614,7 +1619,8 @@ pressure. The concurrency policy bounds those candidates. No active partial inde
 #### Budget name
 
 `budget_name` is null or a non-empty UTF-8 string through 256 bytes, mirrored from `task` the same
-way. Three partial indexes cover only rows that name a budget:
+way. `budget_cost` also mirrors `task`. A null cost means one token for a task that names a
+[budget](#naming-a-budget-on-a-task). Three partial indexes cover only rows that name a budget:
 
 | Index                                   | Key                         | Rows   |
 | --------------------------------------- | --------------------------- | ------ |
@@ -1780,8 +1786,8 @@ This table stores insert-only lineage from source to target, and the operator au
 `redrive_v1` accepts only a retained failed source. It creates a fresh ready task with `run_at`
 now and `current_attempt` 1.
 
-- It copies queue, type, priority, payload, accepted contract version, size limits, redaction keys,
-  tags, attempt budget, retry policy, and execution timeout.
+- It copies queue, type, priority, concurrency key, budget name and cost, payload, accepted contract
+  version, size limits, redaction keys, tags, attempt budget, retry policy, and execution timeout.
 - It clears the old absolute deadline.
 - It never copies dependency edges, child lineage, checkpoints, waits, signal deliveries, attempts,
   results, or cancellation state.
@@ -1800,6 +1806,11 @@ From migration 0119, a dry run checks the task type of each new copy on the page
 check the extra row that indicates another page. An unchanged retained request needs no new copy.
 The dry run returns `eligible` for that source, and execution returns `replayed` with the original target.
 Both calls check for a conflict (`P1002`) on each source before they check its task type.
+
+From migration 0120, both calls then check the cost of each new copy against the current burst.
+If the cost exceeds the burst, PostgreSQL refuses the page with `P0001` and the error text
+`budgetCost exceeds the configured budget burst`. This is a database error, not a task type error.
+Neither call reserves tokens. Only a claim charges the budget.
 
 If a new copy needs a task type of more than 256 UTF-8 bytes, both functions raise `P0001`.
 `DETAIL` and `HINT` contain the same JSON object: `redriveSourceTaskId` and `actualBytes`.
@@ -2863,7 +2874,9 @@ The columns of `admission_shard`, with their PostgreSQL types and keys:
 ### `budget` and `budget_bucket`
 
 One `budget` row per name defines a deployment-owned limit that tasks in any queue can name
-([ADR 0067](../decisions/0067-add-named-budgets-that-span-queues.md)).
+([ADR 0067](../decisions/0067-add-named-budgets-that-span-queues.md)). The task sets the cost of
+each start, not the definition
+([ADR 0136](../decisions/0136-charge-the-full-cost-of-a-named-budget-at-claim.md)).
 
 #### Columns
 
@@ -2920,13 +2933,28 @@ These reads return persisted rows ordered by `budget_name` without an implicit r
 
 #### Naming a budget on a task
 
-`task.budget_name` and `task_runtime.budget_name` are null or 1 through 256 UTF-8 bytes.
+On the full tier, `enqueue_batch_v1` accepts an optional `budget` of 1 through 256 UTF-8 bytes.
+Only a request that names a budget can set `budgetCost`. The value must be an integer from 1
+through 1,000,000. The default is 1. Only TypeScript exposes `budget` and `budgetCost` on the
+`TaskSnapshot` from `Admin.getTask`. Both fields are absent without a budget. With a budget,
+the cost includes the default of 1. `workhorse admin task <task-id> --json` includes both fields
+in that case. The text output omits them.
 
-- `enqueue_batch_v1` reads the `budget` request key and validates it. It adds the key to the
-  idempotency fingerprint only when present, so a request accepted before schema version 3 keeps its
-  digest.
-- `enqueue_debounce_v1` updates it on replacement, and `redrive_v1` copies it.
-- A task whose budget has no row admits freely, the way a queue with no policy row has no limit.
+`task` and `task_runtime` store the name in `budget_name` and the cost in `budget_cost`.
+`budget_cost_internal_v1` checks the request and returns null for an omitted cost or a cost of 1.
+`task_budget_cost_check` and `task_runtime_budget_cost_check` require a name for a non-null cost
+and enforce the same range.
+
+- The [fingerprint](#fingerprint-and-replay) includes the name only when present and omits a
+  cost of 1. A change to the cost conflicts on `budget`.
+- Workhorse checks for replay before `check_budget_burst_internal_v1` checks `rate_burst`. An exact replay still
+  returns the original task after a reduction in the burst.
+- If the cost exceeds the configured burst, Workhorse rejects new work. This includes a
+  replacement in `enqueue_debounce_v1` and a new task from `redrive_v1`. Replacement sets the
+  new name and cost. Redrive copies both from the original task. PostgreSQL raises SQLSTATE
+  `P0001` with `budgetCost exceeds the configured budget burst`. Other errors also use `P0001`.
+- If the definition does not exist, the budget adds no limit. If the definition has no rate,
+  only its concurrency limit applies. Neither case checks the cost against a burst.
 
 #### Claim admission
 
@@ -2934,41 +2962,45 @@ These reads return persisted rows ordered by `budget_name` without an implicit r
 task-type filter. `claim_many_v2` admits every full-tier batch in
 rounds ([Claim](lifecycle.md#claim)).
 
-`claim_one_v1(queue, worker, lease_ms, wait_for_budgets)` applies the same budget rules to one
-claim. No claim path calls it since schema version 41. Its steps are:
+On the full tier, `claim_one_v1(queue, worker, lease_ms, wait_for_budgets)` calls
+`claim_policy_batch_v1` with a limit of 1. That function and `claim_many_v2` both use
+`claim_policy_batch_v2`. It checks each budget in the batch instead of calling
+`budget_admission_v1`, which tests for only one token.
 
-1. Before it reads the clock, the claim samples the first 100 ready rows of its queue in priority
-   order.
-2. It takes the exclusive transaction advisory lock `workhorse:budget:<budget_name>` for each
-   distinct budget name in that sample, in name order. Two claims that share budgets therefore
-   cannot deadlock.
-3. It inspects the 100-row priority window. It calls `budget_admission_v1(budget_name, now)` only
-   for a candidate whose budget lock it holds.
+Before it reads the clock, the claim samples up to 100 ready rows in priority order. For each
+distinct budget name in the sample, it takes the exclusive transaction advisory lock
+`workhorse:budget:<budget_name>` in name order. It cannot admit a task whose budget it did not lock.
 
-That claim does not admit a candidate whose budget first appears after the sample.
-
-`budget_admission_v1` takes the same per-budget lock itself whenever the budget row exists. The
-count it reads therefore includes every start another claim committed before PostgreSQL granted the
-lock.
-
-`claim_many_v2` lets only its first round wait for a budget lock.
-
-- Each later round uses `pg_try_advisory_xact_lock` and skips any budget it cannot lock at once. The
-  batch already holds budget locks, and waiting on another could deadlock against a batch that holds
-  them in a different order.
-- `claim_many_v2` computes each locked budget's room from the same count and bucket instead of
-  calling `budget_admission_v1`.
+Only the first round can wait for a budget lock. Each later round uses `pg_try_advisory_xact_lock`
+and skips any budget it cannot lock at once. Otherwise, two batches that already hold locks in
+different orders could deadlock.
 
 #### Counting and charging
 
-- Admission counts active rows through `task_runtime_active_budget_expiry_idx` whose `expires_at` is
-  later than now.
-- It probes `budget_bucket_v1(budget_name, now, false)` without consuming.
-- After the runtime update selects a candidate, `budget_bucket_v1(budget_name, now, true)` consumes
-  one token.
+The named rate is a strict quota. A start must have its full cost in tokens. `budget_bucket`
+holds one row per budget with the refill arithmetic of `rate_limit_bucket_v1`. Deleting a budget
+deletes its bucket.
 
-`budget_bucket` holds one row per budget with the refill arithmetic of `rate_limit_bucket_v1`.
-Deleting a budget cascades its bucket.
+Under the lock for each budget, `claim_policy_batch_v2` applies two tests to the otherwise eligible
+rows in its window of 100. It uses descending priority, then ascending sequence and task ID.
+
+1. If a cost exceeds `rate_burst`, the claim skips that row. It contributes to neither test.
+2. For `max_active`, the claim counts active rows with `expires_at` later than now through
+   `task_runtime_active_budget_expiry_idx`. The number of candidates through this row must fit
+   the remaining capacity. Each task counts once.
+3. For a rate, the sum of costs through this row must fit the available tokens. If the next cost
+   can fit the burst but not the balance and its key has room, later tasks for this budget wait
+   in this round. A task whose key has no room does not delay its budget.
+4. The claim charges only the tasks that its runtime update activates. Each start, including a
+   retry, consumes its full cost. It never borrows tokens or refunds them. Each applicable queue
+   and key bucket still charges one token per start.
+
+If a later policy reduces the burst below a task's cost, the task stays ready when due.
+If all 100 rows exceed their bursts, the claim cannot reach later work. Raise the burst or
+cancel those tasks. Workhorse does not guarantee fairness across keys or queues.
+A waiting task reserves no tokens across queues. Other queues can consume
+each refill and prevent an expensive task from ever starting. Use separate budgets for queues
+that must make progress independently.
 
 #### Shared cooldown
 
@@ -3009,8 +3041,9 @@ It then reads `clock_timestamp()` and returns one row:
   `refilled_at` to the later of the old baseline and the database time plus the delay.
 
 Only `applied` writes a bucket. The write creates a missing bucket. Active tasks continue.
-The first token needs one token interval after the deadline. Workers find new capacity when they
-poll. A rate change keeps a future baseline. Removal and restoration of a rate starts a full
+The first token needs one token interval after the deadline. A task still needs its full cost.
+Workers find new capacity when they poll. A rate change keeps a future baseline.
+Removal and restoration of a rate starts a full
 bucket, as does deletion and recreation of a budget.
 
 #### Capacity notification
@@ -3025,30 +3058,37 @@ bucket, as does deletion and recreation of a budget.
 
 #### Status and telemetry
 
-`budget_status_v1(budget_names)` reports at most 100 budgets and samples at most 101 ready rows per
-budget. Each row reports:
+`budget_status_v1(budget_names)` keeps its result shape and its test for one token. It returns
+zero for `blocked_ready` unless `saturated` is true.
+`budget_status_v2(budget_names)` reports at most 100 budgets and samples at most 101 ready rows per
+budget. The sample does not identify the first task in claim order. Each row reports:
 
 - `active`
 - `available_tokens`, null without a rate
-- `saturated`
-- `blocked_ready`, zero unless saturated
-- `next_eligible_at`
+- `saturated`, true when concurrency is full or the balance is less than one token
+- `waiting_for_tokens`, a text count of sampled tasks whose cost fits the burst but exceeds the balance
+- `above_burst`, a text count of sampled tasks whose cost exceeds the burst
+- `blocked_ready`, the count of sampled tasks that the budget blocks, including both groups and
+  tasks that wait for concurrency capacity. Each task counts at most once. Unlike the count in
+  `budget_status_v1`, this count can be positive when `saturated` is false.
+- `next_eligible_at`, the time for one token, not a prediction for a task with a higher cost
 - `sample_capped`
 - `budget_set_capped`
 
 Consumers:
 
-- In TypeScript, `Queue.budgetStatuses(budgetNames)` and `Queue.health()` also report `cooldownUntil`.
+- `queue_health_v1` includes both new counts in `budget_policies`. In TypeScript,
+  `Queue.budgetStatuses(budgetNames)` and `Queue.health()` report `waitingForTokens` and
+  `aboveBurst`. `QueueHealth.budgetPolicies` sets `capped` when either limit applies.
+- Both TypeScript reads also report `cooldownUntil`.
   When the available balance is zero, `nextEligibleAt` is the refill baseline plus one token interval,
   rounded up to whole milliseconds. TypeScript subtracts that interval to get `cooldownUntil`.
   Otherwise `cooldownUntil` is null. A clock that moves back can also delay refill of an empty
   bucket. The field reports the effective delay, not its cause. PostgreSQL keeps microsecond
   precision. TypeScript returns `Date` values with millisecond precision for both `cooldown` and
   the status fields.
-- `queue_health_v1` carries them as `budget_policies`. `QueueHealth.budgetPolicies` sets `capped`
-  when either limit applies.
 - `evaluate_queue_health_v1` emits `budget-blocked` with `budgetName` when `blocked_ready` is
-  positive.
+  positive. The two new counts need no new reason code.
 - The dashboard `queues` and `system` procedures carry `budgets` and `budgetsCapped` through
   `dashboard_budgets_v1(health)`.
 

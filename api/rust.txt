@@ -1779,6 +1779,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for workhorse::EnqueueColumn
 impl core::panic::unwind_safe::UnwindSafe for workhorse::EnqueueColumn
 #[non_exhaustive] pub struct workhorse::EnqueueOptions
 pub workhorse::EnqueueOptions::budget: core::option::Option<alloc::string::String>
+pub workhorse::EnqueueOptions::budget_cost: core::option::Option<i32>
 pub workhorse::EnqueueOptions::concurrency_key: core::option::Option<alloc::string::String>
 pub workhorse::EnqueueOptions::deadline: core::option::Option<chrono::datetime::DateTime<chrono::offset::utc::Utc>>
 pub workhorse::EnqueueOptions::debounce: core::option::Option<workhorse::Debounce>

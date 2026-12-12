@@ -619,6 +619,7 @@ final class Runner {
             case "priority" -> builder.priority(intValue(value));
             case "concurrencyKey" -> builder.concurrencyKey((String) value);
             case "budget" -> builder.budget((String) value);
+            case "budgetCost" -> builder.budgetCost(intValue(value));
             case "maxAttempts" -> builder.maxAttempts(intValue(value));
             case "retryPolicy" -> builder.retryPolicy(retryPolicy(value));
             case "executionTimeoutMs" -> builder.executionTimeout(Duration.ofMillis((Long) value));

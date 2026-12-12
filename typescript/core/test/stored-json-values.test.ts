@@ -826,6 +826,118 @@ function countedPayload(): { payload: Json; calls: () => number } {
   return { payload: payload as never, calls: () => calls };
 }
 
+describe("the token cost of a named budget", () => {
+  const budget = "vendor";
+  const task = { type: "invoice.send", payload: null };
+  const unit = { budget, budgetCost: 1 };
+  const weighted = { budget, budgetCost: 1_000_000 };
+
+  it.each([null, false, "2", 0, -1, 1.5, 1_000_001, Number.NaN, Infinity])(
+    "rejects a cost of %s before a statement",
+    async (budgetCost) => {
+      const { queue, statements } = unansweredQueue();
+      await expect(
+        queue.enqueue(task.type, null, { budget, budgetCost } as EnqueueOptions),
+      ).rejects.toThrow(RangeError);
+      expect(statements).toEqual([]);
+    },
+  );
+
+  it.each([undefined, null, "", false])(
+    "checks the budget name %s before it checks the cost",
+    async (name) => {
+      const { queue, statements } = unansweredQueue();
+      for (const budgetCost of [0, 1, 2]) {
+        await expect(
+          queue.enqueue(task.type, null, { budget: name as string, budgetCost }),
+        ).rejects.toThrow(new TypeError("budgetCost requires a named budget"));
+      }
+      expect(statements).toEqual([]);
+    },
+  );
+
+  it("checks all members, callbacks and children before a schema or tier read", async () => {
+    const { queue, statements } = unansweredQueue();
+    const invalid = { ...task, options: { budgetCost: 2 } };
+    await expect(queue.enqueueMany([task, invalid])).rejects.toThrow(/budgetCost/);
+    await expect(queue.createTaskGroup({ onFinish: invalid })).rejects.toThrow(/budgetCost/);
+    await expect(queue.addToTaskGroup("group", [task, invalid])).rejects.toThrow(/budgetCost/);
+    const context = createHandlerContext(workerQueue(queue), "worker", parent, attempt, () =>
+      queue[workerQueueTierRead]("default"),
+    );
+    const children = [
+      { ...task, name: "first" },
+      { ...invalid, name: "second" },
+    ];
+    await expect(context.runChild("child", task.type, null, invalid.options)).rejects.toThrow(
+      /budgetCost/,
+    );
+    await expect(context.runChildren(children)).rejects.toThrow(/budgetCost/);
+    await expect(context.runChildrenAll(children)).rejects.toThrow(/budgetCost/);
+    expect(statements).toEqual([]);
+  });
+
+  it("keeps costs through a batch retry and omits the default", async () => {
+    const { queue, writes } = contractMismatchOnce("enqueue_many_v1");
+    await queue.enqueueMany([
+      { ...task, options: { budget } },
+      { ...task, options: unit },
+      { ...task, options: { ...weighted, idempotency: { key: "a" } } },
+      { ...task, options: { ...weighted, debounce: { key: "b", windowMs: 5, schedule: "reset" } } },
+      { ...task, options: { ...weighted, throttle: { key: "c", windowMs: 5 } } },
+    ]);
+    expect(writes).toHaveLength(2);
+    for (const [batch] of writes) {
+      const requests = JSON.parse(batch as string) as Record<string, unknown>[];
+      expect(requests[0]).not.toHaveProperty("budgetCost");
+      expect(requests[1]).not.toHaveProperty("budgetCost");
+      expect(requests.slice(2)).toMatchObject([weighted, weighted, weighted]);
+    }
+  });
+
+  it("sends costs for a task group member and callback", async () => {
+    const { queue, writes } = contractMismatchOnce("create_task_group_v2", {
+      group_id: groupRow.group_id,
+    });
+    await queue.taskGroup({ onFinish: { ...task, options: weighted } }, (group) =>
+      group.add([{ ...task, options: weighted }]),
+    );
+    for (const [callbacks, members] of writes) {
+      expect(JSON.parse(callbacks as string)).toMatchObject({ onFinish: weighted });
+      expect(JSON.parse(members as string)).toMatchObject([weighted]);
+    }
+  });
+
+  it("omits a unit cost on a child and sends each other cost in a child set", async () => {
+    const sent = new Map<string, readonly unknown[]>();
+    const database: Queryable = {
+      async query<TRow extends QueryResultRow>(
+        text: string,
+        values: readonly unknown[] = [],
+      ): Promise<QueryResult<TRow>> {
+        sent.set(text, values);
+        return { command: "SELECT", rowCount: 0, oid: 0, fields: [], rows: [] };
+      },
+    };
+    const queue = new Queue(answerSchemaCheck(database));
+    await expect(
+      queue.createChild(parent, "worker", "child", task.type, null, unit),
+    ).rejects.toThrow("workhorse.create_child_v2");
+    const single = sent.get(SQL_STATEMENTS.create_child_v2)!;
+    expect(JSON.parse(single[4] as string)).not.toHaveProperty("budgetCost");
+    await expect(
+      queue.createChildren(parent, "worker", [
+        { ...task, name: "first", options: unit },
+        { ...task, name: "second", options: weighted },
+      ]),
+    ).rejects.toThrow("workhorse.create_children_v2");
+    const set = sent.get(SQL_STATEMENTS.create_children_v2)!;
+    const requests = JSON.parse(set[3] as string) as { request: object }[];
+    expect(requests[0]!.request).not.toHaveProperty("budgetCost");
+    expect(requests[1]!.request).toMatchObject(weighted);
+  });
+});
+
 // SM-2011: a retry after a contract mismatch encoded each payload again, so a toJSON method ran
 // two times and could give the second statement a value that no check read.
 describe("one encoding for each call", () => {

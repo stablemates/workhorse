@@ -508,8 +508,9 @@ type EnqueueNonReplaceableReason = Literal[
 ]
 
 class EnqueueOptions
-  def __init__(self, queue: str | None = None, priority: int = 0, concurrency_key: str | None = None, budget: str | None = None, run_at: datetime | None = None, deadline: datetime | None = None, execution_timeout_ms: int | None = None, max_attempts: int = 25, retry_policy: RetryPolicy | None = None, tags: Sequence[str] = <_HAS_DEFAULT_FACTORY_CLASS>, idempotency: Idempotency | None = None, debounce: Debounce | None = None, throttle: Throttle | None = None, dependencies: Dependencies | None = None) -> None
+  def __init__(self, queue: str | None = None, priority: int = 0, concurrency_key: str | None = None, budget: str | None = None, run_at: datetime | None = None, deadline: datetime | None = None, execution_timeout_ms: int | None = None, max_attempts: int = 25, retry_policy: RetryPolicy | None = None, tags: Sequence[str] = <_HAS_DEFAULT_FACTORY_CLASS>, idempotency: Idempotency | None = None, debounce: Debounce | None = None, throttle: Throttle | None = None, dependencies: Dependencies | None = None, budget_cost: int | None = None) -> None
   budget: str | None = None
+  budget_cost: int | None = None
   concurrency_key: str | None = None
   deadline: datetime | None = None
   debounce: Debounce | None = None
@@ -7445,8 +7446,9 @@ type EnqueueNonReplaceableReason = Literal[
 ]
 
 class EnqueueOptions
-  def __init__(self, queue: str | None = None, priority: int = 0, concurrency_key: str | None = None, budget: str | None = None, run_at: datetime | None = None, deadline: datetime | None = None, execution_timeout_ms: int | None = None, max_attempts: int = 25, retry_policy: RetryPolicy | None = None, tags: Sequence[str] = <_HAS_DEFAULT_FACTORY_CLASS>, idempotency: Idempotency | None = None, debounce: Debounce | None = None, throttle: Throttle | None = None, dependencies: Dependencies | None = None) -> None
+  def __init__(self, queue: str | None = None, priority: int = 0, concurrency_key: str | None = None, budget: str | None = None, run_at: datetime | None = None, deadline: datetime | None = None, execution_timeout_ms: int | None = None, max_attempts: int = 25, retry_policy: RetryPolicy | None = None, tags: Sequence[str] = <_HAS_DEFAULT_FACTORY_CLASS>, idempotency: Idempotency | None = None, debounce: Debounce | None = None, throttle: Throttle | None = None, dependencies: Dependencies | None = None, budget_cost: int | None = None) -> None
   budget: str | None = None
+  budget_cost: int | None = None
   concurrency_key: str | None = None
   deadline: datetime | None = None
   debounce: Debounce | None = None

@@ -37,7 +37,23 @@ describe("named budget presentation", () => {
   it("describes concurrency, rate, and blocked facts for a budget with both limits", () => {
     expect(describeBudgetLimit(budget()).label).toBe("3 / 3");
     expect(describeBudgetRate(budget()).label).toBe("10/1s · burst 20 · 4 tokens");
-    expect(describeBudgetBlocked(budget())).toMatchObject({ label: "2", blocking: true });
+    expect(describeBudgetBlocked(budget())).toMatchObject({
+      label: "2",
+      blocking: true,
+      title: expect.stringContaining(
+        "a free concurrency slot and enough tokens to pay its full cost",
+      ),
+    });
+  });
+
+  it("explains only the configured limit when ready tasks wait", () => {
+    const concurrency = describeBudgetBlocked(budget({ rate: null, availableTokens: null }));
+    expect(concurrency.title).toContain("a free concurrency slot");
+    expect(concurrency.title).not.toMatch(/token|cost/);
+
+    const rate = describeBudgetBlocked(budget({ maxActive: null, availableTokens: 0 }));
+    expect(rate.title).toContain("enough tokens to pay its full cost");
+    expect(rate.title).not.toContain("slot");
   });
 
   it("marks the missing half of a single-limit budget instead of inventing a value", () => {
@@ -46,6 +62,14 @@ describe("named budget presentation", () => {
     expect(describeBudgetBlocked(budget({ saturated: false, blockedReady: 0 }))).toMatchObject({
       label: "0",
       blocking: false,
+    });
+  });
+
+  it("shows weighted tasks that wait when a unit start could proceed", () => {
+    expect(describeBudgetBlocked(budget({ saturated: false, active: 1 }))).toMatchObject({
+      label: "2",
+      blocking: true,
+      title: expect.stringContaining("full cost"),
     });
   });
 

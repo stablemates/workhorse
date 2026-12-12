@@ -856,6 +856,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
       "report the source of a redrive task type refusal and check new copies in dry runs",
     kind: "additive",
   },
+  {
+    fromVersion: 118,
+    toVersion: 119,
+    file: "0120-charge-the-full-cost-of-a-named-budget-at-claim.sql",
+    description: "charge the full cost of a named budget at claim",
+    kind: "additive",
+  },
+  {
+    fromVersion: 119,
+    toVersion: 120,
+    file: "0121-validate-the-budget-cost-of-each-task.sql",
+    description: "validate the budget cost of each task",
+    kind: "additive",
+  },
 ];
 
 /**

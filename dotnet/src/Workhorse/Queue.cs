@@ -1082,7 +1082,7 @@ public sealed partial class Queue
         }
 
         input["deadline"] = options.Deadline is { } deadline ? Values.Timestamp(deadline) : null;
-        input["budget"] = OptionalBytes(options.Budget, MaxNameBytes, "budget");
+        SetBudget(input, options);
         input["executionTimeoutMs"] = ExecutionTimeout(options.ExecutionTimeout);
         input["prerequisiteTaskId"] = null;
         input["dependencies"] = options.Dependencies is { } dependencies ? DependenciesDocument(dependencies) : null;
@@ -1119,6 +1119,26 @@ public sealed partial class Queue
         }
 
         return input;
+    }
+
+    private static void SetBudget(JsonObject input, EnqueueOptions options)
+    {
+        var budget = OptionalBytes(options.Budget, MaxNameBytes, "budget");
+        input["budget"] = budget;
+        if (options.BudgetCost is not { } cost)
+        {
+            return;
+        }
+
+        if (budget is null)
+        {
+            throw new ArgumentException("budget cost requires a named budget");
+        }
+
+        if (Range(cost, 1, MaxPolicyValue, "budget cost") > 1)
+        {
+            input["budgetCost"] = cost;
+        }
     }
 
     private static void ValidateOptions(EnqueueOptions options)
