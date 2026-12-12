@@ -28,6 +28,7 @@ import { Queue } from "../src/queue.js";
 import type { ClaimedTask, Queryable } from "../src/types.js";
 import { Worker } from "../src/worker.js";
 import { registerQueueMetrics, type QueueMetricSource } from "../src/telemetry.js";
+import { fakeWorkerDatabase } from "./support/fake-worker-database.js";
 import { fullTierRead } from "./support/full-tier.js";
 import { answerSchemaCheck } from "./support/schema-check.js";
 import { unreservedQueue } from "../src/worker-internal.js";
@@ -629,6 +630,31 @@ describe("OpenTelemetry", () => {
     expect(JSON.stringify(spans.map((span) => [span.events, span.status]))).not.toContain(secret);
   });
 
+  it("uses complete_v1 after a fused completion gets P1007 without detail", async () => {
+    spanExporter.reset();
+    const task = { id: "00000000-0000-4000-8000-000000000032", queue: "mail", type: "mail.send" };
+    const { database, calls } = fakeWorkerDatabase([task], {
+      tier: "fast",
+      rejectFusedCompletion: Object.assign(new Error("not a fast-tier queue"), { code: "P1007" }),
+    });
+    const worker = new Worker(unreservedQueue(new Queue(database, task.queue)), {
+      workerId: "worker-fallback",
+      registryIntervalMs: 0,
+    }).handle(task.type, () => null);
+    expect(await worker.runOnce()).toBe(true);
+    expect(
+      calls.filter((call) => call.name === "complete_v1").map((call) => call.values?.[0]),
+    ).toEqual([task.id]);
+    const spans = spanExporter
+      .getFinishedSpans()
+      .filter((span) => span.name === "workhorse.complete");
+    expect(spans).toHaveLength(2);
+    for (const span of spans) {
+      expect(span.status).toEqual({ code: SpanStatusCode.UNSET });
+      expect(exceptionEvents([span])).toEqual([]);
+    }
+  });
+
   it("keeps the unset status of a withdrawn claim and of a full-tier completion that falls back", async () => {
     spanExporter.reset();
     let fused = 0;
@@ -636,8 +662,6 @@ describe("OpenTelemetry", () => {
       vi.fn(async (sql: string) => {
         if (sql.includes("complete_many_and_claim_v2")) {
           fused += 1;
-          // The second answer has no detail, so its feature is unknown, and the worker does not
-          // complete through complete_v1. That answer is an error of the span.
           throw Object.assign(
             new Error("the queue is on the full tier"),
             fused === 1
@@ -645,7 +669,7 @@ describe("OpenTelemetry", () => {
                   code: "P1007",
                   detail: JSON.stringify({ queue: "mail", feature: "batched completion" }),
                 }
-              : { code: "P1007" },
+              : { code: "P1007", detail: JSON.stringify({ queue: "mail", feature: "other" }) },
           );
         }
         throw new Error(`Unexpected query: ${sql}`);
@@ -684,7 +708,7 @@ describe("OpenTelemetry", () => {
     ).rejects.toBeInstanceOf(FastTierUnsupportedError);
     await expect(
       queue.completeAndClaim(task, "worker-withdrawn", null, { queue: "mail", limit: 1 }),
-    ).rejects.toMatchObject({ feature: "unknown" });
+    ).rejects.toMatchObject({ feature: "other" });
 
     const spans = spanExporter
       .getFinishedSpans()
@@ -695,15 +719,10 @@ describe("OpenTelemetry", () => {
       "workhorse.complete",
       "workhorse.complete",
     ]);
-    const unknownFeature = spans.pop()!;
     for (const span of spans) {
       expect(span.status).toEqual({ code: SpanStatusCode.UNSET });
       expect(exceptionEvents([span])).toEqual([]);
     }
-    expect(unknownFeature.status).toEqual({ code: SpanStatusCode.ERROR });
-    expect(exceptionEvents([unknownFeature])).toEqual([
-      { "exception.type": "FastTierUnsupportedError", "exception.escaped": false },
-    ]);
   });
 
   it("emits recovery telemetry from the production tick path", async () => {

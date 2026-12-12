@@ -48,10 +48,10 @@ interface FakeWorkerDatabaseOptions {
   tier?: "full" | "fast";
   /**
    * When true, `complete_many_and_claim_v2` refuses each call that completes a task with the
-   * `batched completion` rejection of a queue that left the fast tier. A call that only claims
-   * still succeeds.
+   * `batched completion` rejection of a queue that left the fast tier. An error replaces that
+   * rejection. A call that only claims still succeeds.
    */
-  rejectFusedCompletion?: boolean;
+  rejectFusedCompletion?: boolean | Error;
 }
 
 // The rejection of PostgreSQL when a fused statement names a queue that is not on the fast tier.
@@ -109,7 +109,8 @@ export function fakeWorkerDatabase(
           const queue = values?.[4];
           const completed = (values?.[1] ?? []) as readonly string[];
           if (tier !== "fast") throw fastTierRejection(queue, "batched completion");
-          if (options.rejectFusedCompletion === true && completed.length > 0) {
+          if (options.rejectFusedCompletion && completed.length > 0) {
+            if (options.rejectFusedCompletion instanceof Error) throw options.rejectFusedCompletion;
             throw fastTierRejection(queue, "batched completion");
           }
           const claimed = take(queue, Number(values?.[5] ?? 0));

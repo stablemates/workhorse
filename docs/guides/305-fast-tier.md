@@ -399,8 +399,9 @@ through the `queue_tier` statement. A queue without a `queue_control` row reads 
 
 **Combined completion.** `complete_many_and_claim_v2` completes up to 100 tasks and claims up to
 `p_limit` more from one fast-tier queue. `p_limit` is 0 to 100. `p_lease_ms` is 100 to 86,400,000,
-with a default of 30,000. The combined claim of a worker asks for its free slots plus one. A
-`batched completion` rejection sends the worker back to `complete_v1`.
+with a default of 30,000. The combined claim of a worker asks for its free slots plus one. If
+PostgreSQL refuses the combined completion with `P1007`, the worker uses `complete_v1` even without
+error detail.
 
 **Oversized results.** `fast_complete_many_v1` passes each result larger than the
 `result_max_bytes` of its row to `fast_fail_v1` with a `TaskValueSizeLimitError` error. It then

@@ -339,7 +339,6 @@ const (
 	crashShutdownSQLState              = "57P02"
 	cannotConnectNowSQLState           = "57P03"
 	fastTierUnsupportedFormat          = "fast-tier queue %s does not support %s"
-	fastTierBatchedCompletionFeature   = "batched completion"
 	fastTierProgressFeature            = "progress"
 	fastTierCheckpointsFeature         = "checkpoints"
 	fastTierDurableWaitsFeature        = "durable waits"
