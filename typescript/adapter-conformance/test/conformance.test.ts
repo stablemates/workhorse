@@ -31,6 +31,7 @@ import {
 } from "@stablemates/workhorse-typeorm";
 import {
   type AdapterConnectionPool,
+  Admin,
   EnqueueIdempotencyConflictError,
   PROTOCOL_VERSION,
   QueryError,
@@ -43,11 +44,13 @@ import {
 } from "@stablemates/workhorse";
 import { sql as drizzleSql, type SQL } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { randomUUID } from "node:crypto";
 import { CamelCasePlugin, Kysely, PostgresDialect, sql as kyselySql } from "kysely";
 import { Pool, type QueryResult, type QueryResultRow } from "pg";
 import { DataSource } from "typeorm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDatabaseTestHarness } from "../../core/test/support/db.js";
+import { answerSchemaCheck } from "../../core/test/support/schema-check.js";
 import { prismaMajors } from "./support/prisma.js";
 
 const statement = "SELECT $1::text AS task_id, $2::int AS attempt";
@@ -459,6 +462,14 @@ const { databaseUrl, pool } = database;
 const drizzlePool = new Pool({ connectionString: databaseUrl, max: 4 });
 const drizzleDatabase = drizzle({ client: drizzlePool });
 const drizzleAdapter = createDrizzleAdapter(drizzleDatabase, { close: () => drizzlePool.end() });
+const dmyOptions = {
+  connectionString: databaseUrl,
+  max: 1,
+  options: "-c DateStyle=SQL,DMY -c TimeZone=UTC -c extra_float_digits=-3",
+};
+const dmyPg = new Pool(dmyOptions);
+const dmyDrizzle = new Pool(dmyOptions);
+const dmyAdapter = createDrizzleAdapter(drizzle({ client: dmyDrizzle }));
 const kyselyPool = new Pool({ connectionString: databaseUrl, max: 2 });
 const kyselyDatabase = new Kysely<Record<string, never>>({
   dialect: new PostgresDialect({ pool: kyselyPool }),
@@ -605,7 +616,11 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await Promise.all(integrationProviders.map(({ adapter }) => adapter.close()));
+  await Promise.all([
+    ...integrationProviders.map(({ adapter }) => adapter.close()),
+    dmyPg.end(),
+    dmyDrizzle.end(),
+  ]);
   await database.teardown();
 });
 
@@ -835,4 +850,84 @@ describe.each(integrationProviders)("$name built-package conformance", (provider
       provider.adapter.admin.redrive(sourceTaskId, { ...request, reason: "different" }),
     ).rejects.toBeInstanceOf(RedriveIdempotencyConflictError);
   });
+});
+
+it.each([null, 0, "", " ", "1.0", "1e3", "0x10", "8640000000000001", "9007199254740992"])(
+  "rejects invalid worker registry timestamps from an adapter: %j",
+  async (value) => {
+    const queryable = drizzleQueryable({
+      execute: async () =>
+        pgResult([{ paused: false, paused_at_ms: null, last_heartbeat_at_ms: value }]),
+    });
+    const admin = new Admin(answerSchemaCheck(queryable));
+    await expect(admin.listWorkers()).rejects.toThrow(/invalid last_heartbeat_at timestamp/);
+  },
+);
+
+const workerRegistryProviders = [
+  { name: "pg", queue: new Queue(pool), admin: new Admin(pool) },
+  { name: "pg SQL,DMY", queue: new Queue(dmyPg), admin: new Admin(dmyPg) },
+  { name: "Drizzle SQL,DMY", queue: dmyAdapter.queue, admin: dmyAdapter.admin },
+  ...integrationProviders.map(({ name, adapter }) => ({
+    name,
+    queue: adapter.queue,
+    admin: adapter.admin,
+  })),
+];
+
+describe.each(workerRegistryProviders)("$name worker registry timestamps", (provider) => {
+  it.each(["2026-05-04", "2026-05-13"])(
+    "preserves instants through pause and resume on %s",
+    async (day) => {
+      const workerId = `${provider.name}-registry-worker`;
+      const audit = (requestId: string) => ({
+        actor: `${provider.name}-operator`,
+        reason: "timestamp conformance",
+        requestId,
+      });
+      await provider.queue.registerWorker({
+        workerId,
+        instanceId: randomUUID(),
+        hostname: "conformance-host",
+        pid: 4242,
+        concurrency: 1,
+        activeSlots: 0,
+        draining: false,
+      });
+
+      const startedAt = new Date(`${day}T01:02:03.456Z`);
+      const lastHeartbeatAt = new Date(`${day}T12:34:56.789Z`);
+      await pool.query(
+        `UPDATE workhorse.worker_registry
+          SET started_at = $2, last_heartbeat_at = $3::timestamptz + interval '999 microseconds'
+        WHERE worker_id = $1`,
+        [workerId, startedAt, lastHeartbeatAt],
+      );
+      const running = { workerId, paused: false, pausedAt: null, lastHeartbeatAt };
+      expect(await provider.admin.listWorkers()).toMatchObject([{ ...running, startedAt }]);
+
+      const paused = await provider.admin.setWorkerPaused(
+        workerId,
+        true,
+        audit(`${workerId}-pause`),
+      );
+      const { rows } = await pool.query<{ paused_at: Date }>(
+        "SELECT paused_at FROM workhorse.worker_registry WHERE worker_id = $1",
+        [workerId],
+      );
+      const pausedAt = rows[0]!.paused_at;
+      expect(pausedAt).toBeInstanceOf(Date);
+      const pausedWorker = { workerId, paused: true, pausedAt, lastHeartbeatAt };
+      expect(paused).toMatchObject(pausedWorker);
+      expect(await provider.admin.listWorkers()).toMatchObject([{ ...pausedWorker, startedAt }]);
+
+      const resumed = await provider.admin.setWorkerPaused(
+        workerId,
+        false,
+        audit(`${workerId}-resume`),
+      );
+      expect(resumed).toMatchObject(running);
+      expect(await provider.admin.listWorkers()).toMatchObject([{ ...running, startedAt }]);
+    },
+  );
 });

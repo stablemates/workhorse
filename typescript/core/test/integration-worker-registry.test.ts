@@ -155,6 +155,32 @@ describe("worker registry", () => {
     });
   });
 
+  it("rejects a paused worker without a pause time", async () => {
+    const workerId = "missing-pause-time";
+    await queue.registerWorker({ ...prunedRegistration(workerId), instanceId: randomUUID() });
+    await pool.query("UPDATE workhorse.worker_registry SET paused = true WHERE worker_id = $1", [
+      workerId,
+    ]);
+    await expect(admin.listWorkers()).rejects.toThrow(/invalid paused_at timestamp/);
+  });
+
+  it("warns that a pause may have applied if the heartbeat time is outside the Date range", async () => {
+    const workerId = "invalid-heartbeat-time";
+    await queue.registerWorker({ ...prunedRegistration(workerId), instanceId: randomUUID() });
+    await pool.query(
+      "UPDATE workhorse.worker_registry SET last_heartbeat_at = 'infinity' WHERE worker_id = $1",
+      [workerId],
+    );
+    await expect(admin.setWorkerPaused(workerId, true, adminAudit("pause worker"))).rejects.toThrow(
+      /change may have applied/,
+    );
+    const result = await pool.query(
+      "SELECT paused FROM workhorse.worker_registry WHERE worker_id = $1",
+      [workerId],
+    );
+    expect(result.rows).toEqual([{ paused: true }]);
+  });
+
   it("records the client protocol and SDK identity of the process that registered", async () => {
     const workerId = `sdk-identity-${randomUUID()}`;
     const worker = new Worker(queue, {
