@@ -307,6 +307,16 @@ The JVM scan has a similar rule with a different match. It classifies by advisor
 the caller report and the production list, and it judges the build findings of those pairs. The npm
 scan classifies by advisory, from the production report, and it judges the paths of that report.
 
+## Amendment: the npm tooling scan checks each dependency path (2026-12-12)
+
+One advisory can reach a workspace package through a production dependency and a development
+dependency. An acceptance for the production path must not hide the development path (SM-2127).
+
+The npm scan now compares the advisory ID and the full dependency path. The production list judges
+each pair in the production report. The tooling list judges each other pair in the full report.
+Each list still accepts an advisory by workspace package. A tooling entry can name a package in the
+production report only if that package also has a development path for the same advisory.
+
 ## Consequences
 
 An operator who pins a version and stops upgrading receives no fixes, and the policy now says so in

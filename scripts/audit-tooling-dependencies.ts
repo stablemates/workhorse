@@ -46,13 +46,11 @@ import { releaseConsumers } from "./jvm-verification-metadata.js";
  * detached configurations (`scripts/jvm-verification-metadata.ts`).
  *
  * The tooling list judges only the findings that do not belong to a production gate. The lane also
- * reads each production tree. For npm and Python, an advisory that the production gate reports
- * belongs to that gate and its acceptance list. So a tooling acceptance can never let a production
- * finding pass: an entry naming an advisory that the production scan reports fails this lane
- * outright. The production gate still fails on that advisory until its own list answers it.
+ * reads each production tree. The npm scan compares the advisory and dependency path. The Python
+ * scan compares the advisory. A tooling acceptance cannot let a production finding pass.
  *
  * A release job gives the npm scan the report that `pnpm npm:vuln` judged, with
- * `--npm-production-report`. Thus the report that removes an advisory from the tooling list is the
+ * `--npm-production-report`. Thus the report that removes a finding from the tooling list is the
  * report that the production list judged, so one answer of the service cannot let an advisory pass
  * both gates (SM-2114). Without the option, the npm scan asks the service again, and that report
  * can have an advisory that `pnpm npm:vuln` did not see. Thus the npm scan also judges each finding
@@ -288,23 +286,27 @@ function findMalformedAcceptances(acceptances: ToolingAcceptances): readonly Aud
   return problems;
 }
 
-function productionClaim(label: string, productionList: string): AuditProblem {
+function productionClaim(label: string, ...instructions: string[]): AuditProblem {
   return {
     headline: `${toolingAcceptanceFileName} accepts ${label}, which the production gate reports`,
-    detail: [
-      "A tooling acceptance cannot let a production finding pass.",
-      `Delete the entry, and fix the advisory or answer it in ${productionList}.`,
-    ],
+    detail: ["A tooling acceptance cannot let a production finding pass.", ...instructions],
   };
+}
+
+function npmPathKey(finding: AdvisoryFinding): string {
+  return `${String(finding.advisory)}:${finding.dependencyPath}`;
+}
+
+function npmWorkspaceKey(advisory: number, name: string): string {
+  return `${String(advisory)}:${name}`;
 }
 
 /**
  * Judge the npm development tree.
  *
- * `all` is the report over the whole workspace and `production` the report the production gate
- * reads. An advisory present in `production` is left to the list of that gate,
- * `productionAcceptances`, whatever path it takes in `all`. What remains is held to the production
- * gate's own rules, under the tooling list.
+ * The production list judges each advisory and path in `production`. The tooling list judges each
+ * other pair in `all`. A workspace package can have both paths for the same advisory. Only a
+ * development path can justify a tooling entry for that advisory in that workspace package.
  *
  * Without `--npm-production-report`, `production` comes from a second answer of the advisory
  * service, not from the answer that `pnpm npm:vuln` judged. Thus this scan judges each finding of
@@ -320,25 +322,37 @@ export function findNpmToolingProblems(
   productionAcceptances: readonly Acceptance[],
   today: string,
 ): readonly AuditProblem[] {
-  const productionAdvisories = new Set(production.map((finding) => finding.advisory));
+  const productionPaths = new Set(production.map(npmPathKey));
+  const toolingFindings = all.filter((finding) => !productionPaths.has(npmPathKey(finding)));
+  const productionOnly = new Set(
+    production.map((finding) => npmWorkspaceKey(finding.advisory, finding.workspacePackage)),
+  );
+  for (const finding of toolingFindings) {
+    productionOnly.delete(npmWorkspaceKey(finding.advisory, finding.workspacePackage));
+  }
   const problems: AuditProblem[] = [];
   const toolingAcceptances: Acceptance[] = [];
   for (const acceptance of acceptances) {
-    if (productionAdvisories.has(acceptance.advisory)) {
+    const claimed = acceptance.workspacePackages.filter((name) =>
+      productionOnly.has(npmWorkspaceKey(acceptance.advisory, name)),
+    );
+    if (claimed.length > 0) {
       problems.push(
         productionClaim(
           `npm advisory ${String(acceptance.advisory)}`,
-          "scripts/npm-advisory-acceptances.json",
+          `Remove these production-only packages from workspacePackages: ${claimed.join(", ")}.`,
+          "If no package remains, delete the entry.",
+          `Fix the advisory or answer it in ${npmAcceptanceFileName}.`,
         ),
       );
     } else {
       toolingAcceptances.push(acceptance);
     }
   }
-  const toolingFindings = all.filter((finding) => !productionAdvisories.has(finding.advisory));
   problems.push(
     ...findProblems(toolingFindings, toolingAcceptances, today, toolingAcceptanceFileName),
   );
+  const productionAdvisories = new Set(production.map((finding) => finding.advisory));
   const answering = productionAcceptances.filter((entry) =>
     productionAdvisories.has(entry.advisory),
   );
@@ -371,7 +385,12 @@ export function findPythonToolingProblems(
   const matched = new Set<PythonAcceptance>();
   const toolingAcceptances = acceptances.filter((acceptance) => {
     if (!productionIds.has(acceptance.id)) return true;
-    problems.push(productionClaim(`Python advisory ${acceptance.id}`, "the dependency itself"));
+    problems.push(
+      productionClaim(
+        `Python advisory ${acceptance.id}`,
+        "Delete the entry, and fix the advisory or answer it in the dependency itself.",
+      ),
+    );
     return false;
   });
   for (const finding of all) {

@@ -380,7 +380,7 @@ export function describeProblems(
  * Write the report that `pnpm npm:vuln` judges, so that a later step judges the same report.
  *
  * A release job runs `pnpm npm:vuln --report-file <file>`, then gives that file to the npm scan of
- * `pnpm tooling:vuln`. Thus the report that removes an advisory from the tooling list is the report
+ * `pnpm tooling:vuln`. Thus the report that removes a finding from the tooling list is the report
  * that the production list judged (SM-2114).
  */
 export async function writeJudgedReport(file: string, report: AuditReport): Promise<void> {

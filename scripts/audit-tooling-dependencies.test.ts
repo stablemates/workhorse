@@ -191,19 +191,45 @@ describe("the npm scan of the tooling lane", () => {
     );
   });
 
-  it("judges the production paths of a production advisory, not its development paths", () => {
+  it.each([".", "typescript__core"])(
+    "requires a tooling acceptance for a development path through %s even when production accepts the advisory",
+    (workspacePackage) => {
+      const production = collectFindings(productionReport);
+      const developmentPath = {
+        ...production[0]!,
+        dependencyPath: `${workspacePackage}>vite>pg-protocol`,
+        workspacePackage,
+      };
+      const input = scan({
+        npmAll: [...production, developmentPath],
+        npmProduction: production,
+        npmProductionAcceptances: [productionListAcceptance],
+      });
+      const problems = findToolingProblems(input, empty, today);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]?.headline).toBe(
+        `Advisory 1200002 in pg-protocol is not accepted in ${toolingAcceptanceFileName}`,
+      );
+      expect(problems[0]?.detail).toContain(`path: ${developmentPath.dependencyPath}`);
+
+      const tooling = { ...productionAcceptance, workspacePackages: [workspacePackage] };
+      expect(headlines({ ...empty, npm: [tooling] }, input)).toEqual([]);
+      expect(
+        headlines({ ...empty, npm: [tooling] }, { ...input, npmProductionAcceptances: [] }),
+      ).toEqual([`Advisory 1200002 in pg-protocol is not accepted in ${npmAcceptanceFileName}`]);
+    },
+  );
+
+  it("does not exclude another advisory on the same path", () => {
     const production = collectFindings(productionReport);
-    const developmentPath = {
-      ...production[0]!,
-      dependencyPath: ".>vite>pg-protocol",
-      workspacePackage: ".",
-    };
     const input = scan({
-      npmAll: [...production, developmentPath],
+      npmAll: [...production, { ...production[0]!, advisory: 1200003 }],
       npmProduction: production,
       npmProductionAcceptances: [productionListAcceptance],
     });
-    expect(headlines(empty, input)).toEqual([]);
+    expect(headlines(empty, input)).toEqual([
+      `Advisory 1200003 in pg-protocol is not accepted in ${toolingAcceptanceFileName}`,
+    ]);
   });
 
   it("fails on an overdue entry of the production list, and leaves its other entries to that gate", () => {
@@ -240,7 +266,7 @@ describe("the npm scan of the tooling lane", () => {
     ]);
   });
 
-  it("refuses a tooling acceptance that names a production advisory", () => {
+  it("refuses a tooling acceptance for a workspace with only a production path", () => {
     const production = collectFindings(productionReport);
     const input = scan({
       npmAll: production,
@@ -249,6 +275,24 @@ describe("the npm scan of the tooling lane", () => {
     });
     expect(headlines({ npm: [productionAcceptance], python: [], jvm: [] }, input)).toEqual([
       `${toolingAcceptanceFileName} accepts npm advisory 1200002, which the production gate reports`,
+    ]);
+    const development = {
+      ...production[0]!,
+      dependencyPath: ".>vite>pg-protocol",
+      workspacePackage: ".",
+    };
+    const mixed = { ...productionAcceptance, workspacePackages: [".", "typescript__core"] };
+    const problems = findToolingProblems(
+      { ...input, npmAll: [...production, development] },
+      { ...empty, npm: [mixed] },
+      today,
+    );
+    expect(problems[0]?.detail).toContain(
+      "Remove these production-only packages from workspacePackages: typescript__core.",
+    );
+    const stale = { ...productionAcceptance, workspacePackages: ["site"] };
+    expect(headlines({ ...empty, npm: [stale] }, input)).toEqual([
+      "Acceptance of advisory 1200002 matches nothing pnpm audit reports",
     ]);
   });
 
