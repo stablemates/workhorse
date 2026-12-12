@@ -1633,7 +1633,7 @@ export class Worker {
   }
 
   /**
-   * Runs maintenance, claims tasks for the free slots once, and waits for those tasks to settle.
+   * Runs maintenance if due, claims tasks for the free slots once, and waits for them to settle.
    *
    * Returns `true` only if a handler ran. A pass that claimed no task, or that released each task
    * because no handler is registered for its type, returns `false`. The worker keeps no poll wait
@@ -2494,36 +2494,36 @@ export class Worker {
 
   private async runMaintenancePass(): Promise<void> {
     const nowMs = monotonicNow();
-    if (nowMs - this.lastTickAt >= this.maintenanceIntervalMs) {
-      this.recordMaintenanceDrift(nowMs, this.lastTickAt, this.maintenanceIntervalMs, "tick");
-      const tick = await this.queue.tick();
-      for (const result of tick) this.recordMaintenance("tick", result);
-      this.lastTickAt = nowMs;
-
-      if (this.scheduleNamespaces.length > 0) {
-        await this.queue.fireDueSchedules(
-          this.scheduleNamespaces,
-          null,
-          this.scheduleCatchupLimit,
-          this.maintenanceIntervalMs,
-        );
-      }
-    }
-
-    if (nowMs - this.lastMaintenanceRoutinePollAt >= this.maintenanceRoutinePollMs) {
+    if (nowMs - this.lastTickAt < this.maintenanceIntervalMs) return;
+    const routinesDue = nowMs - this.lastMaintenanceRoutinePollAt >= this.maintenanceRoutinePollMs;
+    this.recordMaintenanceDrift(nowMs, this.lastTickAt, this.maintenanceIntervalMs, "tick");
+    if (routinesDue) {
       this.recordMaintenanceDrift(
         nowMs,
         this.lastMaintenanceRoutinePollAt,
         this.maintenanceRoutinePollMs,
         "background_routines",
       );
+    }
+    const tick = await this.queue.tick();
+    for (const result of tick) this.recordMaintenance("tick", result);
+    if (routinesDue) {
+      this.lastMaintenanceRoutinePollAt = nowMs;
       for (const result of await this.queue.runMaintenance()) {
         this.recordMaintenance(
           result.phase.startsWith("stat_") ? "statistics_rollup" : "background_routines",
           result,
         );
       }
-      this.lastMaintenanceRoutinePollAt = nowMs;
+    }
+    this.lastTickAt = nowMs;
+    if (this.scheduleNamespaces.length > 0) {
+      await this.queue.fireDueSchedules(
+        this.scheduleNamespaces,
+        null,
+        this.scheduleCatchupLimit,
+        this.maintenanceIntervalMs,
+      );
     }
   }
 
@@ -2835,9 +2835,8 @@ export class Worker {
   }
 
   private async maintenanceLoop(shouldStop: () => boolean, signal?: AbortSignal): Promise<void> {
-    const intervalMs = Math.min(this.maintenanceIntervalMs, this.maintenanceRoutinePollMs);
     while (!shouldStop()) {
-      await this.waitForWake(intervalMs, signal);
+      await this.waitForWake(this.maintenanceIntervalMs, signal);
       if (shouldStop()) break;
       await this.runMaintenance();
     }

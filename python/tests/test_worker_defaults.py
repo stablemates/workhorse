@@ -64,6 +64,7 @@ def test_a_worker_offers_maintenance_routines_on_their_own_cadence() -> None:
     # routines on a minute, because PostgreSQL owns the global due decision.
     worker = _worker()
     assert worker._due_for_maintenance_routines(100.0) is True
+    worker._last_routine_offer_at = 100.0
     assert worker._due_for_maintenance_routines(130.0) is False
     assert worker._due_for_maintenance_routines(161.0) is True
 

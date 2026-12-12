@@ -3612,11 +3612,10 @@ class Worker:
             # queue, so `claimed` stays None and the worker does not record an empty claim.
 
     def _due_for_maintenance_routines(self, now_monotonic: float) -> bool:
-        """Report whether this pass offers the slow routines, and claim the offer when it does."""
-        if now_monotonic - self._last_routine_offer_at < self.maintenance_routine_poll_ms / 1000:
-            return False
-        self._last_routine_offer_at = now_monotonic
-        return True
+        """Report whether this tick pass offers the slow routines."""
+        return (
+            now_monotonic - self._last_routine_offer_at >= self.maintenance_routine_poll_ms / 1000
+        )
 
     def _retry_delay_override(self, task: ClaimedTask) -> int | None:
         """Report the delay this attempt sends to fail_v1, in milliseconds.
@@ -3632,11 +3631,8 @@ class Worker:
         return _checked_retry_delay_ms(override, "retry_delay_ms must return")
 
     def _seconds_until_maintenance_due(self) -> float:
-        """Report how long the maintenance thread waits before the tick or the routines are due."""
-        due_at = min(
-            self._last_maintenance_at + self.maintenance_interval_ms / 1000,
-            self._last_routine_offer_at + self.maintenance_routine_poll_ms / 1000,
-        )
+        """Report how long the maintenance thread waits for the next tick."""
+        due_at = self._last_maintenance_at + self.maintenance_interval_ms / 1000
         return max(0.0, due_at - monotonic())
 
     def _maintenance_time(self) -> object:
@@ -3664,16 +3660,15 @@ class Worker:
         )
 
     def _run_maintenance_if_due(self) -> bool:
-        """Run the tick and the slow routines, each only when its own cadence is due."""
+        """Run a due tick and offer the slow routines if they are due."""
         now_monotonic = monotonic()
         last_tick_at = self._last_maintenance_at
-        last_routines_at = self._last_routine_offer_at
-        tick_due = now_monotonic - last_tick_at >= self.maintenance_interval_ms / 1000
-        routines_due = self._due_for_maintenance_routines(now_monotonic)
-        if not tick_due and not routines_due:
+        if now_monotonic - last_tick_at < self.maintenance_interval_ms / 1000:
             return False
+        last_routines_at = self._last_routine_offer_at
+        routines_due = self._due_for_maintenance_routines(now_monotonic)
         # The first pass of a loop has no earlier run, so it records no drift.
-        if tick_due and last_tick_at != float("-inf"):
+        if last_tick_at != float("-inf"):
             _record_maintenance_drift(
                 "tick", now_monotonic - last_tick_at, self.maintenance_interval_ms
             )
@@ -3684,21 +3679,19 @@ class Worker:
                 self.maintenance_routine_poll_ms,
             )
         with self._statement_watch.watch("maintenance"):
-            self._run_due_maintenance(now_monotonic, tick_due, routines_due)
+            self._run_due_maintenance(now_monotonic, routines_due)
         return True
 
-    def _run_due_maintenance(
-        self, now_monotonic: float, tick_due: bool, routines_due: bool
-    ) -> None:
+    def _run_due_maintenance(self, now_monotonic: float, routines_due: bool) -> None:
         """Send the statements of one maintenance pass."""
         with (
             _start_span(
                 "workhorse.maintenance",
                 {"workhorse.maintenance.operation": "tick"},
             ) as maintenance_span,
-            _start_span("workhorse.recovery", {}) if tick_due else nullcontext() as recovery_span,
+            _start_span("workhorse.recovery", {}) as recovery_span,
         ):
-            tick = self._executor.rows(_STATEMENTS.tick, (100, 100)) if tick_due else []
+            tick = self._executor.rows(_STATEMENTS.tick, (100, 100))
             total_rows = 0
             for row in tick:
                 phase = str(row["phase"])
@@ -3716,8 +3709,6 @@ class Worker:
                     has_error,
                 )
                 if phase == "recover":
-                    # Only a tick returns a recover row, and a tick opens the recovery span.
-                    assert recovery_span is not None
                     recovery_span.set_attribute("workhorse.recovery.skipped", skipped_lock)
                     if not skipped_lock and not has_error:
                         expired_leases = int(cast(int, row["expired_leases"]))
@@ -3750,11 +3741,12 @@ class Worker:
                 _log_maintenance_phase(
                     self._log_sink, "tick", phase, rows_affected, skipped_lock, has_error
                 )
-            slow_maintenance = (
-                self._executor.rows(_STATEMENTS.run_maintenance, (self._maintenance_time(),))
-                if routines_due
-                else ()
-            )
+            slow_maintenance = []
+            if routines_due:
+                self._last_routine_offer_at = now_monotonic
+                slow_maintenance = self._executor.rows(
+                    _STATEMENTS.run_maintenance, (self._maintenance_time(),)
+                )
             for row in slow_maintenance:
                 phase = str(row["phase"])
                 rows_affected = int(cast(int, row["rows_affected"]))
@@ -3780,8 +3772,6 @@ class Worker:
                     has_error,
                 )
             maintenance_span.set_attribute("workhorse.maintenance.rows_affected", total_rows)
-        if not tick_due:
-            return
         self._last_maintenance_at = now_monotonic
         if not self.schedule_namespaces:
             return

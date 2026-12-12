@@ -149,7 +149,6 @@ func TestWorkerMeasuresTheRoutineCadenceOnTheMonotonicClock(t *testing.T) {
 	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); !due {
 		t.Fatal("the first pass offers the routines")
 	}
-	// A pass stores its reading after its routine statement succeeds.
 	worker.lastRoutineOffer.Store(int64(worker.routineClock()))
 	elapsed += 59 * time.Second
 	if due, _ := worker.dueForMaintenanceRoutines(worker.routineClock()); due {

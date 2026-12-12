@@ -276,6 +276,7 @@ func TestMaintenancePassRecordsTheFiredSchedules(t *testing.T) {
 	before := time.Now()
 	executor := &answeringExecutor{answers: []executorAnswer{
 		{rows: []Row{maintenanceRow("promote", 0, 1, false, nil)}},
+		{},
 		{rows: []Row{
 			{
 				rowNamespaceField:    "billing",
@@ -296,7 +297,6 @@ func TestMaintenancePassRecordsTheFiredSchedules(t *testing.T) {
 				rowTaskIDField:       "7c2d9e41-1b6a-4f0e-8d3c-5a9b2e7f1c04",
 			},
 		}},
-		{},
 	}}
 	if err := worker.runMaintenanceOn(context.Background(), executor); err != nil {
 		t.Fatal(err)
@@ -403,13 +403,13 @@ func TestAPanickingMeterDoesNotStopTheMaintenancePass(t *testing.T) {
 		recovered[rowRetriedField] = int32(1)
 		return &answeringExecutor{answers: []executorAnswer{
 			{rows: []Row{maintenanceRow("promote", 0, 1, false, map[string]any{"code": "55P03"}), recovered}},
+			{rows: []Row{maintenanceRow("stat_rollup", 1, 2, false, nil)}},
 			{rows: []Row{{
 				rowNamespaceField:    "billing",
 				rowScheduleNameField: "invoice",
 				rowOccurrenceAtField: time.Now().Add(-time.Second),
 				rowTaskIDField:       "4b1f2c0e-8f41-4a5c-9c1e-0d7a3c5b2e11",
 			}}},
-			{rows: []Row{maintenanceRow("stat_rollup", 1, 2, false, nil)}},
 		}}
 	}
 	for range 2 {
@@ -425,10 +425,7 @@ func TestAPanickingMeterDoesNotStopTheMaintenancePass(t *testing.T) {
 	}
 }
 
-// SM-2107 review: as in TypeScript, the routine marker moves only after the routine statement
-// succeeds. A RunOnce caller can call again after a failed routine statement. The next pass then
-// offers the routines again, and the routine drift starts from the pass that succeeded.
-func TestAFailedRoutineStatementKeepsTheRoutineMarker(t *testing.T) {
+func TestAFailedRoutineStatementMovesOnlyTheRoutineMarker(t *testing.T) {
 	worker, reader := maintenanceMetricWorker(t, WorkerOptions{
 		WorkerID:                   "routine-marker",
 		MaintenanceInterval:        time.Second,
@@ -444,21 +441,20 @@ func TestAFailedRoutineStatementKeepsTheRoutineMarker(t *testing.T) {
 	}
 
 	now += 1100 * time.Millisecond
-	retried := &answeringExecutor{answers: []executorAnswer{tick, {}}}
+	if worker.lastTickStart.Load() != 0 || worker.lastRoutineOffer.Load() != int64(10*time.Second) {
+		t.Fatal("a failed routine statement must move only the routine marker")
+	}
+	retried := &answeringExecutor{answers: []executorAnswer{tick}}
 	if err := worker.runMaintenanceOn(context.Background(), retried); err != nil {
 		t.Fatal(err)
 	}
-	if len(retried.answers) != 0 {
-		t.Fatalf("the pass after a failed routine statement did not offer the routines again (%d answers left)", len(retried.answers))
+	now += 1300 * time.Millisecond
+	failedTick := &answeringExecutor{answers: []executorAnswer{{err: errors.New("tick failed")}}}
+	if err := worker.runMaintenanceOn(context.Background(), failedTick); err == nil {
+		t.Fatal("the failed tick gave no error")
 	}
-	if got := collectSeries(t, reader)["workhorse.maintenance.drift"]["workhorse.maintenance.loop=background_routines"]; got.count != 0 {
-		t.Fatalf("routine drift = %+v, want no point before a routine statement succeeds", got)
-	}
-
-	// 2,400 ms after the pass whose routine statement succeeded.
-	now += 2400 * time.Millisecond
-	if err := worker.runMaintenanceOn(context.Background(), &answeringExecutor{answers: []executorAnswer{tick, {}}}); err != nil {
-		t.Fatal(err)
+	if worker.lastRoutineOffer.Load() != int64(10*time.Second) {
+		t.Fatal("a failed tick moved the routine marker")
 	}
 	got := collectSeries(t, reader)["workhorse.maintenance.drift"]["workhorse.maintenance.loop=background_routines"]
 	if got.count != 1 || math.Abs(got.sum-400) > 1e-9 {

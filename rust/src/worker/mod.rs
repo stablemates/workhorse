@@ -401,8 +401,7 @@ pub(crate) struct Inner {
     draining: AtomicBool,
     active: AtomicUsize,
     last_routine: Mutex<Option<Instant>>,
-    /// The start of the last pass whose tick statement succeeded. The drift of the tick loop
-    /// starts from it.
+    /// The start of the last pass whose tick and due routines succeeded.
     last_tick: Mutex<Option<Instant>>,
     next_queue: AtomicUsize,
     /// Compiled result schemas, keyed by task type and contract version.
@@ -2019,13 +2018,22 @@ impl Inner {
         self.warn_when_slow("maintenance", self.maintenance_pass()).await
     }
 
-    /// Promotes and recovers tasks, fires due schedules, and runs the routine pass when due.
+    /// Promotes and recovers tasks, runs due routines, and fires due schedules.
     async fn maintenance_pass(&self) -> Result<(), Error> {
-        // One clock reading for each loop of the pass, as in the other SDKs. The drift of the tick
-        // loop comes before the tick statement, as in TypeScript.
         let pass_start = Instant::now();
         let last_tick = *lock(&self.last_tick);
+        let last_routine = *lock(&self.last_routine);
+        let routines_due = last_routine
+            .is_none_or(|last| pass_start >= last + self.options.maintenance_routine_interval);
         self.record_drift("tick", pass_start, last_tick, self.options.maintenance_interval);
+        if routines_due {
+            self.record_drift(
+                "background_routines",
+                pass_start,
+                last_routine,
+                self.options.maintenance_routine_interval,
+            );
+        }
         let rows = self.statements().rows(sql::TICK_V1, &[&PROMOTE_LIMIT, &RECOVER_LIMIT]).await?;
         if rows.is_empty() {
             return Err(Error::invalid("PostgreSQL returned an invalid maintenance result"));
@@ -2072,8 +2080,14 @@ impl Inner {
                 );
             }
         }
-        // The tick statement succeeded, so the next tick drift starts at this pass, as in
-        // TypeScript.
+        if routines_due {
+            *lock(&self.last_routine) = Some(pass_start);
+            let rows = self.statements().rows(sql::RUN_MAINTENANCE_V1, &[&DatabaseNow]).await?;
+            for row in &rows {
+                self.record_maintenance("background_routines", row)?;
+                self.log_maintenance("background_routines", row)?;
+            }
+        }
         *lock(&self.last_tick) = Some(pass_start);
         if !self.options.schedule_namespaces.is_empty() {
             let catchup = self.options.schedule_catchup_limit;
@@ -2124,27 +2138,6 @@ impl Inner {
                     ),
                 }
             }
-        }
-        // The run permit keeps two passes apart, so the pass reads the marker here and stores it
-        // only after the routine statement succeeds, as in TypeScript. After a failed statement, a
-        // `run_once` caller that calls again gets the routines offered again.
-        let last_routine = *lock(&self.last_routine);
-        let due = last_routine
-            .is_none_or(|last| pass_start >= last + self.options.maintenance_routine_interval);
-        if due {
-            // The drift of the routine loop comes before the routine statement, as in TypeScript.
-            self.record_drift(
-                "background_routines",
-                pass_start,
-                last_routine,
-                self.options.maintenance_routine_interval,
-            );
-            let rows = self.statements().rows(sql::RUN_MAINTENANCE_V1, &[&DatabaseNow]).await?;
-            for row in &rows {
-                self.record_maintenance("background_routines", row)?;
-                self.log_maintenance("background_routines", row)?;
-            }
-            *lock(&self.last_routine) = Some(pass_start);
         }
         Ok(())
     }

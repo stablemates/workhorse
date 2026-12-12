@@ -35,6 +35,14 @@ from `nextEligibleAt`. See [rate limits](docs/guides/250-rate-limits.md#respond-
 Migration 0118 adds `cooldown_v1`. The SDK requires schema version 117 and SQL protocol 5.
 Run `workhorse schema migrate` before you roll out this release.
 
+### The worker checks background routines only on tick passes
+
+The worker records drift for both due loops before the tick. It offers due routines after the tick
+and before schedule evaluation. Slow routines can increase schedule lag. If the routine statement
+fails, the worker skips schedules for that pass and starts the next routine interval but not the
+next tick interval. The worker reads the clock once for the lag of all occurrences that
+`fire_due_schedules_v2` returns. No schema change or upgrade step is necessary.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write

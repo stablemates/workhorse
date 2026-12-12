@@ -337,16 +337,20 @@ domain.
   <img src="../../site/public/diagrams/maintenance-cadence-light.png" width="960" alt="Each worker runs the tick at one cadence and the maintenance routines at another">
 </picture>
 
-Each worker calls `tick_v1` at most once per configured `maintenanceIntervalMs` (default
-1,000 ms). The same cadence drives in-process schedule evaluation. Under the transaction-scoped
-`workhorse:tick` advisory lock, `tick_v1`:
+The diagram shows the intervals, not the order of the statements. Each pass runs the tick, then
+any due routines, then schedule evaluation if the worker has schedule namespaces.
+
+The maintenance interval (`maintenanceIntervalMs` in TypeScript) sets the target cadence of
+`tick_v1` and schedule evaluation. The default is 1,000 ms.
+[Maintenance timing](../parity.md#maintenance-timing) describes when a pass can start early or late.
+Under the transaction-scoped `workhorse:tick` advisory lock, `tick_v1`:
 
 1. Records `maintenance_state.last_started_at`.
 2. Performs bounded promotion.
 3. Performs bounded expired-lease recovery.
 4. Records `last_completed_at` if both phases complete without an error.
 
-The lock prevents only overlapping ticks. Thus every worker runs one tick per interval. Promotion
+The lock prevents only overlapping ticks. It does not set the interval between ticks. Promotion
 and the deadline and timeout scans seek indexes. Thus a tick that finds nothing due has a low cost.
 The expired-lease scan reads every active row instead. An `expires_at` index would make every
 heartbeat lose its HOT update. Since migration 0061 (schema version 60), `tick_v1` skips that one
@@ -378,7 +382,7 @@ while it held the lock ([SM-1960](https://linear.app/stablemates/issue/SM-1960))
 finds its overdue leases through the index `fast_task_runtime_active_due_idx`, so this full scan
 does not apply to it.
 
-A short interval still has its other effects. A worker at 100 ms ticks every 100 ms. Each of its
+A short interval still has its other effects. A worker at 100 ms aims to tick every 100 ms. Each of its
 ticks takes the `workhorse:tick` lock, promotes, and recovers deadlines, attempt timeouts, and
 fast-tier leases. The interval also drives the schedule evaluation of that worker. A short interval
 does not make the full tier find an expired lease sooner than the floor permits: the scan still
@@ -492,24 +496,26 @@ Thus the first claim of a new worker skips one `tick_v1`, schedule evaluation, a
 ](../decisions/0078-start-a-long-running-workers-first-claim-beside-its-startup-maintenance-pass.md)
 records this order.
 
-A single pass (TypeScript `runOnce()`, Go `RunOnce`, Rust `run_once`) runs maintenance before it
-claims. The Python `run_once()`, the Ruby `run_once`, the JVM `runOnce()`, and the .NET
-`RunOnceAsync` do this each time their maintenance interval has elapsed.
+Go `RunOnce` and Rust `run_once` run maintenance before each claim. TypeScript `runOnce()`,
+Python `run_once()`, Ruby `run_once`, JVM `runOnce()`, and .NET `RunOnceAsync` do this when the
+maintenance interval has elapsed.
 
 The Python worker runs the first pass and every later pass on a dedicated maintenance thread:
 
 - The thread offers `tick_v1` and schedule evaluation on `maintenance_interval_ms`.
-- It offers `run_maintenance_v1` on `maintenance_routine_poll_ms`, each on its own cadence.
+- On each tick pass, it checks whether `maintenance_routine_poll_ms` has elapsed since the last
+  routine offer.
 - Full slots, a local or remote pause, and the empty-claim wait never delay a pass.
 - It is the only caller during `run`. Thus passes never overlap.
 - If a pass fails, the run stops. `run` reports the error after the claimed tasks drain.
 
 #### Background routines
 
-Every TypeScript, Python, Go, Rust, Ruby, JVM, and .NET worker calls `run_maintenance_v1(p_now)`
-from its slow maintenance cycle. The worker binds the text `now` to `p_now`, so the database clock
-sets the time, as [Maintenance time](data-model.md#maintenance-time) explains. The function calls,
-in order:
+Each worker checks the routine poll interval only on a tick pass. If the routines are due, the
+worker calls `run_maintenance_v1(p_now)` after the tick and before schedule evaluation
+([Maintenance timing](../parity.md#maintenance-timing)). The worker binds the text `now` to `p_now`,
+so the database clock sets the time, as [Maintenance time](data-model.md#maintenance-time) explains.
+The function calls, in order:
 
 1. `rollup_stats_v1`
 2. `prune_terminal_storage_v1`
@@ -1542,7 +1548,9 @@ Two logs cover batches, without payloads or task IDs:
 
 #### Pause, resume, and stop
 
-- `pause()` prevents later claims while maintenance and active tasks continue.
+- `pause()` prevents later claims. Active tasks continue. During a long run, maintenance continues
+  except in Ruby and on the JVM, where a pause delays the next pass
+  ([Maintenance timing](../parity.md#maintenance-timing)).
 - `resume()` clears the local pause and makes claims immediately eligible.
 - `stop()` enters draining state and prevents later claims. It allows every already active handler
   and its final fenced transition to finish before `run()` resolves. In TypeScript and Python,

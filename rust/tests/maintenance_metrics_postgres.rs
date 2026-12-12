@@ -170,9 +170,6 @@ async fn the_worker_records_the_maintenance_and_schedule_metrics() {
         );
     }
 
-    // As in TypeScript, the routine marker moves only after the routine statement succeeds. A
-    // `run_once` caller can call again after a failed routine statement. With a routine cadence of
-    // one hour, the next pass offers the routines again only if the failed pass left the marker.
     let mut retrying = worker_options("rust-maintenance-routine-retry");
     retrying.maintenance_routine_interval = Duration::from_secs(3600);
     let retrying = worker_with(database.url(), retrying);
@@ -224,13 +221,13 @@ async fn the_worker_records_the_maintenance_and_schedule_metrics() {
     let after = collect(&metrics);
     assert_eq!(
         runs(&after) - runs(&before),
-        1.0,
-        "the pass after a failed routine statement did not offer the routines again"
+        0.0,
+        "the next pass repeated the failed routine offer before its cadence"
     );
     assert_eq!(
         routine_drift(&after),
         routine_drift(&before),
-        "a routine drift before a routine statement succeeded"
+        "a routine drift before the next routine offer was due"
     );
 
     // The worker runs the tick on each `run_once` call. A pass before the tick cadence records no

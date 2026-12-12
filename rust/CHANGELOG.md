@@ -73,6 +73,14 @@ No schema change is necessary.
 - Migration 0117 moves the schema to version 116. During a retry or a durable wait, the dashboard
   activity chart now uses the same worker as the task list.
 
+### The worker records drift before the tick and offers routines before schedules
+
+The worker records drift for both due loops before the tick. It offers due routines after the tick
+and before schedule evaluation. Slow routines can increase schedule lag. If the routine statement
+fails, the worker skips schedules for that pass. The next `run_once` runs the tick but waits for
+the routine interval before it offers the routines again. No schema change or upgrade step is
+necessary.
+
 ### The worker records the maintenance and schedule metrics, and the queue the enqueue counters
 
 Before, with the `opentelemetry` feature, the Rust worker wrote only log records for its

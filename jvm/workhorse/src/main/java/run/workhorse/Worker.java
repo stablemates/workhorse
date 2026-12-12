@@ -2920,8 +2920,9 @@ public final class Worker implements AutoCloseable {
                     null,
                     Integer.toString(scheduleCatchupLimit),
                     Long.toString(maintenanceMs)));
+    Instant now = Instant.now();
     for (Row row : rows) {
-      telemetry.scheduleFired(row, Instant.now());
+      telemetry.scheduleFired(row, now);
       Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
       attributes.put("workhorse.schedule.namespace", row.text("namespace"));
       attributes.put("workhorse.schedule.name", row.text("schedule_name"));

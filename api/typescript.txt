@@ -6092,7 +6092,7 @@ class Worker {
   get id(): string;
   maintenanceTelemetry(): WorkerMaintenanceTelemetry[];
   /**
-  * Runs maintenance, claims tasks for the free slots once, and waits for those tasks to settle.
+  * Runs maintenance if due, claims tasks for the free slots once, and waits for them to settle.
   *
   * Returns `true` only if a handler ran. A pass that claimed no task, or that released each task
   * because no handler is registered for its type, returns `false`. The worker keeps no poll wait
