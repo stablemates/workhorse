@@ -2728,10 +2728,10 @@ describe("claim lease fence", () => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      // The index choice follows the statistics of task_runtime. TRUNCATE keeps pg_statistic, and
-      // earlier tests and auto-analyze write it at times that load changes. Thus the test seeds 40
-      // queues with 25 ready and 25 active rows each and analyzes them in this transaction. ANALYZE
-      // prevents auto-analyze until ROLLBACK. ROLLBACK restores the earlier pg_statistic rows.
+      // Auto-analyze cannot see the tasks that this transaction inserts. Analyze both sides of
+      // the join here so the planner sees 25 ready and 25 active tasks in each of the 40 queues.
+      // ANALYZE prevents auto-analyze until ROLLBACK. ROLLBACK restores the pg_statistic rows
+      // but not the row and page counts in pg_class.
       const planQueues = Array.from({ length: 40 }, (_, index) => `concurrency-plan-${index}`);
       const seeding = new Queue(client);
       for (const half of [planQueues.slice(0, 20), planQueues.slice(20)]) {
@@ -2750,7 +2750,7 @@ describe("claim lease fence", () => {
           seeding.claimMany("concurrency-plan-worker", 25, { queue: queueName }),
         ).resolves.toHaveLength(25);
       }
-      await client.query("ANALYZE workhorse.task_runtime");
+      await client.query("ANALYZE workhorse.task, workhorse.task_runtime");
       await client.query("SET LOCAL enable_seqscan = off");
 
       const activePlan = (
