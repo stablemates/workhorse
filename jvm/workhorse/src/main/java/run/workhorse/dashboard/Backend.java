@@ -279,7 +279,9 @@ final class Backend {
     procedures.put("signalTask", this::signalTask);
     procedures.put("completeHumanWait", this::completeHumanWait);
     procedures.put("redriveTask", this::redriveTask);
-    procedures.put("redriveDeadLetters", this::redriveDeadLetters);
+    procedures.put("redriveDeadLetters", (input, actor) -> redriveDeadLetters(input, actor, false));
+    procedures.put(
+        "previewRedriveDeadLetters", (input, actor) -> redriveDeadLetters(input, actor, true));
     // The task group procedures (ADR 0095) run the statements that generate-bindings.ts copies
     // from the TypeScript server, so every backend answers them with the same JSON.
     procedures.put("taskGroups", (input, actor) -> shared(V1.TASK_GROUPS, input));
@@ -539,7 +541,8 @@ final class Backend {
     return redriveResult(result);
   }
 
-  private Object redriveDeadLetters(Map<String, ? extends @Nullable Object> input, String actor) {
+  private Object redriveDeadLetters(
+      Map<String, ? extends @Nullable Object> input, String actor, boolean dryRun) {
     Map<String, @Nullable Object> cursor = Json.object(input.get("cursor"));
     List<String> tags = new ArrayList<>();
     if (input.get("tags") instanceof List<?> values) {
@@ -547,6 +550,7 @@ final class Backend {
     }
     RedriveFilter filter =
         RedriveFilter.builder()
+            .dryRun(dryRun)
             .limit(input.get("limit") instanceof Long limit ? Math.toIntExact(limit) : 100)
             .cursor(
                 cursor == null

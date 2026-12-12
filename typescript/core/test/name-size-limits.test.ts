@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { NameSizeLimitError } from "../src/errors.js";
 import { Queue } from "../src/queue.js";
 import { validateChildSetOptions } from "../src/queue/child-tasks.js";
+import { createQueueModuleContext } from "../src/queue/module-context.js";
+import { OperatorReadsModule } from "../src/queue/operator-reads.js";
 import { MAX_QUEUE_NAME_BYTES, MAX_TASK_TYPE_BYTES } from "../src/types.js";
 import type { Queryable } from "../src/types.js";
 import { Worker } from "../src/worker.js";
@@ -56,6 +58,35 @@ async function expectNameSizeLimitAsync(
 }
 
 describe("name size limits (ADR 0133)", () => {
+  it("translates only a redrive refusal with a source UUID and a byte count above the limit", async () => {
+    const source = "5cb86344-f58f-4f83-9b20-257000000001";
+    const request = { requestedBy: "operator", reason: "repair", requestId: "request" };
+    const failure = Object.assign(new Error("refused"), { code: "P0001", detail: "" });
+    const database = {
+      async query(): Promise<never> {
+        throw failure;
+      },
+    };
+    const reads = new OperatorReadsModule(createQueueModuleContext(database, "default", {}));
+    for (const detail of [
+      "",
+      { actualBytes: 257 },
+      { redriveSourceTaskId: "not an ID", actualBytes: 257 },
+      { redriveSourceTaskId: source, actualBytes: 256 },
+    ]) {
+      failure.detail = JSON.stringify(detail);
+      await expect(reads.redrive(source, request)).rejects.toBe(failure);
+    }
+    failure.detail = JSON.stringify({ redriveSourceTaskId: source, actualBytes: 257 });
+    await expect(reads.redriveMany({}, request, { dryRun: true })).rejects.toMatchObject({
+      name: "NameSizeLimitError",
+      sourceTaskId: source,
+      kind: "task type",
+      actualBytes: 257,
+      maxBytes: 256,
+    });
+  });
+
   it("measures the limit in UTF-8 bytes", () => {
     expect(MAX_TASK_TYPE_BYTES).toBe(256);
     expect(MAX_QUEUE_NAME_BYTES).toBe(256);

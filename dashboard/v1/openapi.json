@@ -3930,7 +3930,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 117
+                        "schemaVersion": 118
                       }
                     }
                   }
@@ -7774,7 +7774,7 @@
       "post": {
         "operationId": "dashboard_redriveDeadLetters",
         "summary": "Redrive a page of dead letters",
-        "description": "Redrives up to limit dead letters matching queue, taskType, and tags, resuming from cursor. Every result is reported, including the sources PostgreSQL refused; nextCursor continues from where this page stopped.",
+        "description": "Redrives up to limit dead letters matching queue, taskType, and tags, resuming from cursor. If a task type exceeds 256 UTF-8 bytes for a new copy, the whole page fails with BAD_REQUEST.",
         "tags": [
           "mutations"
         ],
@@ -7945,6 +7945,215 @@
                             "sourceState": "failed",
                             "targetState": "ready",
                             "requestedAt": "2026-01-01T00:00:00.000Z"
+                          }
+                        ],
+                        "nextCursor": null
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/MutationForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/UnknownWorkspace"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotSupported"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/SchemaIncompatible"
+          }
+        }
+      }
+    },
+    "/rpc/dashboard/previewRedriveDeadLetters": {
+      "post": {
+        "operationId": "dashboard_previewRedriveDeadLetters",
+        "summary": "Preview a page of dead letters",
+        "description": "Checks the same page as redriveDeadLetters without creating copies. A task type above 256 UTF-8 bytes for a new copy causes BAD_REQUEST.",
+        "tags": [
+          "mutations"
+        ],
+        "x-workhorse-mutation": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "json": {
+                    "type": "object",
+                    "properties": {
+                      "queue": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "taskType": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "tags": {
+                        "default": [],
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        }
+                      },
+                      "limit": {
+                        "default": 100,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                      },
+                      "cursor": {
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "finishedAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                              },
+                              "taskId": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              }
+                            },
+                            "required": [
+                              "finishedAt",
+                              "taskId"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "audit": {
+                        "type": "object",
+                        "properties": {
+                          "actor": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "reason": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2000
+                          },
+                          "requestId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "At most 512 UTF-8 bytes."
+                          }
+                        },
+                        "required": [
+                          "actor",
+                          "reason",
+                          "requestId"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "audit"
+                    ]
+                  }
+                },
+                "required": [
+                  "json"
+                ]
+              },
+              "examples": {
+                "conformance": {
+                  "summary": "Request",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: preview-redrive-dead-letters.",
+                  "value": {
+                    "json": {
+                      "queue": "conformance-redrive",
+                      "taskType": "conformance.redrive.batch",
+                      "tags": [],
+                      "limit": 10,
+                      "cursor": null,
+                      "audit": {
+                        "actor": "browser-operator",
+                        "reason": "conformance redrive",
+                        "requestId": "conformance-redrive-batch"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The procedure's result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "json": {
+                      "$ref": "#/components/schemas/DashboardRedriveBatch"
+                    }
+                  },
+                  "required": [
+                    "json"
+                  ]
+                },
+                "examples": {
+                  "conformance": {
+                    "summary": "Response",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: preview-redrive-dead-letters.",
+                    "value": {
+                      "json": {
+                        "results": [
+                          {
+                            "status": "eligible",
+                            "sourceTaskId": "00000000-0000-7000-8000-000000000000",
+                            "targetTaskId": null,
+                            "sourceState": "failed",
+                            "targetState": null,
+                            "requestedAt": null
                           }
                         ],
                         "nextCursor": null

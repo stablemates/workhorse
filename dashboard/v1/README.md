@@ -108,6 +108,12 @@ by the request schema), `FORBIDDEN` (403, mutation on a read-only dashboard), `N
 Schema — for example `enqueueTest` requiring `feature` when `kind` is `"feature"` — are enforced
 server-side and answer `BAD_REQUEST`.
 
+`previewRedriveDeadLetters` takes the input of `redriveDeadLetters` and checks the page without
+creating tasks. It requires the same mutation permissions. If a new copy needs a task type above
+256 UTF-8 bytes, `redriveTask`, `redriveDeadLetters`, and `previewRedriveDeadLetters` answer
+400 `BAD_REQUEST`. The message is `Cannot redrive task <id>: its task type exceeds 256 UTF-8 bytes.`
+The ID is the UUID of the source. The response contains no database diagnostics or task type.
+
 Every mutation limits `audit.requestId` to 512 UTF-8 bytes, the bound of the SQL functions that
 write the audit. JSON Schema measures a string in characters, so the request schema states this
 bound only in its `description`. The backend measures the value as the client sent it, before it

@@ -34,7 +34,8 @@ type OptionalDashboardProcedure =
   | "setQueueHistory"
   | "enqueueTest"
   | "redriveTask"
-  | "redriveDeadLetters";
+  | "redriveDeadLetters"
+  | "previewRedriveDeadLetters";
 
 export type DashboardClient = Omit<DashboardProcedures, OptionalDashboardProcedure> &
   Partial<Pick<DashboardProcedures, OptionalDashboardProcedure>>;

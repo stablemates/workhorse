@@ -1796,6 +1796,16 @@ history-attribution rule.
 `redrive_many_v1` applies the same transition to an oldest-first bounded candidate page. It accepts
 a keyset cursor for deterministic backlog progression. In dry-run mode, it does no writes.
 
+From migration 0119, a dry run checks the task type of each new copy on the page. It does not
+check the extra row that indicates another page. An unchanged retained request needs no new copy.
+The dry run returns `eligible` for that source, and execution returns `replayed` with the original target.
+Both calls check for a conflict (`P1002`) on each source before they check its task type.
+
+If a new copy needs a task type of more than 256 UTF-8 bytes, both functions raise `P0001`.
+`DETAIL` and `HINT` contain the same JSON object: `redriveSourceTaskId` and `actualBytes`.
+PostgreSQL rolls back the entire page, including each target, lineage row and event for earlier
+sources on that page. Pages that already committed do not change.
+
 #### Lineage retention
 
 The source foreign key protects lineage. Terminal identity pruning skips any source with a retained

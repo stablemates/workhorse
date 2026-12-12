@@ -12220,6 +12220,31 @@
           }
         },
         {
+          "id": "preview-redrive-dead-letters-cross-origin",
+          "procedure": "previewRedriveDeadLetters",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": null,
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "origin": "cross",
+          "expect": {
+            "status": 403,
+            "body": {
+              "error": "A same-origin mutation request is required"
+            }
+          }
+        },
+        {
           "id": "redrive-dead-letters-cross-origin",
           "procedure": "redriveDeadLetters",
           "request": {
@@ -13954,6 +13979,36 @@
           }
         },
         {
+          "id": "preview-redrive-dead-letters-read-only",
+          "procedure": "previewRedriveDeadLetters",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": null,
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "mode": "read-only",
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
           "id": "redrive-dead-letters-read-only",
           "procedure": "redriveDeadLetters",
           "request": {
@@ -15663,6 +15718,44 @@
                 "requestedAt": {
                   "$type": "timestamp"
                 }
+              }
+            }
+          }
+        },
+        {
+          "id": "preview-redrive-dead-letters",
+          "procedure": "previewRedriveDeadLetters",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": "conformance.redrive.batch",
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "results": [
+                  {
+                    "status": "eligible",
+                    "sourceTaskId": {
+                      "$ref": "redriveBatchTask"
+                    },
+                    "targetTaskId": null,
+                    "sourceState": "failed",
+                    "targetState": null,
+                    "requestedAt": null
+                  }
+                ],
+                "nextCursor": null
               }
             }
           }
@@ -22011,7 +22104,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           },
@@ -24518,7 +24611,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           },
@@ -24607,7 +24700,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           },
@@ -24692,7 +24785,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           },
@@ -24777,7 +24870,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           },
@@ -24862,7 +24955,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           },
@@ -24960,7 +25053,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           }
@@ -25041,7 +25134,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           }
@@ -25117,7 +25210,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           }
@@ -25193,7 +25286,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 117
+                "schemaVersion": 118
               }
             }
           }
@@ -25840,6 +25933,126 @@
                 "message": {
                   "$type": "string"
                 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "redrive-task-type-limit",
+      "seed": [
+        {
+          "id": "failed-at-the-limit",
+          "sql": "WITH source AS (INSERT INTO workhorse.task(id, queue_name, task_type, payload, max_attempts) VALUES ($1::uuid, $2::text, repeat('x', 253) || '界', '{}', 1) RETURNING id) INSERT INTO workhorse.task_outcome(task_id, state, current_attempt, fence_token, run_at, error, finished_at) SELECT id, 'failed', 1, 1, now(), '{}', now() - interval '1 minute' FROM source RETURNING task_id::text AS source",
+          "parameters": [
+            "5cb86344-f58f-4f83-9b20-256000000001",
+            "conformance-redrive-limit"
+          ],
+          "expect": {
+            "rows": [
+              {
+                "source": "5cb86344-f58f-4f83-9b20-256000000001"
+              }
+            ]
+          }
+        },
+        {
+          "id": "failed-before-the-limit",
+          "sql": "WITH source AS (INSERT INTO workhorse.task(id, queue_name, task_type, payload, max_attempts) VALUES ($1::uuid, $2::text, repeat('x', 254) || '界', '{}', 1) RETURNING id) INSERT INTO workhorse.task_outcome(task_id, state, current_attempt, fence_token, run_at, error) SELECT id, 'failed', 1, 1, now(), '{}' FROM source RETURNING task_id::text AS source",
+          "parameters": [
+            "5cb86344-f58f-4f83-9b20-257000000001",
+            "conformance-redrive-limit"
+          ],
+          "expect": {
+            "rows": [
+              {
+                "source": "5cb86344-f58f-4f83-9b20-257000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "id": "redriveTask-limit",
+          "procedure": "redriveTask",
+          "request": {
+            "json": {
+              "id": "5cb86344-f58f-4f83-9b20-257000000001",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "refused-redrive"
+              }
+            }
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Cannot redrive task 5cb86344-f58f-4f83-9b20-257000000001: its task type exceeds 256 UTF-8 bytes."
+              }
+            }
+          }
+        },
+        {
+          "id": "redriveDeadLetters-limit",
+          "procedure": "redriveDeadLetters",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive-limit",
+              "taskType": null,
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "refused-redrive"
+              }
+            }
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Cannot redrive task 5cb86344-f58f-4f83-9b20-257000000001: its task type exceeds 256 UTF-8 bytes."
+              }
+            }
+          }
+        },
+        {
+          "id": "previewRedriveDeadLetters-limit",
+          "procedure": "previewRedriveDeadLetters",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive-limit",
+              "taskType": null,
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "refused-redrive"
+              }
+            }
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Cannot redrive task 5cb86344-f58f-4f83-9b20-257000000001: its task type exceeds 256 UTF-8 bytes."
               }
             }
           }

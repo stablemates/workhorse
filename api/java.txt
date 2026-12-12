@@ -673,7 +673,9 @@ run.workhorse.LeaseLostException: public java.util.UUID taskId()
 run.workhorse.LimitExceededException: public LimitExceededException(java.lang.String, java.lang.String)
 
 @NullMarked public final class run.workhorse.NameSizeLimitException extends run.workhorse.WorkhorseException
+run.workhorse.NameSizeLimitException: public @Nullable java.util.UUID sourceTaskId()
 run.workhorse.NameSizeLimitException: public NameSizeLimitException(java.lang.String, long, long)
+run.workhorse.NameSizeLimitException: public NameSizeLimitException(java.lang.String, long, long, @Nullable java.util.UUID)
 run.workhorse.NameSizeLimitException: public java.lang.String kind()
 run.workhorse.NameSizeLimitException: public long actualBytes()
 run.workhorse.NameSizeLimitException: public long maxBytes()

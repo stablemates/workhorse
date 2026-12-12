@@ -7,6 +7,7 @@ import {
   WORKHORSE_SCHEMA_BASELINE_VERSION,
   WORKHORSE_SCHEMA_VERSION,
 } from "../src/queue/sql-catalogue.generated.js";
+import { SCHEMA_MIGRATIONS } from "../src/schema.js";
 
 // docs/architecture/ is the precise reference, so every statement of the current schema version
 // in it must name the version the code installs (SM-1015).
@@ -40,9 +41,8 @@ describe("architecture reference schema version", () => {
     expect(captures(text, /The additive steps 26 through (\d+) follow/g)).toEqual([
       [WORKHORSE_SCHEMA_VERSION],
     ]);
-    // From 0036 on, a file's number is one above the version it produces.
     expect(captures(text, /Their files run from `0026` to `(\d{4})`/g)).toEqual([
-      [WORKHORSE_SCHEMA_VERSION + 1],
+      [Number(SCHEMA_MIGRATIONS.at(-1)!.file.slice(0, 4))],
     ]);
   });
 

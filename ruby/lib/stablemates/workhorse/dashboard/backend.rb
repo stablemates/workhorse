@@ -63,6 +63,7 @@ module Stablemates
             "runTaskNow" => method(:run_task_now), "cancelTask" => method(:cancel_task),
             "signalTask" => method(:signal_task), "completeHumanWait" => method(:complete_human_wait),
             "redriveTask" => method(:redrive_task), "redriveDeadLetters" => method(:redrive_dead_letters),
+            "previewRedriveDeadLetters" => ->(input, actor) { redrive_dead_letters(input, actor, dry_run: true) },
             "taskGroups" => method(:task_groups), "taskGroupDetail" => method(:task_group_detail),
             "cancelTaskGroup" => method(:cancel_task_group)
           }
@@ -289,11 +290,14 @@ module Stablemates
           raise RpcError.not_found("Task not found") if result.status == :not_found
 
           redrive_result(result)
+        rescue NameSizeLimitError => error
+          raise redrive_refusal(error)
         end
 
-        def redrive_dead_letters(input, actor)
+        def redrive_dead_letters(input, actor, dry_run: false)
           cursor = input["cursor"]
           page = @admin.redrive_many(
+            dry_run: dry_run,
             audit: audit(input, actor),
             limit: input.fetch("limit", 100),
             cursor: cursor && DeadLetterCursor.new(cursor.fetch("finishedAt"), cursor.fetch("taskId")),
@@ -304,6 +308,8 @@ module Stablemates
             "results" => page.results.map { |result| redrive_result(result) },
             "nextCursor" => next_cursor && {"finishedAt" => next_cursor.finished_at, "taskId" => next_cursor.task_id}
           }
+        rescue NameSizeLimitError => error
+          raise redrive_refusal(error)
         end
 
         # The task group procedures (ADR 0095) run the statements that generate-bindings.ts copies
@@ -325,6 +331,12 @@ module Stablemates
         end
 
         private
+
+        def redrive_refusal(error)
+          return error unless error.source_task_id
+
+          RpcError.new(400, "BAD_REQUEST", "Cannot redrive task #{error.source_task_id}: its task type exceeds 256 UTF-8 bytes.")
+        end
 
         # The statsExport input with windowDays and pairLimit as the nearest doubles, as JSON.parse
         # reads them in the TypeScript host. The host already read each request number as ADR 0132

@@ -1,5 +1,10 @@
 import { ORPCError } from "@orpc/server";
-import { FastTierUnsupportedError, type Admin, type Queue } from "@stablemates/workhorse";
+import {
+  FastTierUnsupportedError,
+  NameSizeLimitError,
+  type Admin,
+  type Queue,
+} from "@stablemates/workhorse";
 import type { DeadLetterFilter, Json, RedriveResult, TaskGroup } from "@stablemates/workhorse";
 import type { DashboardRedriveCursor, DashboardTaskGroup } from "../wire.js";
 import type {
@@ -55,6 +60,7 @@ export type DashboardOperatorAction =
   | { kind: "redriveTask"; taskId: string; audit: DashboardAuditContext }
   | {
       kind: "redriveDeadLetters";
+      dryRun?: boolean;
       filter: DashboardRedriveFilter;
       limit: number;
       cursor: DashboardRedriveCursor | null;
@@ -89,6 +95,15 @@ export interface DashboardOperatorControllers {
 
 function isoTimestamp(value: Date | string | null): string | null {
   return value === null ? null : new Date(value).toISOString();
+}
+
+function redriveRefusal(error: unknown): never {
+  if (error instanceof NameSizeLimitError && error.sourceTaskId) {
+    throw new ORPCError("BAD_REQUEST", {
+      message: `Cannot redrive task ${error.sourceTaskId}: its task type exceeds 256 UTF-8 bytes.`,
+    });
+  }
+  throw error;
 }
 
 function redriveResult(result: RedriveResult): DashboardRedriveResult {
@@ -177,6 +192,23 @@ export function createDashboardOperatorControllers(
 ): DashboardOperatorControllers {
   const requestedBy = (audit: Pick<DashboardAuditContext, "actor">): string =>
     options.requestedBy ?? audit.actor;
+
+  const redrivePage =
+    (dryRun: boolean): NonNullable<DashboardTaskController["redriveDeadLetters"]> =>
+    (filter, limit, cursor, audit) =>
+      options.run(
+        { kind: "redriveDeadLetters", filter, limit, cursor, audit, dryRun },
+        async ({ admin }) => {
+          const page = await admin
+            .redriveMany(
+              deadLetterFilter(filter),
+              { ...audit, actor: requestedBy(audit) },
+              { limit, ...(dryRun ? { dryRun } : {}), ...(cursor === null ? {} : { cursor }) },
+            )
+            .catch(redriveRefusal);
+          return { results: page.results.map(redriveResult), nextCursor: page.nextCursor };
+        },
+      );
 
   return {
     operator: { mode: "writable" },
@@ -273,20 +305,14 @@ export function createDashboardOperatorControllers(
         ),
       redriveTask: (taskId, audit) =>
         options.run({ kind: "redriveTask", taskId, audit }, async ({ admin }) =>
-          redriveResult(await admin.redrive(taskId, { ...audit, actor: requestedBy(audit) })),
+          redriveResult(
+            await admin
+              .redrive(taskId, { ...audit, actor: requestedBy(audit) })
+              .catch(redriveRefusal),
+          ),
         ),
-      redriveDeadLetters: (filter, limit, cursor, audit) =>
-        options.run(
-          { kind: "redriveDeadLetters", filter, limit, cursor, audit },
-          async ({ admin }) => {
-            const page = await admin.redriveMany(
-              deadLetterFilter(filter),
-              { ...audit, actor: requestedBy(audit) },
-              { limit, ...(cursor === null ? {} : { cursor }) },
-            );
-            return { results: page.results.map(redriveResult), nextCursor: page.nextCursor };
-          },
-        ),
+      redriveDeadLetters: redrivePage(false),
+      previewRedriveDeadLetters: redrivePage(true),
       cancelTaskGroup: (groupId, audit) =>
         options.run({ kind: "cancelTaskGroup", groupId, audit }, async ({ admin }) => {
           const group = await admin.cancelTaskGroup(groupId, {

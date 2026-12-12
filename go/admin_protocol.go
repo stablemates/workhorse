@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stablemates/workhorse/go/internal/redrivemetric"
 )
 
@@ -491,13 +493,38 @@ func (admin *Admin) ListDeadLetters(ctx context.Context, query DeadLetterQuery) 
 	return page, nil
 }
 
+type RedriveNameSizeLimitError struct {
+	*NameSizeLimitError
+	SourceTaskID string
+}
+
+func (err *RedriveNameSizeLimitError) Unwrap() error { return err.NameSizeLimitError }
+
+func redriveError(err error) error {
+	var databaseError *pgconn.PgError
+	if !errors.As(err, &databaseError) || databaseError.Code != raiseExceptionSQLState {
+		return err
+	}
+	var detail struct {
+		Source      pgtype.UUID `json:"redriveSourceTaskId"`
+		ActualBytes int         `json:"actualBytes"`
+	}
+	if json.Unmarshal([]byte(databaseError.Detail), &detail) != nil || !detail.Source.Valid || detail.ActualBytes <= maxNameBytes {
+		return err
+	}
+	return &RedriveNameSizeLimitError{
+		NameSizeLimitError: &NameSizeLimitError{Kind: taskTypeNameKind, ActualBytes: detail.ActualBytes, MaxBytes: maxNameBytes},
+		SourceTaskID:       detail.Source.String(),
+	}
+}
+
 func (admin *Admin) Redrive(ctx context.Context, sourceTaskID string, audit AdminAudit) (RedriveResult, error) {
 	if err := validateAdminAudit(audit); err != nil {
 		return RedriveResult{}, err
 	}
 	rows, err := admin.query(ctx, adminStatementRegistry["redrive"], sourceTaskID, audit.Actor, audit.Reason, audit.RequestID)
 	if err != nil {
-		return RedriveResult{}, err
+		return RedriveResult{}, redriveError(err)
 	}
 	if len(rows) != 1 {
 		return RedriveResult{}, fmt.Errorf("redrive returned %d rows", len(rows))
@@ -537,7 +564,7 @@ func (admin *Admin) RedriveMany(ctx context.Context, filter DeadLetterFilter, au
 	}
 	rows, err := admin.query(ctx, adminStatementRegistry["redrive_many"], encoded, limit, options.DryRun, audit.Actor, audit.Reason, audit.RequestID, finished, taskID)
 	if err != nil {
-		return BulkRedrivePage{}, err
+		return BulkRedrivePage{}, redriveError(err)
 	}
 	recordRedriveStatuses(ctx, rows)
 	page := BulkRedrivePage{Results: make([]RedriveResult, 0, len(rows))}

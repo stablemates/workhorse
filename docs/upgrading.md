@@ -40,12 +40,14 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
 5. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0118 and leaves the schema at
-   version 117. The SDK schema floor rises from 112 to 117. Each SDK now calls `cooldown_v1`.
-   A process of the next release refuses every mutation on a schema below version 117.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 117 for each
+   release starts. The command applies migrations 0114 through 0119 and leaves the schema at
+   version 118. The SDK schema floor rises from 112 to 118. A process of the next release refuses
+   mutations below version 118. Versions 114 through 117 enforce the size limit but cannot identify
+   the blocked source or refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 118 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
-   with SQLSTATE `P0001`. The process gets that plain database error, not the typed error of the
+   with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
+   with a longer task type. The process gets that plain database error, not the typed error of the
    next release
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 
@@ -56,11 +58,12 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0116-return-the-greatest-instant-as-the-latest-occurrence.sql` | 115            | Changes the body of `cron_occurrences_v1`, so a lookup without a position returns the greatest instant at or before `now`                                                                    |
 | `0117-use-the-task-list-worker-in-dashboard-activity.sql`       | 116            | Changes `dashboard_activity_v1` to use the same worker as the task lists for a retry or a durable wait                                                                                       |
 | `0118-stop-refill-of-a-named-budget.sql`                        | 117            | Adds `cooldown_v1` for a full-tier handler to stop refill of a named budget                                                                                                                  |
+| `0119-report-the-source-of-a-redrive-task-type-refusal.sql`     | 118            | Checks the task type in a bulk dry run and identifies the source of a redrive refusal                                                                                                        |
 
 Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
 their names. Migrations 0116 and 0117 each change one function body. Migration 0118 adds
-`cooldown_v1`. None of these migrations changes stored rows. A stored row that has a longer
-name stays, and the dashboard keeps reading it.
+`cooldown_v1`. Migration 0119 changes `redrive_v1` and `redrive_many_v1`. None of these migrations
+changes stored rows. A stored row that has a longer name stays, and the dashboard keeps reading it.
 
 After migration 0116, a `latest` schedule can fire an occurrence that it did not fire before. Across
 a daylight-saving gap, a wall-clock time in the gap can have a later instant than a later wall-clock

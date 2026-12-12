@@ -848,6 +848,14 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "let a handler stop refill of a named budget",
     kind: "additive",
   },
+  {
+    fromVersion: 117,
+    toVersion: 118,
+    file: "0119-report-the-source-of-a-redrive-task-type-refusal.sql",
+    description:
+      "report the source of a redrive task type refusal and check new copies in dry runs",
+    kind: "additive",
+  },
 ];
 
 /**

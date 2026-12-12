@@ -455,7 +455,7 @@ and the Ruby gem on RubyGems. The Go module, the Rust crate, the three JVM artif
 The ten TypeScript packages are versioned in lockstep and released from a single `vX.Y.Z` tag. An
 optional TypeScript package always declares the core version it was released with as a peer range.
 The Python package, the Go module, the Rust crate, the Ruby gem, the JVM SDK, and the .NET SDK declare no
-TypeScript peer range. SQL protocol 5 and schema version 117 are their compatibility boundary instead. Their version numbers
+TypeScript peer range. SQL protocol 5 and schema version 118 are their compatibility boundary instead. Their version numbers
 still match the npm packages, because every line releases from one commit.
 
 Every release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
@@ -617,8 +617,8 @@ The durable protocol is the PostgreSQL schema, not the TypeScript API. Its guara
   `workhorse.schema_version` is at or above `MINIMUM_SCHEMA_VERSION`, a runtime accepts it. The
   runtime applies no upper bound of its own.
 
-  That floor is the first schema version that contains the newest schema object that the release
-  calls. This includes the statement catalogues of the release and the dashboard host that it
+  That floor covers the newest schema object that the release calls and the behavior it requires.
+  This includes the statement catalogues of the release and the dashboard host that it
   ships. Thus the compatibility check refuses a schema that the release fails on. If a process runs
   the check at startup, it stops before its first call.
 

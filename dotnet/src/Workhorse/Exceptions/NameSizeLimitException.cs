@@ -3,8 +3,8 @@ using System.Text;
 namespace Workhorse;
 
 /// <summary>
-/// A task type or a queue name has more than 256 UTF-8 bytes (ADR 0133). The SDK throws it before
-/// it sends a statement.
+/// A task type or a queue name has more than 256 UTF-8 bytes (ADR 0133). For a redrive, the SDK
+/// identifies the source task.
 /// </summary>
 public sealed class NameSizeLimitException : WorkhorseException
 {
@@ -28,6 +28,9 @@ public sealed class NameSizeLimitException : WorkhorseException
 
     /// <summary>The limit, in bytes.</summary>
     public long MaxBytes { get; }
+
+    /// <summary>The source of a refused redrive, or null for an input name.</summary>
+    public Guid? SourceTaskId { get; internal init; }
 
     /// <summary>Throws for a task type of more than 256 UTF-8 bytes, and returns it otherwise.</summary>
     internal static string? CheckTaskType(string? taskType) => Check("task type", taskType);

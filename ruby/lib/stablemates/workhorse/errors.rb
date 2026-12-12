@@ -204,11 +204,11 @@ module Stablemates
     end
 
     # A task type or a queue name has more than 256 UTF-8 bytes (ADR 0133). Workhorse raises it
-    # before it sends a statement. +kind+ is "task type" or "queue name".
+    # for a stored task on redrive, or before it sends a statement for an input name.
     class NameSizeLimitError < Error
       MAX_BYTES = 256
 
-      attr_reader :kind, :actual_bytes, :max_bytes
+      attr_reader :kind, :actual_bytes, :max_bytes, :source_task_id
 
       # Raises the error when +name+, a String, has more than MAX_BYTES bytes in its UTF-8 form, the
       # form that the JSON of a statement carries. Returns +name+.
@@ -232,7 +232,8 @@ module Stablemates
       end
       private_class_method :utf8_bytesize
 
-      def initialize(kind, actual_bytes, max_bytes)
+      def initialize(kind, actual_bytes, max_bytes, source_task_id = nil)
+        @source_task_id = source_task_id
         @kind = kind
         @actual_bytes = actual_bytes
         @max_bytes = max_bytes

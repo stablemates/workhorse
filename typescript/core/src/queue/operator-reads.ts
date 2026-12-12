@@ -1,5 +1,10 @@
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
-import { databaseErrorDetails, translatableErrorCode, WorkhorseError } from "../errors.js";
+import {
+  databaseErrorDetails,
+  NameSizeLimitError,
+  translatableErrorCode,
+  WorkhorseError,
+} from "../errors.js";
 import {
   logInfo,
   recordRedrive,
@@ -47,6 +52,7 @@ import {
   EXTERNAL_WAIT_REJECTION_WINDOW_MS,
   MAX_TASK_QUERY_PAGE_SIZE,
   MAX_REDRIVE_BATCH_SIZE,
+  MAX_TASK_TYPE_BYTES,
 } from "../types.js";
 import { progressRecord } from "./checkpoints-progress-waits.js";
 import { QUEUE_HEALTH_SQL } from "./health-protocol.js";
@@ -572,7 +578,7 @@ function budgetStatus(row: BudgetStatusRow): BudgetStatus {
   };
 }
 
-function conflictDetails<TDetails>(
+function redriveDetails<TDetails>(
   error: unknown,
   valid: (value: unknown) => value is TDetails,
   sanitized: TDetails,
@@ -649,10 +655,37 @@ function validRedriveConflictDetails(value: unknown): value is RedriveIdempotenc
   );
 }
 
-function redriveConflict(error: unknown): RedriveIdempotencyConflictError | null {
-  if (translatableErrorCode(error) !== "P1002") return null;
+function redriveError(error: unknown): RedriveIdempotencyConflictError | NameSizeLimitError | null {
+  const code = translatableErrorCode(error);
+  if (code === "P0001") {
+    const detail = redriveDetails(
+      error,
+      (value): value is { redriveSourceTaskId: string; actualBytes: number } => {
+        if (typeof value !== "object" || value === null) return false;
+        const { redriveSourceTaskId, actualBytes } = value as Record<string, unknown>;
+        return (
+          typeof redriveSourceTaskId === "string" &&
+          /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(redriveSourceTaskId) &&
+          typeof actualBytes === "number" &&
+          Number.isSafeInteger(actualBytes) &&
+          actualBytes > MAX_TASK_TYPE_BYTES
+        );
+      },
+      null,
+    );
+    return (
+      detail &&
+      new NameSizeLimitError(
+        "task type",
+        detail.actualBytes,
+        MAX_TASK_TYPE_BYTES,
+        detail.redriveSourceTaskId,
+      )
+    );
+  }
+  if (code !== "P1002") return null;
   return new RedriveIdempotencyConflictError(
-    conflictDetails(error, validRedriveConflictDetails, sanitizedRedriveConflictDetails),
+    redriveDetails(error, validRedriveConflictDetails, sanitizedRedriveConflictDetails),
   );
 }
 
@@ -972,7 +1005,7 @@ export class OperatorReadsModule extends QueueModule {
       });
       return redriveResult(row);
     } catch (error) {
-      throw redriveConflict(error) ?? error;
+      throw redriveError(error) ?? error;
     }
   }
 
@@ -1020,7 +1053,7 @@ export class OperatorReadsModule extends QueueModule {
             : null,
       };
     } catch (error) {
-      throw redriveConflict(error) ?? error;
+      throw redriveError(error) ?? error;
     }
   }
 

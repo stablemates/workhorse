@@ -2,7 +2,7 @@
 
 ## Current policy
 
-Schema version 6 is the migration baseline and schema version 117 is current. `sql/schema/current.sql` is the tracked source and
+Schema version 6 is the migration baseline and schema version 118 is current. `sql/schema/current.sql` is the tracked source and
 `sql/schema.sql` is a build artifact for published packages. `sql/releases/` holds the frozen
 clean-install artifact of every supported published release: `0006.sql` is 0.2.0, `0009.sql` is
 0.2.1, `0023.sql` is 0.3.0, `0024.sql` is 0.4.0, `0043.sql` is 0.5.0, `0052.sql` is 0.6.0, `0064.sql` is 0.7.0, `0071.sql` is 0.8.0, `0073.sql` is 0.9.0, `0086.sql` is 0.10.0, `0089.sql` is 0.11.0, `0091.sql` is 0.12.0, `0104.sql` is 0.14.0, `0105.sql` is 0.15.0, `0106.sql` is 0.16.0, 0.17.0, and 1.0.0, `0109.sql` is 1.1.0, `0111.sql` is 1.2.0, and `0112.sql` is 1.3.0.
@@ -572,16 +572,18 @@ A client accepts an installed schema at or above its own minimum and applies no 
 own, because the additive rule guarantees that a newer schema still carries every function an older
 release calls.
 
-That minimum is derived rather than authored. `scripts/sql-schema-floor.ts` reads `sql/releases/`
-and `sql/migrations/` in schema-version order for the version that introduced each `workhorse.`
+The objects that the release calls give a lower bound for that minimum.
+`scripts/sql-schema-floor.ts` reads `sql/releases/` and `sql/migrations/` in schema-version order for the version that introduced each `workhorse.`
 function, table, and view. It dates a migration by the version its `SCHEMA_MIGRATIONS` step reaches
-rather than by its file number, because file numbers run one ahead from `0036` on. It then reads every name the three generated statement catalogues and the
+rather than by its file number, because some file numbers are reserved. It then reads every name the three generated statement catalogues and the
 three dashboard read models write into SQL. `scripts/sql-schema-floor.test.ts` requires
 `protocol/v1/manifest.json`'s `schema.minimumVersion` to cover the newest of those introductions. It
 also requires the floor to stay at or below `schema.installedVersion`, so a release always accepts
-its own clean installation. The floor rises when a release starts calling something new. A release
-that runs below its floor would fail on the call itself, so the compatibility check refuses the
-schema first. Because the pipeline migrates before any process from the new release starts, that
+its own clean installation.
+
+The floor also covers changes in behavior that the release requires. For example, version 118
+identifies the source of a redrive refusal and checks the task type in a dry run. The compatibility
+check refuses an earlier schema before the call. Because the pipeline migrates before any process from the new release starts, that
 refusal never reaches a rolling deployment.
 
 The documentation states the current schema version in a few sentences. `scripts/doc-schema-versions.test.ts`

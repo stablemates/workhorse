@@ -1481,6 +1481,13 @@ export function createLocalOperatorControllers(database: DemoDatabase) {
   return createDashboardOperatorControllers({
     run: (action, operation) =>
       runOperatorTransaction(database, async (transaction) => {
+        const workhorse = createDrizzleAdapter(transaction, {
+          defaultQueue: DEMO_QUEUE,
+          queueOptions: DEMO_QUEUE_OPTIONS,
+        });
+        if (action.kind === "redriveDeadLetters" && action.dryRun) {
+          return operation({ admin: new Admin(workhorse.database), queue: workhorse.queue });
+        }
         // Redrives are the only controller actions that admit new tasks; the rest act on existing
         // ones, so they stay available while the budget is saturated (canceling even drains it).
         let capacity = DEMO_OPERATOR_MAX_PENDING_TASKS;
@@ -1637,10 +1644,6 @@ export function createLocalOperatorControllers(database: DemoDatabase) {
             break;
           }
         }
-        const workhorse = createDrizzleAdapter(transaction, {
-          defaultQueue: DEMO_QUEUE,
-          queueOptions: DEMO_QUEUE_OPTIONS,
-        });
         const result = await operation({
           admin: new BudgetedRedriveAdmin(workhorse.database, capacity),
           queue: workhorse.queue,

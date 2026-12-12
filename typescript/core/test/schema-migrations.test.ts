@@ -830,6 +830,91 @@ describe("schema migrations", () => {
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
   });
 
+  it("checks the redrive byte limit for new copies but replays a request from schema 112", async () => {
+    const { pool } = releaseDatabase;
+    await pool.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    await pool.query(await readFile(path.join(repository, "sql", "releases", "0112.sql"), "utf8"));
+    const sources: string[] = [];
+    for (const bytes of [256, 257]) {
+      const request = {
+        queue: "old",
+        type: `${"x".repeat(bytes - 3)}界`,
+        payload: {},
+        maxAttempts: 1,
+      };
+      await pool.query("SELECT * FROM workhorse.enqueue_many_v1($1)", [JSON.stringify([request])]);
+      const claim = await pool.query<{ task_id: string; fence_token: string }>(
+        "SELECT task_id, fence_token FROM workhorse.claim_v1('old', 'worker', 30000)",
+      );
+      const { task_id, fence_token } = claim.rows[0]!;
+      await pool.query("SELECT workhorse.fail_v1($1, 'worker', $2, '{}', 0)", [
+        task_id,
+        fence_token,
+      ]);
+      sources.push(task_id);
+    }
+    const page = async (
+      dryRun: boolean,
+      requestId: string,
+      limit = 2,
+      reason = "repair",
+      type?: string,
+    ) =>
+      (
+        await pool.query<{ status: string; source_task_id: string; target_task_id: string | null }>(
+          `SELECT status, source_task_id, target_task_id FROM workhorse.redrive_many_v1(
+           $5, $1, $2, 'operator', $4, $3)`,
+          [limit, dryRun, requestId, reason, JSON.stringify({ queue: "old", type })],
+        )
+      ).rows;
+    const original = await page(false, "before");
+    expect(original.map((row) => row.source_task_id)).toEqual(sources);
+    expect(original.every((row) => row.status === "redriven" && row.target_task_id)).toBe(true);
+    await migrateThroughContracts(pool);
+    const counts = async () =>
+      (
+        await pool.query(`SELECT
+      (SELECT count(*) FROM workhorse.task) AS tasks,
+      (SELECT count(*) FROM workhorse.task_redrive) AS records,
+      (SELECT count(*) FROM workhorse.task_event) AS events`)
+      ).rows;
+    const before = await counts();
+    expect(await page(true, "before")).toMatchObject([
+      { status: "eligible" },
+      { status: "eligible" },
+    ]);
+    expect(await page(false, "before")).toEqual(
+      original.map(({ source_task_id, target_task_id }) => ({
+        source_task_id,
+        target_task_id,
+        status: "replayed",
+      })),
+    );
+    expect(await counts()).toEqual(before);
+    for (const dryRun of [false, true]) {
+      await expect(page(dryRun, "after")).rejects.toMatchObject({
+        code: "P0001",
+        message: "task type must contain at most 256 UTF-8 bytes",
+        detail: expect.stringContaining(sources[1]!),
+        hint: expect.stringContaining('"actualBytes": 257'),
+      });
+      for (const [index, type] of [undefined, `${"x".repeat(254)}界`].entries()) {
+        await expect(page(dryRun, "before", 2, "changed", type)).rejects.toMatchObject({
+          code: "P1002",
+          detail: expect.stringContaining(sources[index]!),
+          hint: expect.stringContaining(original[index]!.target_task_id!),
+        });
+      }
+      expect(await counts()).toEqual(before);
+    }
+    expect(await page(true, "after", 1)).toMatchObject([
+      { source_task_id: sources[0], status: "eligible" },
+    ]);
+    expect(await page(false, "after", 1)).toMatchObject([
+      { source_task_id: sources[0], status: "redriven" },
+    ]);
+  });
+
   // A durable child stores the request as the caller sent it, and a replay compares the same
   // request with it. A child that schema 109 (1.1.0) created must replay to its result after
   // migrations 0111 and 0112, also when its queue gets a default retry policy (ADR 0130). The

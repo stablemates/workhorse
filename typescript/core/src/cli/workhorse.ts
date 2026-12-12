@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { inspect } from "node:util";
 import type { DashboardSingleAdminOptions } from "@stablemates/workhorse-dashboard-contract";
 import type { Pool } from "pg";
+import { NameSizeLimitError } from "../errors.js";
 import {
   contractSchema,
   installSchema,
@@ -1033,6 +1034,14 @@ try {
   if (error instanceof CliUsageError) {
     process.stderr.write(usageLine("Error", error.message));
     process.exitCode = USAGE_EXIT_CODE;
+  } else if (error instanceof NameSizeLimitError && error.sourceTaskId) {
+    process.stderr.write(
+      usageLine(
+        "Refused",
+        `Cannot redrive task ${error.sourceTaskId}: its task type exceeds ${error.maxBytes} UTF-8 bytes.`,
+      ),
+    );
+    process.exitCode = 1;
   } else if (error instanceof Error && error.name === "AdminSafetyError") {
     process.stderr.write(usageLine("Refused", error.message));
     process.exitCode = 1;

@@ -24,6 +24,20 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Identify a failed task that blocks redrive (SM-2135)
+
+Migration 0119 moves the schema to version 118. This release requires schema 118 or later.
+Run `workhorse schema migrate` before you roll out the new processes.
+If a new copy needs a task type above 256 UTF-8 bytes, a dry run and execution both refuse the
+page. The SDK reports `NameSizeLimitError`
+with the source ID. The dashboard returns 400 `BAD_REQUEST` with that ID for a single redrive,
+a page, or a dry run through `previewRedriveDeadLetters`. No copy or event on the page remains.
+An unchanged retained request still replays its original target. A dry run also reports a conflict
+if the actor or reason changed. The admin CLI names the source of a task type refusal.
+
+If you supply a `run` hook to `createDashboardOperatorControllers`, check `action.dryRun` for
+`redriveDeadLetters`. Do not reserve capacity or record a redrive for a preview.
+
 ### Stop refill of a named budget across queues
 
 A full-tier handler or batch member can call `await context.cooldown(budgetName, delayMs)`.
@@ -32,7 +46,7 @@ or `null` if the budget or rate does not exist. Active tasks continue. A shorter
 reduce the deadline. `Queue.budgetStatuses` and `Queue.health()` report `cooldownUntil` separately
 from `nextEligibleAt`. See [rate limits](docs/guides/250-rate-limits.md#respond-to-a-provider-limit).
 
-Migration 0118 adds `cooldown_v1`. The SDK requires schema version 117 and SQL protocol 5.
+Migration 0118 adds `cooldown_v1`. The SDK requires schema version 118 and SQL protocol 5.
 Run `workhorse schema migrate` before you roll out this release.
 
 ### The worker checks background routines only on tick passes
@@ -55,7 +69,7 @@ than one byte, so count bytes, not characters.
 - Migration 0115 moves the schema to version 114 and changes no stored row. `enqueue_batch_v1`,
   `enqueue_debounce_v1`, `enqueue_throttle_v1`, `sync_schedule_definitions_internal_v1`,
   `sync_contract_definitions_v1`, `register_worker_v1`, and `redrive_v1` refuse a longer name
-  with SQLSTATE `P0001`.
+  with SQLSTATE `P0001`. The new SDK also needs the redrive checks of migration 0119.
 - The TypeScript SDK throws `NameSizeLimitError` (a `WorkhorseError`, with `kind`, `actualBytes`,
   and `maxBytes`) before any statement. `enqueue`, `enqueueMany`, task group callbacks and members,
   the queue of a child task, `syncSchedules`, the `contracts` queue option, the default queue of `Queue`, and the
@@ -154,7 +168,7 @@ Workhorse supplies the data only. It does not analyze the data and does not appl
   a `STABLE` read that returns the statistics, the current settings, the source of each setting,
   and a `coverage` section. Each read has a hard row limit or reads a small table, and a hit limit,
   a window past retention, a stopped rollup, or the 15,000,000-byte size budget gives a smaller
-  document, not an error. The SDK schema floor rises from 112 to 113.
+  document, not an error.
 - The dashboard procedure `statsExport` returns the document in every host. The Settings page has
   a last section, Statistics export, with a dialog that saves a zip with `export.json`, one CSV file
   for each table, and `README.md`, and offers the alias map as a separate download.

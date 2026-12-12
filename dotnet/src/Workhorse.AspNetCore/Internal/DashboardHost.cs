@@ -45,6 +45,7 @@ internal sealed partial class DashboardHost
         "completeHumanWait",
         "redriveTask",
         "redriveDeadLetters",
+        "previewRedriveDeadLetters",
         "cancelTaskGroup");
 
     private static readonly FrozenSet<string> OptionalMutations = FrozenSet.Create(StringComparer.Ordinal, "enqueueTest", "setSchedulePaused");
@@ -411,6 +412,10 @@ internal sealed partial class DashboardHost
             _compatible = false;
             _backend.Reset();
             return Json(503, new JsonObject { ["error"] = error.Message });
+        }
+        catch (NameSizeLimitException error) when (builtIn is not null && error.SourceTaskId is not null)
+        {
+            return RpcError(400, "BAD_REQUEST", $"Cannot redrive task {error.SourceTaskId}: its task type exceeds 256 UTF-8 bytes.");
         }
         catch (ArgumentException error) when (builtIn is not null && RaisedByWorkhorse(error))
         {

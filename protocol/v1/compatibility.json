@@ -1,14 +1,14 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 118,
+    "installedSchemaVersion": 119,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,11 +16,20 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
+  },
+  {
+    "id": "schema-before-the-redrive-type-refusal",
+    "installedSchemaVersion": 117,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema is migrated: schema 117 cannot identify the source of a task type refusal or check the type in a redrive dry run."
   },
   {
     "id": "schema-before-cooldown",
@@ -220,7 +229,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -239,7 +248,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -248,7 +257,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -258,7 +267,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 117,
+    "installedSchemaVersion": 118,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

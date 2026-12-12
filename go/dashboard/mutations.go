@@ -267,11 +267,19 @@ func redriveResult(result workhorse.RedriveResult) map[string]any {
 	return value
 }
 
+func redriveRefusal(err error) error {
+	var limit *workhorse.RedriveNameSizeLimitError
+	if errors.As(err, &limit) {
+		return &RPCError{Status: 400, Code: "BAD_REQUEST", Message: fmt.Sprintf("Cannot redrive task %s: its task type exceeds 256 UTF-8 bytes.", limit.SourceTaskID)}
+	}
+	return err
+}
+
 func (service *backend) redriveTask(ctx context.Context, input any, actor string) (any, error) {
 	value, _ := document(input)
 	result, err := service.admin.Redrive(ctx, fmt.Sprint(value["id"]), adminAudit(value, actor))
 	if err != nil {
-		return nil, err
+		return nil, redriveRefusal(err)
 	}
 	if result.Status == "not_found" {
 		return nil, &RPCError{Status: 404, Code: "NOT_FOUND", Message: "Task not found"}
@@ -280,6 +288,14 @@ func (service *backend) redriveTask(ctx context.Context, input any, actor string
 }
 
 func (service *backend) redriveDeadLetters(ctx context.Context, input any, actor string) (any, error) {
+	return service.redrivePage(ctx, input, actor, false)
+}
+
+func (service *backend) previewRedriveDeadLetters(ctx context.Context, input any, actor string) (any, error) {
+	return service.redrivePage(ctx, input, actor, true)
+}
+
+func (service *backend) redrivePage(ctx context.Context, input any, actor string, dryRun bool) (any, error) {
 	value, _ := document(input)
 	filter := workhorse.DeadLetterFilter{Tags: tagSlice(value["tags"])}
 	if queue, ok := value["queue"].(string); ok {
@@ -288,7 +304,7 @@ func (service *backend) redriveDeadLetters(ctx context.Context, input any, actor
 	if taskType, ok := value["taskType"].(string); ok {
 		filter.Type = taskType
 	}
-	options := workhorse.BulkRedriveOptions{Limit: redriveLimit(value["limit"])}
+	options := workhorse.BulkRedriveOptions{DryRun: dryRun, Limit: redriveLimit(value["limit"])}
 	if cursor, ok := value["cursor"].(map[string]any); ok {
 		finished, err := time.Parse(time.RFC3339Nano, fmt.Sprint(cursor["finishedAt"]))
 		if err != nil {
@@ -303,7 +319,7 @@ func (service *backend) redriveDeadLetters(ctx context.Context, input any, actor
 	}
 	page, err := service.admin.RedriveMany(ctx, filter, adminAudit(value, actor), options)
 	if err != nil {
-		return nil, err
+		return nil, redriveRefusal(err)
 	}
 	results := make([]any, 0, len(page.Results))
 	for _, result := range page.Results {
