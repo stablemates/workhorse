@@ -88,10 +88,11 @@ describe("structured logging", () => {
     const queue = new Queue(answerSchemaCheck(database), "mail");
     const admin = new Admin(answerSchemaCheck(database), "mail");
 
-    await queue.enqueue("mail.send", {
-      recipient: "reader@example.com",
-      accessToken: "never-log-this",
-    });
+    await queue.enqueue(
+      "mail.send",
+      { recipient: "reader@example.com", accessToken: "never-log-this" },
+      { queue: "" },
+    );
     await admin.pauseQueue("mail", {
       actor: "test",
       reason: "logging assertion",

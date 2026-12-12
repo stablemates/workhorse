@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 import pytest
 from psycopg.rows import tuple_row
 
-from workhorse import AsyncQueue, Dependencies, EnqueueOptions
+from workhorse import AsyncQueue, Dependencies, EnqueueOptions, EnqueueRequest
 from workhorse._statements import MINIMUM_SCHEMA_VERSION, PROTOCOL_VERSION
 
 
@@ -93,6 +93,23 @@ class AsyncPsycopgConnection:
     def cursor(self, *, row_factory: object = None) -> AsyncPsycopgCursor:
         assert row_factory is tuple_row
         return AsyncPsycopgCursor(self)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_ids", [["one", None], ["one"], ["one", "two", "three"]])
+async def test_asyncpg_refuses_invalid_enqueue_results(task_ids: list[str | None]) -> None:
+    class InvalidAnswer(AsyncpgConnection):
+        async def fetch(self, sql: str, *parameters: object) -> Sequence[Mapping[str, object]]:
+            if "enqueue_many_v1" not in sql:
+                return await super().fetch(sql, *parameters)
+            return [
+                {"ordinal": ordinal, "task_id": task_id, "outcome": "accepted", "reason": None}
+                for ordinal, task_id in enumerate(task_ids, start=1)
+            ]
+
+    queue = AsyncQueue.from_asyncpg(InvalidAnswer())
+    with pytest.raises(RuntimeError, match="PostgreSQL returned an invalid enqueue result"):
+        await queue.enqueue_many([EnqueueRequest("first", {}), EnqueueRequest("second", {})])
 
 
 @pytest.mark.asyncio

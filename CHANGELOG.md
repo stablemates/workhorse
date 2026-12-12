@@ -56,6 +56,13 @@ than one byte, so count bytes, not characters.
   this limit. The dashboard still reads stored rows with longer names. A new redrive of a failed
   task with a longer task type is an error.
 
+### TypeScript accepts an empty queue name on an enqueue request
+
+Before, PostgreSQL refused the empty name. Now `Queue` treats `queue: ""` as an omitted queue
+name, as the other SDKs do (SM-2136). Enqueue requests and schedules use the client default.
+A child task uses the queue of its parent. A task that a handler adds to its task group uses
+the queue of the member task. This change needs no schema upgrade.
+
 ### The activity chart and the task lists use the same worker
 
 Before, a worker filter could hide a task in the activity chart during a retry or a durable wait.

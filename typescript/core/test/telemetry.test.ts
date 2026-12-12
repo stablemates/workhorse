@@ -147,10 +147,11 @@ describe("OpenTelemetry", () => {
     const callerContext: Context = trace.setSpan(context.active(), caller);
 
     const taskId = await context.with(callerContext, () =>
-      queue.enqueue("mail.send", {
-        recipient: "reader@example.com",
-        accessToken: "trace-secret",
-      }),
+      queue.enqueue(
+        "mail.send",
+        { recipient: "reader@example.com", accessToken: "trace-secret" },
+        { queue: "" },
+      ),
     );
     caller.end();
     const claimed = await queue.claim("worker-a");

@@ -80,6 +80,13 @@ caller-owned tx" cell describes the `Workhorse` package, so EF Core 10 does not 
 
 <!-- END GENERATED PARITY CLIENT -->
 
+All seven SDKs treat an empty queue name in an enqueue request as an omitted name. A single
+request, each request in a batch, and a scheduled task use the default queue of the client.
+The same rule applies in a transaction. A child task uses the queue of its parent. A replay
+keeps the queue of the stored child. If a handler adds a task to its task group, the new task
+uses the queue of the member task
+([ADR 0097](decisions/0097-put-work-that-a-handler-creates-on-the-queue-of-its-task.md)).
+
 The .NET "Enqueue trace-context propagation" cell cites the C# implementation and its test.
 `Instrumentation.InjectTraceContext` in `dotnet/src/Workhorse/Internal/Telemetry/Instrumentation.cs`
 stores the W3C trace context of the caller at enqueue. The test

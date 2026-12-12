@@ -52,6 +52,14 @@ than one byte, so count bytes, not characters.
 
 The minimum schema version for the SDK remains 114.
 
+### The queues reject invalid enqueue results
+
+Before, Python could return `"None"` as a task ID or return too few or too many results.
+`Queue` and `AsyncQueue` now require one result per request, with a task ID, a unique ordinal
+in range and a valid outcome and reason. They return the results in request order. If a row is
+invalid, they raise `RuntimeError` before they log or count any result (SM-2136). This change
+needs no schema upgrade.
+
 ### The queues record the enqueue counters
 
 `Queue` and `AsyncQueue` now record `workhorse.tasks.enqueue.outcomes`, by queue and outcome, and

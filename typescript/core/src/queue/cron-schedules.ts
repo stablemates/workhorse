@@ -5,6 +5,7 @@ import { logDebug, logInfo, recordScheduleFired, withSpan } from "../telemetry.j
 import type { Json, RetryPolicy } from "../types.js";
 import {
   encodePayload,
+  enqueueQueueName,
   maxAttemptsValue,
   serializedRequest,
   validateTaskPriority,
@@ -117,7 +118,7 @@ export class CronSchedulesModule extends QueueModule {
           timezone: definition.timezone ?? "UTC",
           catchupPolicy: definition.catchupPolicy ?? "skip",
           enabled: definition.enabled ?? true,
-          queue: definition.task.queue ?? this.context.defaultQueue,
+          queue: enqueueQueueName(definition.task.queue, this.context.defaultQueue),
           priority: validateTaskPriority(definition.task.priority),
           concurrencyKey: definition.task.concurrencyKey ?? null,
           type: definition.task.type,

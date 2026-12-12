@@ -2589,7 +2589,7 @@ export const PARITY_DEFAULT_ROWS: readonly ParityDefaultRow[] = [
     typescript: {
       value: "The queue of the parent task",
       file: "typescript/core/src/queue/child-tasks.ts",
-      pattern: "queue: options.queue ?? storedQueue ?? parent.queue,",
+      pattern: "queue: enqueueQueueName(options.queue, storedQueue ?? parent.queue),",
     },
     python: {
       value: "The queue of the parent task",

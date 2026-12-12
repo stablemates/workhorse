@@ -1038,6 +1038,40 @@ describe("enqueue contracts", () => {
     }
   });
 
+  it("uses the client default for an empty queue name in a transaction", async () => {
+    const client = await pool.connect();
+    const mail = new Queue(pool, "mail");
+    try {
+      await client.query("BEGIN");
+      const single = await mail.enqueue("single", null, { queue: "" }, client);
+      const batch = await mail.enqueueMany(
+        [
+          { type: "empty", payload: null, options: { queue: "" } },
+          { type: "named", payload: null, options: { queue: "other" } },
+        ],
+        client,
+      );
+      const tasks = await client.query<{ queue_name: string }>(
+        "SELECT queue_name FROM workhorse.task WHERE id = ANY($1::uuid[]) ORDER BY task_type",
+        [[single, ...batch]],
+      );
+      expect(tasks.rows.map((task) => task.queue_name)).toEqual(["mail", "other", "mail"]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("uses the client default for an empty queue name in a schedule", async () => {
+    await new Queue(pool, "mail").syncSchedules("mail", [
+      { name: "daily", schedule: "0 0 * * *", task: { type: "digest", payload: null, queue: "" } },
+    ]);
+    const scheduled = await pool.query<{ queue_name: string }>(
+      "SELECT queue_name FROM workhorse.schedule_definition WHERE namespace = 'mail'",
+    );
+    expect(scheduled.rows).toEqual([{ queue_name: "mail" }]);
+  });
+
   it("enqueues a mixed batch atomically while preserving result and ready FIFO order", async () => {
     const runAt = new Date(Date.now() + 60_000);
     const ids = await queue.enqueueMany([

@@ -392,6 +392,10 @@ export function checkQueueName(queue: unknown): void {
   checkNameSize("queue name", queue, MAX_QUEUE_NAME_BYTES);
 }
 
+export function enqueueQueueName(queue: string | undefined, fallback: string): string {
+  return queue === "" ? fallback : (queue ?? fallback);
+}
+
 /**
  * Check every option of one enqueue request. The check sends no statement, so a queue can refuse an
  * invalid option before its schema compatibility check.
@@ -1246,7 +1250,7 @@ export class EnqueueContractsModule extends QueueModule {
     // oxlint-disable-next-line unicorn/no-array-sort -- ES2022 lacks Array.prototype.toSorted.
     prerequisiteTaskIds.sort();
     return {
-      queue: options.queue ?? this.context.defaultQueue,
+      queue: enqueueQueueName(options.queue, this.context.defaultQueue),
       type,
       serializedPayload,
       priority: validateTaskPriority(options.priority),
@@ -1319,7 +1323,9 @@ export class EnqueueContractsModule extends QueueModule {
   ): Promise<EnqueueResult[]> {
     const requests = encoded.map(({ request }) => request);
     const queueNames = new Set(
-      requests.map((request) => request.options?.queue ?? this.context.defaultQueue),
+      requests.map((request) =>
+        enqueueQueueName(request.options?.queue, this.context.defaultQueue),
+      ),
     );
     return withSpan(
       "workhorse.enqueue",
@@ -1400,18 +1406,19 @@ export class EnqueueContractsModule extends QueueModule {
               coalesced: ["workhorse.task.throttled", "Throttled enqueue coalesced"],
             };
             const [eventName, body] = logDetailsByOutcome[outcome];
+            const queueName = enqueueQueueName(request.options?.queue, this.context.defaultQueue);
             writeLog(sink, "debug", eventName, body, {
               "workhorse.task.id": row.task_id,
               "workhorse.task.type": request.type,
-              "workhorse.queue.name": request.options?.queue ?? this.context.defaultQueue,
+              "workhorse.queue.name": queueName,
             });
             telemetryMetrics.enqueueOutcomes.add(1, {
-              "workhorse.queue.name": request.options?.queue ?? this.context.defaultQueue,
+              "workhorse.queue.name": queueName,
               "workhorse.enqueue.outcome": outcome,
             });
             if (outcome !== "accepted") continue;
             telemetryMetrics.enqueued.add(1, {
-              "workhorse.queue.name": request.options?.queue ?? this.context.defaultQueue,
+              "workhorse.queue.name": queueName,
               "workhorse.task.type": request.type,
             });
           }

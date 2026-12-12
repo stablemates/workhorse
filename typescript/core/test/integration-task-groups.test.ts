@@ -209,19 +209,19 @@ describe("task groups", () => {
     const worker = new Worker(queue, { queue: "default-add", workerId: "default-add-worker" });
     worker.handle("member", async (_payload: number, context) => {
       // The request names no queue, so the added member goes to the queue of its member task.
-      await context.taskGroup.add([{ type: "member", payload: 2, options: { maxAttempts: 1 } }]);
+      await context.taskGroup.add([
+        { type: "member", payload: 2, options: { maxAttempts: 1 } },
+        { type: "member", payload: 3, options: { queue: "" } },
+      ]);
       return null;
     });
     expect(await worker.runOnce()).toBe(true);
 
     const page = await queue.listTaskGroupMembers(group.id);
-    expect(page.members).toHaveLength(2);
-    await expect(admin.getTask(page.members[0]!.taskId)).resolves.toMatchObject({
-      queue: "default-add",
-    });
-    await expect(admin.getTask(page.members[1]!.taskId)).resolves.toMatchObject({
-      queue: "default-add",
-    });
+    expect(page.members).toHaveLength(3);
+    for (const added of page.members) {
+      await expect(admin.getTask(added.taskId)).resolves.toMatchObject({ queue: "default-add" });
+    }
   });
 
   it.each(["seal", "outcome"] as const)(

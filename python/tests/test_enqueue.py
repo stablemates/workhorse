@@ -5,6 +5,7 @@ import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 from protocol_fixtures import assert_fixture_execution, read_protocol_fixture
@@ -290,7 +291,45 @@ def test_cancel_returns_postgres_cancellation_metadata() -> None:
     )
 
 
-def test_batch_preserves_result_order() -> None:
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [{"task_id": None}],
+        [],
+        [{}, {"ordinal": 3}],
+        [{"ordinal": 1}],
+        [{"ordinal": 3}],
+        [{"ordinal": None}],
+        [{"outcome": "unknown"}],
+        [{"reason": "not_pending"}],
+    ],
+)
+def test_batch_refuses_invalid_results_before_logging_or_counting(
+    changes: list[dict[str, object]],
+) -> None:
+    first = {"ordinal": 1, "task_id": "one", "outcome": "accepted", "reason": None}
+    second = {**first, "ordinal": 2, "task_id": "two"}
+    connection = Connection(
+        [
+            [
+                {"kind": "schema", "version": MINIMUM_SCHEMA_VERSION},
+                {"kind": "protocol", "version": PROTOCOL_VERSION},
+            ],
+            [first, *({**second, **change} for change in changes)],
+        ]
+    )
+    with (
+        patch("workhorse.client._log_enabled", return_value=True),
+        patch("workhorse.client._emit_log") as emit,
+        patch("workhorse.client._record_enqueue") as count,
+        pytest.raises(RuntimeError, match="PostgreSQL returned an invalid enqueue result"),
+    ):
+        Queue(connection).enqueue_many([EnqueueRequest("first", {}), EnqueueRequest("second", {})])
+    emit.assert_not_called()
+    count.assert_not_called()
+
+
+def test_batch_returns_results_in_request_order() -> None:
     connection = Connection(
         [
             [
@@ -298,8 +337,8 @@ def test_batch_preserves_result_order() -> None:
                 {"kind": "protocol", "version": PROTOCOL_VERSION},
             ],
             [
-                {"ordinal": 1, "task_id": "one", "outcome": "accepted", "reason": None},
                 {"ordinal": 2, "task_id": "two", "outcome": "replayed", "reason": None},
+                {"ordinal": 1, "task_id": "one", "outcome": "accepted", "reason": None},
             ],
         ]
     )
