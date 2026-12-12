@@ -738,6 +738,10 @@ pub workhorse::Error::PurgeIdempotencyConflict
 pub workhorse::Error::PurgeIdempotencyConflict::details: alloc::boxed::Box<workhorse::PurgeConflictDetails>
 pub workhorse::Error::RedriveIdempotencyConflict
 pub workhorse::Error::RedriveIdempotencyConflict::details: alloc::boxed::Box<workhorse::RedriveConflictDetails>
+#[non_exhaustive] pub workhorse::Error::RedriveNameSizeLimit
+pub workhorse::Error::RedriveNameSizeLimit::actual_bytes: usize
+pub workhorse::Error::RedriveNameSizeLimit::max_bytes: usize
+pub workhorse::Error::RedriveNameSizeLimit::source_task_id: uuid::Uuid
 pub workhorse::Error::ShutdownIncomplete
 pub workhorse::Error::ShutdownIncomplete::abandoned: usize
 pub workhorse::Error::SignalIdempotencyConflict

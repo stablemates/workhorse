@@ -53,7 +53,7 @@ module Stablemates
         enqueueTest setSchedulePaused setQueuePaused purgeQueue setQueueTier setQueueHistory
         setWorkerPaused
         overrideMaintenancePolicy revertMaintenancePolicy overrideRetentionPolicy revertRetentionPolicy
-        runTaskNow cancelTask signalTask completeHumanWait redriveTask redriveDeadLetters
+        runTaskNow cancelTask signalTask completeHumanWait redriveTask redriveDeadLetters previewRedriveDeadLetters
         cancelTaskGroup
       ].freeze
       OPTIONAL_MUTATIONS = %w[enqueueTest setSchedulePaused].freeze

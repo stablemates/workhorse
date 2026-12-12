@@ -34,6 +34,7 @@ import org.jspecify.annotations.Nullable;
 import run.workhorse.CompatibilityException;
 import run.workhorse.ConnectionSource;
 import run.workhorse.JsonCodec;
+import run.workhorse.NameSizeLimitException;
 import run.workhorse.internal.Compatibility;
 import run.workhorse.internal.Json;
 import run.workhorse.internal.SdkVersion;
@@ -74,6 +75,7 @@ public final class Dashboard implements Filter {
           "completeHumanWait",
           "redriveTask",
           "redriveDeadLetters",
+          "previewRedriveDeadLetters",
           "cancelTaskGroup");
   private static final Set<String> OPTIONAL_MUTATIONS = Set.of("enqueueTest", "setSchedulePaused");
   private static final Map<String, String> CONTENT_TYPES =
@@ -406,6 +408,17 @@ public final class Dashboard implements Filter {
       }
       return rpcError(400, "BAD_REQUEST", Objects.requireNonNullElse(error.getMessage(), ""), null);
     } catch (Exception error) {
+      if (builtIn != null
+          && error instanceof NameSizeLimitException refusal
+          && refusal.sourceTaskId() != null) {
+        return rpcError(
+            400,
+            "BAD_REQUEST",
+            "Cannot redrive task "
+                + refusal.sourceTaskId()
+                + ": its task type exceeds 256 UTF-8 bytes.",
+            null);
+      }
       logError("workhorse dashboard: procedure " + procedure + " failed", error);
       return rpcError(500, "INTERNAL_SERVER_ERROR", "Internal server error", null);
     }

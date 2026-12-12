@@ -23,6 +23,15 @@ internal static partial class SqlStates
         {
             case null:
                 return new DatabaseException(message, null, error);
+            case "P0001":
+                var refusal = Details(postgres);
+                if (refusal.TryGetValue("redriveSourceTaskId", out var source) && source.ValueKind == JsonValueKind.String && source.TryGetGuid(out var id)
+                    && refusal.TryGetValue("actualBytes", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt64(out var bytes)
+                    && bytes > NameSizeLimitException.MaxNameBytes)
+                {
+                    return new NameSizeLimitException("task type", bytes, NameSizeLimitException.MaxNameBytes) { SourceTaskId = id };
+                }
+                return new DatabaseException(message, sqlState, error);
             case "P1001":
                 return new EnqueueIdempotencyConflictException(Details(postgres));
             case "P1002":

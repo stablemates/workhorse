@@ -138,7 +138,8 @@ internal sealed class Backend
         ["signalTask"] = SignalTaskAsync,
         ["completeHumanWait"] = CompleteHumanWaitAsync,
         ["redriveTask"] = RedriveTaskAsync,
-        ["redriveDeadLetters"] = RedriveDeadLettersAsync,
+        ["redriveDeadLetters"] = (input, actor, token) => RedriveDeadLettersAsync(input, actor, false, token),
+        ["previewRedriveDeadLetters"] = (input, actor, token) => RedriveDeadLettersAsync(input, actor, true, token),
 
         // The task group procedures (ADR 0095) run the statements that generate-bindings.ts copies
         // from the TypeScript server, so every backend answers them with the same JSON.
@@ -305,11 +306,12 @@ internal sealed class Backend
         return result.Status == RedriveStatus.NotFound ? throw DashboardRpcException.NotFound("Task not found") : Write(RedriveDocument(result));
     }
 
-    private async Task<string?> RedriveDeadLettersAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    private async Task<string?> RedriveDeadLettersAsync(JsonObject input, string actor, bool dryRun, CancellationToken cancellationToken)
     {
         var cursor = input["cursor"] as JsonObject;
         var filter = new RedriveFilter
         {
+            DryRun = dryRun,
             Limit = input["limit"] is JsonValue limit ? limit.GetValue<int>() : 100,
             Cursor = cursor is null ? null : new DeadLetterCursor { FinishedAt = Text(cursor, "finishedAt"), TaskId = Uuid(cursor, "taskId") },
             Queue = OptionalText(input, "queue"),

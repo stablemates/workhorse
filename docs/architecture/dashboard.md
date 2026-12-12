@@ -2196,10 +2196,21 @@ Each result field resolves from a subpath too:
 
 #### Redrive controllers
 
-| Method               | Returns (from `./server`) | Receives                                                                                                         |
-| -------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `redriveTask`        | `DashboardRedriveResult`  |                                                                                                                  |
-| `redriveDeadLetters` | `DashboardRedriveBatch`   | a `DashboardRedriveFilter` of `queue`, `taskType`, and `tags`; a `limit`; and a `DashboardRedriveCursor` or null |
+| Method                      | Returns (from `./server`) | Receives                                                                                                         |
+| --------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `redriveTask`               | `DashboardRedriveResult`  |                                                                                                                  |
+| `redriveDeadLetters`        | `DashboardRedriveBatch`   | a `DashboardRedriveFilter` of `queue`, `taskType`, and `tags`; a `limit`; and a `DashboardRedriveCursor` or null |
+| `previewRedriveDeadLetters` | `DashboardRedriveBatch`   | the same input as `redriveDeadLetters`                                                                           |
+
+`previewRedriveDeadLetters` sets `dryRun` to true. It uses the same authorization and origin checks
+as execution. A separate procedure prevents an earlier host from ignoring a dry run flag and
+creating tasks. A custom controller without this procedure cannot execute a preview as a redrive.
+The TypeScript `run` hook gets `kind: "redriveDeadLetters"` for both calls. Check `action.dryRun`
+before you reserve capacity for new tasks or record an execution in an audit log.
+
+From schema version 118, a task type of more than 256 UTF-8 bytes for a new copy causes HTTP 400
+`BAD_REQUEST` for all three procedures. The error text is `Cannot redrive task <id>: its task type exceeds 256 UTF-8 bytes.`
+The host uses only the source UUID from the typed error. It never sends the type or database diagnostics.
 
 `DashboardRedriveStatus` and `DashboardRedriveCursor` resolve from `./wire`. The status is
 `RedriveStatus` itself, not a hand-copied union.

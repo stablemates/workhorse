@@ -143,6 +143,16 @@ module Stablemates
         sqlstate = result&.error_field(PG::PG_DIAG_SQLSTATE)
         detail = result&.error_field(PG::PG_DIAG_MESSAGE_DETAIL)
         case sqlstate
+        when "P0001"
+          fields = details(detail)
+          source = fields["redriveSourceTaskId"]
+          size = fields["actualBytes"]
+          if source.is_a?(String) && source.match?(/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/) &&
+              size.is_a?(Integer) && size > NameSizeLimitError::MAX_BYTES
+            NameSizeLimitError.new("task type", size, NameSizeLimitError::MAX_BYTES, source)
+          else
+            DatabaseError.new(error.message, sqlstate)
+          end
         when "P1001" then EnqueueIdempotencyConflictError.new(details(detail))
         when "P1002" then RedriveIdempotencyConflictError.new(details(detail))
         when "P1003" then DependencyCycleError.new(details(detail))

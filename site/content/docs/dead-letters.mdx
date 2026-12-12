@@ -264,13 +264,13 @@ deliveries, attempts, results, and cancellation state.
 The target starts `ready` with `run_at` now and attempt 1. It takes the current tier of its queue. A
 fast-tier queue rejects a copy that has a concurrency key or a budget.
 
-| `status`     | When                                                     |
-| ------------ | -------------------------------------------------------- |
-| `redriven`   | Workhorse created a new target.                          |
-| `replayed`   | The same source and request ID already created a target. |
-| `not_found`  | No retained task has this ID.                            |
-| `not_failed` | The source exists, but it is not `failed`.               |
-| `eligible`   | Bulk dry run only. Workhorse can redrive the source.     |
+| `status`     | When                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------- |
+| `redriven`   | Workhorse created a new target.                                                           |
+| `replayed`   | The same source and request ID already created a target.                                  |
+| `not_found`  | No retained task has this ID.                                                             |
+| `not_failed` | The source exists, but it is not `failed`.                                                |
+| `eligible`   | Bulk dry run only. The source passes the type limit or the request can replay its target. |
 
 **Events.** The source gets `redriven`, with the target ID. The target gets `redrive_created`, with
 the source ID. Both record the actor, the reason, the request ID preview and digest, and the request
@@ -518,21 +518,63 @@ operation auditable. It does not make the operation run exactly once.
 
 `Admin.redriveMany(filter, audit, { limit, dryRun, cursor })` calls `redrive_many_v1`.
 
-| Option   | Rule                                        |
-| -------- | ------------------------------------------- |
-| `filter` | The dead-letter filter                      |
-| `limit`  | 1 through 1,000. Default 100.               |
-| `dryRun` | Returns `eligible` rows and writes nothing. |
-| `cursor` | `nextCursor` of the previous bulk page      |
+| Option   | Rule                                                                            |
+| -------- | ------------------------------------------------------------------------------- |
+| `filter` | The dead-letter filter                                                          |
+| `limit`  | 1 through 1,000. Default 100.                                                   |
+| `dryRun` | Writes nothing. A type above the limit for a new copy prevents the entire page. |
+| `cursor` | `nextCursor` of the previous bulk page                                          |
 
 - The order is oldest first: `finished_at, task_id`. The dead-letter listing pages newest first, so
-  use only the cursor of a bulk page.
+  do not use its `nextCursor` for a bulk redrive.
 - Workhorse redrives each source in the page with the same actor, reason, and request ID.
 - `admin redrive-many --dry-run` writes nothing and needs no request ID. Execution requires an
   explicit `--request-id`.
 - The dashboard batch accepts a limit of 1 through 1,000. The default is 100.
 
 More detail: [Operations and CLI: Bulk redrive](https://github.com/stablemates/workhorse/blob/main/docs/architecture/operations.md#bulk-redrive).
+
+</details>
+
+## Recover work when a task type is too long
+
+An earlier release could store a task type that is too long for a new task. Redrive copies the
+source type. If one new copy exceeds the limit, Workhorse refuses the whole page, also in a dry run.
+
+**Example.** The first payment on a page has a valid task type. The second has a type that is too long.
+
+1. The dashboard identifies the second payment by its source task ID.
+2. PostgreSQL rolls back the full page. Neither payment gets a new task, a lineage record, or a redrive event.
+3. Earlier pages that already committed stay complete.
+
+To recover the work:
+
+1. Open the failed task by the ID in the error. Check its type and payload.
+2. Run a separate batch for each valid task type, or redrive the other tasks individually.
+3. Check whether the payment provider already processed the blocked payment. Keep the same provider idempotency key.
+4. Register a handler for a valid task type. Check that the payload meets its payload contract.
+5. Enqueue the work under that type. This is a new task, not a redrive. Keep the source ID for your records.
+
+The source stays failed. Until retention removes it, a page that selects it for a new copy fails again.
+
+To keep the original filter on a large backlog:
+
+1. Use a smaller `limit` to redrive the tasks before the blocked source. Continue until that source
+   is first. Keep the same request ID, actor, and reason on retries.
+2. Find that source in `workhorse.list_dead_letters_v1`. Use its `task_id` and `cursor_finished_at`
+   as `taskId` and `finishedAt` in the bulk cursor. Keep all six fractional digits. Do not use a
+   rounded time or the next cursor of the failure listing.
+3. Preview the next page. It starts after the blocked source. Check the selection before execution.
+
+<details>
+<summary>Reference: task type limit</summary>
+
+- A new copy can have a task type of at most 256 UTF-8 bytes.
+- The dashboard returns HTTP 400 `BAD_REQUEST` with the source task ID.
+- For an unchanged retained request, the dry run returns `eligible` and execution returns `replayed`.
+- If the actor or reason differs for the same source and request ID, both calls report a conflict.
+
+More detail: [Data model: redrive_v1](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#redrive_v1) and [Dashboard: Redrive controllers](https://github.com/stablemates/workhorse/blob/main/docs/architecture/dashboard.md#redrive-controllers).
 
 </details>
 

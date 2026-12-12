@@ -851,6 +851,11 @@ describe("schema installation", () => {
         version: 117,
         description: "let a handler stop refill of a named budget",
       },
+      {
+        version: 118,
+        description:
+          "report the source of a redrive task type refusal and check new copies in dry runs",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

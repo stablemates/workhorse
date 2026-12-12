@@ -6,7 +6,7 @@
 use crate::Error;
 
 /// The UTF-8 size limit of a task type and of a queue name.
-const MAX_NAME_BYTES: usize = 256;
+pub(crate) const MAX_NAME_BYTES: usize = 256;
 
 fn check(kind: &'static str, name: &str) -> Result<(), Error> {
     // A Rust string is UTF-8, so its length is its UTF-8 size.

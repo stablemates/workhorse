@@ -17,6 +17,17 @@ migrations, and inside a major line a migration only adds.
 The worker makes each instrument on its first value. If the meter panics, only that value is lost.
 The next value tries again. The two enqueue counters also retry separately within one batch.
 
+### Identify a failed task that blocks redrive (SM-2135)
+
+Migration 0119 moves the schema to version 118. This release requires schema 118 or later.
+Run `workhorse schema migrate` before you roll out the new processes.
+If a new copy needs a task type above 256 UTF-8 bytes, a dry run and execution both refuse the
+page. The SDK reports `Error::RedriveNameSizeLimit`
+with the source ID. The dashboard returns 400 `BAD_REQUEST` with that ID for a single redrive,
+a page, or a dry run through `previewRedriveDeadLetters`. No copy or event on the page remains.
+An unchanged retained request still replays its original target. A dry run also reports a conflict
+if the actor or reason changed.
+
 ### Cooldown for a named budget
 
 Full-tier handlers, including batch handlers, can call `context.cooldown(budget_name, delay).await`.
@@ -24,7 +35,7 @@ The SDK rounds the `Duration` to the nearest millisecond, half up. Use 1 through
 The call returns the `DateTime<Utc>` when the budget starts to refill. If the budget does not
 exist or has no rate limit, the call returns `Ok(None)`.
 
-Migration 0118 moves the schema to version 117. The SDK requires version 117.
+Migration 0118 moves the schema to version 117. The SDK requires version 118.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
@@ -39,7 +50,7 @@ than one byte, so count bytes, not characters.
 - Migration 0115 moves the schema to version 114 and changes no stored row. `enqueue_batch_v1`,
   `enqueue_debounce_v1`, `enqueue_throttle_v1`, `sync_schedule_definitions_internal_v1`,
   `sync_contract_definitions_v1`, `register_worker_v1`, and `redrive_v1` refuse a longer name
-  with SQLSTATE `P0001`.
+  with SQLSTATE `P0001`. The new SDK also needs the redrive checks of migration 0119.
 - The Rust SDK returns `Error::NameSizeLimit { kind, actual_bytes, max_bytes }` before any
   statement. An enqueue, a task group callback or member, the queue of a child task, `sync_schedules`,
   `sync_contracts`, and `Worker::new` return it. A longer default queue returns it at the first
@@ -152,9 +163,7 @@ The dashboard host serves the new read procedure `statsExport`. It passes the va
 `dashboard_stats_export_v1` and returns its document: the rolling statistics, the current settings
 of the queues, budgets, policies, and workers, and the source of each setting, with a `coverage`
 section. The bundled dashboard offers the export as a download in the last section of the Settings
-page. Migration 0114 moves the schema to version 113, and the SDK schema floor rises from 112 to 113,
-because the host and every statement catalogue name `dashboard_stats_export_v1`. Run
-`workhorse schema migrate` before you roll out this release.
+page. Migration 0114 moves the schema to version 113.
 
 The host reads `windowDays` and `pairLimit` as the nearest doubles, as `JSON.parse` does in the
 TypeScript host, and sends those doubles to SQL. A value past the double range, such as `1e400`, is

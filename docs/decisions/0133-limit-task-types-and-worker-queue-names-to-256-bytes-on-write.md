@@ -126,9 +126,11 @@ release keeps its body, so a process of an earlier release keeps writing long na
 contract step retires the earlier protocol. The problem then stays at the source for months. With
 the body change, PostgreSQL refuses a longer name from each writer at the commit of the step.
 
-### 6. The SDK schema floor is 114
+### 6. The SDK schema floor is 118 (amended 2026-12-12)
 
-Each SDK of this release refuses a schema below version 114. The SDK check covers only the SDK of
+Each SDK of this release requires schema 118. Versions 114 through 117 enforce the size limit,
+but cannot identify the blocked source or refuse the copy in a dry run. The amendment below
+explains why the floor rises from 117 to 118. The SDK check covers only the SDK of
 this release. The floor makes sure that the database also refuses each other writer, such as a
 process of an earlier release or a direct SQL call.
 
@@ -168,3 +170,22 @@ event when the group finishes.
   `INSERT`. But PostgreSQL checks the constraint on each update of an earlier row too, so a state
   change of a stored task with a long type would fail. The write functions are the only writers that
   Workhorse supports.
+
+## Amendment: identify the source of a redrive refusal (2026-12-12)
+
+[SM-2135](https://linear.app/stablemates/issue/SM-2135) corrects a dry run that returned `eligible`
+for a copy that execution refused. Migration 0119 keeps both function signatures and all result
+statuses. An earlier SDK can reject an unknown status. The dry run checks each retained request
+before it checks the type, in the same order as execution. A conflict still raises `P1002`.
+An unchanged request needs no copy. One refusal rolls back the full page.
+
+The SDK does not have the stored type before it sends a redrive. PostgreSQL keeps `P0001` and the
+message of section 3 so that an earlier SDK gets the same database error. `DETAIL` and `HINT` carry
+`redriveSourceTaskId` and `actualBytes` as JSON. The new SDKs use these fields to distinguish a
+redrive refusal from other `P0001` errors. For this refusal, the errors in section 4 also give the
+source ID. Go wraps its error in `*RedriveNameSizeLimitError` and Rust adds the non-exhaustive
+`Error::RedriveNameSizeLimit` variant. The wrapper lets Go callers use `errors.As` for both errors.
+The variant keeps existing Rust patterns valid. See [Name size limits](../parity.md#name-size-limits).
+
+The dashboard uses a separate procedure, `previewRedriveDeadLetters`. An earlier host can ignore an
+unknown flag on the execution procedure and create tasks. It cannot execute an unknown procedure.

@@ -1273,6 +1273,38 @@ describe("admin CLI cursors under each DateStyle", () => {
 });
 
 describe("admin CLI bulk recovery", () => {
+  it("names the source of a task type refusal without a stack or database text", async () => {
+    const source = await createFailedTask({ type: "legacy" });
+    await pool.query(
+      "UPDATE workhorse.task SET task_type = repeat('x', 254) || '界' WHERE id = $1",
+      [source],
+    );
+    const result = await runAdmin(["redrive-many", "--dry-run", "--reason", "repair"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      `Refused: Cannot redrive task ${source}: its task type exceeds 256 UTF-8 bytes.\n`,
+    );
+    const next = await createFailedTask({ type: "valid" });
+    const position = await pool.query<{ finishedAt: string; taskId: string }>(
+      `SELECT cursor_finished_at AS "finishedAt", task_id AS "taskId"
+         FROM workhorse.list_dead_letters_v1() WHERE task_id = $1`,
+      [source],
+    );
+    const preview = await runAdmin([
+      "redrive-many",
+      "--dry-run",
+      "--reason",
+      "repair",
+      "--json",
+      "--cursor",
+      JSON.stringify(position.rows[0]),
+    ]);
+    expect(preview.code).toBe(0);
+    expect(JSON.parse(preview.stdout).results).toEqual([
+      expect.objectContaining({ sourceTaskId: next, status: "eligible" }),
+    ]);
+  });
+
   it("previews without writes, executes oldest-first, replays, and continues", async () => {
     const first = await createFailedTask({
       type: "bulk.recover",

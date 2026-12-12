@@ -330,6 +330,7 @@ const (
 	idempotencyConflictMessage         = "PostgreSQL rejected a materially different idempotent enqueue"
 	dependencyCycleMessage             = "PostgreSQL rejected a cyclic task dependency"
 	dependencyLimitExceededMessage     = "PostgreSQL rejected a task dependency limit"
+	raiseExceptionSQLState             = "P0001"
 	idempotencyConflictSQLState        = "P1001"
 	dependencyCycleSQLState            = "P1003"
 	dependencyLimitExceededSQLState    = "P1005"

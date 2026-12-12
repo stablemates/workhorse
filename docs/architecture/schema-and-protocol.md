@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 117 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 118 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,11 +38,12 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 117 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 118 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0118`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0119`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
+Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
 Step 25 ships without the usual retention window, as
 [ADR 0077](../decisions/0077-add-a-fast-task-tier-that-records-one-outcome-row-per-task.md) §6
@@ -119,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 117.
+- An installed version below the baseline 6 or above the current 118.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -139,10 +140,11 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 117 and newer inside the major line, and client protocol 5 only. Version 117 is
-the installed version and the floor. It adds `cooldown_v1`, which every SDK calls to stop refill
+schema versions 118 and newer inside the major line, and client protocol 5 only. Version 118 is
+the installed version and the floor. It identifies the source of a redrive refusal and checks
+the task type in a dry run. Version 117 adds `cooldown_v1`, which every SDK calls to stop refill
 of a [named budget](data-model.md#shared-cooldown). Versions 115 and 116 change only function
-bodies. Version 114 was the previous floor because it refuses a task type and each queue name
+bodies. Version 114 was the floor because it refuses a task type and each queue name
 of a worker of more than 256 UTF-8 bytes. Each SDK of this release checks these names before its
 statement, and the floor makes sure that the database refuses them for each other writer too
 ([ADR 0133](../decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
@@ -190,9 +192,8 @@ each SDK also calls. Schema version 65 adds the task group functions that every 
 was 54, because earlier schemas treat the terminal failure override as an immediate retry.
 
 `MINIMUM_SCHEMA_VERSION` holds the `schema.minimumVersion` value of `protocol/v1/manifest.json`.
-That value is derived, not written by hand. It is the newest schema version that added an
-object that this release calls. `docs/schema-lifecycle.md` states how it is derived and what
-enforces it.
+That value covers the newest object that this release calls and the behavior it requires.
+`docs/schema-lifecycle.md` states how the release sets and checks the floor.
 
 The manifest also pins `dashboard_signal_wait_v1` and `dashboard_human_wait_v1` as read contracts.
 Their projections support public lists of external waits and do not expose private tables.
@@ -329,7 +330,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 117, includes it.
+Thus workers require schema version 54 or newer. The current floor, 118, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the

@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 117;
-    internal const int MaximumSchemaVersion = 117;
+    internal const int MinimumSchemaVersion = 118;
+    internal const int MaximumSchemaVersion = 118;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;

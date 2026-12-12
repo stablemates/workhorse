@@ -323,10 +323,11 @@ class Stablemates::Workhorse::LimitExceededError
 class Stablemates::Workhorse::NameSizeLimitError
   superclass Stablemates::Workhorse::Error
   MAX_BYTES = 256
-  def initialize(kind, actual_bytes, max_bytes)
+  def initialize(kind, actual_bytes, max_bytes, source_task_id = nil)
   def actual_bytes
   def kind
   def max_bytes
+  def source_task_id
 
 class Stablemates::Workhorse::NamedOperationError
   superclass Stablemates::Workhorse::Error

@@ -4,7 +4,7 @@ import contextlib
 import json
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
@@ -28,7 +28,7 @@ from ..client import (
     _log_signal_processed,
 )
 from ..dashboard_v1 import _CANCEL_TASK_GROUP_SQL, _TASK_GROUP_DETAIL_SQL, _TASK_GROUPS_SQL
-from ..errors import FastTierUnsupportedError
+from ..errors import FastTierUnsupportedError, NameSizeLimitError
 from ._errors import DashboardRPCError
 
 # How long one health document serves nearby reads, in seconds. It matches the TypeScript host's
@@ -125,6 +125,20 @@ def _iso(value: object) -> object:
     return value
 
 
+@contextlib.contextmanager
+def _redrive_errors() -> Iterator[None]:
+    try:
+        yield
+    except NameSizeLimitError as error:
+        if error.source_task_id is None:
+            raise
+        raise DashboardRPCError(
+            400,
+            "BAD_REQUEST",
+            f"Cannot redrive task {error.source_task_id}: its task type exceeds 256 UTF-8 bytes.",
+        ) from error
+
+
 class DashboardBackend:
     def __init__(
         self,
@@ -190,6 +204,9 @@ class DashboardBackend:
             "completeHumanWait": self.complete_human_wait,
             "redriveTask": self.redrive_task,
             "redriveDeadLetters": self.redrive_dead_letters,
+            "previewRedriveDeadLetters": lambda value, actor: self.redrive_dead_letters(
+                value, actor, dry_run=True
+            ),
             "taskGroups": self.task_groups,
             "taskGroupDetail": self.task_group_detail,
             "cancelTaskGroup": self.cancel_task_group,
@@ -659,6 +676,7 @@ class DashboardBackend:
             "completedBy": row["completed_by"],
         }
 
+    @_redrive_errors()
     def redrive_task(self, input: object, actor: str) -> object:
         value = cast(Mapping[str, object], input)
         result = self._admin.redrive(cast(str, value["id"]), _admin_audit(value, actor))
@@ -666,7 +684,8 @@ class DashboardBackend:
             raise DashboardRPCError(404, "NOT_FOUND", "Task not found")
         return _redrive_result(result)
 
-    def redrive_dead_letters(self, input: object, actor: str) -> object:
+    @_redrive_errors()
+    def redrive_dead_letters(self, input: object, actor: str, *, dry_run: bool = False) -> object:
         value = cast(Mapping[str, object], input)
         cursor = cast(Mapping[str, object] | None, value.get("cursor"))
         page = self._admin.redrive_many(
@@ -677,6 +696,7 @@ class DashboardBackend:
             ),
             _admin_audit(value, actor),
             BulkRedriveOptions(
+                dry_run=dry_run,
                 limit=cast(int, value.get("limit", BulkRedriveOptions.limit)),
                 cursor=(
                     None

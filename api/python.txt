@@ -664,10 +664,11 @@ MAX_TASK_GROUP_PAGE_SIZE: int = 1000
 METRIC_ATTRIBUTE_CARDINALITY_LIMIT: int = 2000
 
 class NameSizeLimitError(WorkhorseError, ValueError)
-  def __init__(self, kind: str, actual_bytes: int, max_bytes: int) -> None
+  def __init__(self, kind: str, actual_bytes: int, max_bytes: int, source_task_id: str | None = None) -> None
   actual_bytes: int  # set by __init__
   kind: str  # set by __init__
   max_bytes: int  # set by __init__
+  source_task_id: str | None  # set by __init__
 
 class ProgressLeaseLostError(LifecycleError)
   def __init__(self, task_id: str) -> None
@@ -6006,6 +6007,64 @@ class OverrideRetentionPolicyInputDefinition(dict)
 
 type OverrideRetentionPolicyOutput = None
 
+class PreviewRedriveDeadLettersInput(dict)
+  def __init__(self, *args, **kwargs)
+  def __iter__(self)
+  audit: ForwardRef('Required[PreviewRedriveDeadLettersInputAudit]', module='dashboard_v1')
+  def clear(...)
+  def copy(...)
+  cursor: ForwardRef('NotRequired[PreviewRedriveDeadLettersInputCursor | None]', module='dashboard_v1')
+  def fromkeys(type, iterable, value=None)
+  def get(self, key, default=None)
+  def items(...)
+  def keys(...)
+  limit: ForwardRef('NotRequired[int]', module='dashboard_v1')
+  def pop(...)
+  def popitem(self)
+  queue: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
+  def setdefault(self, key, default=None)
+  tags: ForwardRef('NotRequired[list[str]]', module='dashboard_v1')
+  taskType: ForwardRef('NotRequired[str | None]', module='dashboard_v1')
+  def update(...)
+  def values(...)
+
+class PreviewRedriveDeadLettersInputAudit(dict)
+  def __init__(self, *args, **kwargs)
+  def __iter__(self)
+  actor: ForwardRef('Required[str]', module='dashboard_v1')
+  def clear(...)
+  def copy(...)
+  def fromkeys(type, iterable, value=None)
+  def get(self, key, default=None)
+  def items(...)
+  def keys(...)
+  def pop(...)
+  def popitem(self)
+  reason: ForwardRef('Required[str]', module='dashboard_v1')
+  requestId: ForwardRef('Required[str]', module='dashboard_v1')
+  def setdefault(self, key, default=None)
+  def update(...)
+  def values(...)
+
+class PreviewRedriveDeadLettersInputCursor(dict)
+  def __init__(self, *args, **kwargs)
+  def __iter__(self)
+  def clear(...)
+  def copy(...)
+  finishedAt: ForwardRef('Required[str]', module='dashboard_v1')
+  def fromkeys(type, iterable, value=None)
+  def get(self, key, default=None)
+  def items(...)
+  def keys(...)
+  def pop(...)
+  def popitem(self)
+  def setdefault(self, key, default=None)
+  taskId: ForwardRef('Required[str]', module='dashboard_v1')
+  def update(...)
+  def values(...)
+
+type PreviewRedriveDeadLettersOutput = DashboardRedriveBatch
+
 class PreviewRetentionPolicyInput(dict)
   def __init__(self, *args, **kwargs)
   def __iter__(self)
@@ -6820,6 +6879,8 @@ def validate_override_maintenance_policy_input(value: object) -> None
 
 def validate_override_retention_policy_input(value: object) -> None
 
+def validate_preview_redrive_dead_letters_input(value: object) -> None
+
 def validate_preview_retention_policy_input(value: object) -> None
 
 def validate_purge_queue_input(value: object) -> None
@@ -7004,10 +7065,11 @@ class LifecycleError(WorkhorseError)
   def __init__(self, *args, **kwargs)
 
 class NameSizeLimitError(WorkhorseError, ValueError)
-  def __init__(self, kind: str, actual_bytes: int, max_bytes: int) -> None
+  def __init__(self, kind: str, actual_bytes: int, max_bytes: int, source_task_id: str | None = None) -> None
   actual_bytes: int  # set by __init__
   kind: str  # set by __init__
   max_bytes: int  # set by __init__
+  source_task_id: str | None  # set by __init__
 
 class ProgressLeaseLostError(LifecycleError)
   def __init__(self, task_id: str) -> None

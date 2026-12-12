@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 117. It owns one question: which language can use which capability today. What each
+version 118. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -983,6 +983,18 @@ PostgreSQL refuses a task type and a queue name of more than 256 UTF-8 bytes at 
 SDK refuses such a name first, before any statement, with one typed error: `NameSizeLimitError` in
 TypeScript, Python, and Ruby, `*NameSizeLimitError` in Go, `Error::NameSizeLimit` in Rust, and
 `NameSizeLimitException` in the JVM and .NET SDKs. The Python error is also a `ValueError`.
+
+For a redrive, PostgreSQL checks the stored type after the replay check. From schema version 118,
+the error identifies the source task. TypeScript, Python, Ruby, the JVM, and .NET use the name
+size error with `sourceTaskId`, `source_task_id`, `source_task_id`, `sourceTaskId()`, and
+`SourceTaskId`, respectively. Go returns `*RedriveNameSizeLimitError` with `SourceTaskID` and
+wraps `*NameSizeLimitError`. Rust returns `Error::RedriveNameSizeLimit` with `source_task_id`.
+Go keeps the original struct unchanged. Use `errors.As` to match the wrapped error. A direct type
+assertion to `*NameSizeLimitError` does not match the wrapper. In Rust, match the new variant
+separately. It always means a task type, so it has no `kind` field.
+The source ID is a string in TypeScript, Python, Ruby, and Go. Rust and the JVM use a UUID, and
+.NET uses a nullable `Guid`. The Python error remains a `ValueError`. All seven hosts answer
+400 `BAD_REQUEST` with the same [redrive error text](architecture/dashboard.md#redrive-controllers).
 
 No SDK checks the task type of a child task first, so the replay of a parent that started before
 the upgrade still gets its stored child. PostgreSQL refuses a new child with a longer task type.

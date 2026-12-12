@@ -206,6 +206,7 @@ export interface DashboardTaskController {
    * follow the audited lineage edge PostgreSQL wrote between them.
    */
   redriveTask?: (taskId: string, audit: DashboardAuditContext) => Promise<DashboardRedriveResult>;
+  previewRedriveDeadLetters?: DashboardTaskController["redriveDeadLetters"];
   /** Redrive a bounded page of the dead letters one filter selects. */
   redriveDeadLetters?: (
     filter: DashboardRedriveFilter,

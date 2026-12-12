@@ -255,10 +255,15 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
       "Enqueues a fresh copy of one retained terminal failure; the source stays failed. status is redriven for a new task, replayed for a request already applied under the same identity, not_failed, or eligible.",
     notFound: "Task not found",
   },
+  previewRedriveDeadLetters: {
+    summary: "Preview a page of dead letters",
+    description:
+      "Checks the same page as redriveDeadLetters without creating copies. A task type above 256 UTF-8 bytes for a new copy causes BAD_REQUEST.",
+  },
   redriveDeadLetters: {
     summary: "Redrive a page of dead letters",
     description:
-      "Redrives up to limit dead letters matching queue, taskType, and tags, resuming from cursor. Every result is reported, including the sources PostgreSQL refused; nextCursor continues from where this page stopped.",
+      "Redrives up to limit dead letters matching queue, taskType, and tags, resuming from cursor. If a task type exceeds 256 UTF-8 bytes for a new copy, the whole page fails with BAD_REQUEST.",
   },
   taskGroups: {
     summary: "List task groups",

@@ -11,6 +11,7 @@ import { sql } from "drizzle-orm";
 import { readDashboardIdempotencyEvidence } from "@stablemates/workhorse-dashboard-server/wire";
 import {
   createLocalOperator,
+  createLocalOperatorControllers,
   createLocalScheduleController,
   DEMO_OPERATOR_IDEMPOTENCY_KEY,
   DEMO_OPERATOR_IDEMPOTENCY_SCOPE,
@@ -556,6 +557,18 @@ describe("Workhorse demo", () => {
 
     expect(page.results).toHaveLength(1);
     expect(page.nextCursor).not.toBeNull();
+    const { taskController } = createLocalOperatorControllers(database);
+    const preview = await taskController.previewRedriveDeadLetters!(
+      { queue: "budget-dead-letters", taskType: null, tags: [] },
+      1_000,
+      null,
+      { actor: "operator", reason: "inspect", requestId: "audit-budget-preview" },
+    );
+    expect(preview.results).toHaveLength(3);
+    const previewAudit = await database.execute(sql`
+      SELECT 1 FROM public.workhorse_demo_audit WHERE request_id = 'audit-budget-preview'
+    `);
+    expect(previewAudit.rows).toEqual([]);
     await expect(
       client.dashboard.redriveDeadLetters({
         queue: "budget-dead-letters",

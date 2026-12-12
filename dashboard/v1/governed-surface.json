@@ -1663,6 +1663,168 @@
       },
       "response": {}
     },
+    "previewRedriveDeadLetters": {
+      "mutation": true,
+      "customValidation": {
+        "audit.actor": [
+          "overwrite ( input => input . trim ( ) ) ;",
+          "min_length {\"minimum\":1}"
+        ],
+        "audit.reason": [
+          "overwrite ( input => input . trim ( ) ) ;",
+          "min_length {\"minimum\":1}",
+          "max_length {\"maximum\":2000}"
+        ],
+        "audit.requestId": [
+          "custom ( value => utf8 . encode ( value ) . length <= 512 ) ;",
+          "overwrite ( input => input . trim ( ) ) ;",
+          "min_length {\"minimum\":1}"
+        ],
+        "queue": [
+          "overwrite ( input => input . trim ( ) ) ;",
+          "min_length {\"minimum\":1}",
+          "max_length {\"maximum\":200}"
+        ],
+        "tags[]": [
+          "overwrite ( input => input . trim ( ) ) ;",
+          "min_length {\"minimum\":1}",
+          "max_length {\"maximum\":100}"
+        ],
+        "taskType": [
+          "overwrite ( input => input . trim ( ) ) ;",
+          "min_length {\"minimum\":1}",
+          "max_length {\"maximum\":200}"
+        ]
+      },
+      "customValidationValues": {
+        "utf8": "const utf8 = new TextEncoder ( ) ;"
+      },
+      "request": {
+        "audit": {
+          "type": "object",
+          "required": true
+        },
+        "audit.actor": {
+          "type": "string",
+          "minLength": 1,
+          "required": true
+        },
+        "audit.reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "required": true
+        },
+        "audit.requestId": {
+          "type": "string",
+          "minLength": 1,
+          "required": true
+        },
+        "cursor": {
+          "type": "null|object",
+          "required": false
+        },
+        "cursor.finishedAt": {
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+          "format": "date-time",
+          "required": false
+        },
+        "cursor.taskId": {
+          "type": "string",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "format": "uuid",
+          "required": false
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "required": false
+        },
+        "queue": {
+          "type": "null|string",
+          "branches": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          ],
+          "required": false
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "tags[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "required": false
+        },
+        "taskType": {
+          "type": "null|string",
+          "branches": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          ],
+          "required": false
+        }
+      },
+      "response": {
+        "nextCursor": {
+          "type": "null|object"
+        },
+        "nextCursor.finishedAt": {
+          "type": "string"
+        },
+        "nextCursor.taskId": {
+          "type": "string"
+        },
+        "results": {
+          "type": "array"
+        },
+        "results[]": {
+          "type": "object"
+        },
+        "results[].requestedAt": {
+          "type": "null|string"
+        },
+        "results[].sourceState": {
+          "type": "null|unknown"
+        },
+        "results[].sourceTaskId": {
+          "type": "string"
+        },
+        "results[].status": {
+          "type": "enum",
+          "enum": [
+            "eligible",
+            "not_failed",
+            "not_found",
+            "redriven",
+            "replayed"
+          ]
+        },
+        "results[].targetState": {
+          "type": "null|unknown"
+        },
+        "results[].targetTaskId": {
+          "type": "null|string"
+        }
+      }
+    },
     "previewRetentionPolicy": {
       "mutation": false,
       "customValidation": {

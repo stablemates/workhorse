@@ -274,15 +274,25 @@ pub enum Error {
     /// it before it sends a statement. `kind` is `"task type"` or `"queue name"`.
     #[error("{kind} must contain at most {max_bytes} UTF-8 bytes, but it contains {actual_bytes}")]
     NameSizeLimit { kind: &'static str, actual_bytes: usize, max_bytes: usize },
+    /// A redrive would copy a stored task type with more than 256 UTF-8 bytes (ADR 0133).
+    #[non_exhaustive]
+    #[error(
+        "task type must contain at most {max_bytes} UTF-8 bytes, but it contains {actual_bytes}"
+    )]
+    RedriveNameSizeLimit { source_task_id: Uuid, actual_bytes: usize, max_bytes: usize },
     #[error("{task_type} payload does not satisfy contract version {version}")]
     ContractValidation { task_type: String, version: String },
     #[error("{task_type} contract version {version} is unavailable")]
     ContractUnavailable { task_type: String, version: String },
     #[error("contract policy changed again while retrying enqueue")]
     ContractPolicyChanged,
-    #[error("signal {name} for task {task_id} received a different request for a retained idempotency key")]
+    #[error(
+        "signal {name} for task {task_id} received a different request for a retained idempotency key"
+    )]
     SignalIdempotencyConflict { task_id: Uuid, name: String },
-    #[error("human wait {name} for task {task_id} received a different completion for a retained idempotency key")]
+    #[error(
+        "human wait {name} for task {task_id} received a different completion for a retained idempotency key"
+    )]
     HumanWaitIdempotencyConflict { task_id: Uuid, name: String },
     #[error("{operation} returned unexpected status {status:?}")]
     UnexpectedStatus { operation: Operation, status: String },
@@ -475,7 +485,7 @@ impl Error {
         }
     }
 
-    /// Maps SQLSTATE `P1002`, `P1006` and `P1007` to their structured variants.
+    /// Maps the redrive size refusal, SQLSTATE `P1002`, `P1006` and `P1007` to their structured variants.
     pub(crate) fn translate_admin(self) -> Self {
         let database = match &self {
             Self::Postgres(error) => error.as_db_error(),
@@ -488,6 +498,24 @@ impl Error {
             return self;
         };
         match code {
+            "P0001" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Refusal {
+                    redrive_source_task_id: Uuid,
+                    actual_bytes: usize,
+                }
+                match serde_json::from_str::<Refusal>(detail) {
+                    Ok(refusal) if refusal.actual_bytes > crate::names::MAX_NAME_BYTES => {
+                        Self::RedriveNameSizeLimit {
+                            source_task_id: refusal.redrive_source_task_id,
+                            actual_bytes: refusal.actual_bytes,
+                            max_bytes: crate::names::MAX_NAME_BYTES,
+                        }
+                    }
+                    _ => self,
+                }
+            }
             "P1002" => Self::RedriveIdempotencyConflict {
                 details: Box::new(serde_json::from_str(detail).unwrap_or_default()),
             },

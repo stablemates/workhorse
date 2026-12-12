@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -31,6 +32,23 @@ func requireNameSizeLimit(t *testing.T, err error, kind string) {
 	want := kind + " must contain at most 256 UTF-8 bytes, but it contains 257"
 	if limit.Error() != want {
 		t.Fatalf("unexpected message %q", limit.Error())
+	}
+}
+
+func TestRedriveNameSizeLimitKeepsTheSourceAndWrapsTheLimit(t *testing.T) {
+	const source = "5cb86344-f58f-4f83-9b20-257000000001"
+	refusal := &pgconn.PgError{Code: "P0001", Detail: `{"redriveSourceTaskId":"` + source + `","actualBytes":257}`}
+	translated := redriveError(refusal)
+	var redrive *RedriveNameSizeLimitError
+	if !errors.As(translated, &redrive) || redrive.SourceTaskID != source {
+		t.Fatalf("missing redrive source: %v", translated)
+	}
+	requireNameSizeLimit(t, translated, taskTypeNameKind)
+	for _, detail := range []string{"", `{"actualBytes":257}`, `{"redriveSourceTaskId":"` + source + `","actualBytes":256}`} {
+		other := &pgconn.PgError{Code: "P0001", Detail: detail}
+		if redriveError(other) != other {
+			t.Fatalf("translated an unrelated refusal: %s", detail)
+		}
 	}
 }
 

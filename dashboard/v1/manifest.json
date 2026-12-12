@@ -175,6 +175,9 @@
     "redriveDeadLetters": {
       "mutation": true
     },
+    "previewRedriveDeadLetters": {
+      "mutation": true
+    },
     "cancelTaskGroup": {
       "mutation": true
     }

@@ -10271,7 +10271,11 @@ BEGIN
   -- A redrive writes a new task with the type of its source, so it refuses a type that an enqueue
   -- refuses (ADR 0133). A source that an earlier release accepted can have a longer type.
   IF octet_length(v_task.task_type) > 256 THEN
-    RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes';
+    v_diagnostic := jsonb_build_object('redriveSourceTaskId', p_source_task_id,
+                                       'actualBytes', octet_length(v_task.task_type))::text;
+    RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes' USING
+      DETAIL = v_diagnostic,
+      HINT = v_diagnostic;
   END IF;
 
   -- The copy takes the queue's current tier, not the source's. A queue that moved to the fast tier
@@ -10373,6 +10377,10 @@ DECLARE
   v_finished_after timestamptz;
   v_finished_before timestamptz;
   v_candidate record;
+  v_request_id_hash bytea;
+  v_fingerprint jsonb;
+  v_conflicting_fields text[];
+  v_diagnostic text;
 BEGIN
   IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000 THEN
     RAISE EXCEPTION 'bulk redrive limit must be between 1 and 1000';
@@ -10437,10 +10445,15 @@ BEGIN
     RAISE EXCEPTION 'bulk redrive finishedAfter must be earlier than finishedBefore';
   END IF;
 
+  IF p_dry_run THEN
+    v_request_id_hash := sha256(convert_to(p_request_id, 'UTF8'));
+    v_fingerprint := jsonb_build_object('requestedBy', p_requested_by, 'reason', p_reason);
+  END IF;
   ordinal := 0;
   FOR v_candidate IN
     WITH candidates AS MATERIALIZED (
-      SELECT outcome.task_id, outcome.finished_at
+      SELECT outcome.task_id, outcome.finished_at,
+             CASE WHEN p_dry_run THEN octet_length(task.task_type) END AS type_bytes
         FROM (
           SELECT full_outcome.task_id, full_outcome.finished_at, full_outcome.error
             FROM workhorse.task_outcome full_outcome
@@ -10463,14 +10476,46 @@ BEGIN
        ORDER BY outcome.finished_at, outcome.task_id
        LIMIT p_limit + 1
     )
-    SELECT candidate.task_id, candidate.finished_at,
+    SELECT candidate.task_id, candidate.finished_at, candidate.type_bytes,
+           redrive.target_task_id, redrive.request_fingerprint, redrive.request_id_preview,
+           redrive.request_id_digest, redrive.request_id_length,
            (SELECT count(*) FROM candidates) > p_limit AS has_more
       FROM candidates candidate
+      LEFT JOIN workhorse.task_redrive redrive
+        ON p_dry_run AND redrive.source_task_id = candidate.task_id
+       AND redrive.request_id_hash = v_request_id_hash
      ORDER BY candidate.finished_at, candidate.task_id
      LIMIT p_limit
   LOOP
     ordinal := ordinal + 1;
     IF p_dry_run THEN
+      IF v_candidate.request_fingerprint <> v_fingerprint THEN
+        SELECT COALESCE(array_agg(field ORDER BY field COLLATE "C"), '{}')
+          INTO v_conflicting_fields
+          FROM jsonb_object_keys(v_fingerprint) field
+         WHERE v_candidate.request_fingerprint->field IS DISTINCT FROM v_fingerprint->field;
+        v_diagnostic := jsonb_build_object(
+          'sourceTaskId', v_candidate.task_id,
+          'existingTargetTaskId', v_candidate.target_task_id,
+          'requestIdPreview', v_candidate.request_id_preview,
+          'requestIdDigest', v_candidate.request_id_digest,
+          'requestIdLength', v_candidate.request_id_length,
+          'conflictingFields', to_jsonb(v_conflicting_fields),
+          'storedRequestDigest', workhorse.sha256_hex_v1(v_candidate.request_fingerprint::text),
+          'rejectedRequestDigest', workhorse.sha256_hex_v1(v_fingerprint::text)
+        )::text;
+        RAISE EXCEPTION USING
+          ERRCODE = 'P1002',
+          MESSAGE = 'redrive request conflict with a retained request',
+          DETAIL = v_diagnostic,
+          HINT = v_diagnostic;
+      ELSIF v_candidate.target_task_id IS NULL AND v_candidate.type_bytes > 256 THEN
+        v_diagnostic := jsonb_build_object('redriveSourceTaskId', v_candidate.task_id,
+                                           'actualBytes', v_candidate.type_bytes)::text;
+        RAISE EXCEPTION 'task type must contain at most 256 UTF-8 bytes' USING
+          DETAIL = v_diagnostic,
+          HINT = v_diagnostic;
+      END IF;
       status := 'eligible';
       source_task_id := v_candidate.task_id;
       target_task_id := NULL;
@@ -29510,10 +29555,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (114, 'limit a task type and each queue name of a worker to 256 UTF-8 bytes'),
   (115, 'return the greatest instant as the latest occurrence of a schedule'),
   (116, 'use the task list worker in the dashboard activity chart'),
-  (117, 'let a handler stop refill of a named budget')
+  (117, 'let a handler stop refill of a named budget'),
+  (118, 'report the source of a redrive task type refusal and check new copies in dry runs')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (117) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (118) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

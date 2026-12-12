@@ -282,7 +282,7 @@ where
 }
 
 /// Procedures that change state. Each needs a same-origin request and a writable dashboard.
-const MUTATIONS: [&str; 18] = [
+const MUTATIONS: [&str; 19] = [
     "enqueueTest",
     "setSchedulePaused",
     "setQueuePaused",
@@ -300,6 +300,7 @@ const MUTATIONS: [&str; 18] = [
     "completeHumanWait",
     "redriveTask",
     "redriveDeadLetters",
+    "previewRedriveDeadLetters",
     "cancelTaskGroup",
 ];
 
@@ -355,7 +356,7 @@ impl<E: Executor> Host<E> {
         let actor = match (self.authorize)(&parts).await {
             Authorization::Principal(principal) => principal.actor,
             Authorization::Unauthenticated => {
-                return json_response(401, &json!({ "error": "Unauthorized" }))
+                return json_response(401, &json!({ "error": "Unauthorized" }));
             }
             Authorization::Response(response) => return response,
         };
@@ -470,6 +471,11 @@ impl<E: Executor> Host<E> {
             Err(ProcedureError::Rpc(error)) => rpc_error(error),
             Err(ProcedureError::Client(Error::InvalidArgument(message))) => {
                 rpc_error(RpcError::bad_request(message))
+            }
+            Err(ProcedureError::Client(Error::RedriveNameSizeLimit { source_task_id, .. })) => {
+                rpc_error(RpcError::bad_request(format!(
+                    "Cannot redrive task {source_task_id}: its task type exceeds 256 UTF-8 bytes."
+                )))
             }
             Err(ProcedureError::Client(_)) => {
                 rpc_error(RpcError::new(500, "INTERNAL_SERVER_ERROR", "Internal server error"))
@@ -711,7 +717,7 @@ fn validate_semantic_input(name: &str, input: &Value) -> Result<(), RpcError> {
         "setQueuePaused" | "purgeQueue" | "setQueueTier" | "setQueueHistory" => {
             check_non_blank(input.get("queue"), &["queue"])?;
         }
-        "redriveDeadLetters" => {
+        "redriveDeadLetters" | "previewRedriveDeadLetters" => {
             for field in ["queue", "taskType"] {
                 check_non_blank(input.get(field), &[field])?;
             }

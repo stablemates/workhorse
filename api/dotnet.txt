@@ -486,6 +486,7 @@ Workhorse.LimitExceededException: public LimitExceededException(string operation
 
 public sealed class Workhorse.NameSizeLimitException : Workhorse.WorkhorseException
 Workhorse.NameSizeLimitException: public NameSizeLimitException(string kind, long actualBytes, long maxBytes)
+Workhorse.NameSizeLimitException: public System.Guid? SourceTaskId { get; }
 Workhorse.NameSizeLimitException: public long ActualBytes { get; }
 Workhorse.NameSizeLimitException: public long MaxBytes { get; }
 Workhorse.NameSizeLimitException: public string Kind { get; }

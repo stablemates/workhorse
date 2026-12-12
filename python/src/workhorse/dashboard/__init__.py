@@ -59,6 +59,7 @@ _MUTATIONS = frozenset(
         "completeHumanWait",
         "redriveTask",
         "redriveDeadLetters",
+        "previewRedriveDeadLetters",
         "cancelTaskGroup",
     }
 )

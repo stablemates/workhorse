@@ -674,8 +674,9 @@ Preview and execution are different:
 
 If the selection has no queue filter, the interactive confirmation requires the text `all queues`.
 
-Use only the cursor of a previous bulk page. The failure listing orders the same cursor fields
-newest first.
+Use the cursor of a previous bulk page. The failure listing orders the same cursor fields
+newest first. Do not use its page cursor. To continue after a source that exceeds the type limit,
+use [the exact position of that source](../guides/340-redrive.md#recover-work-when-a-task-type-is-too-long).
 
 If you keep the same request identity and audit fields, the command replays the original target of
 each selected source.
@@ -1011,10 +1012,10 @@ This section states the limits and defaults that operators must know.
 
 ### Schema and PostgreSQL
 
-- The canonical artifact installs version 117, the whole current schema.
+- The canonical artifact installs version 118, the whole current schema.
 - Version 6 is the migration baseline. Its frozen copy is `sql/releases/0006.sql`.
 - A schema change is an upgrade, not a reinstall. `migrateSchema` applies the ordered steps under
-  `sql/migrations/`, which run from 6 to 117.
+  `sql/migrations/`, which run from 6 to 118.
 - Workhorse does not upgrade a database below 6
   ([ADR 0073](../decisions/0073-prune-the-migration-chain-to-the-0-2-0-baseline.md)).
 - Workhorse requires only plain PostgreSQL 15+. Workhorse installs no extension beyond the default

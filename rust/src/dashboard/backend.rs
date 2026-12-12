@@ -57,6 +57,7 @@ pub(super) const BUILT_INS: &[&str] = &[
     "completeHumanWait",
     "redriveTask",
     "redriveDeadLetters",
+    "previewRedriveDeadLetters",
     "taskGroups",
     "taskGroupDetail",
     "cancelTaskGroup",
@@ -223,7 +224,8 @@ impl<E: Executor> Backend<E> {
             "signalTask" => self.deliver(input, actor, Delivery::Signal).await,
             "completeHumanWait" => self.deliver(input, actor, Delivery::HumanWait).await,
             "redriveTask" => self.redrive_task(input, actor).await,
-            "redriveDeadLetters" => self.redrive_dead_letters(input, actor).await,
+            "redriveDeadLetters" => self.redrive_dead_letters(input, actor, false).await,
+            "previewRedriveDeadLetters" => self.redrive_dead_letters(input, actor, true).await,
             // The task group procedures (ADR 0095) run the statements that generate-bindings.ts
             // copies from the TypeScript server, so every backend answers with the same JSON.
             "taskGroups" => self.json_query(statements::TASK_GROUPS, Some(input)).await,
@@ -637,7 +639,7 @@ impl<E: Executor> Backend<E> {
         Ok(redrive_result(&result))
     }
 
-    async fn redrive_dead_letters(&self, input: Value, actor: &str) -> Procedure {
+    async fn redrive_dead_letters(&self, input: Value, actor: &str, dry_run: bool) -> Procedure {
         let value = document(input);
         let string = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
         // The listing sends tags exactly as an operator selected them, so unlike a policy
@@ -658,7 +660,8 @@ impl<E: Executor> Backend<E> {
             .get("limit")
             .and_then(super::json_i64)
             .and_then(|limit| u32::try_from(limit).ok());
-        let mut options = BulkRedriveOptions { limit: limit.unwrap_or(100), ..Default::default() };
+        let mut options =
+            BulkRedriveOptions { dry_run, limit: limit.unwrap_or(100), ..Default::default() };
         if let Some(Value::Object(cursor)) = value.get("cursor") {
             let finished_at = cursor
                 .get("finishedAt")

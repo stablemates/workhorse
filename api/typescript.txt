@@ -2130,6 +2130,7 @@ type DashboardOperatorAction = {
   audit: DashboardAuditContext;
 } | {
   kind: "redriveDeadLetters";
+  dryRun?: boolean;
   filter: DashboardRedriveFilter;
   limit: number;
   cursor: DashboardRedriveCursor | null;
@@ -2855,6 +2856,7 @@ interface DashboardTaskController {
   * follow the audited lineage edge PostgreSQL wrote between them.
   */
   redriveTask?: (taskId: string, audit: DashboardAuditContext) => Promise<DashboardRedriveResult>;
+  previewRedriveDeadLetters?: DashboardTaskController["redriveDeadLetters"];
   /** Redrive a bounded page of the dead letters one filter selects. */
   redriveDeadLetters?: (filter: DashboardRedriveFilter, limit: number, cursor: DashboardRedriveCursor | null, audit: DashboardAuditContext) => Promise<DashboardRedriveBatch>;
   /**
@@ -4004,7 +4006,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 117;
+const MAXIMUM_SCHEMA_VERSION = 118;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4086,7 +4088,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 117;
+const MINIMUM_SCHEMA_VERSION = 118;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4166,10 +4168,11 @@ class NameSizeLimitError extends WorkhorseError {
   readonly kind: "task type" | "queue name";
   readonly actualBytes: number;
   readonly maxBytes: number;
-  constructor(kind: "task type" | "queue name", actualBytes: number, maxBytes: number);
+  readonly sourceTaskId?: string | undefined;
+  constructor(kind: "task type" | "queue name", actualBytes: number, maxBytes: number, sourceTaskId?: string | undefined);
 }
 
-type OptionalDashboardProcedure = "statsExport" | "runTaskNow" | "setQueueTier" | "setQueueHistory" | "enqueueTest" | "redriveTask" | "redriveDeadLetters";
+type OptionalDashboardProcedure = "statsExport" | "runTaskNow" | "setQueueTier" | "setQueueHistory" | "enqueueTest" | "redriveTask" | "redriveDeadLetters" | "previewRedriveDeadLetters";
 
 const PROTOCOL_VERSION = 5;
 
@@ -6014,7 +6017,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 117;
+const WORKHORSE_SCHEMA_VERSION = 118;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -7114,13 +7117,22 @@ const dashboardRouter: {
         requestId: z.ZodString;
       }, z.core.$strip>;
     }, z.core.$strip>, import("@orpc/server").Schema<import("./types.js").DashboardRedriveResult, import("./types.js").DashboardRedriveResult>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
-    /**
-    * Redrive a bounded page of the dead letters one filter selects.
-    *
-    * Every result is reported, including a source PostgreSQL refused, so an operator reads what
-    * the batch actually did rather than a count that hides the refusals inside it.
-    */
     redriveDeadLetters: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, DashboardRpcContext & Record<never, never>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>>, import("@orpc/server").MergedCurrentContext<import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, Record<never, never>>, z.ZodObject<{
+      queue: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+      taskType: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+      tags: z.ZodDefault<z.ZodArray<z.ZodString>>;
+      limit: z.ZodDefault<z.ZodNumber>;
+      cursor: z.ZodDefault<z.ZodNullable<z.ZodObject<{
+        finishedAt: z.ZodISODateTime;
+        taskId: z.ZodUUID;
+      }, z.core.$strip>>>;
+      audit: z.ZodObject<{
+        actor: z.ZodString;
+        reason: z.ZodString;
+        requestId: z.ZodString;
+      }, z.core.$strip>;
+    }, z.core.$strip>, import("@orpc/server").Schema<import("./types.js").DashboardRedriveBatch, import("./types.js").DashboardRedriveBatch>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
+    previewRedriveDeadLetters: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, DashboardRpcContext & Record<never, never>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>>, import("@orpc/server").MergedCurrentContext<import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, Record<never, never>>, z.ZodObject<{
       queue: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       taskType: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       tags: z.ZodDefault<z.ZodArray<z.ZodString>>;

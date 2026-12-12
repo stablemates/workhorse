@@ -154,13 +154,15 @@ describe("schema numbers in the documentation", () => {
     const rows = [...text.matchAll(/^\| `(\d{4}-[^`]+\.sql)`\s*\|\s*(\d+)\s*\|/gm)];
     const lastRow = rows.at(-1);
     expect(lastRow, `${where}: found no migration table`).toBeDefined();
+    expect(Number(rows[0]![1]!.slice(0, 4))).toBe(first);
     expect(
-      rows.map((row) => row[1]!.slice(0, 4)),
+      rows.map((row) => [row[1], Number(row[2])]),
       `${where}: the table must list every migration from ${String(first)} through ${String(through)}`,
     ).toEqual(
-      Array.from({ length: through - first + 1 }, (_, offset) =>
-        String(first + offset).padStart(4, "0"),
-      ),
+      SCHEMA_MIGRATIONS.filter((step) => Number(step.file.slice(0, 4)) >= first).map((step) => [
+        step.file,
+        step.toVersion,
+      ]),
     );
     expect(lastRow![1], `${where}: the last table row must name ${highestFile}`).toBe(highestFile);
     expect(

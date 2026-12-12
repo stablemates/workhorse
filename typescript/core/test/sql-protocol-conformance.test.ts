@@ -2700,7 +2700,7 @@ describe("SQL protocol conformance fixtures", () => {
     expect(fixtures.compatibility).toContainEqual(
       expect.objectContaining({ id: "current", compatible: true }),
     );
-    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(25);
+    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(26);
   });
 
   // Recreating the compatibility database mid-test waits on the same cluster-wide checkpoint

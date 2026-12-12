@@ -625,6 +625,19 @@ function auditWithOccurredAt<
   return { ...audit, actor: authenticatedActor, occurredAt: new Date().toISOString() };
 }
 
+function redrivePage(action: "redriveDeadLetters" | "previewRedriveDeadLetters") {
+  return mutationProcedure.input(redriveDeadLettersInput).handler(async ({ context, input }) => {
+    const controller = context.taskController;
+    if (!controller?.[action]) throw actionUnavailable(action);
+    return controller[action](
+      { queue: input.queue, taskType: input.taskType, tags: input.tags },
+      input.limit,
+      input.cursor,
+      auditWithOccurredAt(input.audit, context.authenticatedActor),
+    );
+  });
+}
+
 export const dashboardRouter = {
   dashboard: {
     meta: procedure.handler(({ context }) => ({ environment: context.environment })),
@@ -1010,25 +1023,8 @@ export const dashboardRouter = {
       }
       return result;
     }),
-    /**
-     * Redrive a bounded page of the dead letters one filter selects.
-     *
-     * Every result is reported, including a source PostgreSQL refused, so an operator reads what
-     * the batch actually did rather than a count that hides the refusals inside it.
-     */
-    redriveDeadLetters: mutationProcedure
-      .input(redriveDeadLettersInput)
-      .handler(async ({ context, input }) => {
-        if (!context.taskController?.redriveDeadLetters) {
-          throw actionUnavailable("redriveDeadLetters");
-        }
-        return context.taskController.redriveDeadLetters(
-          { queue: input.queue, taskType: input.taskType, tags: input.tags },
-          input.limit,
-          input.cursor,
-          auditWithOccurredAt(input.audit, context.authenticatedActor),
-        );
-      }),
+    redriveDeadLetters: redrivePage("redriveDeadLetters"),
+    previewRedriveDeadLetters: redrivePage("previewRedriveDeadLetters"),
     /**
      * Cancel one task group through `Admin.cancelTaskGroup`.
      *

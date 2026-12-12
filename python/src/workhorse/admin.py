@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
@@ -39,6 +40,7 @@ from ._task_groups import (
 )
 from ._telemetry import emit_log as _emit_log, record_redrive as _record_redrive
 from .errors import (
+    NameSizeLimitError,
     PurgeIdempotencyConflictError,
     RedriveIdempotencyConflictError,
     _translate_database_error,
@@ -1682,6 +1684,16 @@ def _raise_admin_error(error: Exception) -> NoReturn:
         raise translated from error
     sqlstate = getattr(error, "sqlstate", None) or getattr(error, "code", None)
     details = _database_details(error)
+    if sqlstate == "P0001":
+        source = details.get("redriveSourceTaskId")
+        size = details.get("actualBytes")
+        if (
+            isinstance(source, str)
+            and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", source)
+            and isinstance(size, int)
+            and size > 256
+        ):
+            raise NameSizeLimitError("task type", size, 256, source) from error
     if sqlstate == "P1002":
         raise RedriveIdempotencyConflictError(details) from error
     if sqlstate == "P1006":

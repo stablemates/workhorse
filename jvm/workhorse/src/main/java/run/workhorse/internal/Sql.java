@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -23,6 +24,7 @@ import run.workhorse.DependencyLimitExceededException;
 import run.workhorse.EnqueueIdempotencyConflictException;
 import run.workhorse.FastTierUnsupportedException;
 import run.workhorse.IsolationLevelException;
+import run.workhorse.NameSizeLimitException;
 import run.workhorse.PurgeIdempotencyConflictException;
 import run.workhorse.RedriveIdempotencyConflictException;
 import run.workhorse.TaskGroupClosedException;
@@ -184,6 +186,16 @@ public final class Sql {
       return new DatabaseException(message, null, error);
     }
     return switch (sqlState) {
+      case "P0001" -> {
+        Map<String, @Nullable Object> fields = details(error);
+        if (fields.get("redriveSourceTaskId") instanceof String source
+            && source.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+            && fields.get("actualBytes") instanceof Long size
+            && size > 256) {
+          yield new NameSizeLimitException("task type", size, 256, UUID.fromString(source));
+        }
+        yield new DatabaseException(message, sqlState, error);
+      }
       case "P1001" -> new EnqueueIdempotencyConflictException(details(error));
       case "P1002" -> new RedriveIdempotencyConflictException(details(error));
       case "P1003" -> new DependencyCycleException(details(error));
