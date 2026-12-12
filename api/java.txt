@@ -234,6 +234,30 @@ run.workhorse.CheckpointOptions: public final int hashCode()
 run.workhorse.CheckpointOptions: public final java.lang.String toString()
 run.workhorse.CheckpointOptions: public static run.workhorse.CheckpointOptions input(@Nullable java.lang.Object)
 
+@NullMarked public record run.workhorse.CheckpointPermit(java.lang.String budget, int cost)
+run.workhorse.CheckpointPermit: public CheckpointPermit(java.lang.String)
+run.workhorse.CheckpointPermit: public CheckpointPermit(java.lang.String, int)
+run.workhorse.CheckpointPermit: public final boolean equals(java.lang.Object)
+run.workhorse.CheckpointPermit: public final int hashCode()
+run.workhorse.CheckpointPermit: public final java.lang.String toString()
+run.workhorse.CheckpointPermit: public int cost()
+run.workhorse.CheckpointPermit: public java.lang.String budget()
+
+@NullMarked public final class run.workhorse.CheckpointPermitConfigurationException extends run.workhorse.WorkhorseException
+run.workhorse.CheckpointPermitConfigurationException: public CheckpointPermitConfigurationException(java.lang.String, java.lang.String, int, java.lang.String)
+run.workhorse.CheckpointPermitConfigurationException: public int cost()
+run.workhorse.CheckpointPermitConfigurationException: public java.lang.String budget()
+run.workhorse.CheckpointPermitConfigurationException: public java.lang.String name()
+run.workhorse.CheckpointPermitConfigurationException: public java.lang.String operation()
+run.workhorse.CheckpointPermitConfigurationException: public java.lang.String reason()
+
+@NullMarked public final class run.workhorse.CheckpointPermitConflictException extends run.workhorse.ConflictException
+run.workhorse.CheckpointPermitConflictException: public CheckpointPermitConflictException(java.lang.String, java.lang.String, int)
+run.workhorse.CheckpointPermitConflictException: public int cost()
+run.workhorse.CheckpointPermitConflictException: public java.lang.String budget()
+run.workhorse.CheckpointPermitConflictException: public java.lang.String getMessage()
+run.workhorse.CheckpointPermitConflictException: public java.lang.String reason()
+
 @NullMarked public final class run.workhorse.CheckpointValueSizeLimitException extends run.workhorse.WorkhorseException
 run.workhorse.CheckpointValueSizeLimitException: public CheckpointValueSizeLimitException(java.lang.String, long, long)
 run.workhorse.CheckpointValueSizeLimitException: public java.lang.String checkpointName()
@@ -588,6 +612,7 @@ run.workhorse.HandlerContext: public abstract run.workhorse.TaskGroupContext tas
 run.workhorse.HandlerContext: public abstract run.workhorse.TaskProgress setProgress(@Nullable java.lang.Object)
 run.workhorse.HandlerContext: public abstract void sleep(java.lang.String, java.time.Duration)
 run.workhorse.HandlerContext: public abstract void sleepUntil(java.lang.String, java.time.Instant)
+run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T checkpoint(java.lang.String, java.lang.reflect.Type, @Nullable run.workhorse.CheckpointOptions, run.workhorse.CheckpointPermit, java.util.concurrent.Callable<T>)
 run.workhorse.HandlerContext: public default java.util.Optional<java.time.Instant> cooldown(java.lang.String, java.time.Duration)
 
 @NullMarked public record run.workhorse.HumanWait(java.util.UUID taskId, java.lang.String queue, java.lang.String taskType, java.lang.String name, int attempt, java.time.Instant createdAt, java.time.Instant deadlineAt, @Nullable java.lang.Object context)

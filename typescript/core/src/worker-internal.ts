@@ -48,6 +48,7 @@ export type WorkerOperationName = (typeof WORKER_OPERATIONS)[number];
 export const workerCheckpointsRead = Symbol("workhorse.worker.checkpoints-read");
 export const workerProgressRead = Symbol("workhorse.worker.progress-read");
 export const workerCooldown = Symbol("workhorse.worker.cooldown");
+export const workerCheckpointPermit = Symbol("workhorse.worker.checkpoint-permit");
 export const workerWaitsRead = Symbol("workhorse.worker.waits-read");
 
 /**

@@ -258,7 +258,7 @@ async function runOperationOnce(options: {
           counters.checkpointOperations += 1;
           return operation.value;
         },
-        operation.input === undefined ? {} : { input: operation.input },
+        { input: operation.input, permit: operation.permit },
       );
     case "sleep":
       await context.sleep(operation.name, operation.durationMs);

@@ -22177,7 +22177,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           },
@@ -24704,7 +24704,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           },
@@ -24793,7 +24793,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           },
@@ -24878,7 +24878,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           },
@@ -24963,7 +24963,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           },
@@ -25048,7 +25048,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           },
@@ -25146,7 +25146,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           }
@@ -25227,7 +25227,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           }
@@ -25303,7 +25303,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           }
@@ -25379,7 +25379,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 122
+                "schemaVersion": 123
               }
             }
           }
@@ -26194,6 +26194,451 @@
                 "code": "BAD_REQUEST",
                 "status": 400,
                 "message": "Cannot redrive task 5cb86344-f58f-4f83-9b20-257000000001: its task type exceeds 256 UTF-8 bytes."
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-permit",
+      "seed": [
+        {
+          "id": "sync-permit-budget",
+          "sql": "SELECT budget_name FROM workhorse.sync_budgets_v1($1::text, $2::jsonb, false)",
+          "parameters": [
+            "permit",
+            [
+              {
+                "name": "provider",
+                "rate": {
+                  "limit": 1,
+                  "intervalMs": 60000,
+                  "burst": 5
+                }
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "budget_name": "provider"
+              }
+            ]
+          }
+        },
+        {
+          "id": "enqueue-permit-task",
+          "sql": "SELECT task_id::text AS id FROM workhorse.enqueue_many_v1($1::jsonb)",
+          "parameters": [
+            [
+              {
+                "queue": "permit",
+                "type": "translate",
+                "payload": {
+                  "text": "private"
+                },
+                "sensitivePayloadKeys": [
+                  "text"
+                ]
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "id": {
+                  "$type": "uuid"
+                }
+              }
+            ]
+          },
+          "capture": {
+            "permitTask": "0.id"
+          }
+        },
+        {
+          "id": "claim-permit-task",
+          "sql": "SELECT jsonb_build_object('fence', fence_token) AS value FROM workhorse.claim_v1($1::text, $2::text, $3::integer)",
+          "parameters": [
+            "permit",
+            "permit-worker",
+            30000
+          ],
+          "expect": {
+            "rows": [
+              {
+                "value": {
+                  "fence": {
+                    "$type": "integer"
+                  }
+                }
+              }
+            ]
+          },
+          "capture": {
+            "permitFence": "0.value.fence"
+          }
+        },
+        {
+          "id": "cooldown-permit-budget",
+          "sql": "SELECT status FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
+          "parameters": [
+            {
+              "$ref": "permitTask"
+            },
+            "permit-worker",
+            {
+              "$ref": "permitFence"
+            },
+            "provider",
+            60000
+          ],
+          "expect": {
+            "rows": [
+              {
+                "status": "applied"
+              }
+            ]
+          }
+        },
+        {
+          "id": "suspend-for-permit",
+          "sql": "SELECT status FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, NULL, $5::text, $6::integer, true)",
+          "parameters": [
+            {
+              "$ref": "permitTask"
+            },
+            "permit-worker",
+            {
+              "$ref": "permitFence"
+            },
+            "translate",
+            "provider",
+            3
+          ],
+          "expect": {
+            "rows": [
+              {
+                "status": "scheduled"
+              }
+            ]
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "id": "suspended-detail",
+          "procedure": "taskDetail",
+          "mode": "redact-error-stacks",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "permitTask"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "permit-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "15"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "checkpoint_permit_scheduled",
+                    "attempt": 1,
+                    "details": {
+                      "cost": 3,
+                      "name": "translate",
+                      "budget": "provider",
+                      "wake_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "15",
+                      "denial_count": 1
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": null,
+                  "runtime": {
+                    "error": null,
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "scheduled",
+                    "attempt": 1,
+                    "readyAt": null,
+                    "waitName": "permit:15",
+                    "workerId": null,
+                    "expiresAt": null,
+                    "acquiredAt": null,
+                    "fenceToken": "0",
+                    "heartbeatAt": null,
+                    "cancellation": null,
+                    "attemptStartedAt": {
+                      "$type": "timestamp"
+                    },
+                    "attemptTimeoutAt": null,
+                    "checkpointPermit": {
+                      "cost": 3,
+                      "name": "translate",
+                      "budget": "provider",
+                      "wakeAt": {
+                        "$type": "timestamp"
+                      },
+                      "denialCount": 1
+                    }
+                  }
+                },
+                "payload": {},
+                "attempts": [],
+                "identity": {
+                  "id": {
+                    "$ref": "permitTask"
+                  },
+                  "type": "translate",
+                  "queue": "permit",
+                  "state": "scheduled",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": true,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "suspending-worker",
+          "procedure": "tasks",
+          "request": {
+            "json": {
+              "worker": "permit-worker",
+              "queue": "permit"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "permit",
+                "tasks": [
+                  {
+                    "id": {
+                      "$ref": "permitTask"
+                    },
+                    "tags": [],
+                    "type": "translate",
+                    "wait": null,
+                    "keyed": false,
+                    "queue": "permit",
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "scheduled",
+                    "wakeAt": null,
+                    "attempt": 1,
+                    "priority": 0,
+                    "waitName": "permit:15",
+                    "workerId": null,
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "humanWait": null,
+                    "updatedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durability": null,
+                    "finishedAt": null,
+                    "signalWait": null,
+                    "enqueueMode": null,
+                    "maxAttempts": 25,
+                    "retryPolicy": null,
+                    "cancellation": null,
+                    "errorMessage": null,
+                    "lastWorkerId": "permit-worker",
+                    "blockedReason": null,
+                    "prerequisiteTaskIds": []
+                  }
+                ],
+                "total": 1,
+                "filter": "all",
+                "search": null,
+                "worker": "permit-worker",
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "permit-events",
+          "procedure": "events",
+          "request": {
+            "json": {
+              "taskId": {
+                "$ref": "permitTask"
+              },
+              "types": [
+                "checkpoint_permit_scheduled",
+                "checkpoint_permit_elapsed"
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "count": "none",
+                "total": 1,
+                "events": [
+                  {
+                    "id": {
+                      "$type": "string"
+                    },
+                    "kind": "event",
+                    "type": "checkpoint_permit_scheduled",
+                    "queue": "permit",
+                    "taskId": {
+                      "$ref": "permitTask"
+                    },
+                    "attempt": 1,
+                    "details": {
+                      "cost": 3,
+                      "name": "translate",
+                      "budget": "provider",
+                      "wake_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "15",
+                      "denial_count": 1
+                    },
+                    "recordId": {
+                      "$type": "uuid"
+                    },
+                    "taskType": "translate",
+                    "workerId": null,
+                    "durationMs": null,
+                    "fenceToken": null,
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    },
+                    "errorMessage": null
+                  }
+                ],
+                "window": "1h",
+                "hasMore": false,
+                "pageSize": 50,
+                "rangeEnd": {
+                  "$type": "timestamp"
+                },
+                "retention": {
+                  "taskEventDays": 14,
+                  "attemptHistoryDays": 14
+                },
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "rangeStart": {
+                  "$type": "timestamp"
+                },
+                "windowSeconds": 3600
               }
             }
           }

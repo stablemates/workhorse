@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 122 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 123 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 122 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 123 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0123`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0124`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 122.
+- An installed version below the baseline 6 or above the current 123.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -140,9 +140,12 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 121 and newer inside the major line, and client protocol 5 only. Version 122
-validates the worker name constraint. The floor is 121, which adds `register_worker_v2` for
-worker names. Version 119 adds the [cost of a named budget](data-model.md#naming-a-budget-on-a-task)
+schema versions 123 and newer inside the major line, and client protocol 5 only. Version 123 is
+the installed version and the floor. Migration 0124 adds `checkpoint_permit_v1`, which every SDK
+catalogue names, and `dashboard_checkpoint_permit_v1` for [permit suspensions](data-model.md#task_permit_suspension)
+([ADR 0137](../decisions/0137-charge-a-named-budget-before-a-checkpoint-operation.md)).
+Version 121 adds `register_worker_v2` for worker names. Version 122 validates the name constraint.
+Version 119 adds the [cost of a named budget](data-model.md#naming-a-budget-on-a-task)
 and `budget_status_v2`. Version 120 validates the checks on `task` and `task_runtime`.
 The floor prevents an older database from ignoring the cost that an SDK sends.
 Version 118 identifies the source of a redrive refusal and checks the task type in a dry run.
@@ -334,7 +337,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 121, includes it.
+Thus workers require schema version 54 or newer. The current floor, 123, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -349,7 +352,8 @@ The retry-delay argument has these other meanings:
 #### Conflict classes
 
 The terminal classes are `CheckpointConflictError`, `CheckpointInputConflictError`,
-`WaitConflictError`, `ChildConflictError`, and `HumanWaitConflictError`. `ChildConflictError`
+`CheckpointPermitConflictError`, `WaitConflictError`, `ChildConflictError`, and
+`HumanWaitConflictError`. `ChildConflictError`
 includes a changed child set. `CheckpointInputConflictError` occurs when a checkpoint name is stored
 with the fingerprint of a different input
 ([Data model: `task_checkpoint`](data-model.md#task_checkpoint)). A checkpoint call raises it
@@ -379,6 +383,34 @@ records the name of the conflict. Its fields `message` and `stack` stay those of
 - Go finds a wrapped `*CheckpointInputConflictError` with `errors.As` and records the name
   `CheckpointInputConflictError`. It is a separate type, so `errors.As` does not match it as a
   `*CheckpointConflictError`.
+
+#### Checkpoint permit decisions
+
+For [checkpoint permits](data-model.md#checkpoint-permits), `own_budget` gives a terminal
+`CheckpointPermitConflictError`. The worker uses the same cause checks and `fail_v2` override of
+`-1` as for an oversized value. `CheckpointPermitConfigurationError` uses the retry policy
+instead (NULL override). Cancellation, expiry and loss of ownership keep their usual precedence.
+See [SDK differences](../parity.md#checkpoint-permits) for the native errors and calls.
+
+The worker must confirm autocommit or its own `COMMIT` before it calls the operation. A row in
+a caller's transaction is not confirmation. Only a known rollback allows a bounded resend.
+If the decision is `stale` or the commit result is unknown, the worker stops new permit requests
+in this activation. It neither repeats the request nor invokes the operation. The worker can stop
+permit requests on any decision error. A lost reply can hide a suspension or a charge.
+It does not revoke a confirmed grant for another operation that is running under a valid fence.
+Unsupported transports, an unexpected status or an invalid row never authorize a call.
+
+On every exit, the worker waits for the pending decision. A stored failure replaces a normal
+return even if the handler caught the failure. It does not replace a handler error or a private
+suspension signal that escapes the handler. A propagated signal does not cause a
+`workhorse.handler.signal_swallowed` warning. The worker checks ownership through
+[fenced settlement](lifecycle.md#permit-suspension) and reconciles a refused write. If the commit
+result is unknown and no lifecycle outcome takes precedence, the retry policy applies. The SDKs
+do not require a common transport error type.
+
+Upgrade all handlers that can run the task before relying on permits. An older handler can ignore
+the option even on an upgraded database. PostgreSQL cannot identify a batch handler from a claim.
+The worker must reject batch and fast-tier calls before SQL.
 
 #### Oversized checkpoint values
 
@@ -528,9 +560,10 @@ The replay gives the handler a `HandlerContext` that reads only `state`:
 1. A stored checkpoint returns its `value`, and its operation does not run.
 2. A stored wait, signal, human decision, or terminal child returns as a live worker returns it. A
    pending boundary stops the replay with outcome `suspended`.
-3. A name that `state` does not hold is new. A new checkpoint runs its operation, and later calls
-   with that name return its value. A new wait, signal, human decision, or child stops the replay
-   with outcome `suspended`.
+3. A name that `state` does not hold is new. A new ordinary checkpoint runs its operation, and
+   later calls with that name return its value. Offline replay refuses a new permitted operation,
+   even with `allowNew`, because it cannot charge a budget. A new wait, signal, human decision,
+   or child stops the replay with outcome `suspended`.
 4. `getCheckpoint` and `getWait` mark a stored name as replayed. They never mark a name as new.
 5. `getProgress` returns the last value that `setProgress` gave in the replay, or null.
    `taskGroup.get` returns null, and `taskGroup.add` rejects with a `TypeError`.
@@ -1007,8 +1040,8 @@ through a cached check for each queue instead. Thus a warm enqueue sends only `e
 `serialize_request` in `_protocol.py` refuses an option, the call raises `ValueError` and sends no
 statement. PostgreSQL checks the other limits.
 
-`python/src/workhorse/_protocol.py` accepts schema version 99 or newer and client protocol 5. Before
-the mutating statement, it refuses an unreadable, missing, older, or newer schema.
+`python/src/workhorse/_protocol.py` accepts schema version 123 or newer and client protocol 5. Before
+the mutating statement, it refuses an unreadable, missing or older schema.
 
 `python/src/workhorse/_statements.py` owns each statement in `STATEMENTS`, with explicit Psycopg and
 asyncpg parameter dialects.

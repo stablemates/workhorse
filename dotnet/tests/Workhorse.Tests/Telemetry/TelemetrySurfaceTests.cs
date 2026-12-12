@@ -112,6 +112,7 @@ public sealed class TelemetrySurfaceTests
     [
         "workhorse.cancel.accepted",
         "workhorse.checkpoint.name",
+        "workhorse.checkpoint.permit.cost",
         "workhorse.checkpoint.status",
         "workhorse.child.count",
         "workhorse.child.name",

@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 122. It owns one question: which language can use which capability today. What each
+version 123. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -136,6 +136,7 @@ telemetry, and graceful shutdown.
 | Cooperative cancellation delivery                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Notification-assisted dispatch with polling                 | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Durable checkpoints (handler context)                       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Checkpoint permits                                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Checkpoint input check                                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Durable timers (`sleep` / `sleepUntil`)                     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Signal and human-decision waits                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -222,6 +223,214 @@ continue until the shutdown deadline. See [worker registration logs](architectur
 The guards differ because each SDK owns its run and stop tasks. They do not order writes from
 independent objects. Give old SDKs and direct SQL callers distinct IDs, or stop the old owner
 and wait for all its writes before reuse, including after rollback. See [ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md).
+
+## Checkpoint permits
+
+All seven workers use the same [permit decision](architecture/data-model.md#checkpoint-permits)
+and [suspension rules](architecture/lifecycle.md#permit-suspension). Only a full-tier handler
+outside a batch can request a permit. A claim of several tasks does not imply a batch handler.
+Upgrade every handler that can run the task. An older handler can ignore the option.
+
+The calls differ to preserve existing signatures and input options. `CheckpointPermit` supplies
+the budget and cost. Omit the cost for 1 token. Each SDK requires an integer from 1 through
+1,000,000. A null cost is invalid except for the Go pointer that indicates omission. Python and
+Ruby reject booleans. All workers validate arguments before a local lease check, even for a caller
+that joins an operation.
+
+| Language   | Call with a permit                                                                                        | Defaults and input                                                                                                                                                                                               |
+| ---------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript | `checkpoint(name, operation, { input, permit })`                                                          | Operations that return a value or `void` accept `{ budget, cost? }`. Omit `input` for no fingerprint.                                                                                                            |
+| Python     | `checkpoint(name, operation, input, permit=permit)`                                                       | Sync and async use a keyword-only `permit`, default `None`. Use `CheckpointPermit(budget, cost=1)`. Omitted input differs from `None`. Both batch contexts reject permits.                                       |
+| Go         | `CheckpointWithPermit(name, operation, permit, options...)`                                               | `CheckpointPermit{Budget: budget, Cost: &cost}` uses `*int`. A nil pointer means 1. `CheckpointOptions{input}` stays valid. Nil input omits the digest. Use `json.RawMessage("null")` for JSON null.             |
+| Rust       | `checkpoint_with_permit(name, permit, op)` or `checkpoint_with_input_and_permit(name, input, permit, op)` | Use `CheckpointPermit::new(budget)` and optional `.with_cost(cost)` with `u32`. Only the second method fingerprints an input.                                                                                    |
+| Ruby       | `checkpoint(name, input: value, permit: permit) { … }`                                                    | Use `CheckpointPermit.new(budget: budget, cost: 1)`. The default permit is `nil`. Omitted input differs from `nil`. The batch wrapper has no permit option.                                                      |
+| Java       | `checkpoint(name, type, options, permit, operation)`                                                      | Use `new CheckpointPermit(budget)` or `new CheckpointPermit(budget, cost)`. `TaskContext` implements the call. The default on `HandlerContext` throws `UnsupportedOperationException` for other implementations. |
+| Kotlin     | `checkpoint<T>(name, permit, options) { … }`                                                              | Options default to null. The suspend function uses the Java value and the five-argument method through the coroutine bridge.                                                                                     |
+| C#         | `CheckpointAsync<T>(name, options, permit, operation)`                                                    | Use `new CheckpointPermit(budget)` for one token or `new CheckpointPermit(budget, cost)` for an `int` cost. The operation receives a `CancellationToken`. The batch interface does not change.                   |
+
+On the JVM and .NET, null options mean no input. An options object with null input means JSON
+null. In each SDK, only two different supplied fingerprints conflict. When valid calls for one
+name overlap in one activation, the first call chooses the permit or none. Other compatible
+calls share its outcome without another charge.
+
+On one thread or event loop, calls register in the order they enter the checkpoint method.
+Concurrent calls on separate threads can register in either order. In Kotlin, the order of
+suspend calls is their entry order before dispatch to virtual threads. A direct `ctx.java` call
+has no defined order relative to a suspend call. In Rust, the first poll counts, not the creation
+of the future. Async Python computes fingerprints on bridge threads without changing registration
+order.
+
+Cancellation can stop an ordinary caller that joins a permitted call or a permitted caller that
+joins an ordinary call. The cancelled caller does not take over or start another operation.
+When the worker stops permit requests, callers that joined a pending call stop waiting promptly
+if either call uses a permit. In Rust, once any caller uses a permit, this applies to all callers
+that wait for the same operation.
+When neither call has a permit, each SDK keeps its usual cancellation behavior.
+In async Python and Kotlin, a retry after an operation fails starts a new call. A caller that
+joined the failed call still receives its error, even if the retry starts first.
+
+Wait for every checkpoint before the handler returns. In an async handler, await each call.
+The worker waits for pending permit decisions, but that does not guarantee that a detached
+callback finishes or saves its result. No SDK supports detached callbacks.
+
+**Argument and tier checks.** A valid permit cannot enable checkpoints on the fast tier.
+TypeScript, Python, Go and Ruby report `FastTierUnsupportedError`. Rust uses that name on a
+`HandlerError`. Java, Kotlin and C# report `FastTierUnsupportedException`.
+
+- TypeScript rejects invalid names and permit shapes with `TypeError` and invalid costs with
+  `RangeError`. The batch type rejects `permit` in an options literal. A shared `CheckpointOptions`
+  variable can contain a permit. The batch call then throws `TypeError` before a database query.
+- Python uses `TypeError` for the wrong type and `ValueError` for an invalid value. Both sync and
+  async batch contexts reject the keyword with `TypeError`. Ruby uses `ArgumentError` for invalid
+  arguments and for a permit in a batch.
+- Go returns an error for invalid arguments. Its batch type has no `CheckpointWithPermit` method.
+  The worker also rejects a call on the underlying batch member. Rust returns an unnamed
+  `HandlerError` for invalid arguments. Its batch type has no permit methods.
+- The JVM constructor throws `IllegalArgumentException` for an invalid budget or cost. The .NET
+  constructor throws `ArgumentException` for an invalid budget and `ArgumentOutOfRangeException`
+  for an invalid cost. Neither batch interface has a permit overload. The underlying JVM context
+  also checks for a batch and throws `UnsupportedOperationException`. The .NET guard throws
+  `NotSupportedException`.
+
+**Errors.** `CheckpointPermitConflictError` carries `own_budget`.
+`CheckpointPermitConfigurationError` carries `missing_budget`, `no_rate` or `over_burst`.
+If either escapes the handler, the worker checks wrapped causes too. It sends `-1` to `fail_v2`
+to stop retries for the conflict. For the configuration error it sends SQL `NULL` to use the
+task retry policy, even with a custom worker delay. A changed input keeps its separate conflict error.
+
+The text of a permit error can differ by SDK, even in a task failure.
+Use the error type and the reason, when available, not the error text.
+
+- The errors identify the checkpoint, budget, cost and reason. TypeScript uses `checkpointName`:
+  `error.name` identifies the error type. Python uses `name`. Both derive the errors from
+  `WorkhorseError`. Ruby uses the same suffix under `Stablemates::Workhorse`. Its `reason` is a
+  `Symbol`, for example `:own_budget`.
+- Go returns pointers to these errors. The JVM and .NET use `CheckpointPermitConflictException`
+  and `CheckpointPermitConfigurationException`. The configuration exception derives directly
+  from `WorkhorseException` in both SDKs. Its `operation()` (JVM) or `Operation` (.NET) is `checkpoint`.
+- Rust exposes `name`, `budget`, `cost` and `reason` on `Error::CheckpointPermitConflict` and
+  `Error::CheckpointPermitConfiguration`. The checkpoint call returns a `HandlerError` with the
+  error name and text, not those four fields.
+
+**Commit confirmation.** An open application transaction cannot authorize an operation.
+
+- TypeScript requires a root queue whose database passes `instanceof Pool` for the SDK's `pg.Pool`.
+  The connection must be idle. A `Queryable`, a `connect` method or a heartbeat pool alone is
+  insufficient. `Queue.forDatabase` and `adapter.forTransaction` cannot supply permits. A custom
+  `WorkerQueueApi` must implement `checkpointPermit` and return only committed results. Without it,
+  the call fails with `TypeError`. Offline `replayHandler` checks stored inputs but raises
+  `HandlerReplayError` instead of starting a new permitted operation.
+- Python accepts only its built-in worker pool executors, not a custom executor. It requires an
+  idle psycopg connection with autocommit or an asyncpg connection outside a transaction.
+  Ruby requires an idle `PG::Connection`. Go takes an idle connection from the
+  worker's `*pgxpool.Pool`. A caller's transaction or an arbitrary executor cannot replace it.
+- On the JVM, use a worker pool that supplies idle connections and exposes the pgjdbc transaction
+  state. Do not use a `DataSource` bound to an application transaction. The worker checks the state
+  before and after each permit decision and permitted save. It also checks the deferred queue tier
+  read if a permitted checkpoint triggers it. If an idle connection has autocommit off, the worker
+  enables it for the statement and then restores the previous setting.
+- Rust checks the connection before each permit decision and each permitted save. It runs a
+  separate `DO` block that can commit only its own empty transaction, not an application transaction.
+  The worker role needs `USAGE` on the `plpgsql` language. If the check fails, the worker discards
+  the connection and returns an error.
+- .NET opens a connection from the worker's `NpgsqlDataSource` outside any ambient transaction.
+  By default, Npgsql resets the connection on return to the pool. The default Go and Python pools
+  also discard or reset connections with open transactions.
+
+Commit or roll back each transaction before you return a connection to a worker pool.
+In TypeScript (`pg.Pool`) and Ruby (`ConnectionPool`), the worker checks the transaction state
+for the permit request, but not for later saves, task settlement or claims. If the application
+returns a connection with an open transaction, those writes can appear to succeed and then roll back.
+This applies to both ordinary and permitted checkpoint saves. The permit charge stays committed.
+
+**Decision errors.** If the result is `stale` or the commit result is unknown, the worker stops
+permit requests for this activation. It neither starts the operation nor repeats the request.
+Only a known rollback allows a bounded resend. Workers can stop permit requests on any decision
+error. An unknown commit result alone does not block unrelated ordinary checkpoints or cancel
+a callback that already runs under a valid fence. A lifecycle outcome, explicit caller cancellation or dropping the handler or its
+future can still stop that callback.
+If its fenced save succeeds, the initiating caller receives the saved value. The stored failure
+of the other decision still prevents normal task completion.
+
+On every handler exit, the worker waits for the pending decision. A stored failure replaces a
+normal return even if the handler caught it. The worker keeps a handler error or a private
+suspension signal that escapes the handler. A propagated signal does not cause a
+`workhorse.handler.signal_swallowed` warning. The usual lifecycle rules take precedence.
+
+The worker uses fenced settlement and checks ownership if PostgreSQL refuses a write.
+TypeScript also checks `expire_owned_v1` before it fails the task. It can share an expiry check
+already in progress. Rust calls `expire_owned_once` for an uncertain decision if no rejection,
+expiry or cancellation already decides the outcome. If ownership still holds, the retry policy
+applies to an unknown commit result.
+The worker can report a native driver error or an SDK error. There is no common transport error type.
+
+TypeScript, Python, Ruby, the JVM and .NET can stop permit requests after a query or result check
+fails. Go retries only a confirmed deadlock within its retry limit. A remaining query error or an
+invalid reply stops new permit requests without cancelling the handler context. Rust keeps
+admission open after a pool error or a PostgreSQL error that
+confirms rollback. A SQLSTATE alone does not prove rollback. These checks do not make an
+unconfirmed charge safe to repeat.
+
+**Ownership and cancellation.** After a `stale` permit decision or a stale permitted save, the
+worker starts no new checkpoint callback under that fence, even an ordinary one. Catching the
+error does not change this rule. TypeScript, Go and Rust cancel the activation. Python, Ruby,
+the JVM and .NET refuse new callbacks without cancelling the handler. This rule does not change
+how an SDK handles a stale save on an ordinary checkpoint alone.
+
+Stored reads and saves that already committed can still be visible. If the worker learns about
+a stale fence as a save commits, SDKs can differ on whether the caller sees a value or an error.
+In Go, an ordinary lookup that is still in progress can return a context cancellation or a
+driver error instead of a stored value. In TypeScript, a caller that joins a pending permitted
+call checks the lease before it compares inputs. A stale fence or another lifecycle outcome can
+therefore reach the caller before an input conflict. An unknown commit result alone does not
+hide an input conflict from an ordinary caller.
+
+TypeScript, Python and Go use `CheckpointLeaseLostError`. Go unwraps it to `ErrLeaseLost`. Ruby uses
+`LeaseLostError`, Rust uses `Error::LeaseLost`, and the JVM and .NET use `LeaseLostException`.
+Lease error details vary by SDK. For example, Go can report the name of the checkpoint that
+lost the lease. Python can report the name of the later checkpoint that the worker refused.
+If a lifecycle outcome precedes a stale permit result, a caller can receive the lifecycle error
+or the SDK's lease loss error. Go keeps the first cause of context cancellation. The usual
+lifecycle rules still control settlement. A shutdown abort stops callers that wait for admission
+or for outstanding saves. The drain has no timeout of its own.
+
+After a shutdown abort, the worker starts no new callback. A value that a callback already returned
+uses the usual fenced save. This save is not a new admission. Cancellation can still prevent it.
+
+- Python propagates async cancellation through the bridge to callers that wait for admission and
+  to running operations. Async cancellation can discard a result.
+- Go can cancel the wait for a pool connection. After it sends the permit query, it waits for the
+  result before settlement even if the handler context is cancelled. A `scheduled` or `stale`
+  decision cancels that context. Go uses it for ordinary and permitted saves, so shutdown can
+  prevent the save. Ruby uses cooperative cancellation. .NET uses its cancellation
+  token. Cancellation of one caller does not cancel the activation or prove that SQL rolled back.
+- Rust does not let a caller take over after the initiating future drops if any call involved a
+  permit. If the channel closes while the activation remains live, callers receive an unnamed
+  `HandlerError` with the text `Checkpoint initiator was dropped`, not a typed cancellation.
+  Shutdown can drop a pending callback but preserves a result that is already ready for the
+  fenced save. A dropped waiter releases its place. The activation processes pending SQL.
+- Kotlin cancellation wakes callers that wait for admission or saves. It does not interrupt JDBC.
+  The worker checks cancellation before it calls the operation. If the operation returns a value,
+  the bridge lets the save finish before it reports coroutine cancellation.
+
+**Dashboard detail.** TypeScript and Python type the optional `current.runtime.checkpointPermit`
+field. Go adds `DashboardTaskDetailWithPermit` and keeps `DashboardTaskDetail` unchanged. The other
+hosts forward the JSON. See [task detail](architecture/dashboard.md#task-detail) for the wire fields.
+
+**Worker logs.** Each worker uses its configured sink for one `DEBUG` record,
+`workhorse.task.checkpoint_permit`, per initiating call with a final confirmed decision. There is
+no record for `denied` alone or for a caller that joins. The [log attributes](architecture/telemetry.md#debug-event-names)
+are the same.
+
+If the handler catches a recorded suspension and returns normally, the worker warns with
+`workhorse.handler.signal_swallowed`. A `stale` heartbeat can win before the worker receives
+`scheduled`. TypeScript and Python also check the recorded `scheduled` decision. Ruby, the JVM
+and .NET include the recorded release in the suspension check, even if another outcome won.
+Go and Rust set a suspension flag before they cancel the handler. In Go, if a worker stop wins
+the race with an ordinary suspension, it can suppress the warning. A confirmed `scheduled`
+permit decision still counts as a recorded suspension. A lost reply alone does not.
+See [worker log differences](#worker-log-differences) for errors that wrap
+the suspension signal.
 
 ## Reporter callback failures
 
@@ -675,6 +884,7 @@ and carries one JSON `Hash`, so any SDK can enqueue or handle it.
 | Recurring schedule definition sync           | Native only | Native only             |
 | Cooperative cancellation delivery            | Native only | Native only             |
 | Durable checkpoints (handler context)        | Native only | Native only             |
+| Checkpoint permits                           | Native only | Native only             |
 | Durable timers (`sleep` / `sleepUntil`)      | Native only | Native only             |
 | Signal and human-decision waits              | Native only | Native only             |
 | Linked child fan-out and result join         | Native only | Native only             |
@@ -860,7 +1070,10 @@ the burst gives the same database error, not a name size error. An exact replay 
 See [ADR 0136](decisions/0136-charge-the-full-cost-of-a-named-budget-at-claim.md).
 
 Only TypeScript reports `waitingForTokens` and `aboveBurst` as typed fields in `Queue.budgetStatuses`
-and `Queue.health()`. Only its `Admin.getTask` returns `TaskSnapshot.budget` and `TaskSnapshot.budgetCost`.
+and `Queue.health()`. Its `budget_status_v2` read includes token waits and costs above the burst in
+`blockedReady` even when the budget is not saturated. The older `budget_status_v1` counts blocked
+tasks only when the budget is saturated. Only the TypeScript `Admin.getTask` returns
+`TaskSnapshot.budget` and `TaskSnapshot.budgetCost`.
 For a task with a budget, `workhorse admin task <task-id> --json` includes both fields. The text
 output omits them. In offline child replay, `replayHandler` treats an absent, null or unit stored
 cost as 1. A different cost gives a replay conflict. Offline replay cannot check the live burst.

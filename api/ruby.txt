@@ -107,6 +107,26 @@ class Stablemates::Workhorse::CheckpointInputConflictError
   def requested_fingerprint
   def stored_fingerprint
 
+class Stablemates::Workhorse::CheckpointPermit
+  superclass Data
+  members budget, cost
+  def initialize(budget:, cost: 1)
+
+class Stablemates::Workhorse::CheckpointPermitConfigurationError
+  superclass Stablemates::Workhorse::Error
+  def initialize(name, budget, cost, reason)
+  def budget
+  def cost
+  def name
+  def reason
+
+class Stablemates::Workhorse::CheckpointPermitConflictError
+  superclass Stablemates::Workhorse::ConflictError
+  def initialize(name, budget, cost)
+  def budget
+  def cost
+  def reason
+
 class Stablemates::Workhorse::CheckpointValueSizeLimitError
   superclass Stablemates::Workhorse::Error
   def initialize(name, actual_bytes, max_bytes)
@@ -276,7 +296,7 @@ class Stablemates::Workhorse::FastTierUnsupportedError
 
 class Stablemates::Workhorse::HandlerContext
   def cancellation
-  def checkpoint(name, input: NO_INPUT, &block)
+  def checkpoint(name, input: NO_INPUT, permit: nil, &block)
   def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress

@@ -1363,6 +1363,73 @@ class WorkerLogsDatabaseTest {
     return recording.logs().stream().filter(log -> value(log, Names.WORKER_ID) != null).toList();
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void logsOnePermitDecisionPerInitiatorToOneDestination(boolean supplied) {
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("vendor", null, new RateLimit(1, Duration.ofHours(1), 2))));
+    UUID id = enqueue("charge", EnqueueOptions.builder());
+    String event = "workhorse.task.checkpoint_permit";
+    KeptLogger logger = new KeptLogger();
+    try (CapturedStdout stdout = new CapturedStdout()) {
+      Worker.Builder builder =
+          worker()
+              .workerName("log-permit")
+              .environment(level("debug"))
+              .telemetry(WorkhorseTelemetry.of(OpenTelemetry.noop()));
+      if (supplied) {
+        builder.logger(logger);
+      }
+      Worker subject =
+          builder
+              .handle(
+                  "charge",
+                  Object.class,
+                  (context, payload) -> {
+                    for (int index = 0; index < 2; index++) {
+                      context.checkpoint(
+                          "purchase",
+                          String.class,
+                          CheckpointOptions.input("private-input"),
+                          new CheckpointPermit("vendor", 2),
+                          () -> "private-result");
+                    }
+                    return null;
+                  })
+              .build();
+      assertTrue(subject.runOnce());
+      List<String> records = supplied ? logger.events(event) : stdout.events(event);
+      assertTrue((supplied ? stdout.events(event) : logger.events(event)).isEmpty());
+      assertEquals(2, records.size());
+      assertTrue(records.getFirst().contains("granted"));
+      assertTrue(records.getLast().contains("existing"));
+      for (String record : records) {
+        for (String field :
+            List.of(
+                "DEBUG",
+                "Checkpoint permit decided",
+                id.toString(),
+                queueName,
+                subject.workerId(),
+                "workhorse.task.type",
+                "workhorse.checkpoint.name",
+                "purchase",
+                "workhorse.budget.name",
+                "vendor",
+                "workhorse.operation.status",
+                "workhorse.task.attempt",
+                "workhorse.checkpoint.permit.cost")) {
+          assertTrue(record.contains(field), record);
+        }
+        assertFalse(record.contains("private-"));
+        assertTrue(record.contains(supplied ? "permit.cost=2" : "permit.cost\":2"));
+      }
+      String saved = "workhorse.task.checkpoint_saved";
+      assertEquals(1, (supplied ? logger.events(saved) : stdout.events(saved)).size());
+    }
+  }
+
   /** [no logger] */
   @Test
   void aWorkerWithoutALoggerOrALogsBridgeWritesToStandardOutputOnly() {

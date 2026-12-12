@@ -884,6 +884,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "validate worker names",
     kind: "additive",
   },
+  {
+    fromVersion: 122,
+    toVersion: 123,
+    file: "0124-charge-a-named-budget-before-a-checkpoint-operation.sql",
+    description: "charge a named budget before a checkpoint operation",
+    kind: "additive",
+  },
 ];
 
 /**

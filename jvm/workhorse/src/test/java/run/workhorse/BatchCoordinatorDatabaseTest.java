@@ -108,7 +108,7 @@ class BatchCoordinatorDatabaseTest {
       this.active =
           (Worker.Active)
               constructor.newInstance(
-                  new Worker.Claimed(task, "{}", 0L, () -> false, false),
+                  new Worker.Claimed(task, "{}", 0L, permitted -> false, false),
                   null,
                   0,
                   order,

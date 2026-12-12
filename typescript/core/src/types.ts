@@ -895,8 +895,28 @@ export interface TaskCheckpoint<TValue extends Json = Json> {
   inputFingerprint: string | null;
 }
 
+export interface CheckpointPermit {
+  budget: string;
+  cost?: number;
+}
+
+export type CheckpointPermitResult =
+  | { status: "existing" | "input_conflict"; checkpoint: TaskCheckpoint }
+  | {
+      status:
+        | "stale"
+        | "own_budget"
+        | "missing_budget"
+        | "no_rate"
+        | "over_burst"
+        | "granted"
+        | "denied"
+        | "scheduled";
+    };
+
 /** Options of one handler checkpoint. */
 export interface CheckpointOptions {
+  permit?: CheckpointPermit;
   /**
    * The JSON input of the operation. If the name is stored with the fingerprint of a different
    * input, the call fails with `CheckpointInputConflictError` and the operation does not run. If

@@ -22,10 +22,11 @@ use tracing::Level;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::Layer;
 use workhorse::{
-    Admin, AdminAudit, BatchOptions, BatchResult, BulkRedriveOptions, DeadLetterFilter, Debounce,
-    DebounceSchedule, DeliveryOptions, EnqueueOptions, EnqueueOutcome, EnqueueRequest,
-    HandlerContext, HandlerError, Idempotency, Queue, QueueTier, ScheduleCatchupPolicy,
-    ScheduleDefinition, ScheduledTask, TaskGroupCallbacks, Throttle, Worker, WorkerOptions,
+    Admin, AdminAudit, BatchOptions, BatchResult, BulkRedriveOptions, CheckpointPermit,
+    DeadLetterFilter, Debounce, DebounceSchedule, DeliveryOptions, EnqueueOptions, EnqueueOutcome,
+    EnqueueRequest, HandlerContext, HandlerError, Idempotency, Queue, QueueTier,
+    ScheduleCatchupPolicy, ScheduleDefinition, ScheduledTask, TaskGroupCallbacks, Throttle, Worker,
+    WorkerOptions,
 };
 
 #[derive(Clone, Default)]
@@ -425,6 +426,170 @@ fn pool_on(url: &str) -> deadpool_postgres::Pool {
 
 fn text(value: impl ToString) -> String {
     value.to_string()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PermitCheckout {
+    Clean,
+    Open,
+    Failed,
+    OpenAtSave,
+}
+
+#[tokio::test]
+async fn permit_charge_and_save_survive_a_later_rollback() {
+    permit_checkout("permit_clean", PermitCheckout::Clean).await;
+}
+
+#[tokio::test]
+async fn permit_rejects_an_open_transaction_before_admission() {
+    permit_checkout("permit_open", PermitCheckout::Open).await;
+}
+
+#[tokio::test]
+async fn permit_discards_a_failed_transaction_before_admission() {
+    permit_checkout("permit_failed", PermitCheckout::Failed).await;
+}
+
+#[tokio::test]
+async fn permit_rejects_an_open_transaction_before_save() {
+    permit_checkout("permit_open_save", PermitCheckout::OpenAtSave).await;
+}
+
+async fn permit_checkout(name: &'static str, checkout: PermitCheckout) {
+    let Some(database) = scratch_database(name).await else { return };
+    let observer = Arc::new(database.connect().await);
+    let begin = "BEGIN; INSERT INTO workhorse.test_uncommitted VALUES (1)";
+    let charged = "SELECT EXISTS (SELECT FROM workhorse.budget_bucket
+                    WHERE budget_name = 'provider' AND tokens = 3)";
+    observer
+        .batch_execute(
+            r#"CREATE TABLE workhorse.test_uncommitted (marker int);
+               SELECT * FROM workhorse.sync_budgets_v1('test', '[
+                 {"name":"provider","rate":{"limit":5,"intervalMs":60000,"burst":5}}]');"#,
+        )
+        .await
+        .unwrap();
+    let pool = pool_on(database.url());
+    let worker = Worker::new(pool.clone(), {
+        let mut options = WorkerOptions::default();
+        options.queues = vec![name.into()];
+        options.polling_only = true;
+        options.disable_registry = true;
+        options
+    })
+    .unwrap();
+    let queue = Queue::connect(database.url(), name).await.unwrap();
+    let task = queue.enqueue("charge", &Value::Null, EnqueueOptions::default()).await.unwrap();
+    let (report, mut reports) = tokio::sync::mpsc::unbounded_channel();
+    let reader = observer.clone();
+    worker.handle("charge", move |_: Value, context: HandlerContext| {
+        let pool = pool.clone();
+        let reader = reader.clone();
+        let report = report.clone();
+        async move {
+            let _reserved = [pool.get().await.unwrap(), pool.get().await.unwrap()];
+            let connection = pool.get().await.unwrap();
+            assert_eq!(pool.status().available, 0);
+            let pid = "SELECT pg_backend_pid()";
+            let before: i32 = connection.query_one(pid, &[]).await?.get(0);
+            if matches!(checkout, PermitCheckout::Open | PermitCheckout::Failed) {
+                connection.batch_execute(begin).await?;
+                if checkout == PermitCheckout::Failed {
+                    connection.batch_execute("SELECT 1/0").await.unwrap_err();
+                }
+            }
+            drop(connection);
+            let mut visible = None;
+            let result = context
+                .checkpoint_with_permit(
+                    "paid",
+                    CheckpointPermit::new("provider").with_cost(2),
+                    || async {
+                        visible = Some(reader.query_one(charged, &[]).await?.get::<_, bool>(0));
+                        if checkout == PermitCheckout::OpenAtSave {
+                            pool.get().await.unwrap().batch_execute(begin).await?;
+                        }
+                        Ok(42)
+                    },
+                )
+                .await;
+            let connection = pool.get().await.unwrap();
+            connection.batch_execute("ROLLBACK").await?;
+            let after: i32 = connection.query_one(pid, &[]).await?.get(0);
+            report.send((before, after, visible, result.clone())).unwrap();
+            result
+        }
+    });
+    let events = Events::default();
+    let _subscriber = events.install();
+    assert!(tokio::time::timeout(Duration::from_secs(10), worker.run_once())
+        .await
+        .unwrap()
+        .unwrap());
+    let (before, after, visible, result) = reports.try_recv().unwrap();
+    let admitted = matches!(checkout, PermitCheckout::Clean | PermitCheckout::OpenAtSave);
+    let saved = checkout == PermitCheckout::Clean;
+    assert_eq!(
+        visible,
+        admitted.then_some(true),
+        "result: {result:?}, backend: {before} -> {after}"
+    );
+    assert_eq!(before == after, saved, "result: {result:?}");
+    if saved {
+        assert_eq!(result.unwrap(), 42);
+    } else {
+        assert_eq!(
+            result.unwrap_err().message,
+            "database: checkpoint permit requires a connection outside a transaction"
+        );
+    }
+    assert_eq!(observer.query_one(charged, &[]).await.unwrap().get::<_, bool>(0), admitted);
+    assert!(observer
+        .query("SELECT * FROM workhorse.test_uncommitted", &[])
+        .await
+        .unwrap()
+        .is_empty());
+    let admin = Admin::connect(database.url()).await.unwrap();
+    assert_eq!(admin.get_checkpoint(task.task_id, "paid").await.unwrap().is_some(), saved);
+    assert_eq!(events.named("workhorse.task.checkpoint_permit").len(), usize::from(admitted));
+    assert_eq!(events.named("workhorse.task.checkpoint_saved").len(), usize::from(saved));
+}
+
+#[tokio::test]
+async fn a_permit_hit_logs_once_to_the_supplied_subscriber() {
+    let Some(database) = scratch_database("permit_subscriber").await else { return };
+    let name = "permit-log";
+    let worker = worker_on(database.url(), name);
+    let queue = Queue::connect(database.url(), name).await.unwrap();
+    let task = queue.enqueue("hit", &Value::Null, EnqueueOptions::default()).await.unwrap();
+    worker.handle("hit", |_: Value, context: HandlerContext| async move {
+        context.checkpoint("saved", || async { Ok(Value::Null) }).await?;
+        context
+            .checkpoint_with_permit("saved", CheckpointPermit::new("absent"), || async {
+                Ok(json!(42))
+            })
+            .await
+    });
+    let events = Events::default();
+    let _subscriber = events.install();
+    assert!(worker.run_once().await.unwrap());
+    events.one("workhorse.task.checkpoint_saved");
+    events.one("workhorse.task.checkpoint_permit").expect(
+        Level::DEBUG,
+        &[
+            ("message", text("Checkpoint permit decided")),
+            ("workhorse.task.id", text(task.task_id)),
+            ("workhorse.task.type", text("hit")),
+            ("workhorse.task.attempt", text(1)),
+            ("workhorse.queue.name", text(name)),
+            ("workhorse.worker.id", text(worker.worker_id())),
+            ("workhorse.checkpoint.name", text("saved")),
+            ("workhorse.budget.name", text("absent")),
+            ("workhorse.checkpoint.permit.cost", text(1)),
+            ("workhorse.operation.status", text("existing")),
+        ],
+    );
 }
 
 /// SM-2068: the Rust queue and admin clients wrote none of the enqueue, delivery, cancellation,

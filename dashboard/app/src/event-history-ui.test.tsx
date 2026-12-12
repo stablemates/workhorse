@@ -21,6 +21,8 @@ const newlyPersistedEventTypes = [
   "debounced",
   "debounce_rejected",
   "throttled",
+  "checkpoint_permit_scheduled",
+  "checkpoint_permit_elapsed",
   "dependency_blocked",
   "dependency_released",
   "dependency_failed",
@@ -273,6 +275,89 @@ describe("dashboard event history", () => {
 
   it("offers every new lifecycle type as an Events feed filter", () => {
     expect(dashboardTaskEventTypes).toEqual(expect.arrayContaining(newlyPersistedEventTypes));
+  });
+
+  it("shows permit evidence without interpreting the wake time as a grant", async () => {
+    const wakeAt = "2026-08-15T12:01:00.000Z";
+    const types = ["checkpoint_permit_scheduled", "checkpoint_permit_elapsed"];
+    const task = taskWithEvents(
+      types.map((type) => ({
+        id: type,
+        attempt: 1,
+        type,
+        occurredAt: wakeAt,
+        details: {
+          name: "translate",
+          budget: "provider",
+          cost: 3,
+          denial_count: 2,
+          wake_at: wakeAt,
+          fence_token: "42",
+        },
+      })),
+    );
+    const history = await renderExport("BoundaryTimeline", task);
+    expect(history).toContain("Permit pending");
+    expect(history).toContain("Permit check due");
+    expect(history).toContain("translate · budget provider · cost 3 · denials 2");
+    expect(history).not.toMatch(/granted|Wait elapsed/i);
+  });
+
+  it("reads the current permit without history and never uses an earlier worker", async () => {
+    const { CheckpointPermitLine } = await import("./components/task-detail-durability.js");
+    const { lastTaskWorker } = await import("./components/task-detail-overview.js");
+    const wakeAt = "2026-08-15T12:01:00.000Z";
+    const task = taskWithEvents([]);
+    const { formatExact } = await import("./preferences.js");
+    const render = () =>
+      renderToStaticMarkup(
+        createElement(MantineProvider, null, createElement(CheckpointPermitLine, { task })),
+      );
+    task.current = {
+      runtime: { attempt: 2, waitName: "permit:42" },
+    } as DashboardTaskDetail["current"];
+    expect(render()).not.toMatch(/permit:42|needs a permit/);
+    task.current.runtime!.checkpointPermit = {
+      name: "translate",
+      budget: "provider",
+      cost: 3,
+      denialCount: 2,
+      wakeAt,
+    };
+    const detail = render();
+    expect(detail).toContain("Checkpoint translate needs a permit");
+    expect(detail).toContain("Budget: provider · Cost: 3 · Denials: 2");
+    expect(detail).toContain(formatExact(wakeAt));
+    expect(detail).not.toContain("permit:42");
+    expect(lastTaskWorker(task)).toBeNull();
+    const event = { attempt: 2, occurredAt: wakeAt };
+    task.events = [
+      {
+        ...event,
+        id: "first",
+        type: "claimed",
+        details: { fence_token: "41", worker_id: "earlier" },
+      },
+      {
+        ...event,
+        id: "second",
+        type: "claimed",
+        details: { fence_token: "42", worker_id: "suspending" },
+      },
+      {
+        ...event,
+        id: "permit",
+        type: "checkpoint_permit_scheduled",
+        details: {
+          fence_token: "42",
+          name: "translate",
+          wake_at: "2026-08-15T12:01:00.000999+00:00",
+        },
+      },
+    ];
+    expect(lastTaskWorker(task)).toBe("suspending");
+    task.events.splice(1, 1);
+    expect(lastTaskWorker(task)).toBeNull();
   });
 
   it("filters the Events feed by a repaired dependency counter and shows the repair source", async () => {

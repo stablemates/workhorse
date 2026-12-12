@@ -18,7 +18,7 @@ public enum CancelReason
     /// <summary>Another attempt owns the task now.</summary>
     LeaseLost,
 
-    /// <summary>The handler suspended on a durable wait or a child join.</summary>
+    /// <summary>The handler suspended on a durable wait, a checkpoint permit, or a child join.</summary>
     Suspended,
 
     /// <summary>The worker is shutting down.</summary>

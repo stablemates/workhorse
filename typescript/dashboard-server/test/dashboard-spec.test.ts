@@ -74,3 +74,21 @@ it("accepts a task detail without the group key that schema 90 adds", async () =
     "state",
   ]);
 });
+
+it("keeps the checkpoint permit optional and only on the runtime in task detail", async () => {
+  const committed = await readFile(join(artifactDirectory, "procedures.json"), "utf8");
+  const { $defs } = JSON.parse(committed);
+  const runtime = $defs.DashboardTaskDetail.properties.current.properties.runtime.anyOf.find(
+    (schema: { type: string }) => schema.type === "object",
+  );
+  expect(runtime.required).toContain("waitName");
+  expect(runtime.required).not.toContain("checkpointPermit");
+  expect(runtime.properties.checkpointPermit.required).toEqual([
+    "name",
+    "budget",
+    "cost",
+    "denialCount",
+    "wakeAt",
+  ]);
+  expect($defs.DashboardTaskRow.properties).not.toHaveProperty("checkpointPermit");
+});

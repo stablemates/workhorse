@@ -612,7 +612,7 @@ export function TaskCheckpoints({ task }: { task: DashboardTaskDetail }) {
         <PlannedDurability task={task} />
       ) : task.checkpoints.length === 0 ? (
         <Text c="dimmed" size="sm">
-          This task has not reached a named restart boundary.
+          Workhorse has not saved a checkpoint for this task.
         </Text>
       ) : (
         <Stack gap="sm">
@@ -720,6 +720,30 @@ export function eventDetail(event: TaskEvent, key: string): string | null {
   if (value === null || value === undefined) return null;
   return typeof value === "string" ? value : JSON.stringify(value);
 }
+export function lastTaskWorker(task: DashboardTaskDetail): string | null {
+  const runtime = task.current.runtime;
+  const permit = runtime?.checkpointPermit;
+  if (!permit) {
+    return (
+      task.waits.find((wait) => wait.name === runtime?.waitName)?.workerId ??
+      task.attempts.at(-1)?.workerId ??
+      null
+    );
+  }
+  const suspension = task.events.find(
+    (event) =>
+      event.type === "checkpoint_permit_scheduled" &&
+      event.attempt === runtime.attempt &&
+      eventDetail(event, "name") === permit.name &&
+      Date.parse(eventDetail(event, "wake_at") ?? "") === Date.parse(permit.wakeAt),
+  );
+  const fence = suspension && eventDetail(suspension, "fence_token");
+  if (!fence) return null;
+  const claim = task.events.find(
+    (event) => event.type === "claimed" && eventDetail(event, "fence_token") === fence,
+  );
+  return claim ? eventDetail(claim, "worker_id") : null;
+}
 export const boundaryEventPresentation: Record<string, { label: string; color: string }> = {
   enqueued: { label: "Enqueued", color: "gray" },
   debounced: { label: "Debounced", color: "grape" },
@@ -736,6 +760,8 @@ export const boundaryEventPresentation: Record<string, { label: string; color: s
   batch_failed: { label: "Batch failed", color: taskStatusColors.failed },
   claimed: { label: "Claimed", color: taskStatusColors.active },
   checkpoint_saved: { label: "Checkpoint saved", color: "teal" },
+  checkpoint_permit_scheduled: { label: "Permit pending", color: taskStatusColors.scheduled },
+  checkpoint_permit_elapsed: { label: "Permit check due", color: taskStatusColors.ready },
   progress_updated: { label: "Progress updated", color: taskStatusColors.active },
   retry_scheduled: { label: "Retry scheduled", color: taskStatusColors.scheduled },
   cancel_requested: { label: "Cancellation requested", color: taskStatusColors.canceled },

@@ -84,19 +84,28 @@ impl CancellationToken {
 ///
 /// Any owned (`'static`) `std::error::Error` converts into it, so a handler can use `?`. A
 /// durable replay conflict ([`crate::Error::Conflict`] or
-/// [`crate::Error::CheckpointInputConflict`]), the limit error of a second child set, and an
+/// [`crate::Error::CheckpointInputConflict`]), a [`crate::Error::CheckpointPermitConflict`],
+/// the limit error of a second child set, and an
 /// oversized checkpoint value ([`crate::Error::CheckpointValueSizeLimit`]) convert into an error
 /// that fails the task without a retry. Only that conversion marks it: an error built with [`HandlerError::named`]
-/// retries under the policy, whatever its name.
+/// can use the worker's retry delay, whatever its name. A converted
+/// [`crate::Error::CheckpointPermitConfiguration`] uses the stored policy without that override.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HandlerError {
     pub name: Option<String>,
     pub message: String,
     pub stack: Option<String>,
-    conflict: bool,
+    retry: Retry,
     panic: bool,
     suspension: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    Worker,
+    StoredPolicy,
+    Terminal,
 }
 
 impl HandlerError {
@@ -105,7 +114,7 @@ impl HandlerError {
             name: None,
             message: message.into(),
             stack: None,
-            conflict: false,
+            retry: Retry::Worker,
             panic: false,
             suspension: false,
         }
@@ -113,7 +122,11 @@ impl HandlerError {
 
     /// Whether the error came from a durable replay conflict, which fails the task for good.
     pub(crate) fn is_conflict(&self) -> bool {
-        self.conflict
+        self.retry == Retry::Terminal
+    }
+
+    pub(crate) fn uses_stored_retry_policy(&self) -> bool {
+        self.retry == Retry::StoredPolicy
     }
 
     /// Whether the error reports a handler panic, which fails the attempt even after a shutdown.
@@ -167,7 +180,17 @@ impl<E: std::error::Error + 'static> From<E> for HandlerError {
             }
             if let Some(crate::Error::CheckpointInputConflict { .. }) = error_kind {
                 let name = "CheckpointInputConflictError";
-                return Self { conflict: true, ..Self::named(name, error.to_string()) };
+                return Self { retry: Retry::Terminal, ..Self::named(name, error.to_string()) };
+            }
+            if let Some(crate::Error::CheckpointPermitConflict { .. }) = error_kind {
+                let name = "CheckpointPermitConflictError";
+                return Self { retry: Retry::Terminal, ..Self::named(name, error.to_string()) };
+            }
+            if let Some(crate::Error::CheckpointPermitConfiguration { .. }) = error_kind {
+                return Self {
+                    retry: Retry::StoredPolicy,
+                    ..Self::named("CheckpointPermitConfigurationError", error.to_string())
+                };
             }
             // Not replay conflicts, but terminal: a retry replays the same child calls and gets
             // the same refusal (SM-2025). The envelope keeps the generic name of these errors.
@@ -179,13 +202,13 @@ impl<E: std::error::Error + 'static> From<E> for HandlerError {
                 | crate::Error::ChildResultLimitExceeded { .. },
             ) = error_kind
             {
-                return Self { conflict: true, ..Self::new(error.to_string()) };
+                return Self { retry: Retry::Terminal, ..Self::new(error.to_string()) };
             }
             // Not a replay conflict, but terminal for the same reason: a retry runs the operation
             // of the checkpoint again and still cannot store its value (SM-1982).
             if let Some(crate::Error::CheckpointValueSizeLimit { .. }) = error_kind {
                 let name = "CheckpointValueSizeLimitError";
-                return Self { conflict: true, ..Self::named(name, error.to_string()) };
+                return Self { retry: Retry::Terminal, ..Self::named(name, error.to_string()) };
             }
             if let Some(crate::Error::Conflict { operation, .. }) = error_kind {
                 let name = match operation {
@@ -198,7 +221,7 @@ impl<E: std::error::Error + 'static> From<E> for HandlerError {
                     _ => None,
                 };
                 if let Some(name) = name {
-                    return Self { conflict: true, ..Self::named(name, error.to_string()) };
+                    return Self { retry: Retry::Terminal, ..Self::named(name, error.to_string()) };
                 }
             }
             source = current.source();

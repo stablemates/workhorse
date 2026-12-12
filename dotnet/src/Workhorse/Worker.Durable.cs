@@ -62,7 +62,7 @@ public sealed partial class Worker
     /// handler cannot cut a durable write in the middle (ADR 0107, "Cancellation and statements").
     /// Only the operation of a checkpoint receives the handler's token.
     /// </remarks>
-    private sealed class DurableContext : HandlerContext
+    private sealed partial class DurableContext : HandlerContext
     {
         private readonly Worker _worker;
         private readonly Arbiter _arbiter;
@@ -70,18 +70,21 @@ public sealed partial class Worker
         private readonly Func<CancellationToken, Task<bool>> _fastTierRead;
         private readonly Lock _lock = new();
         private readonly Dictionary<string, Running> _calls = new(StringComparer.Ordinal);
-        private Task<Dictionary<string, Saved>>? _checkpoints;
+        private readonly Dictionary<string, Saved> _checkpoints = new(StringComparer.Ordinal);
+        private Task<bool>? _checkpointsLoaded;
         private Task<TaskProgress?>? _progress;
         private TaskProgress? _savedProgress;
         private bool? _fastTier;
 
-        internal DurableContext(Worker worker, Active task, Arbiter arbiter, Func<CancellationToken, Task<bool>> fastTierRead)
+        internal DurableContext(Worker worker, Active task, Arbiter arbiter, Func<CancellationToken, Task<bool>> fastTierRead, Ownership ownership, bool batch)
             : base(task.Task, task.Cancellation)
         {
             _worker = worker;
             _arbiter = arbiter;
             _statements = task.Run.StopPath.Token;
             _fastTierRead = fastTierRead;
+            _ownership = ownership;
+            _batch = batch;
             TaskGroup = new ActivationTaskGroup(this);
         }
 
@@ -91,7 +94,7 @@ public sealed partial class Worker
         private sealed record Saved(TaskCheckpoint Checkpoint, string Text);
 
         /// <summary>A durable call in flight: its request, and the result that every caller shares.</summary>
-        private sealed record Running(object? Request, TaskCompletionSource<object?> Result);
+        private sealed record Running(object? Request, TaskCompletionSource<object?> Result, CheckpointAdmissions? Admissions);
 
         // -----------------------------------------------------------------------------------------
         // Checkpoints
@@ -99,12 +102,18 @@ public sealed partial class Worker
         private protected override async Task<TaskCheckpoint?> GetCheckpointCoreAsync(string name) =>
             (await SavedCheckpointAsync(name).ConfigureAwait(false))?.Checkpoint;
 
-        private protected override async Task<T> CheckpointCoreAsync<T>(string name, CheckpointOptions? options, Func<CancellationToken, Task<T>> operation)
+        private protected override Task<T> CheckpointCoreAsync<T>(string name, CheckpointOptions? options, Func<CancellationToken, Task<T>> operation) =>
+            RunCheckpointAsync(name, options, null, operation);
+
+        private protected override Task<T> CheckpointPermitCoreAsync<T>(string name, CheckpointOptions? options, CheckpointPermit permit, Func<CancellationToken, Task<T>> operation) =>
+            RunCheckpointAsync(name, options, permit, operation);
+
+        private async Task<T> RunCheckpointAsync<T>(string name, CheckpointOptions? options, CheckpointPermit? permit, Func<CancellationToken, Task<T>> operation)
         {
             DurableName(name, "checkpoint");
             ArgumentNullException.ThrowIfNull(operation);
             var fingerprint = options is null ? null : Checkpoints.InputFingerprint(options.Input, _worker._codec);
-            await DurableAsync("checkpoints").ConfigureAwait(false);
+            var admissions = permit is null ? null : Admissions(name);
             var text = (string)(await OnceAsync(
                 "checkpoint",
                 name,
@@ -113,6 +122,12 @@ public sealed partial class Worker
                 running => CheckInput(name, (string?)running, fingerprint),
                 async () =>
                 {
+                    if (permit is not null)
+                    {
+                        return await PermittedCheckpointAsync(admissions!, name, fingerprint, permit, operation).ConfigureAwait(false);
+                    }
+
+                    await DurableAsync("checkpoints").ConfigureAwait(false);
                     if (await SavedCheckpointAsync(name).ConfigureAwait(false) is { } existing)
                     {
                         CheckInput(name, existing.Checkpoint.InputFingerprint, fingerprint);
@@ -120,31 +135,50 @@ public sealed partial class Worker
                     }
 
                     Live("checkpoint");
-                    var encoded = Storable(await operation(CancellationToken).ConfigureAwait(false), "checkpoint value");
-                    var row = await FencedAsync(SqlCatalogue.SaveCheckpointV3, Parameters.Text(name), Parameters.Json(encoded), Parameters.Text(fingerprint)).ConfigureAwait(false);
-                    if (row.Text("status") == "input_conflict")
+                    if (_admissions is { IsStale: true })
                     {
-                        CheckInput(name, row.Text("input_fingerprint"), fingerprint);
+                        throw new LeaseLostException(Task.Id, "checkpoint");
                     }
 
-                    if (row.Text("status") == "value_too_large")
-                    {
-                        throw new CheckpointValueSizeLimitException(name, row.Long("value_bytes") ?? 0, row.Long("max_bytes") ?? 0);
-                    }
-
-                    var status = Expect("checkpoint", row, name, "saved", "existing");
-                    var saved = CheckpointRecord(row, name);
-                    var checkpoints = await CheckpointsAsync().ConfigureAwait(false);
-                    lock (_lock)
-                    {
-                        checkpoints[name] = saved;
-                    }
-
-                    // The cache holds the saved value first, so a failing logger cannot run the operation again.
-                    DurableLog.CheckpointSaved(_worker._logger, Task.Id, Task.Type, Task.Attempt, Task.Queue, _worker.WorkerId, name, status);
-                    return saved.Text;
-                }).ConfigureAwait(false))!;
+                    return await RunAndSaveAsync(name, fingerprint, operation).ConfigureAwait(false);
+                }, admissions).ConfigureAwait(false))!;
             return Decode<T>(text);
+        }
+
+        private async Task<string> RunAndSaveAsync<T>(string name, string? fingerprint, Func<CancellationToken, Task<T>> operation, CheckpointAdmissions? gate = null)
+        {
+            var encoded = Storable(await operation(CancellationToken).ConfigureAwait(false), "checkpoint value");
+            var row = await FencedAsync(SqlCatalogue.SaveCheckpointV3, Parameters.Text(name), Parameters.Json(encoded), Parameters.Text(fingerprint)).ConfigureAwait(false);
+            if (row.Text("status") == "input_conflict")
+            {
+                CheckInput(name, row.Text("input_fingerprint"), fingerprint);
+            }
+
+            if (row.Text("status") == "value_too_large")
+            {
+                throw new CheckpointValueSizeLimitException(name, row.Long("value_bytes") ?? 0, row.Long("max_bytes") ?? 0);
+            }
+
+            if (row.Text("status") == "stale" && gate is not null)
+            {
+                var lost = new LeaseLostException(Task.Id, "checkpoint");
+                gate.Fail(lost);
+                throw lost;
+            }
+
+            var status = Expect("checkpoint", row, name, "saved", "existing");
+            var saved = CheckpointRecord(row, name);
+            Remember(name, saved);
+            DurableLog.CheckpointSaved(_worker._logger, Task.Id, Task.Type, Task.Attempt, Task.Queue, _worker.WorkerId, name, status);
+            return saved.Text;
+        }
+
+        private void Remember(string name, Saved saved)
+        {
+            lock (_lock)
+            {
+                _checkpoints[name] = saved;
+            }
         }
 
         /// <summary>
@@ -161,10 +195,18 @@ public sealed partial class Worker
 
         private async Task<Saved?> SavedCheckpointAsync(string name)
         {
-            var checkpoints = await CheckpointsAsync().ConfigureAwait(false);
             lock (_lock)
             {
-                return checkpoints.GetValueOrDefault(name);
+                if (_checkpoints.TryGetValue(name, out var saved))
+                {
+                    return saved;
+                }
+            }
+
+            await CheckpointsAsync().ConfigureAwait(false);
+            lock (_lock)
+            {
+                return _checkpoints.GetValueOrDefault(name);
             }
         }
 
@@ -172,17 +214,16 @@ public sealed partial class Worker
         /// The checkpoints of this task, read once. The first read's error repeats on every later
         /// call. The dictionary is not thread-safe, so each read and write of it holds the lock.
         /// </summary>
-        private Task<Dictionary<string, Saved>> CheckpointsAsync() =>
-            Load(ref _checkpoints, async () =>
+        private Task<bool> CheckpointsAsync() =>
+            Load(ref _checkpointsLoaded, async () =>
             {
-                var saved = new Dictionary<string, Saved>(StringComparer.Ordinal);
                 foreach (var row in await RowsAsync(SqlCatalogue.ListCheckpoints, Parameters.Uuid(Task.Id)).ConfigureAwait(false))
                 {
                     var name = row.RequiredText("checkpoint_name");
-                    saved[name] = CheckpointRecord(row, name);
+                    Remember(name, CheckpointRecord(row, name));
                 }
 
-                return saved;
+                return true;
             });
 
         private Saved CheckpointRecord(Row row, string name)
@@ -739,7 +780,7 @@ public sealed partial class Worker
         /// in place of that comparison.
         /// </summary>
         private async Task<object?> OnceAsync(
-            string kind, string name, object? request, string conflictName, Action<object?>? overlap, Func<Task<object?>> body)
+            string kind, string name, object? request, string conflictName, Action<object?>? overlap, Func<Task<object?>> body, CheckpointAdmissions? admissions = null)
         {
             var key = $"{kind}\0{name}";
             Running? running;
@@ -748,7 +789,7 @@ public sealed partial class Worker
             {
                 if (!_calls.TryGetValue(key, out running))
                 {
-                    mine = new Running(request, new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously));
+                    mine = new Running(request, new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously), admissions);
                     _calls[key] = mine;
                 }
                 else if (overlap is not null)
@@ -769,6 +810,18 @@ public sealed partial class Worker
 
             if (running is not null)
             {
+                if ((admissions ?? running.Admissions) is { } gate)
+                {
+                    try
+                    {
+                        return await running.Result.Task.WaitAsync(gate.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        PermitLive(gate);
+                    }
+                }
+
                 return await running.Result.Task.ConfigureAwait(false);
             }
 
@@ -865,7 +918,7 @@ public sealed partial class Worker
         /// Refuses a durable write once the attempt is cancelled. An attempt that lost its lease
         /// throws <see cref="LeaseLostException"/>, as its fenced write would.
         /// </summary>
-        private void Live(string operation)
+        private void Live(string operation, bool allowShutdown = false)
         {
             var reason = CancelReason;
             if (reason == Workhorse.CancelReason.LeaseLost)
@@ -873,7 +926,7 @@ public sealed partial class Worker
                 throw new LeaseLostException(Task.Id, operation);
             }
 
-            if (reason is { } cancelled)
+            if (reason is { } cancelled && !(allowShutdown && cancelled == Workhorse.CancelReason.Shutdown))
             {
                 throw new CancelledException(cancelled);
             }

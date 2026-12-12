@@ -140,6 +140,7 @@ func (err *ProgressRateLimitError) Error() string {
 type checkpointCall struct {
 	done        chan struct{}
 	fingerprint *string
+	permitted   bool
 	// joiners counts the duplicate calls that found this entry, for the internal tests only.
 	// HandlerContext.checkpoint guards it, and no production code reads it.
 	joiners int
@@ -190,6 +191,8 @@ type HandlerContext struct {
 	logger        *slog.Logger
 	checkpoint    sync.Mutex
 	checkpoints   map[string]*checkpointCall
+	batch         bool
+	permits       permitGate
 	wait          sync.Mutex
 	waits         map[string]*waitCall
 	progress      sync.Mutex
@@ -416,6 +419,12 @@ func (handler *HandlerContext) Checkpoint(
 	operation func() (any, error),
 	options ...CheckpointOptions,
 ) (any, error) {
+	return handler.checkpointOnce(name, operation, nil, options)
+}
+
+func (handler *HandlerContext) checkpointOnce(
+	name string, operation func() (any, error), permit *permitRequest, options []CheckpointOptions,
+) (any, error) {
 	if err := handler.rejectOnFastTier(fastTierCheckpointsFeature); err != nil {
 		return nil, err
 	}
@@ -430,11 +439,25 @@ func (handler *HandlerContext) Checkpoint(
 		return nil, err
 	}
 	handler.checkpoint.Lock()
+	if permit != nil {
+		if err := handler.admissionCause(); err != nil {
+			handler.checkpoint.Unlock()
+			return nil, err
+		}
+		if handler.permits.turn == nil {
+			handler.permits.turn = make(chan struct{}, 1)
+			handler.permits.failed = make(chan struct{})
+		}
+	}
 	if handler.checkpoints == nil {
 		handler.checkpoints = make(map[string]*checkpointCall)
 	}
 	if pending := handler.checkpoints[name]; pending != nil {
 		pending.joiners++
+		var failed <-chan struct{}
+		if permit != nil || pending.permitted {
+			failed = handler.permits.failed
+		}
 		handler.checkpoint.Unlock()
 		if err := handler.checkInput(name, pending.fingerprint, fingerprint); err != nil {
 			return nil, err
@@ -443,12 +466,20 @@ func (handler *HandlerContext) Checkpoint(
 		// waiting for it once the handler context ends.
 		select {
 		case <-pending.done:
-			return pending.value, pending.err
+		case <-failed:
 		case <-handler.context.Done():
-			return nil, context.Cause(handler.context)
+			if failed == nil {
+				return nil, context.Cause(handler.context)
+			}
 		}
+		if failed != nil {
+			if err := handler.admissionCause(); err != nil {
+				return nil, err
+			}
+		}
+		return pending.value, pending.err
 	}
-	pending := &checkpointCall{done: make(chan struct{}), fingerprint: fingerprint}
+	pending := &checkpointCall{done: make(chan struct{}), fingerprint: fingerprint, permitted: permit != nil}
 	handler.checkpoints[name] = pending
 	handler.checkpoint.Unlock()
 
@@ -465,7 +496,11 @@ func (handler *HandlerContext) Checkpoint(
 		close(pending.done)
 		handler.checkpoint.Unlock()
 	}()
-	pending.value, pending.err = handler.runCheckpoint(name, fingerprint, operation)
+	if permit == nil {
+		pending.value, pending.err = handler.runCheckpoint(name, fingerprint, operation)
+	} else {
+		pending.value, pending.err = handler.runPermittedCheckpoint(name, fingerprint, operation, *permit)
+	}
 	completed = true
 	return pending.value, pending.err
 }
@@ -528,15 +563,33 @@ func (handler *HandlerContext) runCheckpoint(
 		}
 		return decodedJSON(rows[0][rowCheckpointValueField])
 	}
+	return handler.executeCheckpoint(name, fingerprint, operation, false)
+}
+
+func (handler *HandlerContext) executeCheckpoint(
+	name string, fingerprint *string, operation func() (any, error), permitted bool,
+) (any, error) {
+	if permitted {
+		if err := handler.admissionCause(); err != nil {
+			return nil, err
+		}
+	} else if handler.permits.stale.Load() != nil {
+		return nil, handler.permitCause()
+	}
 	value, err := operation()
 	if err != nil {
 		return nil, err
+	}
+	if permitted {
+		if err := handler.permitCause(); err != nil {
+			return nil, err
+		}
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	rows, err = queryFencedWrite(
+	rows, err := queryFencedWrite(
 		handler.context,
 		handler.executor,
 		protocolStatementRegistry[saveCheckpointStatementName],
@@ -559,7 +612,12 @@ func (handler *HandlerContext) runCheckpoint(
 			slog.String(checkpointNameAttribute, name), slog.String(checkpointStatusAttribute, status))
 		return decodedJSON(rows[0][rowCheckpointValueField])
 	case durableStaleValue:
-		return nil, &CheckpointLeaseLostError{TaskID: handler.Task.ID, CheckpointName: name}
+		lost := &CheckpointLeaseLostError{TaskID: handler.Task.ID, CheckpointName: name}
+		if permitted {
+			handler.markPermitStale(lost)
+			return nil, handler.permitCause()
+		}
+		return nil, lost
 	case durableConflictValue:
 		return nil, &CheckpointConflictError{TaskID: handler.Task.ID, CheckpointName: name}
 	case durableValueTooLargeValue:

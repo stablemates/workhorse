@@ -69,6 +69,14 @@ task returns the stored result instead of running the code again.
 _Avoid_: Durable step, checkpointed step, named step, completed step, workflow step, step result,
 sub-task, memoized call
 
+**Permit**:
+Permission to start one checkpoint operation after PostgreSQL charges the full cost to a named
+rate budget. A checkpoint that returns a stored result needs no permit.
+
+**Permit suspension**:
+A pause that releases the lease when a checkpoint cannot get enough tokens. The next claim
+continues the same attempt. The suspension does not reserve tokens.
+
 **Routine**:
 A scheduled maintenance activity a worker offers to PostgreSQL, such as the tick, history
 partitions, history retention, and terminal storage. A routine is not a task and never has a

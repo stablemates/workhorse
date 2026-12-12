@@ -74,6 +74,34 @@ module Stablemates
       end
     end
 
+    class CheckpointPermitConflictError < ConflictError
+      attr_reader :budget, :cost
+
+      def initialize(name, budget, cost)
+        @budget = budget
+        @cost = cost
+        super(:checkpoint, name)
+      end
+
+      def reason = :own_budget
+
+      private
+
+      def conflict_message(_name) = "cannot charge the task's own budget #{@budget}"
+    end
+
+    class CheckpointPermitConfigurationError < Error
+      attr_reader :name, :budget, :cost, :reason
+
+      def initialize(name, budget, cost, reason)
+        @name = name
+        @budget = budget
+        @cost = cost
+        @reason = reason
+        super("checkpoint #{name} cannot charge #{cost} to budget #{budget}: #{reason}")
+      end
+    end
+
     # PostgreSQL cannot store a checkpoint value, because its +jsonb+ text is above the limit. The
     # block already ran, and a retry would run it again with its effects, so the worker fails the
     # task without a retry (SM-1982).

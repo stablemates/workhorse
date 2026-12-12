@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 121;
-    internal const int MaximumSchemaVersion = 122;
+    internal const int MinimumSchemaVersion = 123;
+    internal const int MaximumSchemaVersion = 123;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -371,6 +371,12 @@ internal static class SqlCatalogue
         "save_checkpoint_v2",
         "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)",
         6);
+
+    /// <summary><c>checkpoint_permit_v1</c> (protocol).</summary>
+    internal static readonly Statement CheckpointPermitV1 = new(
+        "checkpoint_permit_v1",
+        "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
+        8);
 
     /// <summary><c>save_checkpoint_v3</c> (protocol).</summary>
     internal static readonly Statement SaveCheckpointV3 = new(
@@ -1176,6 +1182,7 @@ internal static class SqlCatalogue
         RunMaintenanceV1,
         SaveCheckpointV1,
         SaveCheckpointV2,
+        CheckpointPermitV1,
         SaveCheckpointV3,
         ScheduleWaitV1,
         ScheduleWaitV2,

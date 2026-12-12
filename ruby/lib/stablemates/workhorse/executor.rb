@@ -75,6 +75,8 @@ module Stablemates
       end
 
       def exec_rows(connection, sql, params)
+        permit = sql.equal?(SqlCatalogue::CHECKPOINT_PERMIT_V1)
+        require_autocommit(connection) if permit
         params = params.call if params.respond_to?(:call)
         result = begin
           connection.exec_params(sql, params, 0, STRINGS)
@@ -83,6 +85,7 @@ module Stablemates
           raise
         end
         begin
+          require_autocommit(connection) if permit
           result.type_map = STRINGS
           result.to_a
         ensure
@@ -90,6 +93,13 @@ module Stablemates
         end
       end
       private :exec_rows
+
+      def require_autocommit(connection)
+        return if connection.is_a?(PG::Connection) && connection.transaction_status == PG::PQTRANS_IDLE
+
+        raise Error, "checkpoint permits require a PostgreSQL connection in autocommit mode"
+      end
+      private :require_autocommit
 
       # Marks the checked-out connection for discard, so the pool builds a fresh one. The pool
       # closes it when the outermost checkout ends, never while a caller's block still holds it. A

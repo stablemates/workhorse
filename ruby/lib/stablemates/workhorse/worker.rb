@@ -2002,7 +2002,8 @@ module Stablemates
         active.ownership.set(ownership)
         ownership.abandon if active.abandoned.true?
         context = HandlerContext.new(executor: @executor, queue: @queue, task: task, worker_id: @worker_id,
-          cancellation: cancellation, arbiter: arbiter, logger: @log_route, fast_tier: context_tier(task))
+          cancellation: cancellation, arbiter: arbiter, logger: @log_route, fast_tier: context_tier(task),
+          batch: @batch_coordinators.key?(task.type), ownership: ownership)
         stopped = false
         begin
           begin
@@ -2011,7 +2012,10 @@ module Stablemates
             # Read when the handler returns, so a stop that lands later cannot turn a failure of
             # the handler's own into a shutdown.
             stopped = take_shutdown_at_return(cancellation)
+            checkpoint_failure = context.finish_checkpoints
           end
+          raise checkpoint_failure if checkpoint_failure
+
           validate_result(task, result) unless handler.is_a?(UncheckedResultHandler)
           encoded = Values.json(result, "task result")
           check_result_storable(task, encoded)
@@ -2407,7 +2411,7 @@ module Stablemates
         envelope = error_envelope(error, task.redact_error_details)
         # As in TypeScript, the worker reads the retry delay before the retry span starts. Thus an
         # error of the retry delay marks only the handler span.
-        delay = durable_replay_conflict(error) ? -1 : retry_delay_override(task)
+        delay = failure_delay(task, error)
         state = Telemetry.span("workhorse.retry", Telemetry.task_span_attributes(task)) do |span|
           state = fenced_row(SqlCatalogue::FAIL_V2, task, JSON.generate(envelope), delay&.to_s)["state"]
           Telemetry.set_attribute(span, "workhorse.retry.outcome", state.to_s)
@@ -2426,6 +2430,13 @@ module Stablemates
         settle_status(task, state, arbiter, "fail", %w[failed], :failed, ownership)
       end
 
+      def failure_delay(task, error)
+        return -1 if durable_replay_conflict(error)
+        return nil if find_cause(error) { |cause| cause.is_a?(CheckpointPermitConfigurationError) }
+
+        retry_delay_override(task)
+      end
+
       # The durable replay conflict (ADR 0098), or another terminal durable error, that +error+ is
       # or wraps, or nil. Each one ends the task with no retry. An oversized checkpoint value is
       # terminal because a retry runs the block again and still cannot store its value (SM-1982).
@@ -2434,11 +2445,17 @@ module Stablemates
       # error. It is terminal also then, as in Go and Rust, and the failure envelope records its
       # name. The walk stays bounded against a cyclic cause chain.
       def durable_replay_conflict(error)
+        find_cause(error) do |cause|
+          cause.is_a?(ConflictError) || cause.is_a?(CheckpointValueSizeLimitError) ||
+            cause.is_a?(ChildResultLimitExceededError) ||
+            (cause.is_a?(LimitExceededError) && CHILD_OPERATIONS.include?(cause.operation))
+        end
+      end
+
+      def find_cause(error)
         16.times do
           return nil if error.nil?
-          return error if error.is_a?(ConflictError) || error.is_a?(CheckpointValueSizeLimitError)
-          return error if error.is_a?(ChildResultLimitExceededError)
-          return error if error.is_a?(LimitExceededError) && CHILD_OPERATIONS.include?(error.operation)
+          return error if yield(error)
 
           error = error.cause
         end

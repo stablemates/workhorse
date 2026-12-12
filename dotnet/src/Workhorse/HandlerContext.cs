@@ -98,6 +98,23 @@ public abstract class HandlerContext
     }
 
     /// <summary>
+    /// Charge the budget before the operation starts. A stored result costs nothing. If the budget
+    /// has too few tokens, the handler can suspend. Only full-tier handlers outside a batch can use permits.
+    /// </summary>
+    /// <remarks>
+    /// Null options omit the input. Options with a null input specify JSON null. For concurrent calls
+    /// with the same name, the first call selects the permit, if any. The operation must not call a
+    /// checkpoint, suspension or child method or wait for another checkpoint in this activation.
+    /// If the worker cannot save the result, a later run can charge again. Use the task ID and checkpoint
+    /// name as the idempotency key at the provider.
+    /// </remarks>
+    public Task<T> CheckpointAsync<T>(string name, CheckpointOptions? options, CheckpointPermit permit, Func<CancellationToken, Task<T>> operation)
+    {
+        ArgumentNullException.ThrowIfNull(permit);
+        return CheckpointPermitCoreAsync(name, options, permit, operation);
+    }
+
+    /// <summary>
     /// Suspends the attempt for <paramref name="duration"/> under the durable timer
     /// <paramref name="name"/>. Returns at once when the timer elapsed in an earlier attempt.
     /// Relative sleeps under one name share the first write, whatever their durations.
@@ -195,6 +212,9 @@ public abstract class HandlerContext
     private protected abstract Task<TaskCheckpoint?> GetCheckpointCoreAsync(string name);
 
     private protected abstract Task<T> CheckpointCoreAsync<T>(string name, CheckpointOptions? options, Func<CancellationToken, Task<T>> operation);
+
+    private protected virtual Task<T> CheckpointPermitCoreAsync<T>(string name, CheckpointOptions? options, CheckpointPermit permit, Func<CancellationToken, Task<T>> operation) =>
+        throw new NotSupportedException("This context does not support checkpoint permits");
 
     private protected abstract Task SleepCoreAsync(string name, TimeSpan? duration, DateTimeOffset? time);
 

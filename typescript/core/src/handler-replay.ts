@@ -1,4 +1,5 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
+import { checkedPermit } from "./checkpoint-permit.js";
 import { WorkhorseError } from "./errors.js";
 import { childOptionsForComparison, childSetForComparison } from "./queue/budget-cost.js";
 import type {
@@ -386,6 +387,8 @@ class Replay {
         operation: () => Promise<TValue | void> | TValue | void,
         options: CheckpointOptions = {},
       ): Promise<TValue> => {
+        const permit = options.permit;
+        if (permit !== undefined) checkedPermit(name, operation, permit);
         const fingerprint =
           options.input === undefined ? null : checkpointInputFingerprint(options.input);
         const pending = inFlightCheckpoints.get(name);
@@ -405,6 +408,12 @@ class Replay {
             checkInput(name, added.fingerprint, fingerprint, "an earlier call in this replay");
             return added.value as TValue;
           }
+          if (permit !== undefined)
+            this.fail(
+              "conflict",
+              { kind: "checkpoint", name },
+              "an offline replay cannot grant a checkpoint permit",
+            );
           // An operation that returns no value stores null, as on a live worker.
           const value = ((await operation()) ?? null) as TValue;
           this.stop();

@@ -164,6 +164,26 @@ public sealed record Workhorse.CheckpointOptions
 Workhorse.CheckpointOptions: public CheckpointOptions()
 Workhorse.CheckpointOptions: public object? Input { get; init; }
 
+public sealed class Workhorse.CheckpointPermit
+Workhorse.CheckpointPermit: public CheckpointPermit(string budget)
+Workhorse.CheckpointPermit: public CheckpointPermit(string budget, int cost)
+Workhorse.CheckpointPermit: public int Cost { get; }
+Workhorse.CheckpointPermit: public string Budget { get; }
+
+public sealed class Workhorse.CheckpointPermitConfigurationException : Workhorse.WorkhorseException
+Workhorse.CheckpointPermitConfigurationException: public CheckpointPermitConfigurationException(string name, string budget, int cost, string reason)
+Workhorse.CheckpointPermitConfigurationException: public int Cost { get; }
+Workhorse.CheckpointPermitConfigurationException: public string Budget { get; }
+Workhorse.CheckpointPermitConfigurationException: public string Name { get; }
+Workhorse.CheckpointPermitConfigurationException: public string Operation { get; }
+Workhorse.CheckpointPermitConfigurationException: public string Reason { get; }
+
+public sealed class Workhorse.CheckpointPermitConflictException : Workhorse.ConflictException
+Workhorse.CheckpointPermitConflictException: public CheckpointPermitConflictException(string name, string budget, int cost)
+Workhorse.CheckpointPermitConflictException: public int Cost { get; }
+Workhorse.CheckpointPermitConflictException: public string Budget { get; }
+Workhorse.CheckpointPermitConflictException: public string Reason { get; }
+
 public sealed class Workhorse.CheckpointValueSizeLimitException : Workhorse.WorkhorseException
 Workhorse.CheckpointValueSizeLimitException: public CheckpointValueSizeLimitException(string name, long actualBytes, long maxBytes)
 Workhorse.CheckpointValueSizeLimitException: public long ActualBytes { get; }
@@ -406,6 +426,7 @@ Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.Collections.
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.DateTimeOffset?> CooldownAsync(string budgetName, System.TimeSpan delay)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions options, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions? options, Workhorse.CheckpointPermit permit, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RunChildAsync<TPayload, T>(string name, string taskType, TPayload payload, Workhorse.EnqueueOptions options)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> WaitForHumanAsync<TContext, T>(string name, TContext context, System.TimeSpan? timeout)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> WaitForSignalAsync<T>(string name, System.TimeSpan? timeout)

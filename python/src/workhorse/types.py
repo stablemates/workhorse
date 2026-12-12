@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -327,6 +328,52 @@ class AsyncCancellationToken:
 
     def raise_if_cancelled(self) -> None:
         self._token.raise_if_cancelled()
+
+
+@dataclass(frozen=True)
+class CheckpointPermit:
+    """Charge this named budget before the checkpoint operation starts (ADR 0137)."""
+
+    budget: str
+    cost: int = 1
+
+
+@dataclass(frozen=True)
+class _CheckpointFlight:
+    fingerprint: str | None
+    metered: bool
+    result: Future[Json] = field(default_factory=Future)
+
+
+@dataclass(frozen=True)
+class _PreparedCheckpoint:
+    run: Callable[[], Json]
+    flight: _CheckpointFlight
+
+
+@dataclass(frozen=True)
+class _WorkerCheckpoint[Operation, Result]:
+    """Keep the three-argument callback of a context that an application constructs."""
+
+    call: Callable[[str, Operation, Json | _NoInput, CheckpointPermit | None], Result]
+    prepare: (
+        Callable[
+            [
+                str,
+                Callable[[], Json],
+                Json | _NoInput,
+                CheckpointPermit | None,
+                CancellationToken,
+                _CheckpointFlight | None,
+            ],
+            _PreparedCheckpoint,
+        ]
+        | None
+    ) = None
+    check_fence: Callable[[str], None] | None = None
+
+    def __call__(self, name: str, operation: Operation, input: Json | _NoInput) -> Result:
+        return self.call(name, operation, input, None)
 
 
 @dataclass(frozen=True)
@@ -686,8 +733,9 @@ class HandlerContext:
         self,
         name: str,
         operation: Callable[[], _TJson],
-        *,
         input: Json | _NoInput = _NoInput.NO_INPUT,
+        *,
+        permit: CheckpointPermit | None = None,
     ) -> _TJson:
         """Return the value of the checkpoint ``name``. Run ``operation`` only if none is saved.
 
@@ -696,7 +744,14 @@ class HandlerContext:
         call with the same name has the fingerprint of a different input, the call raises
         ``CheckpointInputConflictError`` and ``operation`` does not run. If either side has no
         input, the call compares nothing (ADR 0098).
+
+        With a permit, the first overlapping call selects the budget. A stored result costs
+        nothing. A permitted operation must not call a checkpoint, suspension or child method.
         """
+        if permit is not None:
+            if not isinstance(self._checkpoint, _WorkerCheckpoint):
+                raise TypeError("This handler context does not support checkpoint permits")
+            return cast(_TJson, self._checkpoint.call(name, operation, input, permit))
         return cast(_TJson, self._checkpoint(name, operation, input))
 
     def sleep(self, name: str, duration_ms: int) -> None:
@@ -798,8 +853,9 @@ class AsyncHandlerContext:
         self,
         name: str,
         operation: Callable[[], Awaitable[_TJson]],
-        *,
         input: Json | _NoInput = _NoInput.NO_INPUT,
+        *,
+        permit: CheckpointPermit | None = None,
     ) -> _TJson:
         """Return the value of the checkpoint ``name``. Run ``operation`` only if none is saved.
 
@@ -808,7 +864,14 @@ class AsyncHandlerContext:
         call with the same name has the fingerprint of a different input, the call raises
         ``CheckpointInputConflictError`` and ``operation`` does not run. If either side has no
         input, the call compares nothing (ADR 0098).
+
+        With a permit, the first overlapping call selects the budget. A stored result costs
+        nothing. A permitted operation must not call a checkpoint, suspension or child method.
         """
+        if permit is not None:
+            if not isinstance(self._checkpoint, _WorkerCheckpoint):
+                raise TypeError("This handler context does not support checkpoint permits")
+            return cast(_TJson, await self._checkpoint.call(name, operation, input, permit))
         return cast(_TJson, await self._checkpoint(name, operation, input))
 
     async def sleep(self, name: str, duration_ms: int) -> None:
@@ -1018,6 +1081,7 @@ __all__ = [
     "CancelResult",
     "CancelStatus",
     "CancellationToken",
+    "CheckpointPermit",
     "ChildCanceled",
     "ChildFailed",
     "ChildOutcome",

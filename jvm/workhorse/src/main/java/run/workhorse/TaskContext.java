@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -18,8 +19,6 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 import run.workhorse.internal.Contracts.PayloadContract;
@@ -29,12 +28,14 @@ import run.workhorse.internal.Row;
 import run.workhorse.internal.SqlCatalogue;
 import run.workhorse.internal.Suspension;
 import run.workhorse.internal.Values;
+import run.workhorse.internal.coroutines.CheckpointOperation;
+import run.workhorse.internal.telemetry.Names;
 
 /**
  * The worker's {@link HandlerContext} for one attempt. The counterpart of Ruby's {@code
  * HandlerContext} in {@code ruby/lib/stablemates/workhorse/context.rb}.
  */
-final class TaskContext implements HandlerContext {
+final class TaskContext implements HandlerContext, CheckpointOperation.Registry {
   private static final long MAX_WAIT_MS = 31_536_000_000L;
   private static final long MAX_EXTERNAL_TIMEOUT_MS = 604_800_000L;
   private static final int MAX_EXTERNAL_VALUE_BYTES = 65_536;
@@ -51,13 +52,16 @@ final class TaskContext implements HandlerContext {
   private final ClaimedTask task;
   private final TaskCancellation cancellation;
   private final Worker.Arbiter arbiter;
-  private final BooleanSupplier fastTierRead;
+  private final Worker.TierCheck fastTierRead;
   private final TaskGroupContext taskGroup;
+  private final CheckpointGate gate;
+  private final Map<String, Running> calls = new HashMap<>();
+  private final Map<String, CheckpointGroup> checkpoints = new HashMap<>();
 
   // The lock guards the fields below. A load holds it while it reads, as Ruby's Monitor does.
   private final ReentrantLock lock = new ReentrantLock();
   private final Map<String, Loaded> loaded = new HashMap<>();
-  private final Map<String, Running> calls = new HashMap<>();
+  private final Map<String, Saved> saved = new HashMap<>();
   private @Nullable Boolean fastTier;
 
   /** A saved checkpoint, and its value as the JSON text PostgreSQL returned. */
@@ -69,6 +73,93 @@ final class TaskContext implements HandlerContext {
   /** A durable call in flight: its request, and the result that every caller shares. */
   private record Running(@Nullable Object request, CompletableFuture<@Nullable Object> result) {}
 
+  private record CheckpointRequest(@Nullable String fingerprint, boolean permitted) {}
+
+  private static final class CheckpointGroup {
+    final LinkedHashSet<Entry> waiting = new LinkedHashSet<>();
+    final CompletableFuture<@Nullable Object> result = new CompletableFuture<>();
+    @Nullable CheckpointRequest selected;
+  }
+
+  private final class Entry implements CheckpointOperation.Reservation {
+    final String name;
+    final CheckpointGroup group;
+
+    Entry(String name, CheckpointGroup group) {
+      this.name = name;
+      this.group = group;
+    }
+
+    private boolean ready() {
+      synchronized (checkpoints) {
+        return group.selected != null || group.waiting.getFirst() == this;
+      }
+    }
+
+    @Nullable CheckpointRequest register(Callable<?> operation, CheckpointRequest request)
+        throws InterruptedException {
+      if (!ready()) {
+        gate.await(operation, this::ready, request.permitted);
+      }
+      if (operation instanceof CheckpointOperation<?> caller) {
+        caller.checkActive();
+      }
+      boolean notify;
+      synchronized (checkpoints) {
+        if (group.selected != null) {
+          return group.selected;
+        }
+        group.selected = request;
+        notify = group.waiting.size() > 1;
+        group.waiting.clear();
+      }
+      if (notify) {
+        gate.signal();
+      }
+      return null;
+    }
+
+    @Nullable Object run(Body body) throws Exception {
+      try {
+        return body.run();
+      } finally {
+        synchronized (checkpoints) {
+          checkpoints.remove(name, group);
+        }
+      }
+    }
+
+    @Override
+    public void close() {
+      synchronized (checkpoints) {
+        if (!group.waiting.remove(this)) {
+          return;
+        }
+        if (group.waiting.isEmpty()) {
+          checkpoints.remove(name, group);
+          return;
+        }
+      }
+      gate.signal();
+    }
+  }
+
+  @Override
+  public CheckpointOperation.Reservation reserveCheckpoint(String name) {
+    return reserveEntry(name);
+  }
+
+  private Entry reserveEntry(String name) {
+    synchronized (checkpoints) {
+      var group = checkpoints.computeIfAbsent(name, ignored -> new CheckpointGroup());
+      var entry = new Entry(name, group);
+      if (group.selected == null) {
+        group.waiting.add(entry);
+      }
+      return entry;
+    }
+  }
+
   /** The body of a durable call. A checkpoint operation can throw a checked exception. */
   private interface Body {
     @Nullable Object run() throws Exception;
@@ -79,12 +170,14 @@ final class TaskContext implements HandlerContext {
       ClaimedTask task,
       TaskCancellation cancellation,
       Worker.Arbiter arbiter,
-      BooleanSupplier fastTierRead) {
+      Worker.TierCheck fastTierRead) {
     this.worker = worker;
     this.task = task;
     this.cancellation = cancellation;
     this.arbiter = arbiter;
     this.fastTierRead = fastTierRead;
+    this.gate = new CheckpointGate(task.id(), this::checkpointLive);
+    cancellation.onCancel(gate::signal);
     this.taskGroup =
         new ActivationTaskGroup(
             () ->
@@ -130,73 +223,296 @@ final class TaskContext implements HandlerContext {
 
   @Override
   public <T extends @Nullable Object> T checkpoint(String name, Type type, Callable<T> operation) {
-    return checkpoint(name, type, false, null, operation);
+    return checkpointCall(name, type, null, null, operation);
   }
 
   @Override
   public <T extends @Nullable Object> T checkpoint(
       String name, Type type, CheckpointOptions options, Callable<T> operation) {
     Objects.requireNonNull(options, "options");
-    return checkpoint(name, type, true, options.input(), operation);
+    return checkpointCall(name, type, options, null, operation);
   }
 
-  private <T extends @Nullable Object> T checkpoint(
-      String name, Type type, boolean hasInput, @Nullable Object input, Callable<T> operation) {
+  @Override
+  public <T extends @Nullable Object> T checkpoint(
+      String name,
+      Type type,
+      @Nullable CheckpointOptions options,
+      CheckpointPermit permit,
+      Callable<T> operation) {
+    return checkpointCall(name, type, options, Objects.requireNonNull(permit, "permit"), operation);
+  }
+
+  private <T extends @Nullable Object> T checkpointCall(
+      String name,
+      Type type,
+      @Nullable CheckpointOptions options,
+      @Nullable CheckpointPermit permit,
+      Callable<T> operation) {
     durableName(name, "checkpoint");
-    durable("checkpoints");
     Objects.requireNonNull(type, "type");
     Objects.requireNonNull(operation, "operation");
-    String fingerprint = hasInput ? Checkpoints.inputFingerprint(input, worker.codec()) : null;
+    String fingerprint =
+        options == null ? null : Checkpoints.inputFingerprint(options.input(), worker.codec());
+    if (permit != null) {
+      if (name.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(name)) {
+        throw new IllegalArgumentException("checkpoint name must be valid Unicode without NUL");
+      }
+      if (worker.batchHandler(task.type())) {
+        throw new UnsupportedOperationException("A batch handler cannot use checkpoint permits");
+      }
+      checkCaller(operation);
+    }
     String text =
         (String)
-            once(
-                "checkpoint",
+            checkpointOnce(
                 name,
                 fingerprint,
-                name,
-                running -> checkInput(name, (String) running, fingerprint),
+                operation,
+                permit != null,
                 () -> {
-                  Saved existing = savedCheckpoint(name);
+                  durable("checkpoints", permit != null);
+                  Saved existing =
+                      permit == null
+                          ? savedCheckpoint(name)
+                          : admit(name, fingerprint, permit, operation);
                   if (existing != null) {
                     checkInput(name, existing.checkpoint.inputFingerprint(), fingerprint);
                     return existing.text;
                   }
-                  live("checkpoint");
-                  String encoded = storable(operation.call(), "checkpoint value");
-                  Row row =
-                      worker.fencedRow(
-                          SqlCatalogue.SAVE_CHECKPOINT_V3, task, name, encoded, fingerprint);
-                  if ("input_conflict".equals(row.text("status"))) {
-                    checkInput(name, row.text("input_fingerprint"), fingerprint);
-                  }
-                  if ("value_too_large".equals(row.text("status"))) {
-                    Long actualBytes = row.longValue("value_bytes");
-                    Long maxBytes = row.longValue("max_bytes");
-                    throw new CheckpointValueSizeLimitException(
-                        name,
-                        actualBytes == null ? 0 : actualBytes,
-                        maxBytes == null ? 0 : maxBytes);
-                  }
-                  String status = expect("checkpoint", row, Set.of("saved", "existing"), name);
-                  log(
-                      System.Logger.Level.DEBUG,
-                      "workhorse.task.checkpoint_saved",
-                      "Task checkpoint persisted",
-                      Map.of(
-                          "workhorse.checkpoint.name",
-                          name,
-                          "workhorse.checkpoint.status",
-                          status));
-                  Saved saved = checkpointRecord(row, name);
-                  lock.lock();
                   try {
-                    checkpoints().put(name, saved);
+                    if (permit == null) {
+                      live("checkpoint");
+                      gate.checkFence();
+                    } else {
+                      gate.check(operation);
+                    }
+                    return save(name, fingerprint, operation.call(), permit != null);
                   } finally {
-                    lock.unlock();
+                    if (permit != null) {
+                      gate.savedOrFailed();
+                    }
                   }
-                  return saved.text;
                 });
     return decode(text, type);
+  }
+
+  private @Nullable Object checkpointOnce(
+      String name,
+      @Nullable String fingerprint,
+      Callable<?> operation,
+      boolean permitted,
+      Body body) {
+    var reserved = operation instanceof CheckpointOperation<?> caller ? caller.reservation() : null;
+    try (Entry entry = reserved instanceof Entry existing ? existing : reserveEntry(name)) {
+      var result = entry.group.result;
+      CheckpointRequest selected;
+      try {
+        selected = entry.register(operation, new CheckpointRequest(fingerprint, permitted));
+        if (selected != null) {
+          checkInput(name, selected.fingerprint, fingerprint);
+          if (permitted || selected.permitted) {
+            gate.await(operation, result::isDone);
+          }
+        }
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw sneaky(interrupted);
+      }
+      if (selected != null) {
+        return shared(result);
+      }
+      try {
+        return publish(result, () -> entry.run(body));
+      } finally {
+        gate.signal();
+      }
+    }
+  }
+
+  private void checkpointLive() {
+    if (arbiter.suspended()) {
+      throw new Suspension();
+    }
+    live("checkpoint");
+  }
+
+  private void checkCaller(Callable<?> operation) {
+    try {
+      gate.check(operation);
+    } catch (InterruptedException interrupted) {
+      throw sneaky(interrupted);
+    }
+  }
+
+  void finish() {
+    gate.finish();
+  }
+
+  void checkDecision() {
+    gate.checkDecision();
+  }
+
+  private @Nullable Saved admit(
+      String name, @Nullable String fingerprint, CheckpointPermit permit, Callable<?> operation)
+      throws InterruptedException {
+    boolean maySuspend = gate.enter(operation);
+    boolean granted = false;
+    try {
+      for (; ; ) {
+        gate.check(operation);
+        String status;
+        Saved existing;
+        try {
+          Row row =
+              worker.fencedRow(
+                  SqlCatalogue.CHECKPOINT_PERMIT_V1,
+                  task,
+                  name,
+                  fingerprint,
+                  permit.budget(),
+                  Integer.toString(permit.cost()),
+                  Boolean.toString(maySuspend));
+          status = row.requiredText("status");
+          existing = permitResult(row, name, status, maySuspend, fingerprint);
+        } catch (RuntimeException error) {
+          gate.stop(error);
+          throw error;
+        }
+        if (status.equals("denied")) {
+          gate.drain(operation);
+          maySuspend = true;
+          continue;
+        }
+        if (status.equals("scheduled")) {
+          arbiter.release(Worker.Outcome.SUSPENDED_FOR_WAIT);
+        }
+        if (status.equals("stale")) {
+          LeaseLostException lost = gate.markStale();
+          logPermit(name, permit, status);
+          throw lost;
+        }
+        logPermit(name, permit, status);
+        return switch (status) {
+          case "scheduled" -> throw suspend(Worker.Outcome.SUSPENDED_FOR_WAIT);
+          case "existing", "input_conflict" -> {
+            remember(name, Objects.requireNonNull(existing));
+            yield existing;
+          }
+          case "own_budget" ->
+              throw new CheckpointPermitConflictException(name, permit.budget(), permit.cost());
+          case "missing_budget", "no_rate", "over_burst" ->
+              throw new CheckpointPermitConfigurationException(
+                  name, permit.budget(), permit.cost(), status);
+          case "granted" -> {
+            granted = true;
+            yield null;
+          }
+          default -> throw new UnexpectedStatusException("checkpointPermit", status);
+        };
+      }
+    } finally {
+      gate.leave(granted);
+    }
+  }
+
+  private @Nullable Saved permitResult(
+      Row row, String name, String status, boolean maySuspend, @Nullable String fingerprint) {
+    if (status.equals("existing") || status.equals("input_conflict")) {
+      Saved existing = checkpointRecord(row, name);
+      String stored = existing.checkpoint.inputFingerprint();
+      boolean conflict = stored != null && fingerprint != null && !stored.equals(fingerprint);
+      if (conflict != status.equals("input_conflict")
+          || (stored != null && !stored.matches("[0-9a-f]{64}"))) {
+        throw new WorkhorseException("PostgreSQL returned an invalid checkpoint fingerprint");
+      }
+      return existing;
+    }
+    if (!Set.of(
+                "granted",
+                "scheduled",
+                "denied",
+                "stale",
+                "own_budget",
+                "missing_budget",
+                "no_rate",
+                "over_burst")
+            .contains(status)
+        || (maySuspend && status.equals("denied"))
+        || (!maySuspend && status.equals("scheduled"))) {
+      throw new UnexpectedStatusException("checkpointPermit", status);
+    }
+    for (String column :
+        List.of(
+            "checkpoint_value",
+            "attempt",
+            "fence_token",
+            "worker_id",
+            "created_at",
+            "input_fingerprint")) {
+      if (row.text(column) != null) {
+        throw new WorkhorseException("PostgreSQL returned unexpected checkpoint data");
+      }
+    }
+    return null;
+  }
+
+  private void logPermit(String name, CheckpointPermit permit, String status) {
+    try {
+      log(
+          System.Logger.Level.DEBUG,
+          "workhorse.task.checkpoint_permit",
+          "Checkpoint permit decided",
+          Map.of(
+              Names.CHECKPOINT_NAME,
+              name,
+              Names.BUDGET_NAME,
+              permit.budget(),
+              Names.OPERATION_STATUS,
+              status,
+              Names.CHECKPOINT_PERMIT_COST,
+              permit.cost()));
+    } catch (Throwable ignored) {
+      return;
+    }
+  }
+
+  private String save(
+      String name, @Nullable String fingerprint, @Nullable Object value, boolean permitted) {
+    String encoded = storable(value, "checkpoint value");
+    Row row =
+        worker.fencedRow(
+            permitted, SqlCatalogue.SAVE_CHECKPOINT_V3, task, name, encoded, fingerprint);
+    if (permitted && "stale".equals(row.text("status"))) {
+      throw gate.markStale();
+    }
+    if ("input_conflict".equals(row.text("status"))) {
+      checkInput(name, row.text("input_fingerprint"), fingerprint);
+    }
+    if ("value_too_large".equals(row.text("status"))) {
+      Long actualBytes = row.longValue("value_bytes");
+      Long maxBytes = row.longValue("max_bytes");
+      throw new CheckpointValueSizeLimitException(
+          name, actualBytes == null ? 0 : actualBytes, maxBytes == null ? 0 : maxBytes);
+    }
+    String status = expect("checkpoint", row, Set.of("saved", "existing"), name);
+    log(
+        System.Logger.Level.DEBUG,
+        "workhorse.task.checkpoint_saved",
+        "Task checkpoint persisted",
+        Map.of("workhorse.checkpoint.name", name, "workhorse.checkpoint.status", status));
+    Saved record = checkpointRecord(row, name);
+    remember(name, record);
+    return record.text;
+  }
+
+  private void remember(String name, Saved record) {
+    lock.lock();
+    try {
+      saved.put(name, record);
+    } finally {
+      lock.unlock();
+    }
   }
 
   /**
@@ -214,30 +530,21 @@ final class TaskContext implements HandlerContext {
   private @Nullable Saved savedCheckpoint(String name) {
     lock.lock();
     try {
-      return checkpoints().get(name);
+      if (!saved.containsKey(name)) {
+        load(
+            "checkpoints",
+            () -> {
+              for (Row row : worker.rows(SqlCatalogue.LIST_CHECKPOINTS, task.id().toString())) {
+                String key = row.requiredText("checkpoint_name");
+                saved.putIfAbsent(key, checkpointRecord(row, key));
+              }
+              return null;
+            });
+      }
+      return saved.get(name);
     } finally {
       lock.unlock();
     }
-  }
-
-  /**
-   * The checkpoints of this task, read once. The map is not thread-safe, so each read and write of
-   * it holds the context lock.
-   */
-  @SuppressWarnings("unchecked")
-  private Map<String, Saved> checkpoints() {
-    return (Map<String, Saved>)
-        Objects.requireNonNull(
-            load(
-                "checkpoints",
-                () -> {
-                  Map<String, Saved> saved = new HashMap<>();
-                  for (Row row : worker.rows(SqlCatalogue.LIST_CHECKPOINTS, task.id().toString())) {
-                    String name = row.requiredText("checkpoint_name");
-                    saved.put(name, checkpointRecord(row, name));
-                  }
-                  return saved;
-                }));
   }
 
   private Saved checkpointRecord(Row row, String name) {
@@ -289,7 +596,6 @@ final class TaskContext implements HandlerContext {
         name,
         wakeAt == null ? "relative" : "absolute:" + wakeAt,
         name,
-        null,
         () -> {
           live("sleep");
           Row row =
@@ -338,7 +644,6 @@ final class TaskContext implements HandlerContext {
                 name,
                 null,
                 name,
-                null,
                 () -> {
                   live("waitForSignal");
                   Row row =
@@ -393,7 +698,6 @@ final class TaskContext implements HandlerContext {
                 name,
                 encoded,
                 name,
-                null,
                 () -> {
                   live("waitForHuman");
                   Row row =
@@ -461,7 +765,6 @@ final class TaskContext implements HandlerContext {
                 name,
                 encoded,
                 name,
-                null,
                 () -> {
                   live("runChild");
                   Row row = worker.fencedRow(SqlCatalogue.CREATE_CHILD_V2, task, name, encoded);
@@ -560,7 +863,6 @@ final class TaskContext implements HandlerContext {
             "set",
             mode + ":" + encoded,
             "child set",
-            null,
             () -> {
               live("runChildren");
               Row row = worker.fencedRow(SqlCatalogue.CREATE_CHILDREN_V2, task, encoded, mode);
@@ -694,13 +996,7 @@ final class TaskContext implements HandlerContext {
   @Override
   public Optional<Instant> cooldown(String budgetName, Duration delay) {
     durable("cooldown");
-    if (budgetName.isEmpty()
-        || budgetName.indexOf('\0') >= 0
-        || budgetName.getBytes(StandardCharsets.UTF_8).length > 256
-        || !StandardCharsets.UTF_8.newEncoder().canEncode(budgetName)) {
-      throw new IllegalArgumentException(
-          "budgetName must be 1 through 256 UTF-8 bytes without NUL");
-    }
+    CheckpointPermit.checkBudget(budgetName);
     long delayMs = Values.milliseconds(delay, "delay", 1, 86_400_000);
     live("cooldown");
     Row row = worker.fencedRow(SqlCatalogue.COOLDOWN_V1, task, budgetName, Long.toString(delayMs));
@@ -784,22 +1080,15 @@ final class TaskContext implements HandlerContext {
   /**
    * Runs {@code body} once per {@code kind} and {@code name} at a time. A concurrent caller with
    * the same {@code request} receives the running call's result or error; a different request
-   * conflicts. {@code overlap}, when given, receives the running call's request and throws in place
-   * of that comparison.
+   * conflicts.
    */
   private @Nullable Object once(
-      String kind,
-      String name,
-      @Nullable Object request,
-      String conflictName,
-      @Nullable Consumer<@Nullable Object> overlap,
-      Body body) {
+      String kind, String name, @Nullable Object request, String conflictName, Body body) {
     String key = kind + "\0" + name;
     CompletableFuture<@Nullable Object> result;
     Running running;
     Running mine = null;
-    lock.lock();
-    try {
+    synchronized (calls) {
       running = calls.get(key);
       if (running == null) {
         result = new CompletableFuture<>();
@@ -807,9 +1096,7 @@ final class TaskContext implements HandlerContext {
         calls.put(key, mine);
       } else {
         result = running.result;
-        if (overlap != null) {
-          overlap.accept(running.request);
-        } else if (!Objects.equals(running.request, request)) {
+        if (!Objects.equals(running.request, request)) {
           // A task holds one child set, so a second set in the same activation is a limit.
           if ("runChildren".equals(kind)) {
             throw new LimitExceededException("runChildren", "child set");
@@ -817,12 +1104,20 @@ final class TaskContext implements HandlerContext {
           throw new ConflictException(kind, conflictName);
         }
       }
-    } finally {
-      lock.unlock();
     }
     if (running != null) {
       return shared(result);
     }
+    try {
+      return publish(result, body);
+    } finally {
+      synchronized (calls) {
+        calls.remove(key, mine);
+      }
+    }
+  }
+
+  private static @Nullable Object publish(CompletableFuture<@Nullable Object> result, Body body) {
     try {
       Object value = body.run();
       result.complete(value);
@@ -830,13 +1125,6 @@ final class TaskContext implements HandlerContext {
     } catch (Throwable error) {
       result.completeExceptionally(error);
       throw sneaky(error);
-    } finally {
-      lock.lock();
-      try {
-        calls.remove(key, mine);
-      } finally {
-        lock.unlock();
-      }
     }
   }
 
@@ -907,11 +1195,15 @@ final class TaskContext implements HandlerContext {
    * call runs. A failed read throws, and the next durable call reads again.
    */
   private void durable(String feature) {
+    durable(feature, false);
+  }
+
+  private void durable(String feature, boolean permitted) {
     boolean fast;
     lock.lock();
     try {
       if (fastTier == null) {
-        fastTier = fastTierRead.getAsBoolean();
+        fastTier = fastTierRead.fast(permitted);
       }
       fast = fastTier;
     } finally {

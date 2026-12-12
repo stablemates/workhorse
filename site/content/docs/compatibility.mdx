@@ -182,6 +182,10 @@ baseline. Each step commits one version in its own transaction, behind an adviso
 fails, its transaction rolls back. A development schema at a version from before the baseline has
 no migration history. You must reset it.
 
+For [checkpoint permits](/docs/durable-execution#limit-checkpoint-operations), migrate first to
+install the function that charges the budget. Then upgrade every handler that can run the task
+before you enable permits. An older handler can run the operation without a charge.
+
 ## Use one protocol in all SDKs
 
 Python, Go, Rust, Ruby, the JVM SDK, and the .NET SDK use the versioned SQL functions and the JSON

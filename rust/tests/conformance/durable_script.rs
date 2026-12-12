@@ -16,8 +16,8 @@ use tokio::time::Instant;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 use workhorse::{
-    ChildOutcome, ChildTaskRequest, EnqueueOptions, HandlerContext, HandlerError, Queue, Worker,
-    WorkerOptions,
+    CheckpointPermit, ChildOutcome, ChildTaskRequest, EnqueueOptions, HandlerContext, HandlerError,
+    Queue, Worker, WorkerOptions,
 };
 
 type Checked<T = ()> = Result<T, String>;
@@ -304,7 +304,18 @@ async fn run_operation_once(
                 counters.checkpoint_operations.fetch_add(1, Ordering::SeqCst);
                 Ok(value)
             };
-            if operation.get("input").is_some() {
+            if let Some(options) = operation.get("permit") {
+                let mut permit =
+                    CheckpointPermit::new(options["budget"].as_str().unwrap_or_default());
+                if let Some(cost) = options.get("cost") {
+                    permit = permit.with_cost(serde_json::from_value(cost.clone())?);
+                }
+                if let Some(input) = operation.get("input") {
+                    context.checkpoint_with_input_and_permit(name, input, permit, run).await
+                } else {
+                    context.checkpoint_with_permit(name, permit, run).await
+                }
+            } else if operation.get("input").is_some() {
                 context.checkpoint_with_input(name, &operation["input"], run).await
             } else {
                 context.checkpoint(name, run).await

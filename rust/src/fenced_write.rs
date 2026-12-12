@@ -5,6 +5,7 @@
 //! levels can therefore wait on each other, and PostgreSQL then raises 40P01 in one of them.
 use std::future::Future;
 
+use tokio_postgres::error::Severity;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::Row;
 
@@ -31,7 +32,20 @@ pub(crate) async fn fenced_rows<E: Executor + ?Sized>(
     statement: &str,
     params: &[&(dyn ToSql + Sync)],
 ) -> Result<Vec<Row>, Error> {
-    resend_deadlocks(|| executor.rows(statement, params), Error::sqlstate).await
+    resend_deadlocks(|| executor.rows(statement, params), rollback_sqlstate).await
+}
+
+pub(crate) fn rollback_sqlstate(error: &Error) -> Option<&str> {
+    let Error::Postgres(error) = error else { return error.sqlstate() };
+    let diagnostic = error.as_db_error()?;
+    let code = diagnostic.code().code();
+    confirms_rollback(code, diagnostic.parsed_severity()).then_some(code)
+}
+
+fn confirms_rollback(code: &str, severity: Option<Severity>) -> bool {
+    severity == Some(Severity::Error)
+        && !code.starts_with("08")
+        && !matches!(code, "40003" | "57P01" | "57P02" | "57P03" | "57P04" | "57P05")
 }
 
 async fn resend_deadlocks<T, Er, F, Fut>(
@@ -67,6 +81,18 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+
+    #[test]
+    fn permit_admission_needs_a_confirmed_statement_error() {
+        for code in ["08006", "08007", "40003", "57P01"] {
+            assert!(!confirms_rollback(code, Some(Severity::Error)));
+        }
+        for severity in [Some(Severity::Fatal), Some(Severity::Panic), None] {
+            assert!(!confirms_rollback("57P01", severity));
+            assert!(!confirms_rollback(DEADLOCK_DETECTED, severity));
+        }
+        assert!(confirms_rollback(DEADLOCK_DETECTED, Some(Severity::Error)));
+    }
 
     /// Runs the retry against scripted outcomes, each an error SQLSTATE or `None` for success,
     /// and returns the result and how many statements were sent.

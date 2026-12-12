@@ -45,7 +45,9 @@ public final class Names {
   public static final String ATTEMPT_OUTCOME = "workhorse.attempt.outcome";
   public static final String CANCEL_ACCEPTED = "workhorse.cancel.accepted";
   public static final String CANCELLATION_STATUS = "workhorse.cancellation.status";
+  public static final String BUDGET_NAME = "workhorse.budget.name";
   public static final String CHECKPOINT_NAME = "workhorse.checkpoint.name";
+  public static final String CHECKPOINT_PERMIT_COST = "workhorse.checkpoint.permit.cost";
   public static final String CHECKPOINT_STATUS = "workhorse.checkpoint.status";
   public static final String CHILD_COUNT = "workhorse.child.count";
   public static final String CHILD_NAME = "workhorse.child.name";
@@ -169,6 +171,7 @@ public final class Names {
               "workhorse.schedules.synchronized",
               "workhorse.task.cancellation_acknowledged",
               "workhorse.task.cancellation_processed",
+              "workhorse.task.checkpoint_permit",
               "workhorse.task.checkpoint_saved",
               "workhorse.task.child_processed",
               "workhorse.task.claimed",

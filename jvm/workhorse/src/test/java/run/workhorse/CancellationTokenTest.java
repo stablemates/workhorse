@@ -3,16 +3,20 @@ package run.workhorse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** The worker's {@link CancellationToken}. */
 class CancellationTokenTest {
@@ -92,12 +96,67 @@ class CancellationTokenTest {
   }
 
   @Test
+  void aLostReplyCannotClearAStaleFenceOrCancelTheToken() {
+    TaskCancellation token = new TaskCancellation();
+    CheckpointGate gate = new CheckpointGate(sampleTask().id(), token::throwIfCancelled);
+    var ambiguous = new DatabaseException("lost reply", "08006", new java.sql.SQLException());
+    gate.stop(ambiguous);
+    gate.checkFence();
+    var lost = gate.markStale();
+    assertSame(lost, assertThrows(LeaseLostException.class, gate::checkFence));
+    gate.stop(ambiguous);
+    assertSame(lost, assertThrows(LeaseLostException.class, gate::checkFence));
+    assertSame(lost, assertThrows(LeaseLostException.class, () -> gate.check(() -> true)));
+    assertSame(ambiguous, assertThrows(DatabaseException.class, gate::checkDecision));
+    assertFalse(token.isCancelled());
+  }
+
+  @Test
+  @Timeout(15)
+  void shutdownWakesTheDrainAndTurnWithoutWaitingForTheOutstandingSave() throws Exception {
+    TaskCancellation token = new TaskCancellation();
+    CheckpointGate gate = new CheckpointGate(sampleTask().id(), token::throwIfCancelled);
+    token.onCancel(gate::signal);
+    assertTrue(gate.enter(() -> true));
+    gate.leave(true);
+    assertFalse(gate.enter(() -> true));
+    CountDownLatch waiting = new CountDownLatch(2);
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      var drain =
+          executor.submit(
+              () -> {
+                waiting.countDown();
+                try {
+                  gate.drain(() -> true);
+                } finally {
+                  gate.leave(false);
+                }
+                return true;
+              });
+      var turn =
+          executor.submit(
+              () -> {
+                waiting.countDown();
+                return gate.enter(() -> true);
+              });
+      assertTrue(waiting.await(3, TimeUnit.SECONDS));
+      token.cancel(CancellationReason.SHUTDOWN);
+      for (var future : java.util.List.of(turn, drain)) {
+        var failure = assertThrows(ExecutionException.class, () -> future.get(3, TimeUnit.SECONDS));
+        assertTrue(failure.getCause() instanceof CancelledException);
+      }
+    } finally {
+      gate.savedOrFailed();
+    }
+  }
+
+  @Test
   void theContextDelegatesToTheToken() {
     TaskCancellation token = new TaskCancellation();
     Worker worker =
         Worker.builder(new run.workhorse.testing.ScratchDataSource(true)).queues("default").build();
     HandlerContext context =
-        new TaskContext(worker, sampleTask(), token, new Worker.Arbiter(), () -> false);
+        new TaskContext(worker, sampleTask(), token, new Worker.Arbiter(), permitted -> false);
     assertFalse(context.isCancelled());
     token.cancel(CancellationReason.DEADLINE_EXCEEDED);
     assertTrue(context.isCancelled());

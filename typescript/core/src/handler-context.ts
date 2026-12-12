@@ -1,11 +1,15 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
+import { checkedPermit } from "./checkpoint-permit.js";
 import { FastTierUnsupportedError } from "./errors.js";
 import {
   budgetCostValue,
   childOptionsForComparison,
   childSetForComparison,
 } from "./queue/budget-cost.js";
-import { CheckpointInputConflictError } from "./queue/checkpoints-progress-waits.js";
+import {
+  CheckpointInputConflictError,
+  CheckpointLeaseLostError,
+} from "./queue/checkpoints-progress-waits.js";
 import { ChildConflictError, validateChildSetOptions } from "./queue/child-tasks.js";
 import { checkedOptions } from "./queue/enqueue-contracts.js";
 import { encodeExternalWaitValue, type ExternalWaitOptions } from "./queue/external-waits.js";
@@ -90,8 +94,9 @@ export function createHandlerContext(
   task: ClaimedTask,
   attempt: TaskAttempt,
   fastTier: boolean | (() => Promise<boolean>) = false,
+  batch = false,
 ): HandlerContext {
-  const context = createDurableHandlerContext(queue, workerId, task, attempt);
+  const context = createDurableHandlerContext(queue, workerId, task, attempt, fastTier, batch);
   if (fastTier === false) return context;
   const guard = <TOperation extends (...args: never[]) => Promise<unknown>>(
     feature: string,
@@ -125,7 +130,6 @@ export function createHandlerContext(
     setProgress: checked("progress", context.setProgress, (value: Json) => [
       checkedCopy(value, `Progress of task type ${task.type}`),
     ]),
-    checkpoint: guard("checkpoints", context.checkpoint),
     sleep: guard("durable waits", context.sleep),
     sleepUntil: guard("durable waits", context.sleepUntil),
     waitForSignal: guard("signal waits", context.waitForSignal),
@@ -159,14 +163,17 @@ function createDurableHandlerContext(
   workerId: string,
   task: ClaimedTask,
   attempt: TaskAttempt,
+  fastTier: boolean | (() => Promise<boolean>),
+  batch: boolean,
 ): HandlerContext {
-  let checkpoints: Map<string, TaskCheckpoint> | undefined;
+  const checkpoints = new Map<string, TaskCheckpoint>();
   let checkpointsLoad: Promise<Map<string, TaskCheckpoint>> | undefined;
   const loadCheckpoints = (): Promise<Map<string, TaskCheckpoint>> => {
     if (checkpointsLoad === undefined) {
       const pending = queue.listCheckpoints(task.id).then(
         (items) => {
-          checkpoints = new Map(items.map((item) => [item.name, item]));
+          for (const item of items)
+            if (!checkpoints.has(item.name)) checkpoints.set(item.name, item);
           return checkpoints;
         },
         (error: unknown) => {
@@ -222,7 +229,7 @@ function createDurableHandlerContext(
   };
   const inFlightCheckpoints = new Map<
     string,
-    { execution: Promise<Json>; fingerprint: string | null }
+    { execution: Promise<Json>; fingerprint: string | null; permitted: boolean }
   >();
   // Inputs are compared only when both sides carry a fingerprint, so a handler that adds or
   // removes an input keeps the stored result.
@@ -236,14 +243,45 @@ function createDurableHandlerContext(
     operation: () => Promise<TValue | void> | TValue | void,
     options: CheckpointOptions = {},
   ): Promise<TValue> => {
+    const requested = options.permit;
+    const permit = requested === undefined ? undefined : checkedPermit(name, operation, requested);
+    if (permit && batch) throw new TypeError("Batch handlers cannot use checkpoint permits");
+    if (fastTier === true) throw new FastTierUnsupportedError(task.queue, "checkpoints");
     const fingerprint =
       options.input === undefined ? null : checkpointInputFingerprint(options.input);
+    const gate = permit && attempt.permits();
+    gate?.requireActive();
     const pending = inFlightCheckpoints.get(name);
     if (pending) {
+      const join = gate ?? (pending.permitted ? attempt.permits() : undefined);
       checkInput(name, pending.fingerprint, fingerprint);
-      return (await pending.execution) as TValue;
+      return (await (join ? join.wait(pending.execution) : pending.execution)) as TValue;
     }
-    const execution = (async (): Promise<TValue> => {
+    const execute = async (): Promise<TaskCheckpoint<TValue>> => {
+      const value = ((await operation()) ?? null) as TValue;
+      gate?.requireReturned();
+      try {
+        return await queue.saveCheckpoint(
+          task,
+          workerId,
+          name,
+          value,
+          fingerprint === null ? {} : { inputFingerprint: fingerprint },
+        );
+      } catch (error) {
+        if (gate && error instanceof CheckpointLeaseLostError) gate.stale(error);
+        throw error;
+      }
+    };
+    const execution = Promise.resolve().then(async (): Promise<TValue> => {
+      gate?.requireActive();
+      if (typeof fastTier === "function" && (await fastTier()))
+        throw new FastTierUnsupportedError(task.queue, "checkpoints");
+      if (gate && permit) {
+        const row = await gate.run(queue, workerId, name, fingerprint, permit, execute);
+        checkpoints.set(name, row);
+        return row.value as TValue;
+      }
       const checkpointCache = await loadCheckpoints();
       const existing = checkpointCache.get(name) as TaskCheckpoint<TValue> | undefined;
       if (existing) {
@@ -251,19 +289,11 @@ function createDurableHandlerContext(
         return existing.value;
       }
       attempt.requireLease();
-      // An operation that returns no value stores JSON null, as the other SDKs do (ADR 0119).
-      const value = ((await operation()) ?? null) as TValue;
-      const saved = await queue.saveCheckpoint(
-        task,
-        workerId,
-        name,
-        value,
-        fingerprint === null ? {} : { inputFingerprint: fingerprint },
-      );
+      const saved = await execute();
       checkpointCache.set(name, saved);
       return saved.value;
-    })();
-    inFlightCheckpoints.set(name, { execution, fingerprint });
+    });
+    inFlightCheckpoints.set(name, { execution, fingerprint, permitted: !!permit });
     try {
       return await execution;
     } finally {

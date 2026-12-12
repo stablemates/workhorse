@@ -3,9 +3,9 @@ export const PROTOCOL_VERSION = 5;
 export const MINIMUM_PROTOCOL_VERSION = 5;
 export const MAXIMUM_PROTOCOL_VERSION = 5;
 export const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
-export const WORKHORSE_SCHEMA_VERSION = 122;
-export const MINIMUM_SCHEMA_VERSION = 121;
-export const MAXIMUM_SCHEMA_VERSION = 122;
+export const WORKHORSE_SCHEMA_VERSION = 123;
+export const MINIMUM_SCHEMA_VERSION = 123;
+export const MAXIMUM_SCHEMA_VERSION = 123;
 export const DEFAULT_TASK_VALUE_MAX_BYTES = 1048576;
 export const MAX_ENQUEUE_BATCH_SIZE = 1000;
 
@@ -117,6 +117,8 @@ export const SQL_STATEMENTS = {
     "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at FROM workhorse.save_checkpoint_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)",
   save_checkpoint_v2:
     "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.save_checkpoint_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)",
+  checkpoint_permit_v1:
+    "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
   save_checkpoint_v3:
     "SELECT status, checkpoint_value, attempt, fence_token::text, worker_id, created_at, input_fingerprint, value_bytes, max_bytes FROM workhorse.save_checkpoint_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)",
   schedule_wait_v1:

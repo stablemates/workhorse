@@ -160,6 +160,12 @@ export interface ProductParityRow {
  * server, and the embedded backend must pass the shared `dashboard/v1` HTTP fixtures.
  */
 const pythonAdmin = { file: "test_admin.py", pattern: "admin." } as const;
+const checkpointPermit = {
+  fixtures: [
+    "scenarios/checkpoint-permit-suspension",
+    "runtime/durable-script-replays-a-checkpoint-permit-in-another-sdk",
+  ],
+} as const;
 const weightedBudget = {
   fixtures: [
     "requests/weighted-budget-request",
@@ -1115,6 +1121,22 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "worker_test.go", pattern: "heckpoint" },
   },
   {
+    capability: "Checkpoint permits",
+    dotnet: checkpointPermit,
+    jvm: checkpointPermit,
+    ruby: checkpointPermit,
+    rust: checkpointPermit,
+    typescript: { file: "integration-worker-checkpoint-permit.test.ts", pattern: "permit:" },
+    python: {
+      file: "test_checkpoint_permit_postgres.py",
+      pattern: "test_permit_suspends_then_replays_in_the_same_attempt",
+    },
+    go: {
+      file: "checkpoint_permit_test.go",
+      pattern: "TestCheckpointPermitDrainsSaveSuspendsAndReplays",
+    },
+  },
+  {
     capability: "Checkpoint input check",
     dotnet: {
       file: "Workhorse.Tests/Durable/DurableContextTests.cs",
@@ -1907,6 +1929,7 @@ export const ACTIVE_JOB_PARITY_ROWS: readonly ActiveJobParityRow[] = [
   ...[
     "Cooperative cancellation delivery",
     "Durable checkpoints (handler context)",
+    "Checkpoint permits",
     "Durable timers (`sleep` / `sleepUntil`)",
     "Signal and human-decision waits",
     "Linked child fan-out and result join",

@@ -146,9 +146,10 @@ impl Inner {
             self.worker_id.clone(),
             self.log.clone(),
         );
-        let future = AssertUnwindSafe(handler(task.payload.clone(), context.clone()))
+        let handler = AssertUnwindSafe(handler(task.payload.clone(), context.clone()))
             .catch_unwind()
             .instrument(span.clone());
+        let future = async { (handler.await, context.finish_permits().await) };
         tokio::pin!(future);
 
         let watchdog = tokio::time::sleep_until(task.claim_sent_at + lease);
@@ -168,7 +169,7 @@ impl Inner {
         // A stale heartbeat answer during a request can come from that expiry itself, so the
         // expiry answer decides first.
         let mut stale_beat = false;
-        let result = loop {
+        let (result, permit_failure) = loop {
             tokio::select! {
                 result = &mut future => break result,
                 () = &mut watchdog, if watchdog_armed => {
@@ -374,18 +375,33 @@ impl Inner {
                 );
             }
             Ok("suspended")
+        } else if context.permit_stale()
+            && rejected.is_none()
+            && expired.is_none()
+            && token.reason() == Some(CancelReason::LeaseLost)
+        {
+            self.reconcile(&task, Operation::Checkpoint, &span_outcome)
+                .instrument(span.clone())
+                .await
         } else {
-            self.settle(
-                &task,
-                result,
-                expired,
-                rejected,
-                token.reason_at_return(),
-                slot,
-                &span_outcome,
-            )
-            .instrument(span.clone())
-            .await
+            let reason = token.reason_at_return();
+            if permit_failure.is_some()
+                && expired.is_none()
+                && rejected.is_none()
+                && reason.is_none()
+            {
+                expired = match self.expire_owned_once(&task).instrument(span.clone()).await {
+                    Ok(OwnershipStatus::NotDue) => None,
+                    answer => Some(answer),
+                };
+            }
+            let result = match (result, permit_failure) {
+                (Ok(_), Some(error)) => Err(error),
+                (result, _) => result,
+            };
+            self.settle(&task, result, expired, rejected, reason, slot, &span_outcome)
+                .instrument(span.clone())
+                .await
         };
         let settled = lease_lost_is_an_outcome(&span, settled);
         let outcome = *settled.as_ref().unwrap_or(&"unknown");
@@ -1048,6 +1064,8 @@ impl Inner {
         let envelope = failure_envelope(&error, task.redact_error_details);
         let delay = if error.is_conflict() {
             Some(-1)
+        } else if error.uses_stored_retry_policy() {
+            None
         } else {
             self.options
                 .retry_delay

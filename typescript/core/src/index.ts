@@ -102,6 +102,10 @@ export type {
 } from "./admin.js";
 export type { QueueHistorySettings, QueueTier } from "./queue/queue-administration.js";
 export {
+  CheckpointPermitConflictError,
+  CheckpointPermitConfigurationError,
+} from "./checkpoint-permit.js";
+export {
   CheckpointConflictError,
   CheckpointInputConflictError,
   CheckpointLeaseLostError,
@@ -297,6 +301,8 @@ export type {
   ExpireOwnedStatus,
   ReleaseOwnedStatus,
   CheckpointOptions,
+  CheckpointPermit,
+  CheckpointPermitResult,
   SaveCheckpointOptions,
   TaskCheckpoint,
   TaskContractVersion,

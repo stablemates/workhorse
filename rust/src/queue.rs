@@ -139,6 +139,7 @@ impl private::Sealed for deadpool_postgres::Pool {
 pub(crate) struct BoundedPool<'a> {
     pool: &'a deadpool_postgres::Pool,
     wait: std::time::Duration,
+    require_autocommit: bool,
     gate: Option<&'a (dyn Fn() -> Option<GatePermit> + Sync)>,
     refused: std::sync::atomic::AtomicBool,
 }
@@ -148,7 +149,18 @@ pub(crate) type GatePermit = Box<dyn std::any::Any + Send>;
 
 impl<'a> BoundedPool<'a> {
     pub(crate) fn new(pool: &'a deadpool_postgres::Pool, wait: std::time::Duration) -> Self {
-        Self { pool, wait, gate: None, refused: std::sync::atomic::AtomicBool::new(false) }
+        Self {
+            pool,
+            wait,
+            require_autocommit: false,
+            gate: None,
+            refused: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn require_autocommit(mut self) -> Self {
+        self.require_autocommit = true;
+        self
     }
 
     /// The same pool, with a statement only while `gate` gives a permit.
@@ -189,11 +201,35 @@ impl private::Sealed for BoundedPool<'_> {
             None => None,
         };
         let mut held = Discarded(Some(connection));
-        let rows = held.0.as_ref().expect("held above").query(statement, params).await;
+        let client = held.0.as_ref().expect("held above");
+        if self.require_autocommit {
+            check_autocommit(client).await?;
+        }
+        let rows = client.query(statement, params).await;
         // A dropped statement drops its connection first, then its permit.
         drop(held.0.take());
         drop(permit);
         Ok(rows?)
+    }
+}
+
+async fn check_autocommit(client: &Client) -> Result<(), Error> {
+    use tokio_postgres::error::SqlState;
+
+    let Err(error) = client.batch_execute("DO $$ BEGIN COMMIT; END $$").await else {
+        return Ok(());
+    };
+    match error.code() {
+        Some(&SqlState::INVALID_TRANSACTION_TERMINATION | &SqlState::IN_FAILED_SQL_TRANSACTION) => {
+            Err(Error::database(
+                None,
+                None,
+                std::io::Error::other(
+                    "checkpoint permit requires a connection outside a transaction",
+                ),
+            ))
+        }
+        _ => Err(error.into()),
     }
 }
 
@@ -863,6 +899,30 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{validate_delivery, DeliveryOptions, MAX_EXTERNAL_VALUE_BYTES};
+
+    #[tokio::test]
+    async fn healthy_permit_probes_do_not_count_as_rollbacks() {
+        async fn rollbacks(client: &tokio_postgres::Client) -> i64 {
+            client.batch_execute("SELECT pg_stat_force_next_flush()").await.unwrap();
+            client
+                .query_one(
+                    "SELECT xact_rollback FROM pg_stat_database WHERE datname = current_database()",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0)
+        }
+
+        let Some(database) = crate::worker::scratch::scratch_database("permit_probe").await else {
+            return;
+        };
+        let client = database.connect().await;
+        let before = rollbacks(&client).await;
+        super::check_autocommit(&client).await.unwrap();
+        super::check_autocommit(&client).await.unwrap();
+        assert_eq!(rollbacks(&client).await, before);
+    }
 
     #[test]
     fn measures_signal_and_human_wait_values_as_jsonb_text() {

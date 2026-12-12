@@ -1265,7 +1265,8 @@ Its check constraint makes state-specific fields mutually exclusive:
   - `run_at` is populated.
   - Ready and ownership fields are null.
   - `wait_name` and `attempt_started_at` are either both null for enqueue/retry delay or both
-    populated for a durable timer.
+    populated for a suspension. Only a [permit suspension](#task_permit_suspension) sets
+    `permit_wait_fence`.
 - `blocked`
   - `run_at` preserves the requested dispatch time.
   - Ready, ownership, wait, and attempt-start fields are null.
@@ -1427,6 +1428,11 @@ records why the default stays.
 A worker callback can return `undefined` to omit the override, so step 2 or 3 applies. The worker
 validates any other result before `fail_v1`, because `fail_v1` reads `-1` as terminal failure.
 Retry-budget enforcement remains in SQL regardless of delay source.
+
+For an ordinary handler error, the worker can supply the override in step 1. For an uncaught
+[checkpoint permit](#checkpoint-permits) configuration error, it skips the worker delay and its
+callback. It sends SQL `NULL` to `fail_v2`, so step 2 or 3 applies. The worker also checks wrapped
+causes. A terminal conflict takes precedence: the worker sends `-1` and the task does not retry.
 
 Policy bounds:
 
@@ -1647,6 +1653,7 @@ The columns of `task_runtime`, with their PostgreSQL types and keys:
 | `worker_id`               | `text`        |             |
 | `expires_at`              | `timestamptz` |             |
 | `wait_name`               | `text`        |             |
+| `permit_wait_fence`       | `bigint`      |             |
 | `attempt_started_at`      | `timestamptz` |             |
 | `cancel_requested_at`     | `timestamptz` |             |
 | `cancel_requested_by`     | `text`        |             |
@@ -2156,6 +2163,33 @@ The columns of `task_progress`, with their PostgreSQL types and keys:
 | `worker_id`      | `text`        |             |
 | `created_at`     | `timestamptz` |             |
 | `updated_at`     | `timestamptz` |             |
+
+### `task_permit_suspension`
+
+This table records the latest [permit suspension](lifecycle.md#permit-suspension) of a task.
+It does not authorize an operation. All columns are non-null.
+
+| Columns                          | Type                  | Meaning                                                   |
+| -------------------------------- | --------------------- | --------------------------------------------------------- |
+| `task_id`                        | `uuid`                | Primary key. Deletion of the parent task deletes the row. |
+| `checkpoint_name`, `budget_name` | `text`                | Names from the request. The budget has no foreign key.    |
+| `cost`, `denial_count`           | `integer`             | Requested tokens and count of scheduled suspensions.      |
+| `wait_name`                      | `text`                | Internal marker, not a timer name.                        |
+| `wake_at`, `created_at`          | `timestamptz`         | Target for promotion and time of the decision.            |
+| `attempt`, `fence_token`         | `integer`, `bigint`   | Attempt and fence that suspended.                         |
+| `worker_id`, `claimed_at`        | `text`, `timestamptz` | Worker and its `acquired_at` time.                        |
+
+Only `scheduled` increments `denial_count`. It starts at 1 for each change of attempt, checkpoint,
+budget or cost. It stops at 2,147,483,647. A read, `denied` or promotion does not change it.
+The row survives promotion and terminal settlement. Redrive does not copy it.
+
+A current suspension requires `scheduled` state and matching task, attempt, `wait_name` and
+`task_runtime.permit_wait_fence` against the recorded fence. Neither a prefix nor retained evidence
+alone identifies one. Under the runtime lock, PostgreSQL checks `permit:<fence>` against
+`task_wait.wait_name`, `task_signal_wait.signal_name` and `task_human_wait.token_name` for this
+task, including completed rows. On collision it appends `:` and a random UUID and checks again.
+A second collision aborts the transaction (`P0001`). Promotion clears both runtime markers.
+A later timer, signal or human decision can reuse the name.
 
 ### `task_wait`
 
@@ -3001,6 +3035,60 @@ cancel those tasks. Workhorse does not guarantee fairness across keys or queues.
 A waiting task reserves no tokens across queues. Other queues can consume
 each refill and prevent an expensive task from ever starting. Use separate budgets for queues
 that must make progress independently.
+
+#### Checkpoint permits
+
+A full-tier handler outside a batch can charge the same `budget_bucket` that claims and
+[cooldown](#shared-cooldown) use. A permit charges one operation, not the task. It ignores
+`max_active`. It neither reserves a slot nor controls when an HTTP request reaches a provider.
+
+`checkpoint_permit_v1(task_id, worker_id, fence_token, checkpoint_name, input_fingerprint,
+budget_name, cost, suspend)` runs at read committed. PostgreSQL rejects stronger isolation
+(`0A000`). The checkpoint name has 1 to 200 Unicode characters. The budget name has 1 to 256
+UTF-8 bytes. The SDK rejects invalid text and NUL without normalization. It supplies 1 for an
+omitted cost. The cost must be an integer from 1 through 1,000,000. Invalid names, cost, digest
+or a null `suspend` give `22023`.
+Only the [input](#task_checkpoint) determines the fingerprint, not the permit.
+
+PostgreSQL takes the advisory lock for the budget, locks the active runtime row for the worker
+and fence, and locks the bucket if present. It checks the clock after the locks. It checks
+ownership and the checkpoint before it refuses a budget. The function returns one row.
+Only `existing` and `input_conflict` include the stored value, attempt, fence, worker, creation
+time and fingerprint. For all other statuses those fields are SQL NULL.
+
+| Status, in check order                    | Result                                                                                                                        |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `stale`                                   | Wrong owner, cancellation or expiry of the lease, execution timeout or deadline. No change.                                   |
+| `input_conflict`                          | Both fingerprints exist and differ. The task fails without a retry.                                                           |
+| `existing`                                | Return the stored value, including JSON null, without a charge. Even the task's own budget or a changed budget is valid here. |
+| `own_budget`                              | The task names this budget at enqueue. An uncaught conflict ends the task without a retry.                                    |
+| `missing_budget`, `no_rate`, `over_burst` | The definition is absent, has no rate or cannot cover the cost. An uncaught error uses the task retry policy.                 |
+| `granted`                                 | Debit the full cost. Only a confirmed commit allows the operation.                                                            |
+| `denied`                                  | Too few tokens and `suspend` is false. Change nothing.                                                                        |
+| `scheduled`                               | Too few tokens and `suspend` is true. Record the suspension, not a charge.                                                    |
+
+Both modes use the [claim refill rule](#counting-and-charging). A missing bucket starts full.
+A shortage never changes the bucket. After a cooldown, refill starts from zero. The worker uses
+[`save_checkpoint_v3`](#task_checkpoint) after the operation. It stores the result, not the permit.
+A shutdown abort stops new operations. It does not change the fence check for a value that an operation already returned.
+No failure or crash refunds a charge, even if the worker stops before it calls the operation.
+A replay without a saved result needs another grant. Use the task ID and checkpoint name as the
+provider idempotency key, not the attempt or fence. A redrive changes the task ID.
+
+For `scheduled`, the next check uses the balance after refill and the later of `now` and
+`refilled_at` as `base`. The delay includes random jitter and has a limit of 1 hour, even during
+a longer cooldown. Here `rate` is `rate_limit` and `interval` is `rate_interval_ms`.
+
+```text
+deficit_ms = ceil((cost - balance) * interval / rate)
+unit_ms = clamp(ceil(cost * interval / rate), 50, 30000)
+window_ms = min(30000, unit_ms * 2^min(denial_count - 1, 10))
+jitter_ms = floor(random() * (window_ms + 1))
+wake_at = min(base + (deficit_ms + jitter_ms) ms, now + 1 hour)
+```
+
+The worker can check again before enough tokens exist. See [permit suspension](lifecycle.md#permit-suspension)
+and [SDK differences](../parity.md#checkpoint-permits).
 
 #### Shared cooldown
 

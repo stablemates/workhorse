@@ -6,6 +6,8 @@ import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import { taskSpanAttributes } from "../telemetry.js";
 import type {
   ClaimedTask,
+  CheckpointPermitResult,
+  Queryable,
   SaveCheckpointOptions,
   TaskCheckpoint,
   TaskProgress,
@@ -236,6 +238,57 @@ export class WaitLimitExceededError extends WorkhorseError {
 
 /** Owns checkpoint, progress, and durable-wait operations behind the Queue facade. */
 export class CheckpointsProgressWaitsModule extends QueueModule {
+  async checkpointPermit(
+    client: Queryable,
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    fingerprint: string | null,
+    budget: string,
+    cost: number,
+    suspend: boolean,
+  ): Promise<CheckpointPermitResult> {
+    const { rows } = await queryFencedWrite<
+      Omit<CheckpointRow, "task_id" | "checkpoint_name"> & {
+        status: CheckpointPermitResult["status"];
+      }
+    >(client, SQL_STATEMENTS.checkpoint_permit_v1, [
+      task.id,
+      workerId,
+      task.fenceToken.toString(),
+      name,
+      fingerprint,
+      budget,
+      cost,
+      suspend,
+    ]);
+    const row = rows[0];
+    if (!row || rows.length !== 1)
+      throw new WorkhorseError("Expected one checkpoint permit decision");
+    const { status } = row;
+    if (status === "existing" || status === "input_conflict") {
+      if (typeof row.fence_token !== "string" || !/^[1-9]\d*$/.test(row.fence_token))
+        throw new WorkhorseError("Invalid permit checkpoint fence");
+      return {
+        status,
+        checkpoint: checkpointRecord({ ...row, task_id: task.id, checkpoint_name: name }),
+      };
+    }
+    if (
+      [
+        row.checkpoint_value,
+        row.attempt,
+        row.fence_token,
+        row.worker_id,
+        row.created_at,
+        row.input_fingerprint,
+      ].some((value) => value !== null)
+    ) {
+      throw new WorkhorseError("Unexpected checkpoint data in permit decision");
+    }
+    return { status };
+  }
+
   async getCheckpoint<TValue extends Json = Json>(
     taskId: string,
     name: string,

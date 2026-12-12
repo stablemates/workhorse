@@ -438,6 +438,32 @@
         }
       },
       {
+        "id": "checkpoint-permit-replay-without-a-budget",
+        "sql": "SELECT jsonb_build_object('status', status, 'value', checkpoint_value, 'workerId', worker_id, 'fenceToken', fence_token) AS value FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
+        "parameters": [
+          { "$ref": "successfulTask" },
+          "protocol-success",
+          { "$ref": "successfulFence" },
+          "charge-card",
+          null,
+          "provider",
+          2,
+          true
+        ],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "status": "existing",
+                "value": { "chargedCents": 1000 },
+                "workerId": "protocol-success",
+                "fenceToken": { "$ref": "successfulFence" }
+              }
+            }
+          ]
+        }
+      },
+      {
         "id": "cooldown-without-a-budget",
         "sql": "SELECT jsonb_build_object('status', status, 'until', cooldown_until) AS value FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)",
         "parameters": [
@@ -2967,7 +2993,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 122,
+                "schemaVersion": 123,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -5456,6 +5482,109 @@
         "error": {
           "code": "P0001",
           "message": "queue name must contain at most 256 UTF-8 bytes"
+        }
+      }
+    ]
+  },
+  {
+    "id": "checkpoint-permit-suspension",
+    "steps": [
+      {
+        "id": "set-provider-rate",
+        "sql": "SELECT budget_name FROM workhorse.sync_budgets_v1($1::text, $2::jsonb, true)",
+        "parameters": [
+          "protocol-permits",
+          [
+            {
+              "name": "protocol-provider",
+              "rate": { "limit": 1, "intervalMs": 86400000, "burst": 3 }
+            }
+          ]
+        ],
+        "expect": { "rows": [{ "budget_name": "protocol-provider" }] }
+      },
+      {
+        "id": "claim",
+        "sql": "WITH enqueued AS (SELECT workhorse.enqueue_v1($1, $2, '{}'::jsonb) AS task_id), claimed AS (SELECT claim.* FROM enqueued CROSS JOIN LATERAL workhorse.claim_v1($1, $3, 30000) claim) SELECT jsonb_build_object('taskId', task_id, 'fenceToken', fence_token) AS value FROM claimed",
+        "parameters": ["protocol-permits", "send", "permit-worker"],
+        "expect": {
+          "rows": [
+            { "value": { "taskId": { "$type": "uuid" }, "fenceToken": { "$type": "integer" } } }
+          ]
+        },
+        "capture": { "permitTask": "0.value.taskId", "permitFence": "0.value.fenceToken" }
+      },
+      {
+        "id": "charge-full-burst",
+        "sql": "SELECT status FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
+        "parameters": [
+          { "$ref": "permitTask" },
+          "permit-worker",
+          { "$ref": "permitFence" },
+          "first",
+          null,
+          "protocol-provider",
+          3,
+          false
+        ],
+        "expect": { "rows": [{ "status": "granted" }] }
+      },
+      {
+        "id": "deny-without-suspension",
+        "sql": "SELECT status FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
+        "parameters": [
+          { "$ref": "permitTask" },
+          "permit-worker",
+          { "$ref": "permitFence" },
+          "second",
+          null,
+          "protocol-provider",
+          2,
+          false
+        ],
+        "expect": { "rows": [{ "status": "denied" }] }
+      },
+      {
+        "id": "keep-the-lease-without-writing-evidence",
+        "sql": "SELECT runtime.state, permit.task_id IS NULL AS absent FROM workhorse.task_runtime runtime LEFT JOIN workhorse.task_permit_suspension permit USING (task_id) WHERE runtime.task_id = $1::uuid",
+        "parameters": [{ "$ref": "permitTask" }],
+        "expect": { "rows": [{ "state": "active", "absent": true }] }
+      },
+      {
+        "id": "schedule-on-recheck",
+        "sql": "SELECT status FROM workhorse.checkpoint_permit_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::text, $7::integer, $8::boolean)",
+        "parameters": [
+          { "$ref": "permitTask" },
+          "permit-worker",
+          { "$ref": "permitFence" },
+          "second",
+          null,
+          "protocol-provider",
+          2,
+          true
+        ],
+        "expect": { "rows": [{ "status": "scheduled" }] }
+      },
+      {
+        "id": "release-the-worker-without-token-debt",
+        "sql": "SELECT jsonb_build_object('state', runtime.state, 'worker', runtime.worker_id, 'fence', runtime.fence_token, 'suspendedFence', runtime.permit_wait_fence, 'checkpoint', permit.checkpoint_name, 'cost', permit.cost, 'count', permit.denial_count, 'sameWake', runtime.run_at = permit.wake_at, 'empty', bucket.tokens = 0) AS value FROM workhorse.task_runtime runtime JOIN workhorse.task_permit_suspension permit USING (task_id) JOIN workhorse.budget_bucket bucket ON bucket.budget_name = permit.budget_name WHERE runtime.task_id = $1::uuid",
+        "parameters": [{ "$ref": "permitTask" }],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "state": "scheduled",
+                "worker": null,
+                "fence": 0,
+                "suspendedFence": { "$ref": "permitFence" },
+                "checkpoint": "second",
+                "cost": 2,
+                "count": 1,
+                "sameWake": true,
+                "empty": true
+              }
+            }
+          ]
         }
       }
     ]

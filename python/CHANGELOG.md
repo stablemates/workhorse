@@ -34,7 +34,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -52,6 +52,23 @@ when a caller repeats a signal key with a different payload or actor.
 Workhorse makes each instrument on its first value with a meter provider. It does not register
 instruments with the OpenTelemetry proxy. Thus a provider that refuses an instrument cannot stop
 `import workhorse` or `set_meter_provider`. Only that value is lost. The next value tries again.
+
+### Charge a named budget before a checkpoint operation
+
+Full-tier handlers outside a batch can pass `permit=CheckpointPermit("provider", cost=2)` to
+`context.checkpoint`. The default cost is 1. Async handlers await the same call. A stored result
+costs nothing. If the budget has too few tokens, Workhorse can suspend the task in the same
+attempt. A crash before the save can cause another charge. Use the task ID and checkpoint name
+as the idempotency key at the provider.
+
+Use a built-in worker pool for a permit. A custom executor cannot confirm a charge. A missing
+budget, a budget without a rate, or a cost above the burst uses the retry policy of the task,
+not the worker's `retry_delay_ms`. A task cannot charge its own budget for a new checkpoint.
+
+If a permit decision or the save after a grant reports a stale lease, the worker starts no more
+checkpoint operations under that fence, even for calls without a permit.
+
+Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
@@ -71,7 +88,6 @@ Use 1 through 86,400,000 integer milliseconds. The call returns the `datetime` w
 again, or `None` if the budget does not exist or has no rate limit. Async handlers await the call.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 121.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error

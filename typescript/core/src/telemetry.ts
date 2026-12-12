@@ -163,6 +163,7 @@ export type WorkhorseLogEvent =
   | "workhorse.task.cancellation_acknowledged"
   | "workhorse.task.cancellation_processed"
   | "workhorse.task.checkpoint_saved"
+  | "workhorse.task.checkpoint_permit"
   | "workhorse.task.child_processed"
   | "workhorse.task.debounce_rejected"
   | "workhorse.task.debounced"

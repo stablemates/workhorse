@@ -50,6 +50,56 @@ public class ConflictException : NamedOperationException
             : $"conflicts: stored child \"{storedName}\", requested child \"{name}\"";
 }
 
+/// <summary>A checkpoint cannot charge the budget that admits its task.</summary>
+public sealed class CheckpointPermitConflictException : ConflictException
+{
+    /// <summary>The checkpoint and the charge that conflicts with task admission.</summary>
+    public CheckpointPermitConflictException(string name, string budget, int cost)
+        : base("checkpoint", name, null, $"cannot charge its task budget {budget}")
+    {
+        Budget = budget;
+        Cost = cost;
+    }
+
+    /// <summary>The name of the budget.</summary>
+    public string Budget { get; }
+
+    /// <summary>The requested number of tokens.</summary>
+    public int Cost { get; }
+
+    /// <summary>The protocol reason for the conflict.</summary>
+    public string Reason { get; } = "own_budget";
+}
+
+/// <summary>The budget is missing, has no rate, or cannot hold enough tokens for the operation.</summary>
+public sealed class CheckpointPermitConfigurationException : WorkhorseException
+{
+    /// <summary>The checkpoint, the requested charge, and the reason that the budget cannot serve it.</summary>
+    public CheckpointPermitConfigurationException(string name, string budget, int cost, string reason)
+        : base($"checkpoint {name} cannot charge budget {budget}: {reason}")
+    {
+        Name = name;
+        Budget = budget;
+        Cost = cost;
+        Reason = reason;
+    }
+
+    /// <summary>The operation that requested the permit.</summary>
+    public string Operation { get; } = "checkpoint";
+
+    /// <summary>The checkpoint name.</summary>
+    public string Name { get; }
+
+    /// <summary>The name of the budget.</summary>
+    public string Budget { get; }
+
+    /// <summary>The requested number of tokens.</summary>
+    public int Cost { get; }
+
+    /// <summary>One of <c>missing_budget</c>, <c>no_rate</c>, or <c>over_burst</c>.</summary>
+    public string Reason { get; }
+}
+
 /// <summary>
 /// A checkpoint call gave an input whose fingerprint differs from the stored fingerprint, or from
 /// the fingerprint of an overlapping call with the same name (ADR 0098). The block does not run.

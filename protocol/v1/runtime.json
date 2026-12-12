@@ -1890,6 +1890,96 @@
     ]
   },
   {
+    "id": "durable-script-replays-a-checkpoint-permit-in-another-sdk",
+    "kind": "durable-script",
+    "covers": ["cross-sdk-replay"],
+    "taskType": "protocol.durable-script.permit",
+    "script": [
+      {
+        "op": "checkpoint",
+        "key": "prepared",
+        "name": "prepare",
+        "input": "document",
+        "permit": { "budget": "script-provider", "cost": 2 },
+        "value": { "id": "doc-1" }
+      },
+      {
+        "op": "checkpoint",
+        "key": "sent",
+        "name": "send",
+        "permit": { "budget": "script-provider" },
+        "value": true
+      }
+    ],
+    "observe": "SELECT jsonb_build_object('state', COALESCE(r.state, o.state), 'attempt', COALESCE(r.current_attempt, o.current_attempt), 'result', o.result, 'suspendedAt', s.checkpoint_name, 'denials', s.denial_count, 'cost', s.cost, 'budget', s.budget_name, 'empty', b.tokens = 0, 'checkpoints', (SELECT jsonb_object_agg(c.checkpoint_name, c.input_fingerprint) FROM workhorse.task_checkpoint c WHERE c.task_id = t.id), 'timers', (SELECT count(*) FROM workhorse.task_wait w WHERE w.task_id = t.id), 'newFence', (SELECT c.fence_token <> s.fence_token FROM workhorse.task_checkpoint c WHERE c.task_id = t.id AND c.checkpoint_name = 'send'))::text AS observed FROM workhorse.task t LEFT JOIN workhorse.task_runtime r ON r.task_id = t.id LEFT JOIN workhorse.task_outcome o ON o.task_id = t.id LEFT JOIN workhorse.task_permit_suspension s ON s.task_id = t.id LEFT JOIN workhorse.budget_bucket b ON b.budget_name = s.budget_name WHERE t.id = $1::uuid",
+    "steps": [
+      {
+        "action": "sql",
+        "sql": "SELECT count(*) FROM workhorse.sync_budgets_v1('permit-script', '[{\"name\":\"script-provider\",\"rate\":{\"limit\":1,\"intervalMs\":86400000,\"burst\":2}}]'::jsonb, false) WHERE $1::uuid IS NOT NULL"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "checkpointOperations": 1,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 0,
+        "observed": {
+          "state": "scheduled",
+          "attempt": 1,
+          "result": null,
+          "suspendedAt": "send",
+          "denials": 1,
+          "cost": 1,
+          "budget": "script-provider",
+          "empty": true,
+          "checkpoints": {
+            "prepare": "64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859"
+          },
+          "timers": 0,
+          "newFence": null
+        }
+      },
+      { "action": "handOff" },
+      {
+        "action": "sql",
+        "sql": "UPDATE workhorse.budget_bucket SET tokens = 1, refilled_at = clock_timestamp() + interval '1 hour' WHERE budget_name = 'script-provider' AND $1::uuid IS NOT NULL"
+      },
+      {
+        "action": "sql",
+        "sql": "UPDATE workhorse.task_runtime SET run_at = clock_timestamp() - interval '1 millisecond' WHERE task_id = $1::uuid AND state = 'scheduled'"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT count(*) FROM workhorse.tick_v1(100, 100) WHERE $1::uuid IS NOT NULL"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "checkpointOperations": 1,
+        "completedScripts": 1,
+        "returnedSuspendingCalls": 0,
+        "observed": {
+          "state": "succeeded",
+          "attempt": 1,
+          "result": { "prepared": { "id": "doc-1" }, "sent": true },
+          "suspendedAt": "send",
+          "denials": 1,
+          "cost": 1,
+          "budget": "script-provider",
+          "empty": true,
+          "checkpoints": {
+            "prepare": "64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859",
+            "send": null
+          },
+          "timers": 0,
+          "newFence": true
+        }
+      }
+    ]
+  },
+  {
     "id": "durable-script-replays-in-another-sdk",
     "kind": "durable-script",
     "covers": ["cross-sdk-replay"],

@@ -590,7 +590,7 @@
           },
           "types": {
             "default": [],
-            "maxItems": 44,
+            "maxItems": 46,
             "type": "array",
             "items": {
               "type": "string",
@@ -615,6 +615,8 @@
                 "redriven",
                 "redrive_created",
                 "checkpoint_saved",
+                "checkpoint_permit_scheduled",
+                "checkpoint_permit_elapsed",
                 "progress_updated",
                 "wait_scheduled",
                 "wait_elapsed",
@@ -7886,6 +7888,33 @@
                         {
                           "type": "string"
                         }
+                      ]
+                    },
+                    "checkpointPermit": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "budget": {
+                          "type": "string"
+                        },
+                        "cost": {
+                          "type": "number"
+                        },
+                        "denialCount": {
+                          "type": "number"
+                        },
+                        "wakeAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "budget",
+                        "cost",
+                        "denialCount",
+                        "wakeAt"
                       ]
                     },
                     "attemptStartedAt": {

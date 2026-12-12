@@ -1804,7 +1804,7 @@
                       },
                       "types": {
                         "default": [],
-                        "maxItems": 44,
+                        "maxItems": 46,
                         "type": "array",
                         "items": {
                           "type": "string",
@@ -1829,6 +1829,8 @@
                             "redriven",
                             "redrive_created",
                             "checkpoint_saved",
+                            "checkpoint_permit_scheduled",
+                            "checkpoint_permit_elapsed",
                             "progress_updated",
                             "wait_scheduled",
                             "wait_elapsed",
@@ -1879,15 +1881,14 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: run-task-now-promoted-event.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: permit-events.",
                   "value": {
                     "json": {
-                      "window": "1h",
-                      "pageSize": 25,
+                      "taskId": "00000000-0000-7000-8000-000000000000",
                       "types": [
-                        "promoted"
-                      ],
-                      "taskId": "00000000-0000-7000-8000-000000000000"
+                        "checkpoint_permit_scheduled",
+                        "checkpoint_permit_elapsed"
+                      ]
                     }
                   }
                 }
@@ -1914,7 +1915,7 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: run-task-now-promoted-event.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: permit-events.",
                     "value": {
                       "json": {
                         "page": 1,
@@ -1924,20 +1925,20 @@
                           {
                             "id": "string",
                             "kind": "event",
-                            "type": "promoted",
-                            "queue": "conformance",
+                            "type": "checkpoint_permit_scheduled",
+                            "queue": "permit",
                             "taskId": "00000000-0000-7000-8000-000000000000",
                             "attempt": 1,
                             "details": {
-                              "reason": "manual",
-                              "requested_by": "conformance",
-                              "request_reason": "conformance exchange",
-                              "request_id_digest": "d4e9bf8d68c9",
-                              "request_id_length": 19,
-                              "request_id_preview": "conforma…uest"
+                              "cost": 3,
+                              "name": "translate",
+                              "budget": "provider",
+                              "wake_at": "2026-01-01T00:00:00.000Z",
+                              "fence_token": "15",
+                              "denial_count": 1
                             },
                             "recordId": "00000000-0000-7000-8000-000000000000",
-                            "taskType": "conformance.scheduled",
+                            "taskType": "translate",
                             "workerId": null,
                             "durationMs": null,
                             "fenceToken": null,
@@ -1947,7 +1948,7 @@
                         ],
                         "window": "1h",
                         "hasMore": false,
-                        "pageSize": 25,
+                        "pageSize": 50,
                         "rangeEnd": "2026-01-01T00:00:00.000Z",
                         "retention": {
                           "taskEventDays": 14,
@@ -3931,7 +3932,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 122
+                        "schemaVersion": 123
                       }
                     }
                   }
@@ -13700,6 +13701,33 @@
                           {
                             "type": "string"
                           }
+                        ]
+                      },
+                      "checkpointPermit": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "budget": {
+                            "type": "string"
+                          },
+                          "cost": {
+                            "type": "number"
+                          },
+                          "denialCount": {
+                            "type": "number"
+                          },
+                          "wakeAt": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "budget",
+                          "cost",
+                          "denialCount",
+                          "wakeAt"
                         ]
                       },
                       "attemptStartedAt": {

@@ -8,7 +8,7 @@ import re
 import socket
 import traceback
 from bisect import insort
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeoutError, wait
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
@@ -65,6 +65,7 @@ from ._notifications import (
     NotificationSubscription as _NotificationSubscription,
     SharedTaskNotificationListener as _SharedTaskNotificationListener,
 )
+from ._permit_gate import PermitGate as _PermitGate, validate_permit as _validate_permit
 from ._pool_hub import (
     CLEANUP_SECONDS as _CLEANUP_SECONDS,
     LISTENER_ACQUIRE_SECONDS as _LISTENER_ACQUIRE_SECONDS,
@@ -121,6 +122,8 @@ from .errors import (
     CheckpointConflictError,
     CheckpointInputConflictError,
     CheckpointLeaseLostError,
+    CheckpointPermitConfigurationError,
+    CheckpointPermitConflictError,
     CheckpointValueSizeLimitError,
     ChildConflictError,
     ChildLeaseLostError,
@@ -151,6 +154,7 @@ from .types import (
     BatchHandlerItem,
     BatchHandlerOutcome,
     CancellationToken,
+    CheckpointPermit,
     ChildOutcome,
     ChildTaskRequest,
     ClaimedTask,
@@ -163,8 +167,11 @@ from .types import (
     TaskGroupLink,
     TaskProgress,
     TaskWait,
+    _CheckpointFlight,
     _NoInput,
+    _PreparedCheckpoint,
     _validate_task_group_add,
+    _WorkerCheckpoint,
 )
 
 if TYPE_CHECKING:
@@ -747,6 +754,7 @@ class _HandlerDurability:
         payload_validators: dict[tuple[str, str], Any] | None = None,
         task_groups: Queue | None = None,
         log_sink: _WorkerLogSink | None = None,
+        permit_executor: _SyncRowExecutor | None = None,
     ) -> None:
         self._executor = executor
         # The records of the durable calls are worker records (ADR 0131 section 1).
@@ -762,7 +770,7 @@ class _HandlerDurability:
         self._cancellation = cancellation
         self._arbiter = arbiter
         self._lock = Lock()
-        self._checkpoints: dict[str, TaskCheckpoint] | None = None
+        self._checkpoints: dict[str, TaskCheckpoint] = {}
         self._checkpoints_load_error: BaseException | None = None
         self._checkpoints_load_attempted = False
         self._waits: dict[str, TaskWait] | None = None
@@ -773,7 +781,16 @@ class _HandlerDurability:
         self._progress_load_attempted = False
         # Each running checkpoint call keeps its input fingerprint, so an overlapping call with
         # the same name compares its input before it shares the result.
-        self._checkpoint_calls: dict[str, tuple[str | None, Future[Json]]] = {}
+        self._checkpoint_calls: dict[str, _CheckpointFlight] = {}
+        self.permits = _PermitGate(
+            task,
+            worker_id,
+            permit_executor,
+            self._log_sink,
+            cancellation,
+            lambda: arbiter.outcome is not None,
+            lambda: self._suspension(cancel=arbiter.submit("suspended_for_wait")),
+        )
         # Each running wait call keeps its normalized target, so an overlapping call with the same
         # name compares its target before it shares the result.
         self._wait_calls: dict[str, tuple[tuple[str, object], Future[None]]] = {}
@@ -800,7 +817,7 @@ class _HandlerDurability:
             self.get_wait,
             self.get_progress,
             self.set_progress,
-            self.checkpoint,
+            _WorkerCheckpoint(self.checkpoint, self._prepare_checkpoint, self.permits.check_fence),
             self.sleep,
             self.sleep_until,
             self.wait_for_signal,
@@ -834,7 +851,7 @@ class _HandlerDurability:
             self.get_wait,
             self.get_progress,
             reject("progress"),
-            reject("checkpoints"),
+            _WorkerCheckpoint(self.checkpoint, self._prepare_checkpoint),
             reject("durable waits"),
             reject("durable waits"),
             reject("signal waits"),
@@ -855,15 +872,16 @@ class _HandlerDurability:
                 self._checkpoints_load_attempted = True
                 try:
                     rows = self._executor.rows(_STATEMENTS.list_checkpoints, (self._task.id,))
-                    self._checkpoints = {
-                        str(row["checkpoint_name"]): _checkpoint_record(self._task.id, row)
-                        for row in rows
-                    }
+                    self._checkpoints.update(
+                        {
+                            str(row["checkpoint_name"]): _checkpoint_record(self._task.id, row)
+                            for row in rows
+                        }
+                    )
                 except BaseException as error:
                     self._checkpoints_load_error = error
             if self._checkpoints_load_error is not None:
                 raise self._checkpoints_load_error
-            assert self._checkpoints is not None
             return self._checkpoints
 
     def _load_waits(self) -> dict[str, TaskWait]:
@@ -1019,83 +1037,156 @@ class _HandlerDurability:
         name: str,
         operation: Callable[[], Json],
         input: Json | _NoInput = _NoInput.NO_INPUT,
+        permit: CheckpointPermit | None = None,
     ) -> Json:
-        # An input that is not JSON fails here, before the call registers or the operation runs.
+        return self._prepare_checkpoint(name, operation, input, permit, CancellationToken()).run()
+
+    def _prepare_checkpoint(
+        self,
+        name: str,
+        operation: Callable[[], Json],
+        input: Json | _NoInput,
+        permit: CheckpointPermit | None,
+        caller: CancellationToken,
+        previous: _CheckpointFlight | None = None,
+    ) -> _PreparedCheckpoint:
+        if permit is not None:
+            _validate_permit(name, permit)
+            if not callable(operation):
+                raise TypeError("Checkpoint operation must be callable")
+        if self._fast_tier:
+            raise FastTierUnsupportedError(self._task.queue, "checkpoints")
         fingerprint = None if input is _NoInput.NO_INPUT else _checkpoint_input_fingerprint(input)
-        with self._lock:
-            running = self._checkpoint_calls.get(name)
-            if running is None:
-                pending: Future[Json] = Future()
-                self._checkpoint_calls[name] = (fingerprint, pending)
-        if running is not None:
-            self._check_input(name, running[0], fingerprint)
-            return running[1].result()
-        try:
+        gate = self.permits
+        caller._on_cancel(gate.notify)
+        with gate.condition:
+            if permit is not None:
+                gate.check(caller)
+            running = previous or self._checkpoint_calls.get(name)
+            if running is not None:
+                self._check_input(name, running.fingerprint, fingerprint)
+                shared = running.result
+                metered = running.metered or permit is not None
+
+                def join() -> Json:
+                    with gate.condition:
+                        if metered:
+                            gate.wait(shared.done, caller)
+                        else:
+                            gate.condition.wait_for(lambda: shared.done() or caller.cancelled)
+                            caller.raise_if_cancelled()
+                    return shared.result()
+
+                return _PreparedCheckpoint(join, running)
+            flight = _CheckpointFlight(fingerprint, permit is not None)
+            self._checkpoint_calls[name] = flight
+
+        def finish(error: BaseException | None, value: Json = None) -> None:
+            with gate.condition:
+                if error is not None:
+                    flight.result.set_exception(error)
+                else:
+                    flight.result.set_result(value)
+                del self._checkpoint_calls[name]
+                gate.condition.notify_all()
+
+        def run() -> Json:
+            try:
+                result = self._run_checkpoint(name, operation, fingerprint, permit, caller)
+            except BaseException as error:
+                finish(error)
+                raise
+            finish(None, result)
+            return result
+
+        return _PreparedCheckpoint(run, flight)
+
+    def _run_checkpoint(
+        self,
+        name: str,
+        operation: Callable[[], Json],
+        fingerprint: str | None,
+        permit: CheckpointPermit | None,
+        caller: CancellationToken,
+    ) -> Json:
+        if permit is None:
             existing = self._load_checkpoints().get(name)
             if existing is not None:
                 self._check_input(name, existing.input_fingerprint, fingerprint)
-                result = existing.value
+                return existing.value
+        else:
+            hit = self.permits.admit(name, fingerprint, permit, caller)
+            if hit is not None:
+                return self._remember_checkpoint(name, hit)
+        saving = False
+        try:
+            if permit is not None:
+                self.permits.check(caller)
             else:
                 self._cancellation.raise_if_cancelled()
-                value = operation()
-                encoded = json.dumps(value, separators=(",", ":"), allow_nan=False)
-                row = _require_lifecycle_row(
-                    _fenced_write_rows(
-                        self._executor,
-                        _STATEMENTS.save_checkpoint,
-                        (
-                            self._task.id,
-                            self._worker_id,
-                            self._task.fence_token,
-                            name,
-                            encoded,
-                            fingerprint,
-                        ),
-                    )
-                )
-                status = row["status"]
-                if status == "stale":
-                    raise CheckpointLeaseLostError(self._task.id, name)
-                if status == "value_too_large":
-                    raise CheckpointValueSizeLimitError(
-                        self._task.id,
-                        name,
-                        cast(int, row["value_bytes"]),
-                        cast(int, row["max_bytes"]),
-                    )
-                if status == "input_conflict":
-                    self._check_input(name, cast(str | None, row["input_fingerprint"]), fingerprint)
-                if status == "conflict":
-                    raise CheckpointConflictError(self._task.id, name)
-                if status not in {"saved", "existing"}:
-                    raise RuntimeError(f"Unexpected checkpoint status: {status}")
-                self._log_sink.emit(
-                    "DEBUG",
-                    "workhorse.task.checkpoint_saved",
-                    "Task checkpoint persisted",
-                    {
-                        **_task_span_attributes(self._task),
-                        "workhorse.queue.name": self._task.queue,
-                        "workhorse.checkpoint.name": name,
-                        "workhorse.checkpoint.status": str(status),
-                        "workhorse.worker.id": self._worker_id,
-                    },
-                )
-                saved = _checkpoint_record(self._task.id, row, name=name)
-                with self._lock:
-                    assert self._checkpoints is not None
-                    self._checkpoints[name] = saved
-                result = saved.value
-            pending.set_result(result)
-            return result
-        except BaseException as error:
-            pending.set_exception(error)
-            raise
+            self.permits.check_fence(name)
+            value = operation()
+            if permit is not None:
+                self.permits.begin_save()
+                saving = True
+            try:
+                return self._save_checkpoint(name, value, fingerprint)
+            except CheckpointLeaseLostError as stale:
+                if permit is not None:
+                    self.permits.stop(stale)
+                raise
         finally:
-            with self._lock:
-                current = self._checkpoint_calls.get(name)
-                if current is not None and current[1] is pending:
-                    del self._checkpoint_calls[name]
+            if permit is not None:
+                self.permits.finished(saving)
+
+    def _remember_checkpoint(self, name: str, row: _Row) -> Json:
+        saved = _checkpoint_record(self._task.id, row, name=name)
+        with self._lock:
+            self._checkpoints[name] = saved
+        return saved.value
+
+    def _save_checkpoint(self, name: str, value: Json, fingerprint: str | None) -> Json:
+        encoded = json.dumps(value, separators=(",", ":"), allow_nan=False)
+        row = _require_lifecycle_row(
+            _fenced_write_rows(
+                self._executor,
+                _STATEMENTS.save_checkpoint,
+                (
+                    self._task.id,
+                    self._worker_id,
+                    self._task.fence_token,
+                    name,
+                    encoded,
+                    fingerprint,
+                ),
+            )
+        )
+        status = row["status"]
+        if status == "stale":
+            raise CheckpointLeaseLostError(self._task.id, name)
+        if status == "value_too_large":
+            raise CheckpointValueSizeLimitError(
+                self._task.id, name, cast(int, row["value_bytes"]), cast(int, row["max_bytes"])
+            )
+        if status == "input_conflict":
+            self._check_input(name, cast(str | None, row["input_fingerprint"]), fingerprint)
+        if status == "conflict":
+            raise CheckpointConflictError(self._task.id, name)
+        if status not in {"saved", "existing"}:
+            raise RuntimeError(f"Unexpected checkpoint status: {status}")
+        self._log_sink.emit(
+            "DEBUG",
+            "workhorse.task.checkpoint_saved",
+            "Task checkpoint persisted",
+            {
+                **_task_span_attributes(self._task),
+                "workhorse.queue.name": self._task.queue,
+                "workhorse.checkpoint.name": name,
+                "workhorse.checkpoint.status": str(status),
+                "workhorse.worker.id": self._worker_id,
+            },
+        )
+        return self._remember_checkpoint(name, row)
 
     def sleep(self, name: str, duration_ms: int) -> None:
         if isinstance(duration_ms, bool) or not isinstance(duration_ms, int):
@@ -1733,7 +1824,10 @@ class Worker:
             or not 1 <= resolved_poll_ms <= _MAX_INTERVAL_MS
         ):
             raise ValueError("poll_ms must be an integer between 1 and 2147483647")
-        self._executor = _executor or _PooledSyncExecutor(pool)
+        self._executor = _executor if _executor is not None else _PooledSyncExecutor(pool)
+        self._permit_executor: _SyncRowExecutor | None = (
+            self._executor if type(self._executor) is _PooledSyncExecutor else None
+        )
         self._handlers: dict[str, Handler] = {}
         self.queues = unique_queues
         self.queue = unique_queues[0]
@@ -4622,10 +4716,18 @@ class Worker:
             self._child_payload_validators,
             self._task_groups,
             self._log_sink,
+            permit_executor=self._permit_executor,
         )
 
-        def finish_ownership_lifecycle(cause: Exception | None = None) -> bool:
+        def finish_ownership_lifecycle(
+            cause: Exception | None = None, *, suspended: bool = False
+        ) -> bool:
             handler_returned()
+            if not suspended and (
+                durability.permits.scheduled
+                or arbiter.outcome in {"suspended_for_wait", "suspended_for_child"}
+            ):
+                self._log_signal_swallowed(task)
             if self._finish_lifecycle_outcome(task, arbiter.outcome):
                 return True
             if heartbeat_error:
@@ -4640,18 +4742,17 @@ class Worker:
                 result = handler(task.payload, durability.context())
             finally:
                 stopped_at_return = self._take_shutdown_at_return(cancellation)
+                durability.permits.close()
+            if durability.permits.failure is not None:
+                raise durability.permits.failure
             self._validate_result_contract(task, result)
             encoded_result = _encode_result(task.type, result, task.result_max_bytes)
         except _DurableWaitSuspension:
-            if finish_ownership_lifecycle():
+            if finish_ownership_lifecycle(suspended=True):
                 return
             raise RuntimeError("Durable wait suspension was not accepted by the arbiter") from None
         except Exception as error:
             if finish_ownership_lifecycle(error):
-                if arbiter.outcome in {"suspended_for_wait", "suspended_for_child"}:
-                    # The handler caught the suspension and raised another error. The task still
-                    # suspends, and the warning is the only record of the defect (SM-2066).
-                    self._log_signal_swallowed(task)
                 return
             if stopped_at_return:
                 # The process runner stopped the handler at the end of its shutdown grace. The stop
@@ -4675,8 +4776,6 @@ class Worker:
             arbiter.submit(failure_outcome)
             return
         if finish_ownership_lifecycle():
-            if arbiter.outcome in {"suspended_for_wait", "suspended_for_child"}:
-                self._log_signal_swallowed(task)
             return
         # After the shutdown abort, the completion goes alone through complete_v1, as Go
         # settleAfterShutdown does. A batched completion could wait behind a statement in flight.
@@ -4966,9 +5065,13 @@ class Worker:
         envelope = _error_envelope(error, task.redact_error_details)
         # As in TypeScript, the worker reads the retry delay before the retry span starts. Thus an
         # error of the retry delay marks only the handler span.
-        delay = (
-            -1 if _durable_replay_conflict(error) is not None else self._retry_delay_override(task)
-        )
+        delay: int | None
+        if _durable_replay_conflict(error) is not None:
+            delay = -1
+        elif any(isinstance(cause, CheckpointPermitConfigurationError) for cause in _causes(error)):
+            delay = None
+        else:
+            delay = self._retry_delay_override(task)
         with _start_span("workhorse.retry", _task_span_attributes(task)) as retry_span:
             state = _require_lifecycle_row(
                 _fenced_write_rows(
@@ -5338,6 +5441,22 @@ def _has_unstorable_escape(encoded: str) -> bool:
 _MAX_CAUSE_DEPTH = 16
 
 
+def _causes(error: BaseException) -> Iterator[BaseException]:
+    """Follow the causes that a traceback shows, with a limit for cycles."""
+    current: BaseException | None = error
+    for _ in range(_MAX_CAUSE_DEPTH):
+        if current is None:
+            return
+        yield current
+        current = (
+            current.__cause__
+            if current.__cause__ is not None
+            else None
+            if current.__suppress_context__
+            else current.__context__
+        )
+
+
 def _durable_replay_conflict(error: BaseException) -> BaseException | None:
     """The durable replay conflict (ADR 0098) or other terminal durable error in the chain, or None.
 
@@ -5349,14 +5468,12 @@ def _durable_replay_conflict(error: BaseException) -> BaseException | None:
     the failure envelope records the name of the conflict. The chain follows the cause that a
     traceback shows.
     """
-    current: BaseException | None = error
-    for _ in range(_MAX_CAUSE_DEPTH):
-        if current is None:
-            return None
+    for current in _causes(error):
         if isinstance(
             current,
             (
                 CheckpointConflictError,
+                CheckpointPermitConflictError,
                 WaitConflictError,
                 ChildConflictError,
                 HumanWaitConflictError,
@@ -5370,13 +5487,6 @@ def _durable_replay_conflict(error: BaseException) -> BaseException | None:
             ),
         ):
             return current
-        current = (
-            current.__cause__
-            if current.__cause__ is not None
-            else None
-            if current.__suppress_context__
-            else current.__context__
-        )
     return None
 
 

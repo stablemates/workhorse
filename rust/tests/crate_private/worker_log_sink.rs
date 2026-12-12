@@ -15,8 +15,9 @@ use uuid::Uuid;
 use crate::stdout_log::testing::{capture, capture_service, Captured};
 use crate::stdout_log::WorkerLog;
 use crate::{
-    Admin, AdminAudit, BatchOptions, BatchResult, ChildTaskRequest, EnqueueOptions, EnqueueRequest,
-    HandlerContext, HandlerError, Queue, TaskGroupCallbacks, TaskState, Worker, WorkerOptions,
+    Admin, AdminAudit, BatchOptions, BatchResult, CheckpointPermit, ChildTaskRequest,
+    EnqueueOptions, EnqueueRequest, HandlerContext, HandlerError, Queue, TaskGroupCallbacks,
+    TaskState, Worker, WorkerOptions,
 };
 
 use super::support::{scratch_database, ScratchDatabase};
@@ -105,6 +106,129 @@ fn task_events(captured: &Captured, task: Uuid) -> Vec<String> {
         .filter(|record| attributes(record).get("workhorse.task.id") == Some(&json!(task)))
         .map(|record| record["eventName"].as_str().unwrap_or_default().to_owned())
         .collect()
+}
+
+#[tokio::test]
+async fn permit_log_records_only_the_final_decision_and_no_provider_data() {
+    let Some(harness) = harness("permit_log").await else { return };
+    let client = harness.database.connect().await;
+    client
+        .batch_execute(
+            r#"SELECT * FROM workhorse.sync_budgets_v1('test', '[
+        {"name":"vendor","rate":{"limit":1,"intervalMs":60000,"burst":2}}]')"#,
+        )
+        .await
+        .unwrap();
+    let (log, captured) = capture(Some(5));
+    let worker = harness.worker("permit-worker", log);
+    let task = harness.enqueue("permit").await;
+    worker.handle("permit", |_: Value, context: HandlerContext| async move {
+        let permit = || CheckpointPermit::new("vendor").with_cost(2);
+        let (paid, joiner, waiting) = tokio::join!(biased;
+            context.checkpoint_with_input_and_permit("paid", &"private input", permit(), || async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok("private result".to_owned())
+            }),
+            context.checkpoint_with_permit::<String, _, _>("paid", permit(), || async { panic!("joiner") }),
+            context.checkpoint_with_permit("waiting", permit(), || async { Ok(2) }),
+        );
+        assert_eq!(paid?, joiner?);
+        assert!(waiting.unwrap_err().is_suspension());
+        Err::<Value, _>(HandlerError::new("private error"))
+    });
+    assert!(tokio::time::timeout(WAIT, worker.run_once()).await.unwrap().unwrap());
+    assert_eq!(harness.state(task).await, TaskState::Scheduled);
+    let records = captured.events("workhorse.task.checkpoint_permit");
+    assert_eq!(records.len(), 2);
+    for (record, (name, status)) in
+        records.iter().zip([("paid", "granted"), ("waiting", "scheduled")])
+    {
+        assert_eq!(record["severityText"], "DEBUG");
+        assert_eq!(record["body"], "Checkpoint permit decided");
+        assert_eq!(
+            record["attributes"],
+            json!({
+                "workhorse.task.id": task,
+                "workhorse.queue.name": QUEUE,
+                "workhorse.task.type": "permit",
+                "workhorse.task.attempt": 1,
+                "workhorse.worker.id": worker.worker_id(),
+                "workhorse.checkpoint.name": name,
+                "workhorse.budget.name": "vendor",
+                "workhorse.checkpoint.permit.cost": 2,
+                "workhorse.operation.status": status,
+            })
+        );
+    }
+    let events = task_events(&captured, task);
+    for name in ["workhorse.task.checkpoint_saved", "workhorse.handler.signal_swallowed"] {
+        assert_eq!(events.iter().filter(|event| *event == name).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_stale_heartbeat_before_the_permit_reply_keeps_the_suspension() {
+    let Some(harness) = harness("permit_stale_beat").await else { return };
+    let client = Arc::new(harness.database.connect().await);
+    client
+        .batch_execute(
+            r#"SELECT * FROM workhorse.sync_budgets_v1('test', '[
+        {"name":"vendor","rate":{"limit":1,"intervalMs":60000,"burst":1}}]')"#,
+        )
+        .await
+        .unwrap();
+    let (log, captured) = capture(Some(5));
+    let worker = harness.worker("permit-worker", log);
+    let task = harness.enqueue("permit").await;
+    let (verified, mut received) = tokio::sync::mpsc::unbounded_channel();
+    worker.handle("permit", move |_: Value, context: HandlerContext| {
+        let client = client.clone();
+        let verified = verified.clone();
+        async move {
+            context.cooldown("vendor", Duration::from_secs(120)).await?;
+            client
+                .batch_execute(
+                    "SELECT pg_advisory_lock(hashtextextended('workhorse:budget:vendor', 0))",
+                )
+                .await?;
+            let mut call = Box::pin(context.checkpoint_with_permit(
+                "step",
+                CheckpointPermit::new("vendor"),
+                || async { Ok(1) },
+            ));
+            assert!(futures_util::poll!(&mut call).is_pending());
+            loop {
+                let blocked: bool = client
+                    .query_one(
+                        "SELECT EXISTS (SELECT FROM pg_stat_activity
+                    WHERE datname = current_database() AND query LIKE '%checkpoint_permit_v1%'
+                    AND wait_event = 'advisory')",
+                        &[],
+                    )
+                    .await?
+                    .get(0);
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            context.cancellation().cancel(crate::CancelReason::LeaseLost);
+            client.batch_execute("SELECT pg_advisory_unlock_all()").await?;
+            assert!(call.await.unwrap_err().is_suspension());
+            assert_eq!(context.cancellation().reason(), Some(crate::CancelReason::LeaseLost));
+            verified.send(()).unwrap();
+            Ok(42)
+        }
+    });
+    assert!(tokio::time::timeout(WAIT, worker.run_once()).await.unwrap().unwrap());
+    received.try_recv().unwrap();
+    assert_eq!(harness.state(task).await, TaskState::Scheduled);
+    let permit = captured.events("workhorse.task.checkpoint_permit");
+    assert_eq!(permit.len(), 1);
+    assert_eq!(permit[0]["attributes"]["workhorse.operation.status"], "scheduled");
+    assert_eq!(captured.events("workhorse.handler.signal_swallowed").len(), 1);
+    assert!(captured.events("workhorse.task.failure_processed").is_empty());
+    assert!(captured.events("workhorse.task.completed").is_empty());
 }
 
 // [no logger], [registration], [spawned execution], [task queue name], and [application queue].

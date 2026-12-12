@@ -1005,17 +1005,17 @@ public final class Worker implements AutoCloseable {
   private record ClaimResult(
       ClaimPlan plan, List<Claimed> claimed, long wakeVersion, @Nullable RuntimeException error) {}
 
+  interface TierCheck {
+    boolean fast(boolean permitted);
+  }
+
   /**
    * One claimed task with its payload text, the monotonic time its claim left, its tier read, and
    * whether a fast-tier statement claimed it. Only such a task completes through the fused
    * statement.
    */
   record Claimed(
-      ClaimedTask task,
-      String payload,
-      long startedAt,
-      BooleanSupplier fastTier,
-      boolean fastClaimed) {}
+      ClaimedTask task, String payload, long startedAt, TierCheck fastTier, boolean fastClaimed) {}
 
   /**
    * One shared, deferred read of whether a queue is on the fast tier, for the tasks of one {@code
@@ -1035,12 +1035,16 @@ public final class Worker implements AutoCloseable {
       this.queueName = queueName;
     }
 
-    boolean fast() {
+    boolean fast(boolean permitted) {
       lock.lock();
       try {
         if (fast == null) {
           boolean found = false;
-          for (Row control : rows(SqlCatalogue.QUEUE_CONTROL)) {
+          List<Row> controls =
+              permitted
+                  ? permitStatement(connection -> Sql.rows(connection, SqlCatalogue.QUEUE_CONTROL))
+                  : rows(SqlCatalogue.QUEUE_CONTROL);
+          for (Row control : controls) {
             if (queueName.equals(control.text("queue_name"))) {
               found = "fast".equals(control.text("tier"));
             }
@@ -2047,12 +2051,12 @@ public final class Worker implements AutoCloseable {
   }
 
   /** The tier read of a task that a fast-tier statement claimed. */
-  private static boolean fastTier() {
+  private static boolean fastTier(boolean unused) {
     return true;
   }
 
   private static Claimed claimed(
-      Row row, String queueName, long startedAt, BooleanSupplier tier, boolean fastClaimed) {
+      Row row, String queueName, long startedAt, TierCheck tier, boolean fastClaimed) {
     String payload = row.text("payload");
     return new Claimed(
         claimedTask(row, queueName),
@@ -3345,15 +3349,20 @@ public final class Worker implements AutoCloseable {
         Object payload = codec.decode(task.claimed.payload, registration.payloadType);
         TaskContext context =
             new TaskContext(this, claimed, cancellation, arbiter, task.claimed.fastTier);
-        BatchCoordinator coordinator = coordinators.get(claimed.type());
-        if (coordinator != null) {
-          result = coordinator.run(task, payload, context);
-        } else {
-          @SuppressWarnings("unchecked")
-          Handler<@Nullable Object> handler =
-              (Handler<@Nullable Object>) Objects.requireNonNull(registration.handler);
-          result = handler.handle(context, payload);
+        try {
+          BatchCoordinator coordinator = coordinators.get(claimed.type());
+          if (coordinator != null) {
+            result = coordinator.run(task, payload, context);
+          } else {
+            @SuppressWarnings("unchecked")
+            Handler<@Nullable Object> handler =
+                (Handler<@Nullable Object>) Objects.requireNonNull(registration.handler);
+            result = handler.handle(context, payload);
+          }
+        } finally {
+          context.finish();
         }
+        context.checkDecision();
       } finally {
         task.markHandlerReturned();
         stopped = task.shutdownAtReturn();
@@ -3539,7 +3548,7 @@ public final class Worker implements AutoCloseable {
     // either one then throws, the span records that error second.
     telemetry.handlerFailure(task, error);
     String envelope = Json.write(failureEnvelope(error, task.redactErrorDetails()));
-    Long delay = replayConflict(error) != null ? Long.valueOf(-1) : retryDelayOverride(task);
+    Long delay = failureDelay(task, error);
     String state = telemetry.fail(task, () -> writeFailure(task, envelope, delay));
     if ("ready".equals(state) || "scheduled".equals(state)) {
       arbiter.submit(Outcome.RETRY);
@@ -3568,6 +3577,20 @@ public final class Worker implements AutoCloseable {
     }
     Duration delay = retryDelay.delay(task.attempt(), task);
     return delay == null ? null : retryDelayMilliseconds(delay);
+  }
+
+  private @Nullable Long failureDelay(ClaimedTask task, Throwable error) {
+    if (replayConflict(error) != null) {
+      return -1L;
+    }
+    Throwable current = error;
+    for (int depth = 0; depth < CAUSE_DEPTH && current != null; depth++) {
+      if (current instanceof CheckpointPermitConfigurationException) {
+        return null;
+      }
+      current = current.getCause();
+    }
+    return retryDelayOverride(task);
   }
 
   /**
@@ -5051,15 +5074,39 @@ public final class Worker implements AutoCloseable {
     return withoutInterrupt(connection -> Sql.rows(connection, statement, parameters));
   }
 
+  boolean batchHandler(String type) {
+    return coordinators.containsKey(type);
+  }
+
+  private <T> T permitStatement(SqlBody<T> body) {
+    return withDeferredInterrupt(
+        () -> {
+          try (Connection connection = dataSource.getConnection();
+              PermitConnection permit = PermitConnection.open(connection)) {
+            return body.run(permit.connection());
+          } catch (SQLException error) {
+            throw Sql.translate(error);
+          }
+        });
+  }
+
   /** A lifecycle write returns exactly one row; anything else means the protocol changed. */
   Row fencedRow(SqlCatalogue.Statement statement, ClaimedTask task, @Nullable Object... rest) {
+    return fencedRow(statement == SqlCatalogue.CHECKPOINT_PERMIT_V1, statement, task, rest);
+  }
+
+  Row fencedRow(
+      boolean permitted,
+      SqlCatalogue.Statement statement,
+      ClaimedTask task,
+      @Nullable Object... rest) {
     Object[] parameters = new Object[3 + rest.length];
     parameters[0] = task.id().toString();
     parameters[1] = workerId;
     parameters[2] = Long.toString(task.fenceToken());
     System.arraycopy(rest, 0, parameters, 3, rest.length);
-    List<Row> rows =
-        withoutInterrupt(connection -> Sql.fencedRows(connection, statement, parameters));
+    SqlBody<List<Row>> write = connection -> Sql.fencedRows(connection, statement, parameters);
+    List<Row> rows = permitted ? permitStatement(write) : withoutInterrupt(write);
     if (rows.size() != 1) {
       throw new WorkhorseException(
           "PostgreSQL lifecycle transition did not return exactly one row");

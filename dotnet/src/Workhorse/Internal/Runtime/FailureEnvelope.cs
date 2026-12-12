@@ -15,7 +15,7 @@ internal static class FailureEnvelope
     /// <summary>The <c>genericName</c> entry of C# in <c>protocol/v1/failures.json</c>.</summary>
     internal const string GenericName = "Exception";
 
-    /// <summary>The most exceptions that <see cref="ReplayConflict"/> reads, as in the JVM and Ruby SDKs.</summary>
+    /// <summary>The most exceptions that <see cref="ReplayConflict(Exception)"/> reads, as in the JVM and Ruby SDKs.</summary>
     internal const int CauseDepth = 16;
 
     private static readonly char[] ForbiddenNameCharacters = ['*', '.', '<', ' '];
@@ -112,8 +112,11 @@ internal static class FailureEnvelope
     /// <see cref="AggregateException"/>, as the JVM follows one cause. It reads at most
     /// <see cref="CauseDepth"/> exceptions, so a cycle cannot hold it.
     /// </summary>
-    internal static WorkhorseException? ReplayConflict(Exception error)
+    internal static WorkhorseException? ReplayConflict(Exception error) => ReplayConflict(error, out _);
+
+    internal static WorkhorseException? ReplayConflict(Exception error, out bool permitConfiguration)
     {
+        permitConfiguration = false;
         Exception? current = error;
         for (var depth = 0; depth < CauseDepth && current is not null; depth++)
         {
@@ -141,6 +144,7 @@ internal static class FailureEnvelope
                 return oversized;
             }
 
+            permitConfiguration |= current is CheckpointPermitConfigurationException;
             current = current.InnerException;
         }
 

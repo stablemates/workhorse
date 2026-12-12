@@ -13,14 +13,14 @@ fixture does not pass, and when a listed fixture passes. `pnpm rust:test` runs i
 
 | Fixture file            | Declared | Passing | Expected unsupported |
 | ----------------------- | -------: | ------: | -------------------: |
-| `compatibility.json`    |       32 |      32 |                    0 |
+| `compatibility.json`    |       33 |      33 |                    0 |
 | `contracts.json`        |       43 |      43 |                    0 |
 | `cron-occurrences.json` |       30 |      30 |                    0 |
 | `failures.json`         |       14 |      14 |                    0 |
 | `interpreter.json`      |        1 |       1 |                    0 |
 | `requests.json`         |        9 |       9 |                    0 |
-| `runtime.json`          |       54 |      54 |                    0 |
-| `scenarios.json`        |       26 |      26 |                    0 |
+| `runtime.json`          |       55 |      55 |                    0 |
+| `scenarios.json`        |       27 |      27 |                    0 |
 | `schedules.json`        |        3 |       3 |                    0 |
 
 ## Expected unsupported fixtures

@@ -320,6 +320,26 @@ export function TimingPolicyLine({ task }: { task: DashboardTaskDetail }) {
     </MetaRow>
   );
 }
+export function CheckpointPermitLine({ task }: { task: DashboardTaskDetail }) {
+  const permit = task.current.runtime?.checkpointPermit;
+  if (!permit) return null;
+  return (
+    <MetaRow label="Suspension">
+      <Stack gap={2} style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+        <Text size="sm" fw={600}>
+          Checkpoint {permit.name} needs a permit
+        </Text>
+        <Text size="xs">
+          Budget: {permit.budget} · Cost: {formatCount(permit.cost)} · Denials:{" "}
+          {formatCount(permit.denialCount)}
+        </Text>
+        <Text size="xs" c="dimmed">
+          Wake time: {formatExact(permit.wakeAt)}. The worker must check the budget again.
+        </Text>
+      </Stack>
+    </MetaRow>
+  );
+}
 /**
  * Compact ordered view of the recorded boundary events for this task. Repeated
  * claims inside one attempt are called out, because a durable wait releases
@@ -365,8 +385,19 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
           const reason = eventDetail(event, "reason");
           const retry = retryEventDescription(event, task.identity.retryPolicy ?? null);
           const cancel = cancelEventDescription(event);
+          const permit =
+            event.type === "checkpoint_permit_scheduled" ||
+            event.type === "checkpoint_permit_elapsed";
           const knownParts = [
             name,
+            ...(permit
+              ? [
+                  `budget ${eventDetail(event, "budget")}`,
+                  `cost ${eventDetail(event, "cost")}`,
+                  `denials ${eventDetail(event, "denial_count")}`,
+                  `wake time ${formatExact(eventDetail(event, "wake_at"))}`,
+                ]
+              : []),
             worker,
             fence === null ? null : `fence ${fence}`,
             requestedBy === null ? null : `by ${requestedBy}`,
@@ -425,8 +456,8 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
           {repeatedClaimAttempts.length === 1
             ? `Attempt ${repeatedClaimAttempts[0]} has ${formatCount(claimsPerAttempt.get(repeatedClaimAttempts[0]!) ?? 0)} claims.`
             : `Attempts ${repeatedClaimAttempts.join(", ")} each have more than one claim.`}{" "}
-          A durable wait releases ownership without closing the logical attempt, so one attempt can
-          hold several claims with different fence tokens.
+          A suspension releases the lease but keeps the attempt open. Each claim has a different
+          fence token.
         </Text>
       ) : null}
     </Box>

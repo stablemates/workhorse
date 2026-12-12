@@ -2,6 +2,9 @@ import { expectTypeOf, it } from "vitest";
 import { Pool, replayHandler } from "../src/index.js";
 import type {
   Admin,
+  BatchHandlerContext,
+  CheckpointOptions,
+  CheckpointPermit,
   ChildTaskOptions,
   ChildTaskRequest,
   ClaimedTask,
@@ -122,6 +125,13 @@ function assertHandlerRegistration(worker: Worker, state: DurableState): void {
 }
 
 function assertCheckpointTypes(context: HandlerContext): void {
+  const permit: CheckpointPermit = { budget: "provider" };
+  expectTypeOf(context.checkpoint("send", async () => {}, { permit })).toEqualTypeOf<
+    Promise<null>
+  >();
+  expectTypeOf(context.checkpoint("size", () => 1, { input: null, permit })).toMatchTypeOf<
+    Promise<number>
+  >();
   expectTypeOf(context.checkpoint("welcome", async () => {})).toEqualTypeOf<Promise<null>>();
   expectTypeOf(context.checkpoint("count", () => 1)).toMatchTypeOf<Promise<number>>();
   expectTypeOf(context.checkpoint("account", async () => ({ id: "a1" }))).toEqualTypeOf<
@@ -133,6 +143,31 @@ function assertCheckpointTypes(context: HandlerContext): void {
   // @ts-expect-error A checkpoint whose value type excludes null must return a value.
   void context.checkpoint<{ id: string }>("account", async () => {});
 }
+
+function assertSharedCheckpointTypes(
+  batch: BatchHandlerContext,
+  context: HandlerContext | BatchHandlerContext,
+  options: CheckpointOptions,
+): void {
+  const shared: Pick<HandlerContext, "checkpoint"> = batch;
+  expectTypeOf(shared.checkpoint).toBeFunction();
+  expectTypeOf(batch.checkpoint("count", () => 1, options)).toMatchTypeOf<Promise<number>>();
+  expectTypeOf(batch.checkpoint("send", async () => {}, options)).toEqualTypeOf<Promise<null>>();
+  expectTypeOf(context.checkpoint("count", () => 1)).toMatchTypeOf<Promise<number>>();
+  expectTypeOf(context.checkpoint("count", () => 1, options)).toMatchTypeOf<Promise<number>>();
+  expectTypeOf(context.checkpoint("send", async () => {})).toEqualTypeOf<Promise<null>>();
+  expectTypeOf(context.checkpoint("send", async () => {}, options)).toEqualTypeOf<Promise<null>>();
+}
+
+it("keeps ordinary calls compatible but excludes permits from batch options and the queue", () => {
+  expectTypeOf(assertSharedCheckpointTypes).toBeFunction();
+  type BatchOptions = NonNullable<Parameters<BatchHandlerContext["checkpoint"]>[2]>;
+  expectTypeOf<BatchOptions>().not.toHaveProperty("permit");
+  expectTypeOf<{ permit: CheckpointPermit }>().not.toMatchTypeOf<BatchOptions>();
+  expectTypeOf<{ input: null }>().toMatchTypeOf<BatchOptions>();
+  expectTypeOf<HandlerContext>().not.toHaveProperty("checkpointPermit");
+  expectTypeOf<Queue>().not.toHaveProperty("checkpointPermit");
+});
 
 it("lets a handler return no value and adds a void checkpoint signature", () => {
   expectTypeOf(assertCheckpointTypes).toBeFunction();

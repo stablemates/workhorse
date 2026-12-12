@@ -35,7 +35,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 121. Migration 0123 validates the constraint at schema 122.
+require schema 123. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -49,6 +49,28 @@ numbers. The host does not return JSON parser details.
 
 The worker makes each instrument on its first value. If the meter panics, only that value is lost.
 The next value tries again. The two enqueue counters also retry separately within one batch.
+
+### Charge a named budget before a checkpoint operation
+
+Full-tier handlers outside a batch can use `checkpoint_with_permit` or
+`checkpoint_with_input_and_permit`. Use `CheckpointPermit::new("provider")` for one token.
+Use `.with_cost(2)` for two tokens. Only the input determines the fingerprint.
+
+The first overlapping call for a name selects the permit. A stored result costs nothing.
+If tokens are insufficient, the task can suspend and restart in the same attempt.
+Do not call a checkpoint, suspension or child method from the operation or wait for another
+checkpoint. Use the task ID and checkpoint name as the provider key. A crash before the save
+can repeat the charge and the operation.
+
+The database role of a Rust worker that uses checkpoint permits needs `USAGE` on the
+`plpgsql` language. Return connections to the worker pool outside a transaction. Before each
+permit decision and permitted save, the worker runs a separate `DO` block. PostgreSQL lets
+the block commit only its own empty transaction. If the check fails, including for an open
+or failed transaction, the worker discards the connection and returns an error.
+
+At shutdown, the worker stops a pending permitted operation. It does not stop a pending
+ordinary checkpoint operation. If the permitted operation returns a value, shutdown alone
+does not stop the worker from saving the value and completing the task.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 
@@ -69,7 +91,7 @@ The call returns the `DateTime<Utc>` when the budget starts to refill. If the bu
 exist or has no rate limit, the call returns `Ok(None)`.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-The SDK requires schema version 121.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Set the cost of a task for a named budget

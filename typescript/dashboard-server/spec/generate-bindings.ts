@@ -486,11 +486,20 @@ function goStatements(): string {
     .join("\n");
 }
 
+function goWireDeclarations([name, schema]: [string, Schema]): string[] {
+  if (name !== "DashboardTaskDetail") return [goDeclaration(name, schema)];
+  const legacy = structuredClone(schema);
+  const current = (legacy.properties as Record<string, Schema>).current!;
+  const runtime = nullableBranch((current.properties as Record<string, Schema>).runtime!)!;
+  delete (runtime.properties as Record<string, Schema>).checkpointPermit;
+  return [goDeclaration(name, legacy), goDeclaration("DashboardTaskDetailWithPermit", schema)];
+}
+
 function generateGo(contract: DashboardContract): string {
   const declarations = [
     ...Object.entries(contract.$defs)
       .filter(([name]) => name !== jsonDefinitionName)
-      .map(([name, schema]) => goDeclaration(name, schema)),
+      .flatMap(goWireDeclarations),
     goDeclaration("DashboardRuntimeConfig", contract.html.runtimeConfig),
     ...Object.entries(contract.procedures).flatMap(([name, procedure]) => [
       goDeclaration(`${name}Input`, goInputSchema(procedure.input)),

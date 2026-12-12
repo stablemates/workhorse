@@ -1549,6 +1549,7 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 - `workhorse.task.throttled`
 - `workhorse.task.claimed`
 - `workhorse.task.heartbeat_accepted`
+- `workhorse.task.checkpoint_permit`
 - `workhorse.task.checkpoint_saved`
 - `workhorse.task.progress_updated`
 - `workhorse.handler.registered`
@@ -1558,6 +1559,17 @@ The .NET SDK has no OpenTelemetry logs dependency. It emits no OpenTelemetry log
 - `workhorse.schedule.fire_replayed`
 - `workhorse.worker.registered`
 - `workhorse.worker.deregistered`
+
+The worker sends `workhorse.task.checkpoint_permit` at `DEBUG` with body `Checkpoint permit decided`
+once for the initiating call's final confirmed [decision](data-model.md#checkpoint-permits).
+`denied` alone, other callers that share the result, and resends add no record. A save still has
+its own `workhorse.task.checkpoint_saved` record.
+
+The string attributes are `workhorse.task.id`, `workhorse.task.type`, `workhorse.queue.name`,
+`workhorse.worker.id`, `workhorse.checkpoint.name`, `workhorse.budget.name` and
+`workhorse.operation.status`. `workhorse.task.attempt` and `workhorse.checkpoint.permit.cost` are
+integers. The record excludes input, result, exception text and the suspension marker. The permit
+adds no metric labels.
 
 #### Info event names
 

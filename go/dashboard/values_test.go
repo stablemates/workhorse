@@ -18,6 +18,32 @@ const storedValues = `{
 
 type storedValueExecutor struct{}
 
+func TestTaskDetailWithPermit(t *testing.T) {
+	data := []byte(`{"current":{"runtime":{"state":"scheduled","waitName":"permit:9","checkpointPermit":{"name":"translate","budget":"provider","cost":3,"denialCount":2,"wakeAt":"2026-12-12T10:00:00Z"}}}}`)
+	var legacy TaskDetailOutput
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Current.Runtime == nil || legacy.Current.Runtime.WaitName == nil || *legacy.Current.Runtime.WaitName != "permit:9" {
+		t.Fatal("the legacy decoder lost the suspension marker")
+	}
+	var detail DashboardTaskDetailWithPermit
+	if err := json.Unmarshal(data, &detail); err != nil {
+		t.Fatal(err)
+	}
+	permit := detail.Current.Runtime.CheckpointPermit
+	if permit == nil || permit.Name != "translate" || permit.Budget != "provider" || permit.Cost != 3 || permit.DenialCount != 2 || permit.WakeAt != "2026-12-12T10:00:00Z" {
+		t.Fatalf("unexpected permit: %+v", permit)
+	}
+	var old DashboardTaskDetailWithPermit
+	if err := json.Unmarshal([]byte(`{"current":{"runtime":{"state":"scheduled"}}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Current.Runtime.CheckpointPermit != nil {
+		t.Fatal("an earlier schema has no permit evidence")
+	}
+}
+
 func (storedValueExecutor) Query(context.Context, string, ...any) ([]workhorse.Row, error) {
 	return []workhorse.Row{{"result": []byte(storedValues)}}, nil
 }

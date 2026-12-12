@@ -2,6 +2,7 @@
 
 First decide what must wait. An enqueue option controls which requests create tasks. A worker slot
 or a policy controls when a worker can claim a task that Workhorse already accepted.
+A checkpoint permit controls when a handler can start one operation within that task.
 
 ## Choose a control for each need
 
@@ -29,8 +30,9 @@ option names. A scoped key combines an enqueue key with its scope. It is separat
 | Control starts: [rate limit](250-rate-limits.md)                                                       | Claim, one queue across workers          | Ready tasks wait for tokens.                                        | Full          | Set `rate` for the provider.                                   | A burst can permit several starts together.                        |
 | Space claims: [minimum interval](250-rate-limits.md#limit-how-quickly-a-queue-starts-tasks)            | Claim, queue, key or budget              | Only one token can accumulate.                                      | Full          | Allow one claim every two seconds.                             | This does not space HTTP requests.                                 |
 | Control starts per tenant: [key rate limit](250-rate-limits.md)                                        | Claim, each key in a queue               | Each keyed task needs both a queue token and a key token.           | Full          | Add `perKey` to the queue rate policy.                         | Tasks without a key skip the key bucket.                           |
-| Share limits across queues: [named budget](240-concurrency-policies.md#share-one-budget-across-queues) | Claim, tasks that name the same `budget` | Tasks wait for shared capacity or tokens.                           | Full          | Share `maxActive`, `rate`, or both across imports and exports. | One budget per task. A missing definition imposes no budget limit. |
+| Share limits across queues: [named budget](240-concurrency-policies.md#share-one-budget-across-queues) | Claim, tasks that name the same `budget` | Tasks wait for shared capacity or tokens.                           | Full          | Share `maxActive`, `rate`, or both across imports and exports. | One budget at claim. A missing definition imposes no budget limit. |
 | Count records: [weighted budget](250-rate-limits.md#charge-a-different-cost-for-each-start)            | Claim, one named rate across queues      | Each start waits for its full cost.                                 | Full          | Set `budgetCost: 4` for four records.                          | The burst must cover the cost.                                     |
+| Limit operations: [checkpoint permit](130-durable-waits.md#limit-checkpoint-operations)                | Handler, one named rate across queues    | The task can suspend until the next check.                          | Full          | Charge each order submission, not each task start.             | No batch handlers. No control of HTTP timing.                      |
 | Wait after HTTP 429: [shared cooldown](250-rate-limits.md#respond-to-a-provider-limit)                 | Handler, one named budget across queues  | Refill stops until the deadline. Then the bucket must earn a token. | Full          | Call `cooldown` for the provider account.                      | Requires a rate. Active tasks continue.                            |
 | Stop new claims: [queue pause](310-workers.md#pause-stop-and-drain-a-worker)                           | Claim, one queue                         | Ready tasks wait until resume.                                      | Full and fast | Pause imports during maintenance.                              | Enqueue continues. Active tasks can finish.                        |
 | Delay one task: [durable sleep](130-durable-waits.md)                                                  | During a handler, one task               | The task waits without a worker slot.                               | Full          | Call `ctx.sleep` before checking an order again.               | The handler restarts from the top.                                 |
@@ -56,10 +58,11 @@ The full tier is the default. The [fast tier](305-fast-tier.md) rejects features
 - `Queue.enqueueWithResult` distinguishes `replayed`, `coalesced`, `replaced`, and `non_replaceable`.
 - `WorkerOptions.concurrency` controls slots. `Admin.pauseQueue` stops claims. A timer wait releases ownership.
 - `HandlerContext.cooldown` empties a named rate bucket. The deadline marks the start of refill.
+- `HandlerContext.checkpoint` accepts `permit` only outside a batch on the full tier.
 - `Queue.syncConcurrencyPolicies`, `Queue.syncRateLimitPolicies`, and `Queue.syncBudgets` set the shared limits.
 - The dashboard shows `rate-limit-throttled` as `Start rate limited`. The reason retains its `degraded` severity.
 
-More detail: [Keyed ingress modes](../architecture/lifecycle.md#keyed-ingress-modes), [worker options](../architecture/lifecycle.md#worker-options), [queue control](../architecture/data-model.md#queue_control), [timer waits](../architecture/lifecycle.md#durable-timer-suspension), [admission policies](../architecture/lifecycle.md#admission-policies), [budgets](../architecture/data-model.md#budget-and-budget_bucket), [shared cooldown](../architecture/data-model.md#shared-cooldown), [health consumers](../architecture/lifecycle.md#health-consumers), [login rate limit](../architecture/dashboard.md#login-rate-limit), [progress writes](../architecture/data-model.md#writes), and [fast tier](../architecture/fast-tier.md#fast-tier).
+More detail: [Keyed ingress modes](../architecture/lifecycle.md#keyed-ingress-modes), [worker options](../architecture/lifecycle.md#worker-options), [queue control](../architecture/data-model.md#queue_control), [timer waits](../architecture/lifecycle.md#durable-timer-suspension), [admission policies](../architecture/lifecycle.md#admission-policies), [budgets](../architecture/data-model.md#budget-and-budget_bucket), [checkpoint permits](../architecture/data-model.md#checkpoint-permits), [shared cooldown](../architecture/data-model.md#shared-cooldown), [health consumers](../architecture/lifecycle.md#health-consumers), [login rate limit](../architecture/dashboard.md#login-rate-limit), [progress writes](../architecture/data-model.md#writes), and [fast tier](../architecture/fast-tier.md#fast-tier).
 
 </details>
 
@@ -68,7 +71,7 @@ More detail: [Keyed ingress modes](../architecture/lifecycle.md#keyed-ingress-mo
 **Provider limits.** Set the named budget's `rate` to `RateLimit.every(2_000)` with
 `Queue.syncBudgets`. For a single queue, use the same rate with `Queue.syncRateLimitPolicies`.
 The bucket holds at most one token, even after idle time. The interval separates claims, not HTTP
-requests. Add `maxActive` if the provider also limits requests in progress.
+requests. Add `maxActive` to limit active tasks, not requests in progress.
 
 **Example.** Two queues send orders through the same provider account. Both use the same
 named budget with a two-second interval.
@@ -93,6 +96,20 @@ Tasks in `waitingForTokens` can start after refill if other queues do not use th
 Use separate budgets if the queues must make progress independently. Workhorse rejects new work
 above the burst. If a lower burst leaves tasks in `aboveBurst`, raise the burst or cancel those
 tasks. If they fill the 100 candidates, the claim cannot reach later work.
+
+**Multiple calls per task.** Use a [checkpoint permit](130-durable-waits.md#limit-checkpoint-operations)
+for each operation. Choose a named budget with a rate. It must differ from the task's claim budget.
+
+**Example.** One task submits an order and then requests a label. Give each checkpoint a different
+name and the same option: `{ permit: { budget: "order-calls" } }`.
+
+1. The worker charges one token to the budget before it submits the order. It saves the result.
+2. The budget has no tokens for the label. Workhorse suspends the task.
+3. After another claim, the handler reads the stored submission without a charge.
+4. The worker checks the budget again before it requests the label.
+
+The permit controls admission, not when the provider receives an HTTP request. A crash before
+the save can cause another charge and another request. Use a provider idempotency key per operation.
 
 **Multiple tenants.** Set `concurrencyKey` to the tenant ID on every enqueue. Use
 `Queue.syncConcurrencyPolicies` to set `maxActive` and `maxActivePerKey`. Add `perKey` to the rate
@@ -123,8 +140,9 @@ return while the old handler still runs. A concurrency limit is not a lock. Make
 - A `burst` of 1 can admit only a unit cost. A budget without a rate charges no tokens.
 - Refill adds `elapsed_ms * limit / interval_ms` tokens, up to `burst`. The database measures admission time, not handler start time.
 - Active limits count only unexpired leases. A stale handler can overlap a replacement.
+- A permit uses the named rate only for a new operation. It never reserves capacity or refunds tokens.
 
-More detail: [Rate limits](../architecture/data-model.md#rate_limit_policy-and-rate_limit_bucket), [claim clock](../architecture/lifecycle.md#claim-clock), [capacity semantics](../architecture/data-model.md#capacity-semantics), and [budgets](../architecture/data-model.md#budget-and-budget_bucket).
+More detail: [Rate limits](../architecture/data-model.md#rate_limit_policy-and-rate_limit_bucket), [claim clock](../architecture/lifecycle.md#claim-clock), [capacity semantics](../architecture/data-model.md#capacity-semantics), [budgets](../architecture/data-model.md#budget-and-budget_bucket), and [checkpoint permits](../architecture/data-model.md#checkpoint-permits).
 
 </details>
 

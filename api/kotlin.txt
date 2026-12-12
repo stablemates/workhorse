@@ -138,6 +138,7 @@ run.workhorse.kotlin.SuspendHandler: public abstract suspend fun handle(ctx: run
 
 public final class run.workhorse.kotlin.SuspendHandlerContext
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> checkpoint(name: String, type: java.lang.reflect.Type, options: run.workhorse.CheckpointOptions?, operation: suspend () -> T): T
+run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> checkpoint(name: String, type: java.lang.reflect.Type, options: run.workhorse.CheckpointOptions?, permit: run.workhorse.CheckpointPermit?, operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> runChild(name: String, taskType: String, payload: Any?, options: run.workhorse.EnqueueOptions, resultType: java.lang.reflect.Type): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> waitForHuman(name: String, context: Any?, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> waitForSignal(name: String, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
@@ -150,6 +151,7 @@ run.workhorse.kotlin.SuspendHandlerContext: public suspend fun setProgress(progr
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun sleep(name: String, duration: java.time.Duration): Unit
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun sleepUntil(name: String, time: java.time.Instant): Unit
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> checkpoint(name: String, options: run.workhorse.CheckpointOptions? = null, noinline operation: suspend () -> T): T
+run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> checkpoint(name: String, permit: run.workhorse.CheckpointPermit, options: run.workhorse.CheckpointOptions? = null, noinline operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> runChild(name: String, taskType: String, payload: Any? = null, options: run.workhorse.EnqueueOptions = EnqueueOptions.defaults()): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> waitForHuman(name: String, context: Any? = null, timeout: java.time.Duration? = null): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> waitForSignal(name: String, timeout: java.time.Duration? = null): T

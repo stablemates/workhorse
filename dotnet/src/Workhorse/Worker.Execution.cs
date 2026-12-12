@@ -157,16 +157,19 @@ public sealed partial class Worker
         var stopped = false;
         try
         {
-            var context = new DurableContext(this, task, arbiter, TierRead(task));
+            var context = new DurableContext(this, task, arbiter, TierRead(task), ownership, registration.Batch is not null);
             object? result;
+            var returned = false;
             try
             {
                 result = await registration.Invoke(context, task.Claimed.Payload).ConfigureAwait(false);
+                returned = true;
             }
             finally
             {
                 cancellation.MarkHandlerReturned();
                 stopped = cancellation.ShutdownAtReturn;
+                await context.EndAdmissionsAsync(returned).ConfigureAwait(false);
             }
 
             // A suspended attempt ignores its result, so the worker neither encodes nor checks it.
@@ -464,13 +467,13 @@ public sealed partial class Worker
         WorkerTelemetry.HandlerFailure(task, error);
         var envelope = FailureEnvelope.Write(error, task.RedactErrorDetails);
         int? delay = null;
-        if (FailureEnvelope.ReplayConflict(error) is not null)
+        if (FailureEnvelope.ReplayConflict(error, out var permitConfiguration) is not null)
         {
             // A durable replay conflict is terminal (ADR 0098), also inside a wrapper (SM-1512). An
             // oversized checkpoint value is terminal too, because a retry runs its operation again (SM-1982).
             delay = -1;
         }
-        else if (_retryDelay?.Invoke(task.Attempt, task) is { } chosen)
+        else if (!permitConfiguration && _retryDelay?.Invoke(task.Attempt, task) is { } chosen)
         {
             delay = RetryDelayMilliseconds(chosen);
         }

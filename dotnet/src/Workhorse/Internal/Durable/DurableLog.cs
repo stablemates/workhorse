@@ -10,10 +10,20 @@ namespace Workhorse.Internal.Durable;
 internal static class DurableLog
 {
     private static readonly SdkLog CheckpointSavedEvent = new("workhorse.task.checkpoint_saved", LogLevel.Debug);
+    private static readonly SdkLog CheckpointPermitEvent = new("workhorse.task.checkpoint_permit", LogLevel.Debug);
     private static readonly SdkLog WaitProcessedEvent = new("workhorse.task.wait_processed", LogLevel.Information);
     private static readonly SdkLog ChildProcessedEvent = new("workhorse.task.child_processed", LogLevel.Information);
     private static readonly SdkLog ProgressUpdatedEvent = new("workhorse.task.progress_updated", LogLevel.Debug);
     private static readonly SdkLog SignalSwallowedEvent = new("workhorse.handler.signal_swallowed", LogLevel.Warning);
+
+    internal static void CheckpointPermitDecided(ILogger logger, ClaimedTask task, string workerId, string name, CheckpointPermit permit, string status)
+    {
+        if (CheckpointPermitEvent.Enabled(logger))
+        {
+            CheckpointPermitEvent.Write(logger, "Checkpoint permit decided", "Checkpoint permit decided for task {workhorse.task.id} of type {workhorse.task.type}, attempt {workhorse.task.attempt}, from queue {workhorse.queue.name} on worker {workhorse.worker.id}: {workhorse.checkpoint.name} {workhorse.budget.name} {workhorse.checkpoint.permit.cost} {workhorse.operation.status}",
+                task.Id.ToString("D"), task.Type, task.Attempt, task.Queue, workerId, name, permit.Budget, permit.Cost, status);
+        }
+    }
 
     internal static void CheckpointSaved(ILogger logger, Guid taskId, string taskType, int attempt, string queue, string workerId, string checkpointName, string status)
     {
