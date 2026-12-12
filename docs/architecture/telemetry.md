@@ -633,6 +633,10 @@ the query runs on the slower `maintenanceIntervalMs`. The query also reads `main
 `schema_version`. [ADR 0110](../decisions/0110-export-maintenance-freshness-and-retention-lag-from-the-metrics-observer.md)
 records the names.
 
+The observer does not report the [planner statistics warning](operations.md#planner-statistics-of-an-empty-task-table).
+Only `workhorse health` checks for this risk. The CLI writes the warning to standard error, not to
+the telemetry provider.
+
 | Gauge                                   | Unit | Attribute                       | Value                                                        |
 | --------------------------------------- | ---- | ------------------------------- | ------------------------------------------------------------ |
 | `workhorse.maintenance.routine.age`     | `s`  | `workhorse.maintenance.routine` | Time since the last completion                               |

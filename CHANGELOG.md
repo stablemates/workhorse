@@ -24,6 +24,13 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Warn about an empty task table estimate (SM-2139)
+
+`workhorse health` warns on standard error if PostgreSQL records pages but no rows for
+`workhorse.task`. A large enqueue can then be slow. The JSON output and exit code stay the same.
+See [how to check the plan](docs/architecture/operations.md#planner-statistics-of-an-empty-task-table).
+No migration or upgrade step is necessary for this check.
+
 ### Identify a failed task that blocks redrive (SM-2135)
 
 Migration 0119 moves the schema to version 118. This release requires schema 118 or later.

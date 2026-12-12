@@ -240,7 +240,8 @@ return the document as a map type named `QueueHealth`. Ruby returns it as a `Has
 record whose `Snapshot` holds the document as one `IReadOnlyDictionary<string, JsonElement>`.
 
 **CLI.** `workhorse health --json` writes the same `QueueHealth` object. `workhorse health` exits 2
-when the level is not `healthy`, with or without `--json`.
+when the level is not `healthy`, with or without `--json`. A separate warning on standard error
+about the planner statistics of `workhorse.task` does not change the verdict or the exit code.
 
 More detail: [Task lifecycle: Health verdict](../architecture/lifecycle.md#health-verdict), [Task lifecycle: Health snapshot](../architecture/lifecycle.md#health-snapshot), [Task lifecycle: Maintenance cadence](../architecture/lifecycle.md#maintenance-cadence), [Schema and SQL protocol: JVM queue](../architecture/schema-and-protocol.md#jvm-queue), and [Schema and SQL protocol: .NET queue](../architecture/schema-and-protocol.md#net-queue).
 

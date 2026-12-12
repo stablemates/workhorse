@@ -1,7 +1,9 @@
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createDatabaseTestHarness } from "./support/db.js";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { runCliScript } from "./support/cli-process.js";
+import { createIntegrationTestContext } from "./support/integration.js";
 
 // SM-2084. Each task insert writes a task_query row, and the foreign key check of that row looks up
 // the task by id. After an ANALYZE of an emptied task table, the planner estimates 0 task rows. Then
@@ -12,7 +14,15 @@ import { createDatabaseTestHarness } from "./support/db.js";
 // schema change makes the check use task_pkey after a plain ANALYZE, update the first test and that
 // section.
 
-const database = createDatabaseTestHarness(import.meta.url);
+const database = createIntegrationTestContext(import.meta.url);
+
+function health(...options: string[]) {
+  return runCliScript(
+    path.resolve(import.meta.dirname, "../src/cli/workhorse.ts"),
+    ["health", "--database-url", database.databaseUrl, ...options],
+    { cwd: path.resolve(import.meta.dirname, "../../.."), env: process.env },
+  );
+}
 
 // 1,000 narrow rows fill fewer heap pages than the point where the column statistics of created_at
 // make the retention index cost more. Thus the plan choice does not depend on earlier statistics.
@@ -78,18 +88,38 @@ async function storedSize(): Promise<{ reltuples: number; relpages: number }> {
 
 describe("task_query foreign key check after the task table empties", () => {
   beforeAll(async () => {
-    await database.setup();
     // Autovacuum stays off for task, so only the statements of each test change its statistics.
     await database.pool.query("ALTER TABLE workhorse.task SET (autovacuum_enabled = false)");
   });
 
   beforeEach(async () => {
-    await database.pool.query("TRUNCATE workhorse.task CASCADE");
     await insertTasks(seedRows);
     await database.pool.query("DELETE FROM workhorse.task");
   });
 
-  afterAll(async () => database.teardown());
+  it("warns before and after a refill without changing the health verdict", async () => {
+    await database.pool.query("ANALYZE workhorse.task");
+    const empty = await health();
+    expect(empty.code).toBe(0);
+    expect(empty.stdout).toBe("Workhorse queue is healthy.\n");
+    expect(empty.stderr).toContain("VACUUM (ANALYZE) workhorse.task");
+
+    await insertTasks(refillRows);
+    const result = await health("--json");
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).status).toEqual({ level: "healthy", reasons: [] });
+    expect(result.stderr).toContain("ANALYZE workhorse.task");
+    expect(result.stderr).toContain("enqueue");
+  });
+
+  it("clears the health warning after ANALYZE counts the new tasks", async () => {
+    await database.pool.query("ANALYZE workhorse.task");
+    await insertTasks(refillRows);
+    await database.pool.query("ANALYZE workhorse.task");
+    const result = await health();
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+  });
 
   it("reads the retention index after an ANALYZE stores 0 rows on the old pages", async () => {
     await database.pool.query("ANALYZE workhorse.task");
@@ -105,6 +135,9 @@ describe("task_query foreign key check after the task table empties", () => {
     expect(await storedSize()).toEqual({ reltuples: 0, relpages: 0 });
 
     expect(await refillScans()).toEqual({ primaryKey: refillRows, retention: 0 });
+    const result = await health();
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
   });
 
   it("reads task_pkey again after an ANALYZE that counts rows", async () => {

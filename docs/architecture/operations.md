@@ -1113,7 +1113,7 @@ Each task insert runs foreign key checks on `workhorse.task`. For example, a tri
 `task_query` row of each task, and that row references `task.id`. PostgreSQL checks the reference
 with `SELECT 1 FROM ONLY workhorse.task x WHERE id = $1 FOR KEY SHARE OF x`. The check runs once for
 each task row, inside the task insert statement. The plan of that check depends on the size of
-`task` that `pg_class` stores. One stored state makes the check slow (SM-2084):
+`task` that `pg_class` stores. One stored state can make the check slow (SM-2084):
 
 1. A routine or an operator deletes every row of `task`. The table keeps its pages.
 2. An `ANALYZE` runs before a `VACUUM` removes the empty pages. It stores `reltuples` 0 and
@@ -1123,10 +1123,10 @@ each task row, inside the task insert statement. The plan of that check depends 
 4. The planner multiplies the stored density of 0 rows for each page by the current pages. Thus it
    estimates 0 rows for `task` at every size, until the next `ANALYZE` or `VACUUM`.
 
-With an estimate of 0 rows, `task_pkey` and `task_created_retention_idx (created_at, id)` have the
+With an estimate of 0 rows, `task_pkey` and `task_created_retention_idx (created_at, id)` can have the
 same cost for the check. The planner examines the index with the newest OID first, and it keeps the
 first path of an exact tie. In an installation from the schema, the retention index is newer than
-`task_pkey`, so PostgreSQL 15 to 18 choose it. The column statistics of `created_at` give the
+`task_pkey`, so PostgreSQL 15 to 18 choose it in a tie. The column statistics of `created_at` give the
 retention index a higher cost, but only when `task` has enough pages. In tests, the retention index
 won on each version when `task` had no column statistics. With column statistics, it won after a
 `DELETE` of 10,000 tasks on PostgreSQL 15 to 17 and of 5,000 tasks on PostgreSQL 18.
@@ -1138,14 +1138,61 @@ with the square of its rows. Each next `enqueue_batch_v1` call of the session ta
 one before it. On PostgreSQL 18.7, after a `DELETE` of 20,000 tasks and an `ANALYZE`, one `INSERT`
 of 20,000 tasks took 11.7 s. On a table without that state, the same `INSERT` took 1.0 s.
 
-The state ends without action while autovacuum runs. The analyze threshold is
-`autovacuum_analyze_threshold` plus `autovacuum_analyze_scale_factor` times the stored rows. With
-the defaults, autovacuum analyzes `task` after more than 50 changed rows, at its next run. The new
-statistics make each session plan the check again, and it uses `task_pkey`. The rows of a
-transaction count toward the threshold only after it commits. Thus one statement keeps the slow
-plan until it ends.
+The threshold for automatic analysis is `autovacuum_analyze_threshold` plus
+`autovacuum_analyze_scale_factor` times the stored rows. With the defaults and 0 stored rows,
+more than 50 committed row changes make `task` eligible for automatic analysis. The threshold
+does not specify when PostgreSQL updates the statistics. A batch accepts at most 1,000 requests.
+Many batches can share one transaction. Their changes do not count until that transaction commits.
 
-To prevent the state or to end it:
+**Check the risk.** `workhorse health` reads `pg_class` separately from the health snapshot.
+If `reltuples` is 0 and `relpages` is above 0, the CLI warns on standard error, also with `--json`.
+It checks no task rows, so it can warn before the first batch and after a refill. If the read fails,
+the CLI warns that it could not check the statistics. Neither warning changes the exit code, the
+`QueueHealth` object, or the verdict that the SDKs and the dashboard read.
+
+Compare the stored estimate with the first 1,000 visible rows. On a nearly empty table, this query
+can read all the pages. Use it for diagnosis, not for each health poll.
+
+```sql
+SELECT c.reltuples, c.relpages, s.last_analyze, s.last_autoanalyze,
+       (SELECT count(*) FROM (SELECT 1 FROM ONLY workhorse.task LIMIT 1000) AS sample)
+         AS visible_rows_up_to_1000
+  FROM pg_catalog.pg_class AS c
+  LEFT JOIN pg_catalog.pg_stat_user_tables AS s ON s.relid = c.oid
+ WHERE c.oid = 'workhorse.task'::regclass;
+```
+
+If the query finds 1,000 rows and `reltuples` is 0 or very small, the stored count is too low.
+The CLI checks only the zero density, not a small positive estimate. A value of -1 means that
+PostgreSQL has no estimate yet. Neither the counts nor the times identify the index.
+
+**Check the plan.** In a separate session, ask PostgreSQL for the generic plan of the same lookup.
+Use the same role and planner settings as the producer.
+
+```sql
+BEGIN;
+SET LOCAL plan_cache_mode = force_generic_plan;
+PREPARE task_key_check(uuid) AS
+  SELECT 1 FROM ONLY workhorse.task AS x WHERE id = $1 FOR KEY SHARE OF x;
+EXPLAIN EXECUTE task_key_check('00000000-0000-0000-0000-000000000000');
+DEALLOCATE task_key_check;
+COMMIT;
+```
+
+Look for an index scan or a bitmap index scan on `task_created_retention_idx` instead of `task_pkey`.
+This shows a new plan, not the plan that a producer already uses. To check the actual scans, run
+this query before and after an isolated enqueue in the same transaction on a test database:
+
+```sql
+SELECT pg_stat_get_xact_numscans('workhorse.task_pkey'::regclass) AS primary_key,
+       pg_stat_get_xact_numscans('workhorse.task_created_retention_idx'::regclass) AS retention;
+```
+
+Subtract the first counts from the second. With one retention scan per inserted task and no primary
+key scans, the check uses the retention index. Other reads of these indexes can change the counts.
+
+**Correct the statistics.** If the table holds rows again, run `ANALYZE workhorse.task` and check
+the plan again. Keep autovacuum on for `workhorse.task`. If the table is empty:
 
 1. After you delete every task, run `VACUUM (ANALYZE) workhorse.task`, not only `ANALYZE`.
 2. Make sure that `relpages` of `workhorse.task` is 0 after the `VACUUM`.
@@ -1153,8 +1200,6 @@ To prevent the state or to end it:
    on `task`, and for an old snapshot in `pg_stat_activity.backend_xmin`, `pg_prepared_xacts`, or
    `pg_replication_slots.xmin`. Also look at the `vacuum_truncate` setting.
 4. When nothing stops the truncation, run the `VACUUM` again.
-5. If the state exists and the table holds rows again, run `ANALYZE workhorse.task`.
-6. Do not turn off autovacuum for `workhorse.task`.
 
 After the `VACUUM` truncates the table, `relpages` is 0. The planner then estimates the rows from
 the current pages and the column widths, and the check uses `task_pkey`.
