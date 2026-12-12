@@ -721,6 +721,7 @@ type QueueTier = Literal['fast', 'full']
 class RateLimit
   def __init__(self, limit: int, interval_ms: int, burst: int) -> None
   burst: int
+  @classmethod def every(cls, interval_ms: int) -> Self
   interval_ms: int
   limit: int
 
@@ -7457,6 +7458,7 @@ type QueueHealth = dict[str, Json]
 class RateLimit
   def __init__(self, limit: int, interval_ms: int, burst: int) -> None
   burst: int
+  @classmethod def every(cls, interval_ms: int) -> Self
   interval_ms: int
   limit: int
 

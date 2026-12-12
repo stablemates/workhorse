@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "bigdecimal"
+
 RSpec.describe "Queue client operations against PostgreSQL" do
   include_context "with a scratch database"
 
@@ -220,6 +222,20 @@ RSpec.describe "Queue client operations against PostgreSQL" do
     expect(budgets.map { |row| [row.name, row.max_active, row.rate] })
       .to eq([[budget, 8, W::RateLimit.new(limit: 60, interval: 60, burst: 60)]])
     expect(queue.list_budgets.length).to be >= 1
+  end
+
+  it "stores the same minimum claim intervals for queues, keys, and budgets with either constructor" do
+    [[Rational(1001, 2000), 0.501], [BigDecimal("0.5005"), 0.501], [0.5005, 0.5]].each do |interval, seconds|
+      expected = W::RateLimit.new(limit: 1, interval: seconds, burst: 1)
+      [W::RateLimit.every(interval), W::RateLimit.new(limit: 1, interval: interval, burst: 1)].each do |rate|
+        policy = W::RateLimitPolicyDefinition.new(queue: @queue_name, rate: rate, per_key: rate)
+        queue.sync_rate_limit_policies("app", [policy])
+        queue.sync_budgets("app", [W::BudgetDefinition.new(name: @queue_name, rate: rate)])
+        stored = queue.list_rate_limit_policies(queues: [@queue_name]).first
+        budget = queue.list_budgets(names: [@queue_name]).first
+        expect([stored.rate, stored.per_key, budget.rate]).to eq([expected] * 3)
+      end
+    end
   end
 
   it "syncs policies and budgets per namespace, pruning what a sync omits" do

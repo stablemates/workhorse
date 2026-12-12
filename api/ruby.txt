@@ -374,6 +374,7 @@ class Stablemates::Workhorse::QueueHistory
 class Stablemates::Workhorse::RateLimit
   superclass Data
   members limit, interval, burst
+  def self.every(interval)
 
 class Stablemates::Workhorse::RateLimitPolicy
   superclass Data

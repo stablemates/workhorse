@@ -12,6 +12,11 @@ pub struct RateLimit {
 }
 
 impl RateLimit {
+    /// Require at least `interval_ms` between claims, including retries.
+    pub const fn every(interval_ms: i32) -> Self {
+        Self { limit: 1, interval_ms, burst: 1 }
+    }
+
     fn document(self) -> Value {
         json!({"limit": self.limit, "intervalMs": self.interval_ms, "burst": self.burst})
     }

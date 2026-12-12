@@ -561,6 +561,7 @@ Workhorse.RateLimit: public RateLimit()
 Workhorse.RateLimit: public required System.TimeSpan Interval { get; init; }
 Workhorse.RateLimit: public required int Burst { get; init; }
 Workhorse.RateLimit: public required int Limit { get; init; }
+Workhorse.RateLimit: public static Workhorse.RateLimit Every(System.TimeSpan interval)
 
 public sealed record Workhorse.RateLimitPolicy
 Workhorse.RateLimitPolicy: public RateLimitPolicy()

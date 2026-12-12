@@ -2590,6 +2590,35 @@ Migration 0059 clears an incomplete per-key rule before it adds the constraint.
 A keyed policy gives every non-null `task.concurrency_key` an independent bucket within its queue.
 Keyless tasks consume only the queue bucket.
 
+The SDKs can set a minimum interval between claims for a queue, a key, or a named budget. Each
+factory makes a `RateLimit` with `limit = 1` and `burst = 1`. The existing `intervalMs` field
+holds the interval. For example, `RateLimit.every(1_000)` in TypeScript sets `intervalMs` to
+1,000 ms. A queue with this rate has only one admission shard because its burst is 1.
+
+| SDK             | Factory                                              | Input                |
+| --------------- | ---------------------------------------------------- | -------------------- |
+| TypeScript      | `RateLimit.every(intervalMs)`                        | Integer milliseconds |
+| Python          | `RateLimit.every(interval_ms)`                       | Integer milliseconds |
+| Go              | `workhorse.RateLimitEvery(intervalMS)`               | Integer milliseconds |
+| Rust            | `workhorse::policies::RateLimit::every(interval_ms)` | Integer milliseconds |
+| Ruby            | `Stablemates::Workhorse::RateLimit.every(interval)`  | Numeric seconds      |
+| Java and Kotlin | `RateLimit.every(interval)`                          | `java.time.Duration` |
+| .NET            | `RateLimit.Every(interval)`                          | `TimeSpan`           |
+
+The factories keep the supplied interval. Kotlin uses the Java factory. For TypeScript, Python,
+Go, and Rust, PostgreSQL checks the whole milliseconds and range when it receives the rate.
+An SDK can reject a value that it cannot encode before it sends the statement.
+
+Ruby, the JVM, and .NET check the interval before they send the synchronization statement.
+They reject negative durations, round to the nearest millisecond, half up, and check the result
+against 1 through 86,400,000 ms. Ruby also rejects a nonfinite number of seconds.
+
+Ruby uses the same conversion for `RateLimit.every` and `RateLimit.new`. As for the retry delay
+in [ADR 0111](../decisions/0111-define-one-retry-delay-override-range.md), an `Integer`, a
+`Rational`, or a `BigDecimal` keeps its exact value until rounding. A `Float` uses floating-point
+multiplication by 1,000 before rounding. For example, `Rational(1001, 2000)` and `BigDecimal("0.5005")`
+give 501 ms. The `Float` value `0.5005` gives a product just below 500.5 and thus gives 500 ms.
+
 #### Synchronization
 
 `sync_rate_limit_policies_v1(namespace, definitions, prune)` reconciles deployment-owned desired
@@ -2599,12 +2628,17 @@ state. The SDK surfaces are:
 - Python `Queue.sync_rate_limit_policies(namespace, definitions, prune=True)` and
   `AsyncQueue.sync_rate_limit_policies(namespace, definitions, prune=True)`
 - Go `Queue.SyncRateLimitPolicies(ctx, namespace, definitions, options...)`
+- Rust `Queue::sync_rate_limit_policies(namespace, definitions, prune)`
+- Ruby `Queue#sync_rate_limit_policies(namespace, definitions, prune: true)`
+- Java `Queue.syncRateLimitPolicies(namespace, definitions, prune)`
+- Kotlin `Queue.syncRateLimitPoliciesSuspend(namespace, definitions, prune, connection)`
+- .NET `Queue.SyncRateLimitPoliciesAsync(namespace, definitions, prune, cancellationToken)`
 
 Each definition contains only `queue`, `rate`, and optional `perKey`. Each bucket contains `limit`,
 `intervalMs`, and `burst`.
 
-Synchronization accepts at most 10,000 unique queues. It rejects cross-namespace ownership and
-prunes omitted rows by default.
+Synchronization accepts at most 10,000 unique queues. It rejects cross-namespace ownership.
+Rust requires an explicit `prune` argument. The other SDKs prune omitted rows by default.
 
 Since schema version 58, a rate change applies only from the moment synchronization makes it. For
 each affected queue, in queue-name order, synchronization reads `clock_timestamp()` once and then:
@@ -2630,6 +2664,11 @@ These reads return persisted definitions without an implicit result cap:
 - Python `Queue.list_rate_limit_policies(queue_names)` and
   `AsyncQueue.list_rate_limit_policies(queue_names)`
 - Go `Queue.ListRateLimitPolicies(ctx, queueNames)`
+- Rust `Queue::list_rate_limit_policies(queues)`
+- Ruby `Queue#list_rate_limit_policies(queues: nil)`
+- Java `Queue.listRateLimitPolicies(queues)`
+- Kotlin `Queue.listRateLimitPoliciesSuspend(queues, connection)`
+- .NET `Queue.ListRateLimitPoliciesAsync(queues, cancellationToken)`
 
 An omitted or empty Python sequence and a nil or empty Go slice read every policy.
 
@@ -2656,6 +2695,10 @@ Process clock skew cannot create capacity, because application time never enters
 #### Consumption and cleanup
 
 - One admitted start consumes one token in the claim transaction.
+- With a limit and burst of 1, even a full bucket admits only one claim. The next claim against
+  that bucket needs a full interval of PostgreSQL time. A retry needs a new claim and token.
+  This rule does not set the times of handler calls or HTTP requests. A worker can delay a handler
+  after a claim, and a handler can send several requests.
 - Completion, failure, cancellation, durable suspension, and lease expiry never refund a token.
 - Admission probes do not create rows for keys that never start. The function inserts bucket state
   only when it consumes a token.

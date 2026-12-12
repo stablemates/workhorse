@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from threading import Event, Lock
-from typing import Any, Literal, TypedDict, TypeVar, cast
+from typing import Any, Literal, Self, TypedDict, TypeVar, cast
 
 type Json = bool | int | float | str | list["Json"] | dict[str, "Json"] | None
 type QueueHealth = dict[str, Json]
@@ -138,6 +138,11 @@ class RateLimit:
     limit: int
     interval_ms: int
     burst: int
+
+    @classmethod
+    def every(cls, interval_ms: int) -> Self:
+        """Require at least interval_ms between claims, including retries."""
+        return cls(limit=1, interval_ms=interval_ms, burst=1)
 
 
 @dataclass(frozen=True)

@@ -528,6 +528,26 @@ export const PARITY_CLIENT_ROWS: readonly ParityRow[] = [
     },
   },
   {
+    capability: "Minimum claim interval factory",
+    dotnet: {
+      file: "Workhorse.Tests/Client/QueuePolicyTests.cs",
+      test: "SyncsAndListsRateLimitPolicies",
+    },
+    jvm: {
+      file: "run/workhorse/QueueDatabaseTest.java",
+      test: "syncsListsAndPrunesRateLimitPolicies",
+    },
+    ruby: {
+      file: "integration/client_spec.rb",
+      example:
+        "stores the same minimum claim intervals for queues, keys, and budgets with either constructor",
+    },
+    rust: { file: "client_postgres.rs", test: "sync_rate_limit_policies_stores_lists_and_prunes" },
+    typescript: { file: "integration-claim-lease-fence.test.ts", pattern: "RateLimit.every" },
+    python: { file: "test_policies.py", pattern: "RateLimit.every" },
+    go: { file: "policies_test.go", pattern: "RateLimitEvery" },
+  },
+  {
     capability: "Named budget management",
     dotnet: {
       file: "Workhorse.Tests/Client/QueuePolicyTests.cs",

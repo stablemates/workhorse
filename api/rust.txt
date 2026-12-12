@@ -202,6 +202,8 @@ pub struct workhorse::policies::RateLimit
 pub workhorse::policies::RateLimit::burst: i32
 pub workhorse::policies::RateLimit::interval_ms: i32
 pub workhorse::policies::RateLimit::limit: i32
+impl workhorse::policies::RateLimit
+pub const fn workhorse::policies::RateLimit::every(interval_ms: i32) -> Self
 impl core::clone::Clone for workhorse::policies::RateLimit
 pub fn workhorse::policies::RateLimit::clone(&self) -> workhorse::policies::RateLimit
 impl core::cmp::Eq for workhorse::policies::RateLimit

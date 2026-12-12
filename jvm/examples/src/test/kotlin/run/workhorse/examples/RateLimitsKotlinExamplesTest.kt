@@ -11,6 +11,8 @@ import org.junit.jupiter.api.extension.ExtendWith
 import run.workhorse.ConnectionSource
 import run.workhorse.Queue
 import run.workhorse.RateLimit
+import run.workhorse.RateLimitPolicyDefinition
+import run.workhorse.kotlin.syncRateLimitPoliciesSuspend
 import run.workhorse.testing.ScratchDatabase
 
 /** Runs the Kotlin snippets of the site page about rate limits. */
@@ -18,6 +20,14 @@ import run.workhorse.testing.ScratchDatabase
 @Timeout(value = 120, unit = TimeUnit.SECONDS)
 class RateLimitsKotlinExamplesTest {
   private val queue = Queue(ConnectionSource.of(ExampleDatabase.dataSource()))
+
+  @Test
+  fun theSuspendCallUsesTheSameMinimumInterval() = runBlocking {
+    val rate = RateLimit.every(Duration.ofMillis(250))
+    val policy = RateLimitPolicyDefinition("provider-api", rate)
+    val stored = queue.syncRateLimitPoliciesSuspend("workers", listOf(policy))
+    assertEquals(RateLimit(1, Duration.ofMillis(250), 1), stored.single().rate)
+  }
 
   @Test
   fun theSyncStoresTheQueueBucketAndThePerKeyBucket() = runBlocking {

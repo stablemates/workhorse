@@ -42,6 +42,11 @@ type RateLimit struct {
 	Burst      int `json:"burst"`
 }
 
+// RateLimitEvery requires at least intervalMS milliseconds between claims, including retries.
+func RateLimitEvery(intervalMS int) RateLimit {
+	return RateLimit{Limit: 1, IntervalMS: intervalMS, Burst: 1}
+}
+
 // RateLimitPolicyDefinition is one queue's deployment-synchronized start-rate budget.
 type RateLimitPolicyDefinition struct {
 	Queue  string     `json:"queue"`

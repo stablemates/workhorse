@@ -114,14 +114,13 @@ def test_psycopg_synchronizes_lists_prunes_and_preserves_the_transaction(
                         RateLimit(limit=10, interval_ms=1_000, burst=20),
                         RateLimit(limit=2, interval_ms=5_000, burst=3),
                     ),
-                    RateLimitPolicyDefinition(
-                        "reports", RateLimit(limit=1, interval_ms=60_000, burst=1)
-                    ),
+                    RateLimitPolicyDefinition("reports", RateLimit.every(60_000)),
                 ],
             )
             assert rate_limits[0].rate.limit == 10
             assert rate_limits[0].per_key is not None
             assert rate_limits[0].per_key.interval_ms == 5_000
+            assert rate_limits[1].rate == RateLimit(1, 60_000, 1)
             assert rate_limits[1].per_key is None
             assert [
                 policy.queue for policy in queue.list_rate_limit_policies(["reports", "mail"])
@@ -138,7 +137,7 @@ def test_psycopg_synchronizes_lists_prunes_and_preserves_the_transaction(
                 "python-deployment",
                 [
                     BudgetDefinition("vendor-api", max_active=3),
-                    BudgetDefinition("slow-partner", rate=RateLimit(1, 60_000, 1)),
+                    BudgetDefinition("slow-partner", rate=RateLimit.every(60_000)),
                 ],
             )
             assert [(budget.name, budget.max_active) for budget in budgets] == [

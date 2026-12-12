@@ -117,13 +117,14 @@ func TestQueueSynchronizesAndListsRateLimitPoliciesThroughDatabaseSQL(t *testing
 			Rate:   workhorse.RateLimit{Limit: 10, IntervalMS: 1_000, Burst: 20},
 			PerKey: &workhorse.RateLimit{Limit: 2, IntervalMS: 5_000, Burst: 3},
 		},
-		{Queue: "reports", Rate: workhorse.RateLimit{Limit: 1, IntervalMS: 60_000, Burst: 1}},
+		{Queue: "reports", Rate: workhorse.RateLimitEvery(60_000)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(policies) != 2 || policies[0].Queue != "mail" || policies[0].Rate.Limit != 10 ||
 		policies[0].PerKey == nil || policies[0].PerKey.IntervalMS != 5_000 ||
+		policies[1].Rate != (workhorse.RateLimit{Limit: 1, IntervalMS: 60_000, Burst: 1}) ||
 		policies[1].Queue != "reports" || policies[1].PerKey != nil || policies[0].UpdatedAt.IsZero() {
 		t.Fatalf("unexpected synchronized rate-limit policies: %#v", policies)
 	}
@@ -188,10 +189,11 @@ func TestQueueSynchronizesAndListsBudgetsThroughPGX(t *testing.T) {
 	t.Cleanup(func() { _ = transaction.Rollback(ctx) })
 	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(transaction), "default")
 	maxActive := 3
+	slowRate := workhorse.RateLimitEvery(60_000)
 
 	budgets, err := queue.SyncBudgets(ctx, "go-deployment", []workhorse.BudgetDefinition{
 		{Name: "vendor-api", MaxActive: &maxActive, Rate: &workhorse.RateLimit{Limit: 5, IntervalMS: 1_000, Burst: 10}},
-		{Name: "slow-partner", Rate: &workhorse.RateLimit{Limit: 1, IntervalMS: 60_000, Burst: 1}},
+		{Name: "slow-partner", Rate: &slowRate},
 	})
 	if err != nil {
 		t.Fatal(err)

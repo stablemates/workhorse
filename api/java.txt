@@ -805,6 +805,7 @@ run.workhorse.RateLimit: public final java.lang.String toString()
 run.workhorse.RateLimit: public int burst()
 run.workhorse.RateLimit: public int limit()
 run.workhorse.RateLimit: public java.time.Duration interval()
+run.workhorse.RateLimit: public static run.workhorse.RateLimit every(java.time.Duration)
 
 @NullMarked public record run.workhorse.RateLimitPolicy(java.lang.String namespace, java.lang.String queue, run.workhorse.RateLimit rate, @Nullable run.workhorse.RateLimit perKey, java.time.Instant updatedAt)
 run.workhorse.RateLimitPolicy: public @Nullable run.workhorse.RateLimit perKey()

@@ -38,6 +38,22 @@ than one byte, so count bytes, not characters.
   this limit. The dashboard still reads stored rows with longer names. A new redrive of a failed
   task with a longer task type is an error.
 
+### Set a minimum interval between claims
+
+Use `Stablemates::Workhorse::RateLimit.every(interval)` for a queue, a key, or a named budget.
+Specify the interval in seconds. The rate has one token per interval and a burst of one.
+A retry needs another token. The interval separates claims, not handler starts or HTTP requests.
+No schema change is necessary.
+
+`RateLimit.every` and `RateLimit.new` keep the input until synchronization. For queue, key, and
+budget rates, the client rejects negative or nonfinite seconds. It rounds to the nearest
+millisecond, half up, then checks the range of 1 through 86,400,000 ms before the statement.
+
+This corrects rounding for existing rates that use `Rational` or `BigDecimal`. The client now
+keeps these values and `Integer` seconds exact until rounding. For example, `BigDecimal("0.5005")`
+now gives 501 ms instead of 500 ms. `Float` conversion does not change. The product of `0.5005`
+and 1,000 is just below 500.5, so the result is 500 ms.
+
 ### Schedule catch-up and the dashboard activity chart
 
 - Migration 0116 moves the schema to version 115. Across a daylight-saving gap, `latest` selects

@@ -461,7 +461,8 @@ async fn sync_rate_limit_policies_stores_lists_and_prunes() {
     let queue = Queue::connect(database.url(), "rust-policies").await.unwrap();
 
     let rate = RateLimit { limit: 10, interval_ms: 1000, burst: 20 };
-    let per_key = RateLimit { limit: 1, interval_ms: 1000, burst: 1 };
+    let per_key = RateLimit::every(1000);
+    assert_eq!(per_key, RateLimit { limit: 1, interval_ms: 1000, burst: 1 });
     let definitions = [
         {
             let mut rate_limit_policy_definition = RateLimitPolicyDefinition::new("emails", rate);

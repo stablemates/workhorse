@@ -4809,6 +4809,10 @@ interface RateLimit {
   /** Maximum tokens retained after idle time. */
   burst: number;
 }
+const RateLimit: {
+  /** Require at least `intervalMs` between claims, including retries. */
+  every(intervalMs: number): RateLimit;
+};
 
 interface RateLimitPolicy {
   namespace: string;

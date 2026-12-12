@@ -70,6 +70,7 @@ caller-owned tx" cell describes the `Workhorse` package, so EF Core 10 does not 
 | Concurrency keys                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Concurrency policy management              | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Rate-limit policy management               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Minimum claim interval factory             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Named budget management                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Recurring schedule definition sync         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Payload and result contracts               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -86,6 +87,19 @@ The same rule applies in a transaction. A child task uses the queue of its paren
 keeps the queue of the stored child. If a handler adds a task to its task group, the new task
 uses the queue of the member task
 ([ADR 0097](decisions/0097-put-work-that-a-handler-creates-on-the-queue-of-its-task.md)).
+
+**Minimum claim interval factory.** Each SDK keeps the interval until synchronization. TypeScript
+(`number`), Python (`int`), Go (`int`), and Rust (`i32`) take whole milliseconds. PostgreSQL checks
+the range and integer value for rates that reach it. An SDK can refuse a value it cannot encode.
+Ruby takes `Numeric` seconds. Java and Kotlin use the same Java factory with `java.time.Duration`.
+.NET takes `TimeSpan`. These SDKs round durations half up to whole milliseconds and check the range
+before they send the synchronization statement.
+
+Ruby uses the same conversion for both constructors and all three rate fields. As for the retry
+delay in [ADR 0111](decisions/0111-define-one-retry-delay-override-range.md), `Integer`, `Rational`,
+and `BigDecimal` keep their precision until rounding. A `Float` uses floating-point multiplication.
+For throttle and debounce windows, Ruby converts seconds to `Float` before it rounds the milliseconds.
+See [Rate policy columns](architecture/data-model.md#policy-columns) for the rounding example.
 
 The .NET "Enqueue trace-context propagation" cell cites the C# implementation and its test.
 `Instrumentation.InjectTraceContext` in `dotnet/src/Workhorse/Internal/Telemetry/Instrumentation.cs`

@@ -26,10 +26,11 @@ public sealed class QueuePolicyTests(ScratchDatabase database) : IClassFixture<S
         var queue = new Queue(database.DataSource);
         var name = UniqueName("rate");
         var rate = new RateLimit { Limit = 10, Interval = TimeSpan.FromSeconds(1), Burst = 20 };
-        await queue.SyncRateLimitPoliciesAsync(UniqueName("ns"), [new RateLimitPolicyDefinition { Queue = name, Rate = rate }], Token);
+        var perKey = RateLimit.Every(TimeSpan.FromMicroseconds(249_500));
+        await queue.SyncRateLimitPoliciesAsync(UniqueName("ns"), [new RateLimitPolicyDefinition { Queue = name, Rate = rate, PerKey = perKey }], Token);
         var policy = Assert.Single(await queue.ListRateLimitPoliciesAsync([name], Token));
         Assert.Equal(rate, policy.Rate);
-        Assert.Null(policy.PerKey);
+        Assert.Equal(new RateLimit { Limit = 1, Interval = TimeSpan.FromMilliseconds(250), Burst = 1 }, policy.PerKey);
     }
 
     [Fact]
@@ -55,7 +56,7 @@ public sealed class QueuePolicyTests(ScratchDatabase database) : IClassFixture<S
             "ns", [new ConcurrencyPolicyDefinition { Queue = "q", MaxActive = 1 }, new ConcurrencyPolicyDefinition { Queue = "q", MaxActive = 2 }], Token));
         await Assert.ThrowsAsync<ArgumentException>(() => queue.SyncBudgetsAsync("ns", [new BudgetDefinition { Name = "b" }], Token));
         await Assert.ThrowsAsync<ArgumentException>(() => queue.SyncRateLimitPoliciesAsync(
-            "ns", [new RateLimitPolicyDefinition { Queue = "q", Rate = new RateLimit { Limit = 1, Interval = TimeSpan.FromDays(2), Burst = 1 } }], Token));
+            "ns", [new RateLimitPolicyDefinition { Queue = "q", Rate = RateLimit.Every(TimeSpan.FromDays(2)) }], Token));
     }
 
     [Fact]

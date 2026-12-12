@@ -825,7 +825,7 @@ module Stablemates
 
         {
           "limit" => integer(rate.limit, 1..MAX_POLICY_VALUE, "#{label} limit"),
-          "intervalMs" => Values.milliseconds(rate.interval, "#{label} interval", 1..MAX_RATE_INTERVAL_MS),
+          "intervalMs" => Values.milliseconds(rate.interval, "#{label} interval", 1..MAX_RATE_INTERVAL_MS, exact: true),
           "burst" => integer(rate.burst, 1..MAX_POLICY_VALUE, "#{label} burst")
         }
       end
