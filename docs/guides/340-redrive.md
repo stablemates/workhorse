@@ -423,6 +423,54 @@ More detail: [Operations and CLI: Bulk redrive](../architecture/operations.md#bu
 
 </details>
 
+## Reuse a verified result instead of redrive
+
+**Example.** A handler saves a payment authorization and fails before it sends the receipt.
+
+1. Check that the handler still supplies the same input and can reuse the authorization.
+2. Preview a checkpoint fork with the TypeScript operator client.
+3. Compare the stored fingerprint with the fingerprint of the expected input.
+4. If they match, confirm the fork and keep the request ID for retries.
+
+```ts
+const preview = await admin.previewCheckpointFork(sourceTaskId, checkpointName);
+if (
+  preview.status === "eligible" &&
+  preview.inputFingerprint === checkpointInputFingerprint(input)
+) {
+  const result = await admin.forkFromCheckpoint(
+    sourceTaskId,
+    checkpointName,
+    preview.confirmation,
+    audit,
+  );
+}
+```
+
+The handler starts again from the top. Work outside the checkpoint can repeat. Use a stable
+provider key across both task IDs. Do not fork if another operation can still run or if the new
+handler omits the input. Redrive still copies no checkpoints. A redrive and a fork of the same
+source can both run. Never switch between them to retry a request after a lost reply.
+
+<details>
+<summary>Reference: checkpoint fork</summary>
+
+The source must have exactly 1 saved checkpoint and a verified failure on attempt 1. Workhorse
+refuses waits, children, named and unnamed joins, pending child cancellations, checkpoint permit
+grants or suspensions, and ambiguous histories. Deleting a parent does not make its child eligible.
+Workhorse also refuses any inbox reservation, unread signal or delivery, and any task in a
+continuation chain. A fork cannot copy a delivery or take the place of a generation.
+The new task keeps the exact handler version. An unpinned task stays unpinned. You cannot
+override the version. The new task keeps the budget name and cost. A claim charges the budget. A matching checkpoint
+replay needs no permit. Use `Admin.getCheckpointForkLineage` with either task ID. After a lost
+reply, retry the same call with the original confirmation and audit fields. If retention removed
+the source, the retry returns `not_found`. This does not mean the fork failed. If retention removed
+only the target, the retry returns the original target ID and does not create another task.
+
+More detail: [Checkpoint fork](../architecture/data-model.md#checkpoint-fork).
+
+</details>
+
 ## Next
 
 - [110-retries.md](110-retries.md) — the automatic attempts before a task fails

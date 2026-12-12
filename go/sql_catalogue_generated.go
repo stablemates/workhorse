@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 133
-	maximumSchemaVersion   = 133
+	minimumSchemaVersion   = 134
+	maximumSchemaVersion   = 134
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -253,10 +253,13 @@ var internalStatementRegistry = map[string]string{
          FROM workhorse.list_task_timeline_v1(
            $1::uuid, $2::integer, $3::timestamptz, $4::text, $5::uuid
          )`,
-	"list_dead_letters_v1": `SELECT * FROM workhorse.list_dead_letters_v1($1::jsonb, $2::integer, $3::timestamptz, $4::uuid)`,
-	"redrive_v1":           `SELECT * FROM workhorse.redrive_v1($1::uuid, $2::text, $3::text, $4::text)`,
-	"redrive_many_v1":      `SELECT status, source_task_id, target_task_id, source_state, target_state, requested_at, source_finished_at_cursor, has_more FROM workhorse.redrive_many_v1($1::jsonb, $2::integer, $3::boolean, $4::text, $5::text, $6::text, $7::timestamptz, $8::uuid) ORDER BY ordinal`,
-	"redrive_lineage_v1":   `SELECT * FROM workhorse.redrive_lineage_v1($1::uuid, $2::integer)`,
+	"list_dead_letters_v1":       `SELECT * FROM workhorse.list_dead_letters_v1($1::jsonb, $2::integer, $3::timestamptz, $4::uuid)`,
+	"preview_checkpoint_fork_v1": `SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1($1::uuid, $2::text)`,
+	"fork_checkpoint_v1":         `SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1($1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text)`,
+	"task_checkpoint_fork":       `SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = $1::uuid`,
+	"redrive_v1":                 `SELECT * FROM workhorse.redrive_v1($1::uuid, $2::text, $3::text, $4::text)`,
+	"redrive_many_v1":            `SELECT status, source_task_id, target_task_id, source_state, target_state, requested_at, source_finished_at_cursor, has_more FROM workhorse.redrive_many_v1($1::jsonb, $2::integer, $3::boolean, $4::text, $5::text, $6::text, $7::timestamptz, $8::uuid) ORDER BY ordinal`,
+	"redrive_lineage_v1":         `SELECT * FROM workhorse.redrive_lineage_v1($1::uuid, $2::integer)`,
 	"task_dependency": `SELECT dependent_task_id, prerequisite_task_id, on_success, on_failure, on_cancellation,
               created_at, released_at, resolution
          FROM workhorse.task_dependency

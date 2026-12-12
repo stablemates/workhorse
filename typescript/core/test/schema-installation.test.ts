@@ -908,6 +908,7 @@ describe("schema installation", () => {
       },
       { version: 132, description: "add a durable signal inbox to a task" },
       { version: 133, description: "continue a full-tier task with a new task identity" },
+      { version: 134, description: "fork a failed task from one verified checkpoint" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

@@ -34,9 +34,9 @@ const identity = `
                  ELSE false END
     )`;
 
-const compatibility = `
-  SELECT (SELECT version FROM workhorse.schema_version) = 133
-     AND EXISTS (SELECT FROM workhorse.protocol_version WHERE version = 5) AS supported`;
+export const compatibility = `
+  SELECT ARRAY(SELECT version FROM workhorse.schema_version) = ARRAY[134]
+     AND ARRAY(SELECT version FROM workhorse.protocol_version) = ARRAY[5] AS supported`;
 
 export function inspectionDatabase(input: InspectionProfile) {
   const profile = parseProfile(input);

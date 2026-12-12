@@ -3,9 +3,9 @@ export const PROTOCOL_VERSION = 5;
 export const MINIMUM_PROTOCOL_VERSION = 5;
 export const MAXIMUM_PROTOCOL_VERSION = 5;
 export const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
-export const WORKHORSE_SCHEMA_VERSION = 133;
-export const MINIMUM_SCHEMA_VERSION = 133;
-export const MAXIMUM_SCHEMA_VERSION = 133;
+export const WORKHORSE_SCHEMA_VERSION = 134;
+export const MINIMUM_SCHEMA_VERSION = 134;
+export const MAXIMUM_SCHEMA_VERSION = 134;
 export const DEFAULT_TASK_VALUE_MAX_BYTES = 1048576;
 export const MAX_ENQUEUE_BATCH_SIZE = 1000;
 
@@ -213,6 +213,12 @@ export const SQL_STATEMENTS = {
     "SELECT kind, record_id::text AS record_id, priority, attempt, event_type, details,\n              fence_token::text AS fence_token, worker_id, outcome, started_at, claimed_at,\n              finished_at, error, occurred_at, has_more,\n              cursor_occurred_at::text AS cursor_occurred_at\n         FROM workhorse.list_task_timeline_v1(\n           $1::uuid, $2::integer, $3::timestamptz, $4::text, $5::uuid\n         )",
   list_dead_letters_v1:
     "SELECT * FROM workhorse.list_dead_letters_v1($1::jsonb, $2::integer, $3::timestamptz, $4::uuid)",
+  preview_checkpoint_fork_v1:
+    "SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1($1::uuid, $2::text)",
+  fork_checkpoint_v1:
+    "SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1($1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text)",
+  task_checkpoint_fork:
+    "SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = $1::uuid",
   redrive_v1: "SELECT * FROM workhorse.redrive_v1($1::uuid, $2::text, $3::text, $4::text)",
   redrive_many_v1:
     "SELECT status, source_task_id, target_task_id, source_state, target_state, requested_at, source_finished_at_cursor, has_more FROM workhorse.redrive_many_v1($1::jsonb, $2::integer, $3::boolean, $4::text, $5::text, $6::text, $7::timestamptz, $8::uuid) ORDER BY ordinal",

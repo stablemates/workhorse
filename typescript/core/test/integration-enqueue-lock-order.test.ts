@@ -742,8 +742,7 @@ describe("enqueue lock order at read committed", () => {
     type: "sync",
     debounce: { key: "read-committed-replaced", windowMs: 60_000, schedule: "reset" },
   };
-  // The table reads and writes of each enqueue in its own transaction. Schema version 101 gives the
-  // same numbers: migration 0103 adds no statement to these paths.
+  // The table reads and writes of each enqueue in its own transaction.
   it.each([
     {
       name: "a plain enqueue",
@@ -795,8 +794,9 @@ describe("enqueue lock order at read committed", () => {
         fast_task_outcome: [1, 0],
         fast_task_runtime: [1, 0],
         queue_control: [4, 0],
-        task: [12, 1],
+        task: [13, 1],
         task_dependency: [9, 1],
+        task_fork_barrier: [1, 1],
         task_outcome: [4, 0],
         task_query: [2, 1],
         task_runtime: [5, 1],
@@ -816,7 +816,7 @@ describe("enqueue lock order at read committed", () => {
       },
     },
   ])(
-    "takes no row lock on queue_control and adds no statement for $name",
+    "takes no row lock on queue_control and keeps the expected scans and inserts for $name",
     async ({ before, requests, prerequisiteOfKey, work }) => {
       const earlier =
         before === undefined

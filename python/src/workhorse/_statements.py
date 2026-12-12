@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 133
-MAXIMUM_SCHEMA_VERSION = 133
+MINIMUM_SCHEMA_VERSION = 134
+MAXIMUM_SCHEMA_VERSION = 134
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -458,6 +458,18 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "list_dead_letters_v1": (
         "SELECT * FROM workhorse.list_dead_letters_v1(%s::jsonb, %s::integer, %s::timestamptz, %s::uuid)",
         "SELECT * FROM workhorse.list_dead_letters_v1($1::jsonb, $2::integer, $3::timestamptz, $4::uuid)",
+    ),
+    "preview_checkpoint_fork_v1": (
+        "SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1(%s::uuid, %s::text)",
+        "SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1($1::uuid, $2::text)",
+    ),
+    "fork_checkpoint_v1": (
+        "SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1(%s::uuid, %s::text, %s::text, %s::text, %s::text, %s::text)",
+        "SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1($1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text)",
+    ),
+    "task_checkpoint_fork": (
+        "SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = %s::uuid",
+        "SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = $1::uuid",
     ),
     "redrive_v1": (
         "SELECT * FROM workhorse.redrive_v1(%s::uuid, %s::text, %s::text, %s::text)",

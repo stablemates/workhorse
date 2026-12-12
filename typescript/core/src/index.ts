@@ -93,6 +93,10 @@ export type {
 export { Admin, MAX_DEPENDENCY_DRIFT_LIMIT, PurgeIdempotencyConflictError } from "./admin.js";
 export type {
   AdminAudit,
+  CheckpointForkLineage,
+  CheckpointForkPreview,
+  CheckpointForkRefusal,
+  CheckpointForkResult,
   DependencyDrift,
   DependencyRepair,
   DependencyRepairAction,

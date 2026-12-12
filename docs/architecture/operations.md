@@ -1007,13 +1007,27 @@ worker option turns maintenance off.
 
 ### Grants after a migration
 
+Before you migrate, check the existing default privileges for new tables and functions of
+the role that creates them. If those privileges and the existing grants do not cover a caller,
+pause it before migration. Grant and verify the required access after the objects exist and
+before you resume the caller. Workers that assume `workhorse_owner` need no extra grant when
+that role creates the objects.
+
+Migration 0135 requires `INSERT` on `workhorse.task_fork_barrier` for checkpoint permit grants,
+child and dependency records, group members and callbacks, and lease changes that replace a
+nonzero fence on attempt 1 and keep the same attempt. Group writes also need `SELECT (id)` on
+`workhorse.task`. This applies even to 1.3.x callers with `EXECUTE` through `PUBLIC`.
+Include writable dashboard and maintenance roles that can finish a group. A missing grant can
+cause SQLSTATE `42501` or a `callback_failed` event instead of a callback task.
+See the [upgrade grants](../upgrading.md#function-grants-for-restricted-callers) for the checks.
+
 `GRANT … ON ALL TABLES IN SCHEMA` and `GRANT … ON ALL SEQUENCES IN SCHEMA` apply only to the objects
 that exist when the statement runs. A migration can add a table. Thus run the read-only and writable
 blocks again after each migration. A history partition that maintenance creates needs no grant,
 because PostgreSQL checks the privileges of the partitioned table when a query names it.
 
 A custom worker role that continues tasks needs `SELECT` on `task_signal_inbox` even when
-the handler never receives a signal. See the [upgrade grants](../upgrading.md#function-grants-for-restricted-callers).
+the handler never receives a signal.
 
 ## Operational limits
 
@@ -1021,11 +1035,11 @@ This section states the limits and defaults that operators must know.
 
 ### Schema and PostgreSQL
 
-- The canonical artifact installs version 133, the whole current schema. The SDKs require schema
-  version 133 or later and use SQL protocol 5.
+- The canonical artifact installs version 134, the whole current schema. The SDKs require schema
+  version 134 or later and use SQL protocol 5.
 - Version 6 is the migration baseline. Its frozen copy is `sql/releases/0006.sql`.
 - A schema change is an upgrade, not a reinstall. `migrateSchema` applies the ordered steps under
-  `sql/migrations/`, which run from 6 to 133.
+  `sql/migrations/`, which run from 6 to 134.
 - Workhorse does not upgrade a database below 6
   ([ADR 0073](../decisions/0073-prune-the-migration-chain-to-the-0-2-0-baseline.md)).
 - Workhorse requires only plain PostgreSQL 15+. Workhorse installs no extension beyond the default

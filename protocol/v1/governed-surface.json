@@ -1083,6 +1083,23 @@
       },
       "returns": "uuid"
     },
+    "fork_checkpoint_v1": {
+      "arguments": ["uuid", "text", "text", "text", "text", "text"],
+      "argumentNames": [
+        "p_source_task_id",
+        "p_checkpoint_name",
+        "p_confirmation",
+        "p_requested_by",
+        "p_reason",
+        "p_request_id"
+      ],
+      "returnsColumnOrder": ["status", "target_task_id"],
+      "returns": "table",
+      "returnsColumns": {
+        "status": "text",
+        "target_task_id": "uuid"
+      }
+    },
     "get_cold_export_status_v1": {
       "arguments": [],
       "argumentNames": [],
@@ -1897,6 +1914,17 @@
         "phase": "text",
         "rows_affected": "integer",
         "skipped_lock": "boolean"
+      }
+    },
+    "preview_checkpoint_fork_v1": {
+      "arguments": ["uuid", "text"],
+      "argumentNames": ["p_source_task_id", "p_checkpoint_name"],
+      "returnsColumnOrder": ["status", "input_fingerprint", "confirmation"],
+      "returns": "table",
+      "returnsColumns": {
+        "confirmation": "text",
+        "input_fingerprint": "text",
+        "status": "text"
       }
     },
     "promote_v1": {
@@ -4001,6 +4029,23 @@
         "worker_id": "text"
       }
     },
+    "task_checkpoint_fork": {
+      "kind": "table",
+      "columns": {
+        "checkpoint_name": "text",
+        "confirmation": "text",
+        "input_fingerprint": "text",
+        "owner_task_id": "uuid",
+        "reason": "text",
+        "request_id_hash": "bytea",
+        "requested_at": "timestamptz",
+        "requested_by": "text",
+        "source_fence_token": "bigint",
+        "source_task_id": "uuid",
+        "source_worker_id": "text",
+        "target_task_id": "uuid"
+      }
+    },
     "task_child": {
       "kind": "table",
       "columns": {
@@ -4264,6 +4309,7 @@
       "enqueue_throttle_v1",
       "enqueue_v1",
       "evaluate_queue_health_v1",
+      "exclude_checkpoint_fork_internal_v1",
       "expand_cron_macro_v1",
       "expand_hashed_cron_field_v1",
       "expire_owned_v1",
@@ -4411,6 +4457,7 @@
       "queue_purge_request",
       "schema_migration",
       "task_continuation",
+      "task_fork_barrier",
       "task_group",
       "task_group_callback",
       "task_group_event",

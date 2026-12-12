@@ -40,6 +40,10 @@ type CancelStatus
 interface CancellationRequest
 class CancellationRequestedError
 class CheckpointConflictError
+interface CheckpointForkLineage
+type CheckpointForkPreview
+type CheckpointForkRefusal
+type CheckpointForkResult
 class CheckpointInputConflictError
 class CheckpointLeaseLostError
 interface CheckpointOptions
@@ -985,6 +989,9 @@ class Admin {
   getTask<TResult extends Json = Json>(id: string): Promise<TaskSnapshot<TResult> | null>;
   getTaskTimeline(taskId: string, query?: TaskTimelineQuery): Promise<TaskTimelinePage>;
   listDeadLetters(query?: DeadLetterQuery): Promise<DeadLetterPage>;
+  previewCheckpointFork(sourceTaskId: string, checkpointName: string): Promise<CheckpointForkPreview>;
+  forkFromCheckpoint(sourceTaskId: string, checkpointName: string, confirmation: string, audit: AdminAudit): Promise<CheckpointForkResult>;
+  getCheckpointForkLineage(taskId: string): Promise<CheckpointForkLineage | null>;
   redrive(sourceTaskId: string, audit: AdminAudit): Promise<RedriveResult>;
   redriveMany(filter: DeadLetterFilter, audit: AdminAudit, options?: BulkRedriveOptions): Promise<BulkRedrivePage>;
   getRedriveLineage(taskId: string, limit?: number): Promise<RedriveLineage>;
@@ -1223,6 +1230,36 @@ class CancellationRequestedError extends WorkhorseError {
 class CheckpointConflictError extends WorkhorseError {
   constructor(taskId: string, checkpointName: string);
 }
+
+interface CheckpointForkLineage {
+  sourceTaskId: string;
+  targetTaskId: string;
+  checkpointName: string;
+  inputFingerprint: string;
+  sourceFenceToken: string;
+  sourceWorkerId: string;
+  actor: string;
+  reason: string;
+  requestedAt: Date;
+  requestIdDigest: string;
+}
+
+type CheckpointForkPreview = {
+  status: "eligible";
+  inputFingerprint: string;
+  confirmation: string;
+} | {
+  status: CheckpointForkRefusal;
+};
+
+type CheckpointForkRefusal = "not_found" | "not_full_failed" | "already_forked" | "fast_queue" | "unsupported_schema" | "unsupported_history" | "unverified_checkpoint";
+
+type CheckpointForkResult = {
+  status: "forked" | "replayed";
+  targetTaskId: string;
+} | {
+  status: CheckpointForkRefusal | "confirmation_mismatch" | "request_conflict";
+};
 
 class CheckpointInputConflictError extends WorkhorseError {
   readonly taskId: string;
@@ -4160,7 +4197,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 133;
+const MAXIMUM_SCHEMA_VERSION = 134;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4242,7 +4279,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 133;
+const MINIMUM_SCHEMA_VERSION = 134;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -6198,7 +6235,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 133;
+const WORKHORSE_SCHEMA_VERSION = 134;
 
 const WORKHORSE_VERSION = "1.3.0";
 

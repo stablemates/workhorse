@@ -27,7 +27,7 @@ import {
   splitSqlStatements,
 } from "../src/schema-migrations.js";
 import type { Queryable } from "../src/types.js";
-import type { QueryResult, QueryResultRow } from "pg";
+import type { PoolClient, QueryResult, QueryResultRow } from "pg";
 import { createDatabaseTestHarness } from "./support/db.js";
 import { readDependencyCounterDrift } from "./support/dependency-counter.js";
 import {
@@ -350,6 +350,121 @@ ALTER TABLE workhorse.policy
     expect(findSubtractiveStatements(body)).not.toEqual([]);
   });
 });
+
+async function installBeforeFork(version: number) {
+  const { pool } = releaseDatabase;
+  await pool.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+  await pool.query(await readFile(path.join(repository, "sql", "releases", "0112.sql"), "utf8"));
+  await applySchemaMigrationPlan(pool, {
+    baselineVersion: WORKHORSE_SCHEMA_BASELINE_VERSION,
+    currentVersion: version,
+    steps: SCHEMA_MIGRATIONS.filter((step) => step.toVersion <= version),
+    readStep: (file) => readFile(path.join(repository, "sql", "migrations", file), "utf8"),
+  });
+  expect((await pool.query("SELECT version FROM workhorse.schema_version")).rows).toEqual([
+    { version },
+  ]);
+  return pool;
+}
+
+type ForkCallerAccess = {
+  grantBarrierInsert: () => Promise<void>;
+  revokeBarrierInsert: () => Promise<void>;
+  revokeTaskRead: () => Promise<void>;
+  grantTaskIdRead: () => Promise<void>;
+};
+
+async function withLegacyForkCaller(
+  pool: typeof releaseDatabase.pool,
+  run: (client: PoolClient, access: ForkCallerAccess) => Promise<string[]>,
+) {
+  const { tables, superuser } = (
+    await pool.query<{ tables: string; superuser: boolean }>(`
+      SELECT (SELECT string_agg(format('workhorse.%I', tablename), ', ')
+                FROM pg_tables WHERE schemaname = 'workhorse') AS tables,
+             rolsuper AS superuser FROM pg_roles WHERE rolname = current_user`)
+  ).rows[0]!;
+  expect((await migrateSchema(pool)).finishedVersion).toBe(134);
+  const role = superuser ? `fork_writer_${randomUUID().replaceAll("-", "")}` : "CURRENT_USER";
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    if (superuser) {
+      await client.query(`CREATE ROLE ${role} NOLOGIN`);
+      await client.query(`GRANT USAGE ON SCHEMA workhorse TO ${role}`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${tables} TO ${role}`);
+      await client.query(`GRANT USAGE ON ALL SEQUENCES IN SCHEMA workhorse TO ${role}`);
+    } else {
+      await client.query(`REVOKE ALL ON workhorse.task_fork_barrier,
+        workhorse.task_checkpoint_fork FROM CURRENT_USER`);
+    }
+    const asCaller = async () => {
+      if (superuser) await client.query(`SET LOCAL ROLE ${role}`);
+    };
+    const asOwner = async (sql: string) => {
+      if (superuser) await client.query("RESET ROLE");
+      await client.query(sql);
+      await asCaller();
+    };
+    await asCaller();
+    expect(
+      (
+        await client.query(`SELECT has_function_privilege(
+         'workhorse.checkpoint_permit_v1(uuid,text,bigint,text,text,text,integer,boolean)',
+         'EXECUTE') AS execute, has_table_privilege('workhorse.task_fork_barrier','INSERT') AS insert`)
+      ).rows,
+    ).toEqual([{ execute: true, insert: false }]);
+    const barriers = await run(client, {
+      grantBarrierInsert: () => asOwner(`GRANT INSERT ON workhorse.task_fork_barrier TO ${role}`),
+      revokeBarrierInsert: () =>
+        asOwner(`REVOKE INSERT ON workhorse.task_fork_barrier FROM ${role}`),
+      revokeTaskRead: () => asOwner(`REVOKE SELECT ON workhorse.task FROM ${role}`),
+      grantTaskIdRead: () => asOwner(`GRANT SELECT (id) ON workhorse.task TO ${role}`),
+    });
+    expect(
+      (
+        await client.query(`SELECT has_table_privilege('workhorse.task_fork_barrier', 'SELECT') AS can_read,
+      has_table_privilege('workhorse.task_checkpoint_fork', 'INSERT') AS can_fork`)
+      ).rows,
+    ).toEqual([{ can_read: false, can_fork: false }]);
+    if (superuser) await client.query("RESET ROLE");
+    else await client.query("GRANT SELECT ON workhorse.task_fork_barrier TO CURRENT_USER");
+    const { rows } = await client.query<{ task_id: string }>(
+      "SELECT task_id FROM workhorse.task_fork_barrier",
+    );
+    expect(rows.map((row) => row.task_id)).toEqual(expect.arrayContaining(barriers));
+    expect(rows).toHaveLength(barriers.length);
+  } finally {
+    try {
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+  }
+}
+
+async function deniedWrite(
+  client: PoolClient,
+  write: () => Promise<unknown>,
+  table = "task_fork_barrier",
+) {
+  await client.query("SAVEPOINT denied");
+  await expect(write()).rejects.toMatchObject({
+    code: "42501",
+    message: expect.stringMatching(new RegExp(`\\b${table}\\b`)),
+  });
+  await client.query("ROLLBACK TO denied");
+}
+
+async function claimForForkGrant(client: Queryable, queue: string) {
+  await client.query("SELECT workhorse.enqueue_v1($1,'receipt','{}')", [queue]);
+  return (
+    await client.query<{ task_id: string; fence_token: string }>(
+      "SELECT task_id, fence_token FROM workhorse.claim_v1($1,'worker',300000)",
+      [queue],
+    )
+  ).rows[0]!;
+}
 
 describe("schema migrations", () => {
   beforeAll(async () => {
@@ -1016,6 +1131,16 @@ describe("schema migrations", () => {
       await migrateThroughContracts(releaseDatabase.pool);
 
       expect(await readSeededRows(releaseDatabase.pool, seeded)).toEqual(seeded);
+      const legacyFork = await releaseDatabase.pool.query(
+        `SELECT task.fork_history_tracked, preview.status
+           FROM workhorse.task task JOIN workhorse.task_outcome outcome ON outcome.task_id = task.id
+           CROSS JOIN LATERAL workhorse.preview_checkpoint_fork_v1(task.id, 'legacy') preview
+          WHERE outcome.state = 'failed'`,
+      );
+      expect(legacyFork.rows.length).toBeGreaterThan(0);
+      for (const row of legacyFork.rows) {
+        expect(row).toEqual({ fork_history_tracked: null, status: "unsupported_history" });
+      }
       // The counter migration backfills every blocked row from the edges it summarizes.
       expect(await readDependencyCounterDrift(releaseDatabase.pool)).toEqual([]);
       const counted = await releaseDatabase.pool.query<{ count: number }>(
@@ -1106,6 +1231,478 @@ describe("schema migrations", () => {
     // A read that answered nothing on both schemas would pass the comparison holding nothing.
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
   });
+
+  it("requires a barrier grant for an old permit caller after the checkpoint fork upgrade", async () => {
+    const pool = await installBeforeFork(133);
+    await pool.query(`SELECT * FROM workhorse.sync_budgets_v1('accounts',
+        '[{"name":"provider","rate":{"limit":1,"intervalMs":3600000,"burst":1}}]', true)`);
+    const { task_id, fence_token } = await claimForForkGrant(pool, "permit");
+    await withLegacyForkCaller(pool, async (client, access) => {
+      const permit = () =>
+        client.query(
+          `SELECT status FROM workhorse.checkpoint_permit_v1(
+        $1,'worker',$2,'receipt',repeat('a',64),'provider',1,false)`,
+          [task_id, fence_token],
+        );
+      await deniedWrite(client, permit);
+      await access.grantBarrierInsert();
+      expect((await permit()).rows).toEqual([{ status: "granted" }]);
+      const suspend = () =>
+        client.query(
+          `SELECT status FROM workhorse.checkpoint_permit_v1(
+          $1,'worker',$2,'second',repeat('b',64),'provider',1,true)`,
+          [task_id, fence_token],
+        );
+      await access.revokeBarrierInsert();
+      await deniedWrite(client, suspend);
+      await access.grantBarrierInsert();
+      expect((await suspend()).rows).toEqual([{ status: "scheduled" }]);
+      return [task_id];
+    });
+  });
+
+  it("requires a checkpoint fork barrier grant for child and dependency edges", async () => {
+    await withLegacyForkCaller(await installBeforeFork(133), async (client, access) => {
+      const parent = await claimForForkGrant(client, "parent");
+      const child = () =>
+        client.query<{ child_task_id: string }>(
+          `SELECT child_task_id FROM workhorse.create_child_v2($1, 'worker', $2, 'item',
+          '{"queue":"children","type":"item","payload":{}}')`,
+          [parent.task_id, parent.fence_token],
+        );
+      const dependent = () =>
+        client.query<{ task_id: string }>("SELECT task_id FROM workhorse.enqueue_many_v1($1)", [
+          JSON.stringify([
+            { queue: "output", type: "send", payload: {}, prerequisiteTaskId: parent.task_id },
+          ]),
+        ]);
+      await deniedWrite(client, child);
+      await deniedWrite(client, dependent);
+      await access.grantBarrierInsert();
+      const childId = (await child()).rows[0]!.child_task_id;
+      const dependentId = (await dependent()).rows[0]!.task_id;
+      expect(
+        (
+          await client.query(
+            "SELECT prerequisite_task_id FROM workhorse.task_dependency WHERE dependent_task_id = $1",
+            [dependentId],
+          )
+        ).rows,
+      ).toEqual([{ prerequisite_task_id: parent.task_id }]);
+      return [parent.task_id, childId, dependentId];
+    });
+  });
+
+  it("requires checkpoint fork barrier inserts and task ID reads for members and callbacks", async () => {
+    await withLegacyForkCaller(await installBeforeFork(133), async (client, access) => {
+      const member = () =>
+        client.query<{ task_id: string }>(
+          `SELECT task_id FROM workhorse.create_task_group_v1('{}',
+          '[{"queue":"group","type":"member","payload":{}}]',true)`,
+        );
+      const callback = async () => {
+        const { rows } = await client.query<{ group_id: string }>(
+          `SELECT group_id FROM workhorse.create_task_group_v1(
+            '{"onFinish":{"queue":"group","type":"done","payload":{}}}', '[]', true)`,
+        );
+        return (
+          await client.query<{
+            event_type: string;
+            code: string | null;
+            message: string | null;
+            task_id: string | null;
+          }>(
+            `SELECT event_type, details->>'code' AS code, details->>'message' AS message, callback.task_id
+           FROM workhorse.task_group_event LEFT JOIN workhorse.task_group_callback callback USING (group_id)
+           WHERE group_id=$1 AND event_type IN ('callback_failed','callback_enqueued')`,
+            [rows[0]!.group_id],
+          )
+        ).rows[0]!;
+      };
+      await deniedWrite(client, member);
+      expect(await callback()).toMatchObject({
+        event_type: "callback_failed",
+        code: "42501",
+        message: expect.stringContaining("task_fork_barrier"),
+        task_id: null,
+      });
+      await access.grantBarrierInsert();
+      await access.revokeTaskRead();
+      for (const table of ["task_group_member", "task_group_callback"]) {
+        const fireStatementTrigger = () =>
+          client.query(`INSERT INTO workhorse.${table} (task_id) SELECT NULL::uuid WHERE false`);
+        await deniedWrite(client, fireStatementTrigger, "task");
+      }
+      await access.grantTaskIdRead();
+      const enqueued = await callback();
+      expect(enqueued.event_type).toBe("callback_enqueued");
+      expect(enqueued.task_id).toBeTypeOf("string");
+      return [(await member()).rows[0]!.task_id, enqueued.task_id!];
+    });
+  });
+
+  it("writes a checkpoint fork barrier on lease release but not a retry on the next attempt", async () => {
+    await withLegacyForkCaller(await installBeforeFork(133), async (client, access) => {
+      const active = await claimForForkGrant(client, "release");
+      const expired = await claimForForkGrant(client, "expired");
+      const release = () =>
+        client.query("SELECT workhorse.release_owned_v1($1,'worker',$2) AS status", [
+          active.task_id,
+          active.fence_token,
+        ]);
+      await deniedWrite(client, release);
+      await client.query(
+        "UPDATE workhorse.task_runtime SET expires_at = clock_timestamp() - interval '1 second' WHERE task_id=$1",
+        [expired.task_id],
+      );
+      expect(
+        (await client.query("SELECT workhorse.recover_expired_v1(1,0) AS recovered")).rows,
+      ).toEqual([{ recovered: 1 }]);
+      expect(
+        (await client.query("SELECT task_id, attempt FROM workhorse.claim_v1('expired','retry')"))
+          .rows,
+      ).toEqual([{ task_id: expired.task_id, attempt: 2 }]);
+      await access.grantBarrierInsert();
+      expect((await release()).rows).toEqual([{ status: "released" }]);
+      return [active.task_id];
+    });
+  });
+
+  it("preserves inbox reservations, deliveries and continuation receipts across the checkpoint fork upgrade", async () => {
+    const database = await installBeforeFork(133);
+    const claim = async (queue: string) => {
+      const result = await database.query<{ task_id: string; fence_token: string }>(
+        `SELECT task_id, fence_token FROM workhorse.claim_many_v3($1,'owner',1,60000,NULL,'{"receipt":"blue"}')`,
+        [queue],
+      );
+      return result.rows[0]!;
+    };
+    await database.query("SELECT * FROM workhorse.enqueue_many_v2($1)", [
+      JSON.stringify(
+        ["reserved", "consumed", "chain"].map((queue) => ({
+          queue,
+          type: "receipt",
+          payload: {},
+          handlerVersion: "blue",
+          maxAttempts: 1,
+        })),
+      ),
+    ]);
+    const reserved = await claim("reserved");
+    const consumed = await claim("consumed");
+    const root = await claim("chain");
+    const receive = (task: typeof reserved) =>
+      database.query(
+        "SELECT status FROM workhorse.receive_signal_v1($1,'owner',$2,'review','first')",
+        [task.task_id, task.fence_token],
+      );
+    expect((await receive(reserved)).rows).toEqual([{ status: "waiting" }]);
+    expect(
+      (
+        await database.query(
+          "SELECT status FROM workhorse.send_inbox_signal_v1($1,'review','42','one','sender','blue')",
+          [consumed.task_id],
+        )
+      ).rows,
+    ).toEqual([{ status: "accepted" }]);
+    expect((await receive(consumed)).rows).toEqual([{ status: "delivered" }]);
+    const next = () =>
+      database.query("SELECT * FROM workhorse.continue_as_new_v1($1,'owner',$2,'1')", [
+        root.task_id,
+        root.fence_token,
+      ]);
+    const continued = await next();
+    const successor = await claim("chain");
+    expect(continued.rows).toEqual([{ status: "continued", successor_task_id: successor.task_id }]);
+    const snapshot = async () => ({
+      inbox: (await database.query("SELECT * FROM workhorse.task_signal_inbox ORDER BY task_id"))
+        .rows,
+      generations: (
+        await database.query("SELECT * FROM workhorse.task_continuation ORDER BY generation")
+      ).rows,
+    });
+    const before = await snapshot();
+    expect(before.inbox).toHaveLength(2);
+    expect(before.generations).toHaveLength(2);
+    await migrateSchema(database);
+    expect((await next()).rows).toEqual([
+      { status: "replayed", successor_task_id: successor.task_id },
+    ]);
+    for (const task of [consumed, successor]) {
+      const lease = [task.task_id, task.fence_token];
+      expect(
+        (
+          await database.query(
+            "SELECT status FROM workhorse.save_checkpoint_v3($1,'owner',$2,'receipt','{}',repeat('a',64))",
+            lease,
+          )
+        ).rows,
+      ).toEqual([{ status: "saved" }]);
+      expect(
+        (await database.query("SELECT workhorse.fail_v1($1,'owner',$2,'{}',0) AS state", lease))
+          .rows,
+      ).toEqual([{ state: "failed" }]);
+    }
+    for (const task of [root, reserved, consumed, successor]) {
+      const status = task === root || task === reserved ? "not_full_failed" : "unsupported_history";
+      expect(
+        (
+          await database.query(
+            "SELECT status FROM workhorse.preview_checkpoint_fork_v1($1,'receipt')",
+            [task.task_id],
+          )
+        ).rows,
+      ).toEqual([{ status }]);
+      expect(
+        (
+          await database.query(
+            "SELECT * FROM workhorse.fork_checkpoint_v1($1,'receipt',repeat('a',64),'operator','repair','retry')",
+            [task.task_id],
+          )
+        ).rows,
+      ).toEqual([{ status, target_task_id: null }]);
+    }
+    expect(
+      (
+        await database.query(
+          "SELECT count(*)::int AS total, count(fork_history_tracked)::int AS tracked FROM workhorse.task",
+        )
+      ).rows,
+    ).toEqual([{ total: 4, tracked: 0 }]);
+    expect((await database.query("SELECT FROM workhorse.task_checkpoint_fork")).rows).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it.each(["named", "legacy"])(
+    "keeps a pending %s child cancellation across the checkpoint fork upgrade",
+    async (shape) => {
+      const pool = await installBeforeFork(131);
+      await pool.query(
+        `SELECT * FROM workhorse.enqueue_many_v2('[{"queue":"parent","type":"invoice","payload":{},"handlerVersion":"blue"}]')`,
+      );
+      const parent = (
+        await pool.query(
+          `SELECT task_id, fence_token FROM workhorse.claim_many_v3('parent','worker',1,60000,'{invoice}','{"invoice":"blue"}')`,
+        )
+      ).rows[0];
+      const request = {
+        queue: "child",
+        type: "receipt",
+        payload: {},
+        maxAttempts: 1,
+        cancelWithParent: true,
+      };
+      const edge = await pool.query(
+        shape === "named"
+          ? "SELECT child_task_id FROM workhorse.create_child_v3($1,'worker',$2,'charge',$3::jsonb,'estimate')"
+          : "SELECT child_task_id FROM workhorse.create_child_v2($1,'worker',$2,'charge',$3::jsonb)",
+        [parent.task_id, parent.fence_token, JSON.stringify(request)],
+      );
+      const child = (
+        await pool.query(
+          "SELECT task_id, fence_token FROM workhorse.claim_v1('child','worker',60000)",
+        )
+      ).rows[0];
+      expect(child.task_id).toBe(edge.rows[0].child_task_id);
+      await pool.query("SELECT * FROM workhorse.cancel_v1($1,'operator','stop')", [parent.task_id]);
+      const snapshot = async () =>
+        (
+          await pool.query(`SELECT pg_relation_filenode('workhorse.task') AS file,
+      to_jsonb(edge) AS edge, to_jsonb(pending) AS pending FROM workhorse.task_child edge
+      JOIN workhorse.pending_child_cancellation pending USING (child_task_id)`)
+        ).rows;
+      const before = await snapshot();
+      expect(before).toMatchObject([
+        {
+          edge: { join_name: shape === "named" ? "estimate" : null },
+          pending: { child_task_id: child.task_id, reason: "stop" },
+        },
+      ]);
+      await migrateSchema(pool);
+      expect(await snapshot()).toEqual(before);
+      const owner = [child.task_id, child.fence_token];
+      expect(
+        (
+          await pool.query(
+            "SELECT status FROM workhorse.save_checkpoint_v3($1,'worker',$2,'receipt','{}',repeat('a',64))",
+            owner,
+          )
+        ).rows,
+      ).toEqual([{ status: "saved" }]);
+      expect(
+        (await pool.query("SELECT workhorse.fail_v1($1,'worker',$2,'{}',0) AS state", owner)).rows,
+      ).toEqual([{ state: "failed" }]);
+      for (const [id, status] of [
+        [parent.task_id, "not_full_failed"],
+        [child.task_id, "unsupported_history"],
+      ]) {
+        expect(
+          (
+            await pool.query(
+              "SELECT status FROM workhorse.preview_checkpoint_fork_v1($1,'receipt')",
+              [id],
+            )
+          ).rows,
+        ).toEqual([{ status }]);
+        expect(
+          (
+            await pool.query(
+              "SELECT * FROM workhorse.fork_checkpoint_v1($1,'receipt',repeat('a',64),'operator','repair','retry')",
+              [id],
+            )
+          ).rows,
+        ).toEqual([{ status, target_task_id: null }]);
+      }
+      expect((await pool.query("SELECT fork_history_tracked FROM workhorse.task")).rows).toEqual([
+        { fork_history_tracked: null },
+        { fork_history_tracked: null },
+      ]);
+      expect(await snapshot()).toEqual(before);
+    },
+  );
+
+  it.each([
+    [123, "no permit", "before enqueue"],
+    [123, "no permit", "after enqueue"],
+    [123, "no permit", "after save"],
+    [123, "granted", "after failure"],
+    [123, "granted", "after grant"],
+    [123, "lost reply", "after grant"],
+    [128, "no permit", "before enqueue"],
+    [128, "no permit", "after enqueue"],
+    [128, "no permit", "after save"],
+    [128, "granted", "after failure"],
+    [128, "granted", "after grant"],
+    [128, "lost reply", "after grant"],
+    [131, "no permit", "before enqueue"],
+    [131, "no permit", "after enqueue"],
+    [131, "no permit", "after save"],
+    [131, "granted", "after failure"],
+    [131, "granted", "after grant"],
+    [131, "lost reply", "after grant"],
+    [133, "no permit", "before enqueue"],
+    [133, "no permit", "after enqueue"],
+    [133, "no permit", "after save"],
+    [133, "granted", "after failure"],
+    [133, "granted", "after grant"],
+    [133, "lost reply", "after grant"],
+  ] as const)(
+    "checks fork eligibility across schema %i (%s, upgrade %s)",
+    async (version, permit, upgrade) => {
+      const pool = await installBeforeFork(version);
+      const tracked = upgrade === "before enqueue";
+      if (tracked) await migrateSchema(pool);
+      const routed = version >= 128;
+      const handlerVersion = routed ? "blue" : undefined;
+      await pool.query(
+        routed
+          ? "SELECT * FROM workhorse.enqueue_many_v2($1)"
+          : "SELECT * FROM workhorse.enqueue_many_v1($1)",
+        [
+          JSON.stringify([
+            { queue: "old", type: "receipt", payload: {}, maxAttempts: 1, handlerVersion },
+          ]),
+        ],
+      );
+      if (upgrade === "after enqueue") await migrateSchema(pool);
+      const claim = await pool.query<{ task_id: string; fence_token: string }>(
+        routed
+          ? `SELECT task_id, fence_token FROM workhorse.claim_many_v3('old', 'worker', 1, 300000, '{receipt}', '{"receipt":"blue"}')`
+          : "SELECT task_id, fence_token FROM workhorse.claim_v1('old', 'worker', 300000)",
+      );
+      const { task_id, fence_token } = claim.rows[0]!;
+      const owner = [task_id, fence_token];
+      const bucket = async () =>
+        (
+          await pool.query(
+            "SELECT tokens = 0 AS spent, refilled_at FROM workhorse.budget_bucket WHERE budget_name = 'provider'",
+          )
+        ).rows;
+      let reply: string | undefined;
+      if (permit !== "no permit") {
+        await pool.query("SELECT * FROM workhorse.sync_budgets_v1('accounts', $1, true)", [
+          JSON.stringify([
+            { name: "provider", rate: { limit: 1, intervalMs: 86_400_000, burst: 3 } },
+          ]),
+        ]);
+        const grant = `SELECT status FROM workhorse.checkpoint_permit_v1(
+        $1, 'worker', $2, $3, repeat('a',64), 'provider', 3, false)`;
+        if (permit === "lost reply") {
+          await pool.query(grant, [...owner, "other"]);
+        } else {
+          reply = (await pool.query(grant, [...owner, "receipt"])).rows[0].status;
+        }
+      }
+      expect(reply).toBe(permit === "granted" ? "granted" : undefined);
+      const charged = await bucket();
+      expect(charged).toMatchObject(permit === "no permit" ? [] : [{ spent: true }]);
+      if (upgrade === "after grant") await migrateSchema(pool);
+      const saved = await pool.query(
+        "SELECT status FROM workhorse.save_checkpoint_v3($1,'worker',$2,'receipt','{}',repeat('a',64))",
+        owner,
+      );
+      expect(saved.rows).toEqual([{ status: "saved" }]);
+      if (upgrade === "after save") await migrateSchema(pool);
+      const failed = await pool.query(
+        "SELECT workhorse.fail_v1($1, 'worker', $2, '{}', 0) AS state",
+        owner,
+      );
+      expect(failed.rows).toEqual([{ state: "failed" }]);
+      if (upgrade === "after failure") await migrateSchema(pool);
+
+      const history = await pool.query(
+        `SELECT task.fork_history_tracked, task.handler_version, history.outcome, history.attempt, history.fence_token,
+              history.worker_id, checkpoint.checkpoint_name, checkpoint.input_fingerprint,
+              workhorse.sha256_hex_v1(jsonb_build_array(task.id, checkpoint.checkpoint_name,
+                checkpoint.input_fingerprint, history.attempt, history.fence_token,
+                history.worker_id, task.budget_name, task.budget_cost,
+                task.queue_name, task.task_type, task.handler_version)::text) AS confirmation
+         FROM workhorse.task task JOIN workhorse.attempt_history history ON history.task_id = task.id
+         JOIN workhorse.task_checkpoint checkpoint USING (task_id, attempt, fence_token, worker_id)`,
+      );
+      expect(history.rows).toEqual([
+        {
+          fork_history_tracked: tracked ? true : null,
+          handler_version: handlerVersion ?? null,
+          outcome: "failed",
+          attempt: 1,
+          fence_token,
+          worker_id: "worker",
+          checkpoint_name: "receipt",
+          input_fingerprint: "a".repeat(64),
+          confirmation: expect.stringMatching(/^[0-9a-f]{64}$/),
+        },
+      ]);
+      expect((await pool.query("SELECT task_id FROM workhorse.task_fork_barrier")).rows).toEqual(
+        [],
+      );
+      expect(
+        (await pool.query("SELECT task_id FROM workhorse.task_permit_suspension")).rows,
+      ).toEqual([]);
+      const preview = await pool.query(
+        "SELECT * FROM workhorse.preview_checkpoint_fork_v1($1, 'receipt')",
+        [task_id],
+      );
+      const { confirmation, input_fingerprint } = history.rows[0];
+      expect(preview.rows).toEqual([
+        tracked
+          ? { status: "eligible", input_fingerprint, confirmation }
+          : { status: "unsupported_history", input_fingerprint: null, confirmation: null },
+      ]);
+      if (tracked) return;
+      const fork = await pool.query(
+        "SELECT * FROM workhorse.fork_checkpoint_v1($1, 'receipt', $2, 'operator', 'repair', 'retry')",
+        [task_id, confirmation],
+      );
+      expect(fork.rows).toEqual([{ status: "unsupported_history", target_task_id: null }]);
+      expect(await bucket()).toEqual(charged);
+      expect((await pool.query("SELECT id FROM workhorse.task")).rows).toEqual([{ id: task_id }]);
+      expect((await pool.query("SELECT task_id FROM workhorse.task_runtime")).rows).toEqual([]);
+      expect(
+        (await pool.query("SELECT owner_task_id FROM workhorse.task_checkpoint_fork")).rows,
+      ).toEqual([]);
+    },
+  );
 
   it("checks the redrive byte limit for new copies but replays a request from schema 112", async () => {
     const { pool } = releaseDatabase;

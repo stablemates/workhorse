@@ -1,0 +1,43 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  PROTOCOL_VERSION,
+  WORKHORSE_SCHEMA_VERSION,
+} from "../../core/src/queue/sql-catalogue.generated.js";
+import { createDatabaseTestHarness } from "../../core/test/support/db.js";
+import { compatibility } from "../src/database.js";
+
+describe("DevTools database compatibility", () => {
+  const database = createDatabaseTestHarness(import.meta.url);
+  beforeAll(database.setup);
+  afterAll(database.teardown);
+
+  it("accepts the installed schema and protocol", async () => {
+    expect((await database.pool.query(compatibility)).rows).toEqual([{ supported: true }]);
+  });
+
+  for (const [table, current] of [
+    ["schema_version", WORKHORSE_SCHEMA_VERSION],
+    ["protocol_version", PROTOCOL_VERSION],
+  ] as const) {
+    it.each([
+      { name: "missing", versions: [] },
+      { name: "older", versions: [current - 1] },
+      { name: "newer", versions: [current + 1] },
+      { name: "current and older", versions: [current, current - 1] },
+      { name: "current and newer", versions: [current, current + 1] },
+    ])(`rejects $name ${table} rows`, async ({ versions }) => {
+      const client = await database.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`DELETE FROM workhorse.${table}`);
+        await client.query(`INSERT INTO workhorse.${table}(version) SELECT unnest($1::int[])`, [
+          versions,
+        ]);
+        expect((await client.query(compatibility)).rows).toEqual([{ supported: false }]);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    });
+  }
+});
