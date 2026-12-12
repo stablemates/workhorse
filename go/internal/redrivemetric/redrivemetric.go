@@ -1,6 +1,6 @@
 // Package redrivemetric counts the redrive_v1 and redrive_many_v1 results of the admin.
 //
-// It follows the cancellationmetric package. A worker binds its instruments when it is
+// It follows the cancellationmetric package. A worker selects its provider when it is
 // constructed. An admin has no such moment that every caller passes before it registers a meter
 // provider. Thus Record reads the global meter provider on each call. A redrive is an operator
 // action, so the lookup costs little. The dashboard calls the admin, so it counts the same result.

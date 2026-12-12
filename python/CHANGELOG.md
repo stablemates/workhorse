@@ -11,6 +11,12 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A meter cannot stop an import or provider registration
+
+Workhorse makes each instrument on its first value with a meter provider. It does not register
+instruments with the OpenTelemetry proxy. Thus a provider that refuses an instrument cannot stop
+`import workhorse` or `set_meter_provider`. Only that value is lost. The next value tries again.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write

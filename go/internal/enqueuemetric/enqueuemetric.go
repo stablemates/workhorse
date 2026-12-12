@@ -1,6 +1,6 @@
 // Package enqueuemetric counts the enqueue_many_v1 results of the queue.
 //
-// It follows the cancellationmetric package. A worker binds its instruments when it is
+// It follows the cancellationmetric package. A worker selects its provider when it is
 // constructed. A queue has no such moment that every caller passes before it registers a meter
 // provider. Thus Record reads the global meter provider on each call, once for each batch.
 package enqueuemetric
@@ -43,48 +43,36 @@ func Record(ctx context.Context, results []Result) {
 	if len(results) == 0 {
 		return
 	}
-	outcomes, enqueued := instruments()
+	provider := otel.GetMeterProvider()
+	if otelglobal.NoMeterProvider(provider) {
+		return
+	}
+	outcomes := counter{name: outcomesName, description: outcomesDescription, unit: outcomesUnit}
+	enqueued := counter{name: enqueuedName, description: enqueuedDescription, unit: enqueuedUnit}
 	for _, result := range results {
-		if outcomes != nil {
-			add(ctx, outcomes, attribute.String(queueNameAttribute, result.Queue),
-				attribute.String(outcomeAttribute, result.Outcome))
-		}
-		if enqueued != nil && result.Outcome == acceptedOutcome {
-			add(ctx, enqueued, attribute.String(queueNameAttribute, result.Queue),
+		outcomes.add(ctx, provider, attribute.String(queueNameAttribute, result.Queue),
+			attribute.String(outcomeAttribute, result.Outcome))
+		if result.Outcome == acceptedOutcome {
+			enqueued.add(ctx, provider, attribute.String(queueNameAttribute, result.Queue),
 				attribute.String(taskTypeAttribute, result.TaskType))
 		}
 	}
 }
 
-// instruments returns the two counters of the global meter provider. A counter is nil if the
-// process registered no meter provider, or if the provider panics or refuses it.
-func instruments() (outcomes, enqueued otelmetric.Int64Counter) {
-	defer func() { _ = recover() }()
-	provider := otel.GetMeterProvider()
-	// If the process registered no meter provider, Record builds no instrument.
-	if otelglobal.NoMeterProvider(provider) {
-		return nil, nil
-	}
-	meter := provider.Meter(instrumentationName)
-	outcomes = counter(meter, outcomesName, outcomesDescription, outcomesUnit)
-	enqueued = counter(meter, enqueuedName, enqueuedDescription, enqueuedUnit)
-	return outcomes, enqueued
+type counter struct {
+	name, description, unit string
+	instrument              otelmetric.Int64Counter
 }
 
-func counter(meter otelmetric.Meter, name, description, unit string) (instrument otelmetric.Int64Counter) {
-	defer func() {
-		if recover() != nil {
-			instrument = nil
+func (counter *counter) add(ctx context.Context, provider otelmetric.MeterProvider, attributes ...attribute.KeyValue) {
+	defer func() { _ = recover() }()
+	if counter.instrument == nil {
+		instrument, err := provider.Meter(instrumentationName).Int64Counter(counter.name,
+			otelmetric.WithDescription(counter.description), otelmetric.WithUnit(counter.unit))
+		if err != nil {
+			return
 		}
-	}()
-	instrument, err := meter.Int64Counter(name, otelmetric.WithDescription(description), otelmetric.WithUnit(unit))
-	if err != nil {
-		return nil
+		counter.instrument = instrument
 	}
-	return instrument
-}
-
-func add(ctx context.Context, counter otelmetric.Int64Counter, attributes ...attribute.KeyValue) {
-	defer func() { _ = recover() }()
-	counter.Add(ctx, 1, otelmetric.WithAttributes(attributes...))
+	counter.instrument.Add(ctx, 1, otelmetric.WithAttributes(attributes...))
 }

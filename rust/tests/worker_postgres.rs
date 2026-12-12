@@ -2078,7 +2078,6 @@ async fn worker_metrics_reach_the_global_meter_provider() {
     let provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(exporter.clone()).build())
         .build();
-    // The worker binds its instruments to the global provider when it is built.
     opentelemetry::global::set_meter_provider(provider.clone());
     let worker = harness.worker(options());
     worker.handle("rust.metered", |_: Value, _| async { Ok(Value::Null) });

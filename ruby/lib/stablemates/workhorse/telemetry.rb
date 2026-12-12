@@ -439,6 +439,7 @@ module Stablemates
 
         provider = meter_provider
         return nil if provider.nil?
+        return nil if defined?(::OpenTelemetry::Internal::ProxyMeterProvider) && provider.instance_of?(::OpenTelemetry::Internal::ProxyMeterProvider)
 
         instruments_of(provider).compute_if_absent(name) do
           kind, description, unit = INSTRUMENTS.fetch(name)

@@ -11,6 +11,12 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A meter error cannot stop worker construction
+
+The worker makes each instrument on its first value. If the meter returns an error or panics,
+only that value is lost. The next value tries again. The two enqueue counters also retry separately
+within one batch.
+
 ### The worker uses `complete_v1` after any `P1007` on a fused completion
 
 If PostgreSQL refuses a fused completion with `P1007`, the worker now uses `complete_v1` even if

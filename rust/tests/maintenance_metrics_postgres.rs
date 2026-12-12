@@ -82,7 +82,6 @@ async fn the_worker_records_the_maintenance_and_schedule_metrics() {
     let meter_provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(metrics.clone()).build())
         .build();
-    // The worker binds its instruments to the global provider when it is built.
     opentelemetry::global::set_meter_provider(meter_provider.clone());
     let worker = worker_on(database.url(), "rust-maintenance-metrics");
 
@@ -288,6 +287,20 @@ async fn the_worker_records_the_maintenance_and_schedule_metrics() {
     assert!(!panicking.run_once().await.unwrap());
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!panicking.run_once().await.unwrap());
+
+    struct RefusingProvider;
+    impl opentelemetry::metrics::MeterProvider for RefusingProvider {
+        fn meter_with_scope(
+            &self,
+            _: opentelemetry::InstrumentationScope,
+        ) -> opentelemetry::metrics::Meter {
+            panic!("meter creation failed");
+        }
+    }
+
+    opentelemetry::global::set_meter_provider(RefusingProvider);
+    let refusing = worker_on(database.url(), "rust-maintenance-meter-panic");
+    assert!(!refusing.run_once().await.unwrap());
 }
 
 /// A polling worker of `queue` that fires the `billing` schedules, with a maintenance and a

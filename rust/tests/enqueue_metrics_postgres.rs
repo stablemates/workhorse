@@ -11,7 +11,13 @@ mod panicking_meter;
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
+use opentelemetry::metrics::{
+    Counter, InstrumentBuilder, InstrumentProvider, Meter, MeterProvider, SyncInstrument,
+};
+use opentelemetry::{InstrumentationScope, KeyValue};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use serde_json::json;
@@ -110,6 +116,60 @@ async fn the_queue_counts_each_enqueue_outcome() {
     opentelemetry::global::set_meter_provider(panicking_meter::PanickingMeterProvider);
     let result = queue.enqueue("mail.send", &json!({}), EnqueueOptions::default()).await.unwrap();
     assert_eq!(result.outcome, EnqueueOutcome::Accepted);
+
+    let provider = RetryProvider::default();
+    opentelemetry::global::set_meter_provider(provider.clone());
+    queue
+        .enqueue_many(vec![
+            EnqueueRequest::new("batch", json!({})),
+            EnqueueRequest::new("batch", json!({})),
+            EnqueueRequest::new("batch", json!({})),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(provider.outcomes.creations.load(Ordering::Relaxed), 2);
+    assert_eq!(provider.outcomes.total.load(Ordering::Relaxed), 2);
+    assert_eq!(provider.enqueued.creations.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.enqueued.total.load(Ordering::Relaxed), 3);
+}
+
+#[derive(Clone, Default)]
+struct RetryProvider {
+    outcomes: Arc<CounterProbe>,
+    enqueued: Arc<CounterProbe>,
+}
+
+#[derive(Default)]
+struct CounterProbe {
+    creations: AtomicU64,
+    total: AtomicU64,
+}
+
+impl MeterProvider for RetryProvider {
+    fn meter_with_scope(&self, _: InstrumentationScope) -> Meter {
+        Meter::new(Arc::new(self.clone()))
+    }
+}
+
+impl InstrumentProvider for RetryProvider {
+    fn u64_counter(&self, builder: InstrumentBuilder<'_, Counter<u64>>) -> Counter<u64> {
+        let probe = match builder.name.as_ref() {
+            "workhorse.tasks.enqueue.outcomes" => &self.outcomes,
+            "workhorse.tasks.enqueued" => &self.enqueued,
+            name => panic!("unexpected counter: {name}"),
+        };
+        let first = probe.creations.fetch_add(1, Ordering::Relaxed) == 0;
+        if first && builder.name == "workhorse.tasks.enqueue.outcomes" {
+            panic!("outcomes counter creation failed");
+        }
+        Counter::new(probe.clone())
+    }
+}
+
+impl SyncInstrument<u64> for CounterProbe {
+    fn measure(&self, value: u64, _: &[KeyValue]) {
+        self.total.fetch_add(value, Ordering::Relaxed);
+    }
 }
 
 /// The value of each series of the counter `name` in the last collection, which holds the

@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using Workhorse.Internal;
 using Workhorse.Internal.Telemetry;
 using Workhorse.Tests.Testing;
@@ -232,12 +231,14 @@ public sealed class TelemetrySurfaceTests
     /// <summary>Each instrument that the <c>workhorse</c> meter publishes, as a listener sees it.</summary>
     private static List<Instrument> DeclaredInstruments()
     {
-        RuntimeHelpers.RunClassConstructor(typeof(Instrumentation).TypeHandle);
-        RuntimeHelpers.RunClassConstructor(typeof(AdminTelemetry.RedriveCounter).TypeHandle);
-        RuntimeHelpers.RunClassConstructor(typeof(QueueTelemetry.EnqueueCounters).TypeHandle);
-        RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatFailureCounter).TypeHandle);
-        RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatRoundFailureCounter).TypeHandle);
-        RuntimeHelpers.RunClassConstructor(typeof(WorkerTelemetry.HeartbeatLateRenewalCounter).TypeHandle);
+        foreach (var field in typeof(Instrumentation).GetFields(BindingFlags.Static | BindingFlags.NonPublic))
+        {
+            if (field.FieldType.IsGenericType && field.FieldType.GetGenericTypeDefinition() == typeof(Lazy<>))
+            {
+                _ = field.FieldType.GetProperty("Value")!.GetValue(field.GetValue(null));
+            }
+        }
+
         var instruments = new List<Instrument>();
         using var listener = new MeterListener
         {

@@ -775,7 +775,7 @@ func TestWorkerWritesExecutionRecordsOnlyForASettledAttempt(t *testing.T) {
 }
 
 // installMetricReader makes a manual reader the global meter provider until the test ends. A worker
-// binds its instruments when it is built, so build it after this call.
+// selects its provider when it is built, so build it after this call.
 func installMetricReader(t *testing.T) *sdkmetric.ManualReader {
 	t.Helper()
 	reader := sdkmetric.NewManualReader()
