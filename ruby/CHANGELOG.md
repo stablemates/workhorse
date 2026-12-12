@@ -29,10 +29,14 @@ than one byte, so count bytes, not characters.
   child with a longer task type.
 - During the rolling deployment, a process of an earlier release that writes a longer name gets
   the plain database error, not the typed error.
-- Before you upgrade, make each task type 256 bytes or shorter, also the task type of a schedule
-  definition and of a contract, and each queue name of a worker. A schedule name does not have this
-  limit. A stored row with a longer name stays, and the dashboard still reads it. A redrive of a
-  failed task with a longer task type is an error.
+- If a parent can replay a stored child request, keep the old task type for that replay.
+  Wait until the parent is terminal before you rename the type. A different type causes a replay
+  conflict for a single child or a child set. The [upgrade notes](../docs/upgrading.md) show
+  how to find these parents and use a different handler for new parents.
+- For new tasks, use task types of at most 256 UTF-8 bytes. Check schedule definitions and payload
+  contracts too. Apply the same limit to each queue name of a worker. A schedule name does not have
+  this limit. The dashboard still reads stored rows with longer names. A new redrive of a failed
+  task with a longer task type is an error.
 
 ### Schedule catch-up and the dashboard activity chart
 
