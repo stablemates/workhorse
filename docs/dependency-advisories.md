@@ -148,21 +148,25 @@ A step that fails stops the job, so the job builds nothing for publication. The 
 
 In each release build, `pnpm npm:vuln --report-file <file>` writes the report that it judged, only
 when it passes. The npm scan reads that file with `--npm-production-report <file>`, and it does not
-ask the service for a second production report. Thus the report that removes an advisory from the
+ask the service for a second production report. Thus the report that removes a finding from the
 tooling list is the report that the production list judged. One answer of the service cannot let an
 advisory pass both gates. The npm scan refuses a missing file, a file that is not JSON, and a report
 that did not reach the service or has no advisory object.
 
-`scripts/audit-tooling-dependencies.ts` leaves each advisory that the production scan reports to the
-production gate and its acceptance list. The JVM scan uses a different rule, which the JVM paragraphs
-below tell. A remaining advisory passes only when `scripts/tooling-advisory-acceptances.json` states
-a reason and a review date for it. That file has an `npm`, a `python`, and a `jvm` section. A `jvm`
-entry names the OSV advisory and the `group:name` module, as an entry for `pnpm jvm:vuln` does.
+The npm scan in `scripts/audit-tooling-dependencies.ts` compares each advisory ID and full dependency
+path with the production report. The production list judges each pair in that report. The tooling
+list judges each other pair in the full report. If the same advisory has both paths in one workspace
+package, each list must name that package. A tooling entry cannot name a package that has only a
+production path for that advisory.
 
-An entry fails the check on the day after its review date, and when it stops matching anything. An
-entry also fails when the production list judges the finding that it names. Thus a tooling
-acceptance never lets a production finding pass. An entry without a reason, or whose review date is
-not a real calendar date, fails the check before any advisory is judged. A `jvm` entry also fails it
+The Python scan leaves each advisory in the production report to the production gate. The JVM scan
+uses the rule below. Each tooling finding needs a reason and a review date in
+`scripts/tooling-advisory-acceptances.json`. That file has an `npm`, a `python`, and a `jvm` section.
+A `jvm` entry names the OSV advisory and the `group:name` module, as an entry for `pnpm jvm:vuln` does.
+
+An entry fails the check on the day after its review date, and when it stops matching anything.
+A tooling acceptance never lets a production finding pass. Before the scan checks any advisory, it
+refuses an entry without a reason or a valid review date. A `jvm` entry also fails the check
 when its module is not `group:name`. A scan that does not finish judges no entry of its section, so
 its entries do not read as stale.
 
@@ -175,8 +179,7 @@ Thus each gets its own pip-audit run, and they may pin different versions.
 Without `--npm-production-report`, the npm scan asks the advisory service for a second production
 report. CI and `pnpm check` use this form. The second report can differ from the report that
 `pnpm npm:vuln` judged. Thus the npm scan also judges each finding of the production report that it
-uses against `scripts/npm-advisory-acceptances.json`, with the rules of `pnpm npm:vuln`. It judges
-only the production paths of that report, because `pnpm npm:vuln` does not read a development path.
+uses against `scripts/npm-advisory-acceptances.json`, with the rules of `pnpm npm:vuln`.
 If the service publishes an advisory after `pnpm npm:vuln` passed, the npm scan fails until the
 production list accepts the advisory or a fix removes it. The npm scan does not check the
 production list for stale entries, because a second report can have fewer paths. `pnpm npm:vuln`

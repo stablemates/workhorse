@@ -84,7 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: pnpm --silent exec tsx scripts/check-main-ci-plan.ts "$GITHUB_REPOSITORY" "$GITHUB_SHA"
       # The main CI run can be older than an advisory. The npm scan of the tooling lane leaves each
-      # production advisory to `npm:vuln`, so this job runs that gate again first (SM-2114). The npm
+      # production path to `npm:vuln`, so this job runs that gate again first (SM-2114). The npm
       # scan reads the report that `npm:vuln` judged, so one answer of the advisory service decides
       # both gates.
       - run: pnpm npm:vuln --report-file "$RUNNER_TEMP/npm-production-audit.json"
