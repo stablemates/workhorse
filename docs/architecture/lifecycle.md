@@ -4008,7 +4008,7 @@ PostgreSQL as procedure input. A converted `QueueHealth` would need a conversion
 - The SPA derives human wording through `healthCheckMessages`.
 - It lists all 17 reason-code checks through `systemHealthChecks`, including passing checks.
 - Individual critical and degraded checks appear first with advice and documentation links.
-- The SPA labels `rate-limit-throttled` as `Throttling`. It labels `concurrency-blocked` and
+- The SPA labels `rate-limit-throttled` as `Start rate limited`. It labels `concurrency-blocked` and
   `budget-blocked` as `Limiting`. These labels show neutral operating states. They do not change
   the protocol severity.
 - It does not display `status.level` or add health thresholds.

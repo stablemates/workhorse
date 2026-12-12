@@ -147,10 +147,10 @@ export function QueuesPage({
                   </Table.Th>
                   <Table.Th ta="right">
                     <Group gap={4} justify="flex-end" wrap="nowrap">
-                      <span>Rate-limited</span>
+                      <span>Start rate limited</span>
                       <HelpButton
-                        label="Rate-limited"
-                        help="Ready tasks waiting to start because a queue or per-key start-rate limit has no tokens available. Enqueue throttling instead coalesces matching submissions into one task. This count is a bounded lower bound; hover over it to see the earliest eligibility time."
+                        label="Start rate limited"
+                        help="These ready tasks wait for tokens from the queue or key bucket. Throttle at enqueue keeps one task for equivalent requests instead. The count is a minimum. Hover over it to see the earliest possible start."
                       />
                     </Group>
                   </Table.Th>

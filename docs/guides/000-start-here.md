@@ -59,6 +59,7 @@ How a task operates while a worker runs it.
 | [217 Keyed throttle](217-throttle.md)                     | How to use one task for many requests in a window  |
 | [220 Schedules](220-schedules.md)                         | How to enqueue tasks on a cron schedule            |
 | [230 Payload contracts](230-payload-contracts.md)         | How to reject bad data and hide sensitive fields   |
+| [235 Choosing limits](235-choosing-limits.md)             | Which limit to use at enqueue or claim             |
 | [240 Concurrency policies](240-concurrency-policies.md)   | How to limit active work across all workers        |
 | [250 Rate limits](250-rate-limits.md)                     | How to control starts, bursts, and traffic per key |
 | [260 Multi-tenancy](260-multi-tenancy.md)                 | How to keep tenants fair, limited, and separate    |
