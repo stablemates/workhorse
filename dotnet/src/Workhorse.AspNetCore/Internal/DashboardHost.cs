@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Unicode;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
@@ -507,7 +508,18 @@ internal sealed partial class DashboardHost
         {
             while (reader.Read())
             {
-                if (reader.TokenType == JsonTokenType.Number)
+                if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName)
+                {
+                    if (reader.ValueIsEscaped)
+                    {
+                        _ = reader.GetString();
+                    }
+                    else if (!Utf8.IsValid(reader.ValueSpan))
+                    {
+                        throw new JsonException();
+                    }
+                }
+                else if (reader.TokenType == JsonTokenType.Number)
                 {
                     var length = reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length;
                     var sign = (reader.HasValueSequence ? reader.ValueSequence.FirstSpan : reader.ValueSpan)[0] == '-' ? 1 : 0;
@@ -521,9 +533,9 @@ internal sealed partial class DashboardHost
 
             return ReadNumbers(JsonNode.Parse(body, documentOptions: new JsonDocumentOptions { MaxDepth = 256, AllowDuplicateProperties = false }));
         }
-        catch (JsonException error)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
-            throw new InputValidationException($"request body is not valid JSON: {error.Message}");
+            throw new InputValidationException("Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly.");
         }
     }
 

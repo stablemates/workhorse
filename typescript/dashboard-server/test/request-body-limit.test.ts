@@ -43,6 +43,65 @@ function oversizedEnvelope(): string {
 }
 
 describe("dashboard RPC request bodies", () => {
+  it("still accepts a valid multipart envelope", async () => {
+    const { host, routed } = harness();
+    const body = new FormData();
+    body.set("data", '{"json":{"queue":"a"}}');
+    const response = await host.handle(
+      new Request(`${ORIGIN}/workhorse/rpc/dashboard/tasks`, {
+        method: "POST",
+        headers: { origin: ORIGIN },
+        body,
+      }),
+    );
+    expect(response?.status).toBe(200);
+    expect(routed()).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['{"json":{"queue":"a","queue":"b"}}', "Malformed request"],
+    [`{"json":{"queue":"a"},"extra":0.${"1".repeat(999)}}`, "longer than 1000 characters"],
+    ['{"json":{"queue":"a"},"extra":1e400}', "past the double range"],
+  ])("checks the JSON in a multipart request (%#)", async (data, message) => {
+    const { host, routed } = harness();
+    const body = new FormData();
+    body.set("data", data);
+    const response = await host.handle(
+      new Request(`${ORIGIN}/workhorse/rpc/dashboard/tasks`, {
+        method: "POST",
+        headers: { origin: ORIGIN },
+        body,
+      }),
+    );
+    expect(response?.status).toBe(400);
+    expect(await response?.json()).toMatchObject({
+      json: { code: "BAD_REQUEST", message: expect.stringContaining(message) },
+    });
+    expect(routed()).toBe(0);
+  });
+
+  it("checks escaped keys across chunks before oRPC drops the first value", async () => {
+    const { host, routed } = harness();
+    const bytes = new TextEncoder().encode('{"json":{"extra":[{"é":null,"\\u00e9":true}]}}');
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    });
+    const response = await host.handle(
+      new Request(`${ORIGIN}/workhorse/rpc/dashboard/tasks`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: ORIGIN },
+        body,
+        duplex: "half",
+      } as RequestInit & { duplex: "half" }),
+    );
+    expect(response?.status).toBe(400);
+    expect(await response?.json()).toMatchObject({ json: { code: "BAD_REQUEST" } });
+    expect(routed()).toBe(0);
+  });
+
   it.each(["cancelTask", "taskDetail", "missingProcedure"])(
     "answers 413 to a 200 KiB POST to %s without reaching the router",
     async (procedure) => {

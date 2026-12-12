@@ -95,7 +95,7 @@ public final class Dashboard implements Filter {
    * The most characters, after an optional minus sign, in a number token of a request body. The
    * browser app reads a number as a double, so it never sends a longer number. The limit keeps the
    * parse time of a request body small. It also applies to {@code signalTask.payload} and {@code
-   * completeHumanWait.result}. The Go, Ruby, and Python hosts accept a longer number there.
+   * completeHumanWait.result}.
    */
   private static final int MAX_REQUEST_NUMBER_LENGTH = 1000;
 
@@ -343,7 +343,7 @@ public final class Dashboard implements Filter {
     try {
       String text = body.length == 0 ? "{}" : utf8(body);
       Map<String, @Nullable Object> envelope =
-          Json.object(Json.parse(text, MAX_REQUEST_NUMBER_LENGTH, MAX_REQUEST_DEPTH));
+          Json.object(Json.parseRequest(text, MAX_REQUEST_NUMBER_LENGTH, MAX_REQUEST_DEPTH));
       if (envelope == null) {
         throw new Validator.InputValidationException("request envelope must be an object");
       }

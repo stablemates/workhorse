@@ -12,6 +12,17 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Dashboard parser errors and signal conflicts
+
+The .NET dashboard still refuses duplicate keys and number tokens longer than 1,000 characters
+after an optional minus sign. It now gives a fixed error message instead of JSON parser text.
+Invalid UTF-8 and lone surrogate escapes in keys or values give 400 `BAD_REQUEST` instead of a
+possible server error.
+
+If a caller uses the same signal key with a different payload, `signalTask` now answers 200 instead
+of 500. Check for `status: "conflict"` and the original delivery. The queue still throws its conflict
+exception. `SignalIdempotencyConflictException.GetRetainedDelivery()` gives the original delivery.
+
 ### A listener cannot stop later spans and metrics at instrument publication
 
 The meter publishes each instrument on its first value. If a listener throws at publication,

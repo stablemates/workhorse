@@ -11,6 +11,16 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Breaking: stricter dashboard requests
+
+The dashboard now refuses a number token longer than 1,000 characters after an optional minus sign.
+It also refuses a duplicate key in any request object, including a payload. **Requests that the
+host accepted before can now give 400 `BAD_REQUEST`.** Use one key per object member and shorter
+numbers. The host does not return JSON parser details.
+
+`DashboardSignalDeliveryStatus` now includes `conflict`. The dashboard already returns this status
+when a caller repeats a signal key with a different payload or actor.
+
 ### A meter cannot stop an import or provider registration
 
 Workhorse makes each instrument on its first value with a meter provider. It does not register

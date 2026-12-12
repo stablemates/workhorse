@@ -94,6 +94,13 @@ uses to restore non-JSON values such as dates or maps) is never required: a back
 incoming `meta` and must not need one on responses. A procedure whose `output` is `null` answers
 `{}` with status 200.
 
+Each object in the request must have unique keys after JSON escape decoding. Each number token
+can have at most 1,000 characters after an optional minus sign. Both checks include free JSON and
+members outside `json`. A violation gives 400 `BAD_REQUEST`.
+
+If a caller repeats a signal key with a different payload or actor, `signalTask` answers 200 with
+`status: "conflict"`. The payload, delivery time and actor describe the original delivery.
+
 A failed call answers the error envelope with a matching HTTP status:
 
 ```json

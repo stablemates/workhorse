@@ -72,6 +72,12 @@ than one byte, so count bytes, not characters.
   this limit. The dashboard still reads stored rows with longer names. A new redrive of a failed
   task with a longer task type is an error.
 
+### Breaking: stricter dashboard requests
+
+The dashboard now refuses a duplicate key in any request object, including a payload. Before, it
+kept the last value. The limit of 1,000 characters per number after an optional minus sign stays.
+A number past the double range now gets the same message as in the other hosts.
+
 ### Set a minimum interval between claims
 
 In Java and Kotlin, use the Java factory `RateLimit.every(interval)` with a `java.time.Duration`.

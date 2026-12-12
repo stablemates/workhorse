@@ -662,6 +662,7 @@ Workhorse.SignalDeliveryResult: public required string Name { get; init; }
 Workhorse.SignalDeliveryResult: public string? DeliveredBy { get; init; }
 
 public sealed class Workhorse.SignalIdempotencyConflictException : Workhorse.WorkhorseException
+Workhorse.SignalIdempotencyConflictException: public (System.Text.Json.JsonElement? Payload, System.DateTimeOffset? DeliveredAt, string? DeliveredBy)? GetRetainedDelivery()
 Workhorse.SignalIdempotencyConflictException: public SignalIdempotencyConflictException(System.Guid taskId, string name)
 Workhorse.SignalIdempotencyConflictException: public System.Guid TaskId { get; }
 Workhorse.SignalIdempotencyConflictException: public string Name { get; }

@@ -1,8 +1,21 @@
+using System.Text.Json;
+
 namespace Workhorse;
 
 /// <summary>A retained signal idempotency key received a different request.</summary>
 public sealed class SignalIdempotencyConflictException : WorkhorseException
 {
+    private readonly (JsonElement? Payload, DateTimeOffset? DeliveredAt, string? DeliveredBy)? _delivery;
+
+    internal SignalIdempotencyConflictException(Guid taskId, string name, JsonElement? payload, DateTimeOffset? deliveredAt, string? deliveredBy)
+        : this(taskId, name)
+    {
+        _delivery = (payload, deliveredAt, deliveredBy);
+    }
+
+    /// <summary>The original delivery, or <c>null</c> if the exception has no delivery from PostgreSQL.</summary>
+    public (JsonElement? Payload, DateTimeOffset? DeliveredAt, string? DeliveredBy)? GetRetainedDelivery() => _delivery;
+
     /// <summary>An exception for the task and the signal.</summary>
     public SignalIdempotencyConflictException(Guid taskId, string name)
         : base($"signal {name} for task {taskId} received a different request for a retained idempotency key")

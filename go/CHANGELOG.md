@@ -11,6 +11,13 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Breaking: stricter dashboard requests
+
+The dashboard now refuses a number token longer than 1,000 characters after an optional minus sign.
+It also refuses a duplicate key in any request object, including a payload. **Requests that the
+host accepted before can now give 400 `BAD_REQUEST`.** Use one key per object member and shorter
+numbers. The host does not return JSON parser details.
+
 ### A meter error cannot stop worker construction
 
 The worker makes each instrument on its first value. If the meter returns an error or panics,

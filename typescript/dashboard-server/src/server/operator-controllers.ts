@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import {
   FastTierUnsupportedError,
   NameSizeLimitError,
+  SignalIdempotencyConflictError,
   type Admin,
   type Queue,
 } from "@stablemates/workhorse";
@@ -277,10 +278,17 @@ export function createDashboardOperatorControllers(
         options.run(
           { kind: "signalTask", taskId, name, payload, idempotencyKey, audit },
           async ({ queue }) => {
-            const result = await queue.sendSignal(taskId, name, payload, {
-              idempotencyKey,
-              requestedBy: requestedBy(audit),
-            });
+            const result = await queue
+              .sendSignal(taskId, name, payload, {
+                idempotencyKey,
+                requestedBy: requestedBy(audit),
+              })
+              .catch((error: unknown) => {
+                if (!(error instanceof SignalIdempotencyConflictError)) throw error;
+                const delivery = SignalIdempotencyConflictError.retainedDelivery(error);
+                if (!delivery) throw error;
+                return { status: "conflict" as const, taskId, name, ...delivery };
+              });
             return {
               ...result,
               deliveredAt: isoTimestamp(result.deliveredAt),

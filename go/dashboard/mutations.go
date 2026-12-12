@@ -230,7 +230,7 @@ func tagSlice(value any) []string {
 }
 
 // redriveLimit reads the batch size. The contract bounds the batch and supplies its default. A
-// limit such as 1e1 is a float64 after readNumbers, and an integer token stays a json.Number.
+// limit such as 1e1 is a float64 after readNumber, and an integer token stays a json.Number.
 func redriveLimit(value any) int {
 	switch number := value.(type) {
 	case float64:

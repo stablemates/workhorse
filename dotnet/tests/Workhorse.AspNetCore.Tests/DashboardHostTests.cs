@@ -326,6 +326,16 @@ public sealed class DashboardHostTests(ScratchDatabase database) : IClassFixture
         var invalidUtf8 = await server.RequestAsync(
             "POST", Rpc + "meta", new Dictionary<string, string> { ["Origin"] = $"http://{server.Authority}" }, [.. "{\"json\":\""u8, 0xff, .. "\"}"u8]);
         Assert.Equal(400, invalidUtf8.Status);
+        var invalidKey = await server.RequestAsync(
+            "POST", Rpc + "meta", new Dictionary<string, string> { ["Origin"] = $"http://{server.Authority}" }, [.. "{\"json\":null,\""u8, 0xff, .. "\":1}"u8]);
+        Assert.Equal(400, invalidKey.Status);
+        Assert.Contains("Malformed request.", invalidKey.Text, StringComparison.Ordinal);
+        foreach (var body in new[] { "{\"json\":null,\"\\ud800\":1}", "{\"json\":null,\"extra\":\"\\ud800\"}" })
+        {
+            var malformed = await server.PostAsync(Rpc + "meta", body);
+            Assert.Equal(400, malformed.Status);
+            Assert.Contains("Malformed request.", malformed.Text, StringComparison.Ordinal);
+        }
 
         var large = await server.PostAsync(Rpc + "meta", new string(' ', DashboardHost.MaxRequestBytes + 1));
         Assert.Equal(413, large.Status);

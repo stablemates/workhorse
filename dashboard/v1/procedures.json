@@ -5519,6 +5519,7 @@
     "DashboardSignalDeliveryStatus": {
       "enum": [
         "already_delivered",
+        "conflict",
         "delivered",
         "duplicate",
         "not_found",

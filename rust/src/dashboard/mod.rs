@@ -17,6 +17,7 @@
 //! let app = axum::Router::new().nest_service("/workhorse", dashboard);
 //! ```
 mod backend;
+mod request;
 mod v1_generated;
 
 use std::collections::{HashMap, HashSet};
@@ -548,11 +549,7 @@ where
 {
     let bytes =
         Limited::new(body, MAX_REQUEST_BYTES).collect().await.map_err(body_error)?.to_bytes();
-    let envelope: Value = if bytes.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&bytes).map_err(|error| RpcError::bad_request(error.to_string()))?
-    };
+    let envelope: Value = if bytes.is_empty() { json!({}) } else { request::parse(&bytes)? };
     let Value::Object(mut envelope) = envelope else {
         return Err(RpcError::bad_request("request envelope must be an object"));
     };

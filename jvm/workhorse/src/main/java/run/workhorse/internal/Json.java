@@ -54,6 +54,7 @@ public final class Json {
   private enum Numbers {
     /** A {@code Long}, a {@code BigInteger}, or a finite {@code Double}. */
     TREE,
+    REQUEST,
     /** As {@link #TREE}, but a {@code BigDecimal} for a value that a double cannot hold. */
     EXACT,
     /** As {@link #EXACT}, but a fraction outside the double range is a {@code BigDecimal} too. */
@@ -156,13 +157,22 @@ public final class Json {
    *     token that is too long, or if it nests deeper than {@code maxDepth}
    */
   public static @Nullable Object parse(String text, int maxNumberLength, int maxDepth) {
+    return parse(text, maxNumberLength, maxDepth, Numbers.TREE);
+  }
+
+  public static @Nullable Object parseRequest(String text, int maxNumberLength, int maxDepth) {
+    return parse(text, maxNumberLength, maxDepth, Numbers.REQUEST);
+  }
+
+  private static @Nullable Object parse(
+      String text, int maxNumberLength, int maxDepth, Numbers numbers) {
     if (maxNumberLength < 1) {
       throw new IllegalArgumentException("maxNumberLength must be at least 1");
     }
     if (maxDepth < 1 || maxDepth > MAX_DEPTH) {
       throw new IllegalArgumentException("maxDepth must be between 1 and " + MAX_DEPTH);
     }
-    return new Parser(text, maxNumberLength, Numbers.TREE, maxDepth).document();
+    return new Parser(text, maxNumberLength, numbers, maxDepth).document();
   }
 
   /**
@@ -318,7 +328,9 @@ public final class Json {
 
     @Nullable Object value(int depth) {
       if (depth > maxDepth) {
-        throw error("value nests deeper than " + maxDepth + " levels");
+        throw limitError(
+            "value nests deeper than " + maxDepth + " levels",
+            "nests deeper than " + maxDepth + " levels");
       }
       if (position >= text.length()) {
         throw error("unexpected end of text");
@@ -354,6 +366,9 @@ public final class Json {
           throw error("expected an object key");
         }
         String key = string();
+        if (numbers == Numbers.REQUEST && map.containsKey(key)) {
+          throw error("duplicate key");
+        }
         skipSpace();
         expect(':');
         skipSpace();
@@ -495,7 +510,8 @@ public final class Json {
         digits();
       }
       if (position - unsigned > maxNumberLength) {
-        throw error("a number longer than " + maxNumberLength + " characters");
+        String reason = "a number longer than " + maxNumberLength + " characters";
+        throw limitError(reason, "has " + reason);
       }
       String token = text.substring(start, position);
       if (integer) {
@@ -513,6 +529,9 @@ public final class Json {
         return exact(token, value);
       }
       if (!Double.isFinite(value)) {
+        if (numbers == Numbers.REQUEST) {
+          throw new IllegalArgumentException("request body has a number past the double range");
+        }
         throw error("a number outside the double range");
       }
       return value;
@@ -584,7 +603,17 @@ public final class Json {
       }
     }
 
+    private IllegalArgumentException limitError(String reason, String requestReason) {
+      return numbers == Numbers.REQUEST
+          ? new IllegalArgumentException("request body " + requestReason)
+          : error(reason);
+    }
+
     IllegalArgumentException error(String reason) {
+      if (numbers == Numbers.REQUEST) {
+        return new IllegalArgumentException(
+            "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly.");
+      }
       return new IllegalArgumentException("invalid JSON at offset " + position + ": " + reason);
     }
   }

@@ -528,8 +528,7 @@ async fn a_task_cursor_round_trips_without_losing_precision() {
 }
 
 /// A body that the host cannot read gets a fixed message. The text of the body source's error can
-/// name a path or an address, so it stays in the log. The size limit and the JSON parser keep their
-/// own messages.
+/// name a path or an address, so it stays in the log. The size limit keeps its own message.
 #[tokio::test]
 async fn a_body_that_cannot_be_read_gets_a_fixed_message() {
     let Some(database) = support::scratch_database("dashboard_http_body_error").await else {
@@ -574,7 +573,7 @@ async fn a_body_that_cannot_be_read_gets_a_fixed_message() {
     let malformed = Request::builder().method("POST").uri(uri).body(Body::from("{")).unwrap();
     let (status, body) = send_json(dashboard, malformed).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body["json"]["message"].as_str().unwrap().contains("EOF"), "{body}");
+    assert!(body["json"]["message"].as_str().unwrap().starts_with("Malformed request."), "{body}");
 }
 
 /// A procedure error that is not a deliberate `RpcError` gets the fixed 500 answer, because its

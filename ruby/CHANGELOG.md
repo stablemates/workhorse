@@ -5,6 +5,14 @@ other SDKs carry, because every tag names one release of all of them.
 
 ## Unreleased
 
+### Breaking: stricter dashboard requests
+
+The dashboard now refuses a number token longer than 1,000 characters after an optional minus sign.
+It also refuses a duplicate key in any request object, including a payload. **Requests that the
+host accepted before can now give 400 `BAD_REQUEST`.** Use one key per object member and shorter
+numbers. Remove comments from the JSON body. Older versions of the json gem accepted comments
+that could hide a duplicate key. The host does not return JSON parser details.
+
 ### A meter that refuses an instrument cannot stop provider registration
 
 Workhorse discards values until the application sets a meter provider. The OpenTelemetry proxy

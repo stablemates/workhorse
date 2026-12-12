@@ -455,7 +455,7 @@ RSpec.describe W::Dashboard do
       expect(post.call("signalTask", signal.call(%({"count":#{overflow}})))).to eq(refusal)
       expect(post.call("signalTask", signal.call(%({"list":[1,{"n":-#{overflow}}]})))).to eq(refusal)
       expect(post.call("signalTask", signal.call(%({"n":1e400})))).to eq(refusal)
-      expect(post.call("signalTask", signal.call(%({"n":-#{"9" * 2000}})))).to eq(refusal)
+      expect(post.call("signalTask", signal.call(%({"n":-#{"9" * 1000}})))).to eq(refusal)
       expect(post.call("completeHumanWait", %({"json":{"id":"#{uuid}","name":"go","result":#{overflow},"idempotencyKey":"k","audit":#{JSON.generate(audit)}}}))).to eq(refusal)
       expect(post.call("tasks", %({"json":{"queue":"mail","unknown":#{overflow}}}))).to eq(refusal)
       expect(post.call("tasks", %({"json":{"queue":"mail","unknown":{"deep":[1e400]}}}))).to eq(refusal)
@@ -488,7 +488,7 @@ RSpec.describe W::Dashboard do
         "948667994968324049705821028513185451396213837722826145437693412532098591327667236328125e-324"
       uuid = "00000000-0000-4000-8000-000000000001"
       payload = %({"zero":0e2147483648,"negative":-0e-2147483649,"midpoint":#{midpoint},) +
-        %("past":#{midpoint.sub("125e-324", "126e-324")},"near":1.9999999999999999,"long":1#{"7" * 100_000}e-100000})
+        %("past":#{midpoint.sub("125e-324", "126e-324")},"near":1.9999999999999999,"long":1#{"7" * 994}e-994})
 
       expect(post.call("signalTask", %({"json":{"id":"#{uuid}","name":"go","payload":#{payload},"idempotencyKey":"k","audit":#{JSON.generate(audit)}}}))).to eq(200)
       expect(post.call("statsExport", '{"json":{"pairLimit":9007199254740993,"windowDays":1.9999999999999999}}')).to eq(200)
@@ -507,10 +507,20 @@ RSpec.describe W::Dashboard do
       expect(received[3].values_at("page", "pageSize", "priority")).to all(be_an(Integer))
     end
 
+    it "checks escaped keys and returns plain hashes without the native duplicate check" do
+      numbers = described_class.const_get(:RequestNumbers)
+      stub_const("#{numbers.name}::NATIVE_DUPLICATE_CHECK", false)
+
+      expect { numbers.parse('{"json":[{"a":null,"\u0061":1}]}') }.to raise_error(described_class::InputValidationError)
+      expect { numbers.parse('{"json":{"é":1,"\u00e9":2}}'.b) }.to raise_error(described_class::InputValidationError)
+      expect { numbers.check_duplicate_keys('{"a":1,/*"*/"a":2}') }.to raise_error(JSON::ParserError)
+      expect(numbers.parse('{"é":"a/b"}')).to eq({"é" => "a/b"})
+      expect(numbers.parse('{"json":[{"a":1},{"a":2}]}').fetch("json")).to all(be_an_instance_of(Hash))
+    end
+
     it "reads a long number token under the body limit in bounded time" do
       # The json gem converted an integer token of 2,000,000 digits in about 0.6 s (SM-2124). The
-      # host refuses it before the parse. A long float token gets its exact value from its first
-      # 800 digits.
+      # host refuses it before the parse.
       app = dashboard(procedures: {signalTask: ->(_input, _actor) { {} }})
       post = lambda do |token|
         env = env_for("/workhorse/rpc/dashboard/signalTask", method: "POST")
@@ -527,8 +537,8 @@ RSpec.describe W::Dashboard do
       expect([status, seconds]).to match([400, be < 0.4])
 
       RSpec::Mocks.space.proxy_for(JSON).reset
-      expect(post.call("1.#{"3" * digits}")).to match([200, be < 0.4])
-      expect(post.call("1e-#{"7" * digits}")).to match([200, be < 0.4])
+      expect(post.call("1.#{"3" * digits}")).to match([400, be < 0.4])
+      expect(post.call("1e-#{"7" * digits}")).to match([400, be < 0.4])
       expect(post.call("1e#{"7" * digits}")).to match([400, be < 0.4])
 
       # The tasks procedure drops an undeclared field, but the host still reads its value once for

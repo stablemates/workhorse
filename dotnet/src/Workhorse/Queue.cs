@@ -508,7 +508,7 @@ public sealed partial class Queue
                 var row = TaskGroups.ExactlyOne(rows, "send_signal_v2");
                 if (row.Text("status") == "conflict")
                 {
-                    throw new SignalIdempotencyConflictException(taskId, name);
+                    throw new SignalIdempotencyConflictException(taskId, name, row.Json("payload"), row.Instant("delivered_at"), row.Text("delivered_by"));
                 }
 
                 var status = Wire.Required<SignalStatus>("send_signal", row.Text("status"));

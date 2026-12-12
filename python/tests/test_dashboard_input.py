@@ -293,7 +293,9 @@ def test_the_host_refuses_a_number_past_the_double_range_in_each_field() -> None
     assert _post(host, "signalTask", signal({"nested": [1, {"n": -_OVERFLOW}]})) == (400, refusal)
     # Python does not convert an integer of more than 4,300 digits. The parse refuses it first.
     long_signal = json.dumps(signal({"long": 0})).replace('"long": 0', '"long": ' + "9" * 5000)
-    assert _post_text(host, "signalTask", f'{{"json":{long_signal}}}') == (400, refusal)
+    status, answer = _post_text(host, "signalTask", f'{{"json":{long_signal}}}')
+    assert status == 400
+    assert answer["json"]["message"] == "request body has a number longer than 1000 characters"
     decision = {
         "id": TASK_ID,
         "name": "approval",

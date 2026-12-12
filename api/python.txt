@@ -3583,7 +3583,7 @@ class DashboardSettingsPageWorkersItem(dict)
   def update(...)
   def values(...)
 
-type DashboardSignalDeliveryStatus = Literal["already_delivered", "delivered", "duplicate", "not_found", "not_waiting", "stale"]
+type DashboardSignalDeliveryStatus = Literal["already_delivered", "conflict", "delivered", "duplicate", "not_found", "not_waiting", "stale"]
 
 class DashboardSignalTaskResult(dict)
   def __init__(self, *args, **kwargs)
