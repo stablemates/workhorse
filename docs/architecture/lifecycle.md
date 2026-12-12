@@ -3994,7 +3994,9 @@ reports `rowRetentionLagMs` there, because those schemas apply that budget.
 ### Health consumers
 
 `workhorse health --json` writes the same `QueueHealth` object. It exits 2 if the level is not
-`healthy`.
+`healthy`. Separately, the CLI can warn on standard error about the
+[planner statistics of an empty task table](operations.md#planner-statistics-of-an-empty-task-table).
+The warning does not change the verdict or the exit code.
 
 #### Dashboard health cache
 

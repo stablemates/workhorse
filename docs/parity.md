@@ -1092,6 +1092,11 @@ before 1.0.0.
 
 <!-- END GENERATED PARITY PRODUCT -->
 
+`workhorse health` also checks the [planner statistics of the task table](architecture/operations.md#planner-statistics-of-an-empty-task-table)
+in `pg_class`. Only the CLI writes this warning to standard error. The statistics indicate a risk,
+not an exceeded budget. The warning is not part of the queue health snapshot that the seven SDKs,
+the TUI, and the dashboard read.
+
 ## Public SDK operator surface
 
 This table records the narrower fact of which language lets application code invoke an operation

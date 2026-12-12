@@ -644,9 +644,9 @@ More detail: [Data model: Attribution and identity deletion](../architecture/dat
 
 ## Run VACUUM after the task table empties
 
-PostgreSQL stores the size of each table when it analyzes the table. If cleanup deletes every task
-and an `ANALYZE` runs next, PostgreSQL records a `task` table with pages but no rows. A large enqueue is
-then slow until PostgreSQL analyzes the table again.
+After cleanup deletes every task, PostgreSQL can record a `task` table with pages but no rows.
+An `ANALYZE` of the empty table or a `VACUUM` that cannot remove the empty pages can cause this.
+A large enqueue can then be slow.
 
 **Example.** In a staging database, cleanup deletes the last finished tasks.
 
@@ -654,24 +654,27 @@ then slow until PostgreSQL analyzes the table again.
 2. A deployment enqueues many `invoice.send` tasks on the `emails` queue, in large calls.
 3. Each insert reads more of an index than the insert before it. Each call takes longer than the
    call before it.
-4. After the first calls commit, autovacuum analyzes the table again, and the calls become fast.
+4. The calls commit, but autovacuum has not analyzed the table yet. The next call is still slow.
+5. The operator runs `ANALYZE workhorse.task` now that the table holds rows. The next call is fast.
 
-After you delete every task, run `VACUUM (ANALYZE)` on the `task` table, not only `ANALYZE`. The
-`VACUUM` removes the empty pages, so PostgreSQL estimates the rows from the current size of the
-table. Keep autovacuum on for the `task` table, because it ends this state without action.
+Before a large enqueue, run `workhorse health`. A warning about the table size indicates a risk.
+It does not tell you which index PostgreSQL uses. If the table is empty, run
+`VACUUM (ANALYZE) workhorse.task` and check that PostgreSQL removed the empty pages.
+If the table holds rows again, run `ANALYZE workhorse.task`. Keep autovacuum on for the `task` table.
 
 <details>
 <summary>Reference: planner statistics of an empty task table</summary>
 
-- The slow state is `reltuples` 0 and `relpages` above 0 for `workhorse.task`. An `ANALYZE` after a
-  `DELETE` of every row stores it. A `VACUUM` that cannot truncate the table also stores it. A lock
-  conflict, an old snapshot, or `vacuum_truncate` set to off stops the truncation.
+- The CLI warns on standard error if `reltuples` is 0 and `relpages` is above 0 for `workhorse.task`.
+  The warning does not change the verdict or exit code. An `ANALYZE` after a `DELETE` of every
+  row can store these values. A `VACUUM` that cannot truncate the table can also store them.
+  A lock conflict, an old snapshot, or `vacuum_truncate` set to off can stop truncation.
 - In that state, the foreign key check of each task insert can use `task_created_retention_idx`, not
   `task_pkey`. Each check then reads all of that index.
-- By default, autovacuum analyzes the table again after more than 50 changed rows. The new
-  statistics end the state.
-- `VACUUM (ANALYZE) workhorse.task` truncates the empty pages and stores `relpages` 0. Then the check
-  uses `task_pkey`.
+- With the defaults and 0 stored rows, more than 50 committed row changes make the table eligible
+  for automatic analysis. This does not guarantee when PostgreSQL updates the statistics.
+- After `VACUUM (ANALYZE) workhorse.task`, check that `relpages` is 0. If not, remove the cause
+  that stops truncation and run the command again.
 
 More detail: [Operations: Planner statistics of an empty task table](../architecture/operations.md#planner-statistics-of-an-empty-task-table).
 
