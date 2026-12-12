@@ -339,29 +339,24 @@ counters. Each SDK applies the rule in one place:
 | SDK        | Guard                                                                                                                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | TypeScript | `lazyCounter` and `lazyHistogram` in `typescript/core/src/telemetry.ts`                                                        |
-| Go         | The recovering instrument types in `go/telemetry.go`, `cancellationmetric`, `redrivemetric`, and `enqueuemetric`               |
-| Python     | `_guarded_add` and `_guarded_record` in `_telemetry.py`, and the lazy cancellation, redrive, and enqueue counters              |
+| Go         | `lazyCounter` and `lazyHistogram` in `go/telemetry.go`, `cancellationmetric`, `redrivemetric`, and `enqueuemetric`             |
+| Python     | `_guarded_add`, `_guarded_record`, and `record_heartbeat_round_failure` in `_telemetry.py`                                     |
 | Rust       | `Metrics::add` and `Metrics::record` in `rust/src/telemetry.rs`, `record_cancellation`, `record_redrive`, and `record_enqueue` |
 | Ruby       | `Telemetry.add` and `Telemetry.record`                                                                                         |
 | JVM        | The default and explicit telemetry, which discard a `RuntimeException` ([JVM worker metrics](#jvm-worker-metrics))             |
 | .NET       | `WorkerTelemetry.Measure`, `QueueTelemetry.Cancellation`, `QueueTelemetry.Enqueue`, and `AdminTelemetry.Redrive`               |
 
-The guard applies to a value. The SDKs make their instruments at different times, so a meter that
-fails when it makes an instrument has different results:
+Each SDK makes an instrument on its first value, inside the guard (SM-2132). If creation fails,
+only that value is lost. The next value tries again. The SDK keeps the instrument only after
+creation succeeds. A failure cannot stop an import, worker construction, or a later span or metric.
 
-- The TypeScript, Ruby, and JVM SDKs make each instrument on its first value, inside the guard. The
-  value is lost, and the next value tries again.
-- The Go worker makes its instruments when it is built. If the meter provider panics then, the
-  worker records no metric, and the worker is still built ([Go worker metrics](#go-worker-metrics)).
-- The Python SDK makes most worker instruments when `workhorse` is imported. If a meter provider
-  that raises at that time is already set, the import fails. The cancellation, redrive, enqueue,
-  and drift instruments are made on their first value, inside the guard.
-- The Rust worker makes its instruments in `Worker::new`. If the meter provider panics then, the
-  panic reaches the caller of `Worker::new`.
-- The Go and Rust queues and admins make the cancellation, redrive, and enqueue counters on each
-  call or batch, inside the guard. The value is lost, and the next call tries again.
-- A .NET listener can throw when the meter publishes an instrument. [.NET worker
-  metrics](#net-worker-metrics) describes that case.
+The Python and Ruby SDKs discard values before the application sets a meter provider (SM-2129,
+SM-2132). Otherwise, the OpenTelemetry proxy would create the instruments outside the guard when
+the application calls `set_meter_provider` in Python or `OpenTelemetry.meter_provider=` in Ruby.
+
+The Go and Rust workers keep their instruments for the life of the worker. Their queues and admins
+read the provider for each call or batch, because an application can register it after construction.
+Within one enqueue batch, each counter retries a failed creation on its next value.
 
 These cases also differ:
 
@@ -388,10 +383,9 @@ The Go worker emits these instruments from the table:
 - `workhorse.maintenance.drift`, with the `tick` loop and the `background_routines` loop
   ([Maintenance drift observations](#maintenance-drift-observations))
 
-The worker binds these instruments to the global meter provider when it is built. If the process
-registered no meter provider, the worker builds no instrument and records no metric. If the meter
-provider panics while the worker builds its instruments, the worker records no metric, and the
-worker is still built.
+The worker selects the global meter provider at construction. If the process registered no meter
+provider, the worker builds no instrument and records no metric. Otherwise, it makes each
+instrument on its first value. A provider error or panic loses only that value.
 
 `Queue.Cancel` and the dashboard backend also record `workhorse.tasks.cancellation`, through
 `go/internal/cancellationmetric`. A queue has no moment that each caller passes after it registers a
@@ -431,8 +425,8 @@ attributes.
 ### Rust worker metrics
 
 The Rust worker records metrics only when the crate's `opentelemetry` feature is on.
-`rust/src/telemetry.rs` binds the instruments to the global meter provider when the worker is
-built. The Rust worker emits these 21 instruments from the table:
+`rust/src/telemetry.rs` selects the global meter provider at worker construction. The worker asks
+that provider for a meter on its first value. The Rust worker emits these 21 instruments from the table:
 
 - `workhorse.tasks.claimed`, `workhorse.tasks.completed`, `workhorse.tasks.failed`, and
   `workhorse.tasks.retried`
@@ -560,13 +554,8 @@ runtime supplies that type, so the core has no OpenTelemetry package dependency.
 an instrument records nothing. An application that uses OpenTelemetry adds the meter with
 `AddMeter("workhorse")`.
 
-The .NET SDK emits the 25 instruments of the Ruby SDK.
-`Workhorse.Internal.Telemetry.Instrumentation` declares 19 of them, `AdminTelemetry` declares the
-redrive counter, and `QueueTelemetry` declares the two enqueue counters. `WorkerTelemetry` declares the three heartbeat counters:
-`workhorse.worker.heartbeat.failure`, `workhorse.worker.heartbeat.round_failure`, and
-`workhorse.worker.heartbeat.late_renewal`. All of them use the `workhorse` meter of
-`Instrumentation`. They have the same units and descriptions, and `WorkerTelemetry` records the
-same attribute keys.
+`Workhorse.Internal.Telemetry.Instrumentation` declares all 25 instruments of the .NET SDK.
+They have the same units, descriptions, and attribute keys as in Ruby.
 
 `Queue.CancelAsync` records `workhorse.tasks.cancellation` through
 `QueueTelemetry.Cancellation`. The dashboard calls the queue, so a dashboard cancel counts once.
@@ -575,16 +564,9 @@ same attribute keys.
 enqueue path of the queue, also a task group method that enqueues members, records
 `workhorse.tasks.enqueue.outcomes` and `workhorse.tasks.enqueued` through `QueueTelemetry.Enqueue`.
 
-`AdminTelemetry` declares the redrive counter apart from `Instrumentation`. `QueueTelemetry`
-declares the enqueue counters apart from it for the same reason. If a listener throws
-when the meter publishes one of these counters, the redrive or enqueue counts are lost, and the
-spans and the other instruments stay usable. `WorkerTelemetry` declares each heartbeat counter apart from
-`Instrumentation` for the same reason. The meter publishes a heartbeat counter when the worker
-first records on it. If a listener throws at that publication, the counts of that counter are lost
-for the life of the process. The other 19 instruments and the `ActivitySource` stay in
-`Instrumentation`. If a listener throws when the meter publishes one of them, `Instrumentation`
-stays broken, and each later span and metric of the SDK throws. No guard of a measurement covers
-that case.
+The meter publishes each instrument on its first value, not when `Instrumentation` starts.
+Each `Lazy<T>` uses `LazyThreadSafetyMode.PublicationOnly`. If a listener throws at publication,
+the next value can try again. The `ActivitySource` and the other instruments stay usable.
 
 Each measurement of the worker goes through one guard, `WorkerTelemetry.Measure` (SM-2104,
 SM-2111). If a listener throws at a measurement, the guard catches the exception, and that value is

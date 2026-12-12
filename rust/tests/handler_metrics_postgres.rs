@@ -32,7 +32,6 @@ async fn the_handler_metrics_of_a_failed_settlement_and_of_a_release() {
     let meter_provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(metrics.clone()).build())
         .build();
-    // The worker binds its instruments to the global provider when it is built.
     opentelemetry::global::set_meter_provider(meter_provider.clone());
     let (client, connection) = tokio_postgres::connect(database.url(), NoTls).await.unwrap();
     tokio::spawn(connection);

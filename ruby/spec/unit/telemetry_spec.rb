@@ -869,6 +869,24 @@ RSpec.describe "The current OpenTelemetry providers" do
 
   def cancel(queue) = queue.cancel("0190a6f8-0000-7000-8000-000000000001", requested_by: nil)
 
+  it "does not create a counter when the application replaces the proxy meter provider" do
+    OpenTelemetry.meter_provider = OpenTelemetry::Internal::ProxyMeterProvider.new
+    W::Telemetry.record_cancellation("canceled")
+
+    provider = recording_meter_provider.new
+    meter = provider.meter
+    allow(provider).to receive(:meter).and_return(meter)
+    allow(meter).to receive(:create_counter).and_raise("counter creation failed")
+    expect { OpenTelemetry.meter_provider = provider }.not_to raise_error
+    expect(meter).not_to have_received(:create_counter)
+
+    W::Telemetry.record_cancellation("canceled")
+    allow(meter).to receive(:create_counter).and_call_original
+    W::Telemetry.record_cancellation("canceled")
+    expect(meter).to have_received(:create_counter).twice
+    expect(provider.measurements).to eq([["workhorse.tasks.cancellation", 1, {"workhorse.cancellation.status" => "canceled"}]])
+  end
+
   it "records into a meter provider that replaces the provider of the first use" do
     queue = W::Queue.new(FakeExecutor.new { [cancel_row] })
     first = recording_meter_provider.new

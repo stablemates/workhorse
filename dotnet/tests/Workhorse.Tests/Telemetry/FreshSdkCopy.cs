@@ -54,8 +54,9 @@ internal sealed class FreshSdkCopy : IDisposable
         {
             InstrumentPublished = (instrument, _) =>
             {
-                if (armed && instrument.Name == counter && !ReferenceEquals(instrument.Meter, Instrumentation.Meter))
+                if (armed && ReferenceEquals(Running.Value, this) && instrument.Name == counter && !ReferenceEquals(instrument.Meter, Instrumentation.Meter))
                 {
+                    armed = false;
                     _failedMeter = instrument.Meter;
                     FailedPublications++;
                     throw new InvalidOperationException("counter publication failed");

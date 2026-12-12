@@ -5,6 +5,12 @@ other SDKs carry, because every tag names one release of all of them.
 
 ## Unreleased
 
+### A meter that refuses an instrument cannot stop provider registration
+
+Workhorse discards values until the application sets a meter provider. The OpenTelemetry proxy
+can no longer create a Workhorse instrument during `OpenTelemetry.meter_provider=`. If the meter
+refuses an instrument on the first value, the next value tries again.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write

@@ -17,32 +17,6 @@ namespace Workhorse.Internal.Telemetry;
 /// </summary>
 internal static class WorkerTelemetry
 {
-    /// <summary>
-    /// Holds <c>workhorse.worker.heartbeat.failure</c> in its own static class, as
-    /// <see cref="AdminTelemetry.RedriveCounter"/> does. A listener can throw when the meter
-    /// publishes the counter. Then only this class stays broken, and the count is lost. The spans
-    /// and the other instruments of <see cref="Instrumentation"/> stay usable (SM-2104).
-    /// </summary>
-    internal static class HeartbeatFailureCounter
-    {
-        internal static readonly Counter<long> Instance =
-            Instrumentation.Meter.CreateCounter<long>("workhorse.worker.heartbeat.failure", "{heartbeat}", "Worker heartbeats rejected by PostgreSQL ownership or timing checks");
-    }
-
-    /// <summary>Holds <c>workhorse.worker.heartbeat.round_failure</c>, as <see cref="HeartbeatFailureCounter"/> does.</summary>
-    internal static class HeartbeatRoundFailureCounter
-    {
-        internal static readonly Counter<long> Instance =
-            Instrumentation.Meter.CreateCounter<long>("workhorse.worker.heartbeat.round_failure", "{round}", "Worker heartbeat rounds that failed before PostgreSQL gave a verdict");
-    }
-
-    /// <summary>Holds <c>workhorse.worker.heartbeat.late_renewal</c>, as <see cref="HeartbeatFailureCounter"/> does.</summary>
-    internal static class HeartbeatLateRenewalCounter
-    {
-        internal static readonly Counter<long> Instance =
-            Instrumentation.Meter.CreateCounter<long>("workhorse.worker.heartbeat.late_renewal", "{renewal}", "Accepted lease renewals that found less than one heartbeat interval left");
-    }
-
     /// <summary>The error type of a task that redacts its error details, as the JVM names it.</summary>
     internal const string RedactedErrorType = "RedactedTaskError";
 
@@ -95,7 +69,7 @@ internal static class WorkerTelemetry
     internal static void Claimed<T>(Activity? span, string queue, long startedAt, IReadOnlyList<T> claimed, int first, Func<T, ClaimedTask> task, bool fullTier)
     {
         var count = claimed.Count - first;
-        if (ClaimDuration.Enabled)
+        if (MayBeEnabled(ClaimDuration))
         {
             Record(
                 ClaimDuration,
@@ -103,7 +77,7 @@ internal static class WorkerTelemetry
                 new TagList { { Names.QueueName, queue }, { Names.ClaimResult, count == 0 ? "empty" : "claimed" } });
         }
 
-        if (TasksClaimed.Enabled)
+        if (MayBeEnabled(TasksClaimed))
         {
             for (var index = first; index < claimed.Count; index++)
             {
@@ -134,7 +108,7 @@ internal static class WorkerTelemetry
     /// </summary>
     internal static void Batch(string taskType, IReadOnlyList<ClaimedTask> tasks, bool full, long lingerMs)
     {
-        if (!HandlerBatchSize.Enabled && !HandlerBatchLinger.Enabled)
+        if (!MayBeEnabled(HandlerBatchSize) && !MayBeEnabled(HandlerBatchLinger))
         {
             return;
         }
@@ -153,7 +127,7 @@ internal static class WorkerTelemetry
     /// </summary>
     internal static Attempt? StartAttempt(ClaimedTask task)
     {
-        if (!Source.HasListeners() && !HandlerDuration.Enabled && !HandlerRuntime.Enabled && !HandlerExecutions.Enabled)
+        if (!Source.HasListeners() && !MayBeEnabled(HandlerDuration) && !MayBeEnabled(HandlerRuntime) && !MayBeEnabled(HandlerExecutions))
         {
             return null;
         }
@@ -226,7 +200,7 @@ internal static class WorkerTelemetry
     {
         span?.SetTag(Names.CompleteAccepted, accepted);
 
-        if (accepted && TasksCompleted.Enabled)
+        if (accepted && MayBeEnabled(TasksCompleted))
         {
             Add(TasksCompleted, 1L, Metric(task.Queue, task.Type));
         }
@@ -247,14 +221,14 @@ internal static class WorkerTelemetry
         span?.SetTag(Names.RetryOutcome, state);
 
         HandlerSpanOutcome(task, state);
-        if (TasksFailed.Enabled)
+        if (MayBeEnabled(TasksFailed))
         {
             var failed = Metric(task.Queue, task.Type);
             failed.Add(Names.AttemptOutcome, state);
             Add(TasksFailed, 1L, failed);
         }
 
-        if (state is "ready" or "scheduled" && TasksRetried.Enabled)
+        if (state is "ready" or "scheduled" && MayBeEnabled(TasksRetried))
         {
             Add(TasksRetried, 1L, Metric(task.Queue, task.Type));
         }
@@ -282,7 +256,7 @@ internal static class WorkerTelemetry
             }
         }
 
-        if (TasksRetried.Enabled)
+        if (MayBeEnabled(TasksRetried))
         {
             Add(TasksRetried, 1L, Metric(task.Queue, task.Type));
         }
@@ -294,9 +268,7 @@ internal static class WorkerTelemetry
     /// (SM-2104).
     /// </summary>
     internal static void HeartbeatRejected(string? status) =>
-        // The first access to the counter class publishes the counter, and a listener can throw
-        // there too, so the access is inside the guard. The same applies to each heartbeat counter.
-        Measure(status, static status => Add(HeartbeatFailureCounter.Instance, 1L, new TagList { { Names.HeartbeatStatus, status } }));
+        Add(HeartbeatFailures, 1L, new TagList { { Names.HeartbeatStatus, status } });
 
     /// <summary>
     /// Records one heartbeat round that failed with <paramref name="error"/> before PostgreSQL gave
@@ -313,8 +285,8 @@ internal static class WorkerTelemetry
     internal static void HeartbeatRoundFailed(Exception error, bool deadlineReached) =>
         Measure((error, deadlineReached), static failure =>
         {
-            var counter = HeartbeatRoundFailureCounter.Instance;
-            if (counter.Enabled)
+            var counter = HeartbeatRoundFailures;
+            if (MayBeEnabled(counter))
             {
                 Add(counter, 1L, FailureReason(HeartbeatRoundFailureReason(failure.error, failure.deadlineReached)));
             }
@@ -326,7 +298,7 @@ internal static class WorkerTelemetry
     /// throws does not make the round throw (SM-2104).
     /// </summary>
     internal static void HeartbeatRoundReachedDeadline() =>
-        Measure(0, static _ => Add(HeartbeatRoundFailureCounter.Instance, 1L, FailureReason("timeout")));
+        Add(HeartbeatRoundFailures, 1L, FailureReason("timeout"));
 
     /// <summary>
     /// Counts <paramref name="count"/> accepted renewals of one round that found less than one
@@ -334,7 +306,7 @@ internal static class WorkerTelemetry
     /// meter listener that throws does not stop the warning, and the count is lost.
     /// </summary>
     internal static void HeartbeatLateRenewals(int count) =>
-        Measure(count, static count => Add(HeartbeatLateRenewalCounter.Instance, (long)count, default));
+        Add(HeartbeatLateRenewalCount, (long)count, default);
 
     private static TagList FailureReason(string reason) => new() { { Names.HeartbeatFailureReason, reason } };
 
@@ -449,7 +421,7 @@ internal static class WorkerTelemetry
     /// </summary>
     internal static void MaintenanceDriftOf(long elapsedNanos, long cadenceMs, string loop)
     {
-        if (MaintenanceDrift.Enabled)
+        if (MayBeEnabled(MaintenanceDrift))
         {
             Record(MaintenanceDrift, Math.Max(0, (elapsedNanos / 1e6) - cadenceMs), new TagList { { Names.MaintenanceLoop, loop } });
         }
@@ -469,7 +441,7 @@ internal static class WorkerTelemetry
     /// <summary>Records one fired schedule occurrence from a <c>fire_due_schedules_v2</c> row.</summary>
     internal static void ScheduleFiredOf(Row row, DateTimeOffset now)
     {
-        if (row.Text("task_id") is null || (!ScheduleFired.Enabled && !ScheduleLag.Enabled))
+        if (row.Text("task_id") is null || (!MayBeEnabled(ScheduleFired) && !MayBeEnabled(ScheduleLag)))
         {
             return;
         }
@@ -512,10 +484,12 @@ internal static class WorkerTelemetry
 
     private static double MillisSince(long startedAt) => (Monotonic.Now() - startedAt) / 1e6;
 
+    private static bool MayBeEnabled<T>(Lazy<T> instrument)
+        where T : Instrument => !instrument.IsValueCreated || instrument.Value.Enabled;
+
     /// <summary>
-    /// The one guard of each worker measurement (SM-2111). A meter listener can throw in a
-    /// measurement. The first access to a counter class of its own, such as
-    /// <see cref="HeartbeatFailureCounter"/>, can also throw when the meter publishes the counter.
+    /// The one guard of each worker measurement (SM-2111). A meter listener can throw when the
+    /// meter publishes the instrument or when the listener receives a measurement.
     /// Then this measurement is lost, and the worker step keeps its own result: a committed write
     /// stays committed, and a loop or a handler task continues. Each instrument call has its own
     /// guard, so a throw loses only that value. A listener after the throwing listener can miss
@@ -534,22 +508,22 @@ internal static class WorkerTelemetry
     }
 
     /// <summary>Adds <paramref name="value"/> to <paramref name="counter"/> inside <see cref="Measure"/>.</summary>
-    private static void Add<T>(Counter<T> counter, T value, TagList tags)
+    private static void Add<T>(Lazy<Counter<T>> counter, T value, TagList tags)
         where T : struct
     {
-        if (counter.Enabled)
+        if (MayBeEnabled(counter))
         {
-            Measure((counter, value, tags), static measurement => measurement.counter.Add(measurement.value, measurement.tags));
+            Measure((counter, value, tags), static measurement => measurement.counter.Value.Add(measurement.value, measurement.tags));
         }
     }
 
     /// <summary>Records <paramref name="value"/> in <paramref name="histogram"/> inside <see cref="Measure"/>.</summary>
-    private static void Record<T>(Histogram<T> histogram, T value, TagList tags)
+    private static void Record<T>(Lazy<Histogram<T>> histogram, T value, TagList tags)
         where T : struct
     {
-        if (histogram.Enabled)
+        if (MayBeEnabled(histogram))
         {
-            Measure((histogram, value, tags), static measurement => measurement.histogram.Record(measurement.value, measurement.tags));
+            Measure((histogram, value, tags), static measurement => measurement.histogram.Value.Record(measurement.value, measurement.tags));
         }
     }
 
@@ -606,12 +580,12 @@ internal static class WorkerTelemetry
 
                 // The handler span is still current, so an exemplar of these metrics names its trace.
                 var duration = MillisSince(_startedAt);
-                if (HandlerRuntime.Enabled)
+                if (MayBeEnabled(HandlerRuntime))
                 {
                     Add(HandlerRuntime, duration, Metric(_task.Queue, _task.Type));
                 }
 
-                if (HandlerDuration.Enabled || HandlerExecutions.Enabled)
+                if (MayBeEnabled(HandlerDuration) || MayBeEnabled(HandlerExecutions))
                 {
                     var tags = Metric(_task.Queue, _task.Type);
                     tags.Add(Names.HandlerOutcome, metricOutcome);
@@ -647,7 +621,7 @@ internal static class WorkerTelemetry
             var skipped = row.Boolean("skipped_lock") == true;
             var error = row.Text("error") is not null;
             _rows += rows;
-            if (MaintenanceRuns.Enabled || MaintenanceRows.Enabled || MaintenanceDuration.Enabled || MaintenanceErrors.Enabled)
+            if (MayBeEnabled(MaintenanceRuns) || MayBeEnabled(MaintenanceRows) || MayBeEnabled(MaintenanceDuration) || (error && MayBeEnabled(MaintenanceErrors)))
             {
                 var tags = new TagList
                 {
@@ -718,12 +692,12 @@ internal static class WorkerTelemetry
                 return;
             }
 
-            if (expired > 0 && LeasesExpired.Enabled)
+            if (expired > 0 && MayBeEnabled(LeasesExpired))
             {
                 Add(LeasesExpired, expired, default);
             }
 
-            if (TasksRetried.Enabled)
+            if (MayBeEnabled(TasksRetried))
             {
                 Retries(retried, row.Has("retry_dimensions") ? row.Json("retry_dimensions") : null);
             }

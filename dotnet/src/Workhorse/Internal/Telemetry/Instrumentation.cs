@@ -12,13 +12,8 @@ namespace Workhorse.Internal.Telemetry;
 /// </summary>
 /// <remarks>
 /// Both use the instrumentation name <c>workhorse</c> and the SDK version. Without a listener, the
-/// source starts no activity and an instrument is not enabled. So each caller builds its tags only
-/// after it has an activity, or after <see cref="Instrument.Enabled"/> is true.
-/// <para>
-/// The redrive counter and the three heartbeat counters are each in a static class of their own,
-/// in <see cref="AdminTelemetry"/> and <see cref="WorkerTelemetry"/>. A listener can throw when the
-/// meter publishes one of them. Then only that class stays broken (SM-2104).
-/// </para>
+/// source starts no activity. Each instrument publishes on its first value, inside the guard of
+/// that value. PublicationOnly lets the next value try again if a listener throws.
 /// </remarks>
 internal static class Instrumentation
 {
@@ -35,62 +30,87 @@ internal static class Instrumentation
 
     internal static readonly Meter Meter = new(Name, SdkVersion.Current);
 
-    internal static readonly Counter<long> TasksClaimed =
-        Meter.CreateCounter<long>("workhorse.tasks.claimed", "{task}", "Tasks claimed for handler execution");
+    private static Lazy<Counter<T>> CreateCounter<T>(string name, string unit, string description)
+        where T : struct =>
+        new(() => Meter.CreateCounter<T>(name, unit, description), LazyThreadSafetyMode.PublicationOnly);
 
-    internal static readonly Counter<long> TasksCompleted =
-        Meter.CreateCounter<long>("workhorse.tasks.completed", "{task}", "Tasks completed under a valid lease");
+    private static Lazy<Histogram<double>> CreateHistogram(string name, string unit, string description) =>
+        new(() => Meter.CreateHistogram<double>(name, unit, description), LazyThreadSafetyMode.PublicationOnly);
 
-    internal static readonly Counter<long> TasksFailed =
-        Meter.CreateCounter<long>("workhorse.tasks.failed", "{task}", "Handler failures submitted to PostgreSQL");
+    internal static readonly Lazy<Counter<long>> TasksRedrive =
+        CreateCounter<long>("workhorse.tasks.redrive", "{request}", "Task redrive requests by durable result");
 
-    internal static readonly Counter<long> TasksRetried =
-        Meter.CreateCounter<long>("workhorse.tasks.retried", "{task}", "Failed or expired tasks returned to live work");
+    internal static readonly Lazy<Counter<long>> EnqueueOutcomes =
+        CreateCounter<long>("workhorse.tasks.enqueue.outcomes", "{request}", "Enqueue requests by PostgreSQL acceptance outcome");
 
-    internal static readonly Counter<long> LeasesExpired =
-        Meter.CreateCounter<long>("workhorse.leases.expired", "{lease}", "Expired leases recovered by maintenance");
+    internal static readonly Lazy<Counter<long>> TasksEnqueued =
+        CreateCounter<long>("workhorse.tasks.enqueued", "{task}", "Tasks accepted for durable execution");
 
-    internal static readonly Counter<double> HandlerRuntime =
-        Meter.CreateCounter<double>("workhorse.handler.runtime", "ms", "Cumulative handler execution time");
+    internal static readonly Lazy<Counter<long>> HeartbeatFailures =
+        CreateCounter<long>("workhorse.worker.heartbeat.failure", "{heartbeat}", "Worker heartbeats rejected by PostgreSQL ownership or timing checks");
 
-    internal static readonly Counter<long> HandlerExecutions =
-        Meter.CreateCounter<long>("workhorse.handler.executions", "{execution}", "Worker handler activations by outcome");
+    internal static readonly Lazy<Counter<long>> HeartbeatRoundFailures =
+        CreateCounter<long>("workhorse.worker.heartbeat.round_failure", "{round}", "Worker heartbeat rounds that failed before PostgreSQL gave a verdict");
 
-    internal static readonly Counter<long> TasksCancellation =
-        Meter.CreateCounter<long>("workhorse.tasks.cancellation", "{request}", "Task cancellation requests by durable result");
+    internal static readonly Lazy<Counter<long>> HeartbeatLateRenewalCount =
+        CreateCounter<long>("workhorse.worker.heartbeat.late_renewal", "{renewal}", "Accepted lease renewals that found less than one heartbeat interval left");
 
-    internal static readonly Counter<long> ScheduleFired =
-        Meter.CreateCounter<long>("workhorse.schedule.fired", "{occurrence}", "Recurring schedule occurrences durably fired");
+    internal static readonly Lazy<Counter<long>> TasksClaimed =
+        CreateCounter<long>("workhorse.tasks.claimed", "{task}", "Tasks claimed for handler execution");
 
-    internal static readonly Counter<long> MaintenanceRuns =
-        Meter.CreateCounter<long>("workhorse.maintenance.runs", "{run}", "Workhorse maintenance phase executions");
+    internal static readonly Lazy<Counter<long>> TasksCompleted =
+        CreateCounter<long>("workhorse.tasks.completed", "{task}", "Tasks completed under a valid lease");
 
-    internal static readonly Counter<long> MaintenanceRows =
-        Meter.CreateCounter<long>("workhorse.maintenance.rows", "{row}", "Rows affected by Workhorse maintenance phases");
+    internal static readonly Lazy<Counter<long>> TasksFailed =
+        CreateCounter<long>("workhorse.tasks.failed", "{task}", "Handler failures submitted to PostgreSQL");
 
-    internal static readonly Counter<long> MaintenanceErrors =
-        Meter.CreateCounter<long>("workhorse.maintenance.errors", "{error}", "Workhorse maintenance phase failures");
+    internal static readonly Lazy<Counter<long>> TasksRetried =
+        CreateCounter<long>("workhorse.tasks.retried", "{task}", "Failed or expired tasks returned to live work");
 
-    internal static readonly Histogram<double> ClaimDuration =
-        Meter.CreateHistogram<double>("workhorse.claim.duration", "ms", "PostgreSQL claim operation latency");
+    internal static readonly Lazy<Counter<long>> LeasesExpired =
+        CreateCounter<long>("workhorse.leases.expired", "{lease}", "Expired leases recovered by maintenance");
 
-    internal static readonly Histogram<double> HandlerDuration =
-        Meter.CreateHistogram<double>("workhorse.handler.duration", "ms", "Handler execution latency");
+    internal static readonly Lazy<Counter<double>> HandlerRuntime =
+        CreateCounter<double>("workhorse.handler.runtime", "ms", "Cumulative handler execution time");
 
-    internal static readonly Histogram<double> HandlerBatchSize =
-        Meter.CreateHistogram<double>("workhorse.handler.batch.size", "{task}", "Tasks delivered in one batch handler invocation");
+    internal static readonly Lazy<Counter<long>> HandlerExecutions =
+        CreateCounter<long>("workhorse.handler.executions", "{execution}", "Worker handler activations by outcome");
 
-    internal static readonly Histogram<double> HandlerBatchLinger =
-        Meter.CreateHistogram<double>("workhorse.handler.batch.linger", "ms", "Time from the first batch member arriving until dispatch");
+    internal static readonly Lazy<Counter<long>> TasksCancellation =
+        CreateCounter<long>("workhorse.tasks.cancellation", "{request}", "Task cancellation requests by durable result");
 
-    internal static readonly Histogram<double> ScheduleLag =
-        Meter.CreateHistogram<double>("workhorse.schedule.lag", "s", "Delay between a scheduled occurrence and its durable firing");
+    internal static readonly Lazy<Counter<long>> ScheduleFired =
+        CreateCounter<long>("workhorse.schedule.fired", "{occurrence}", "Recurring schedule occurrences durably fired");
 
-    internal static readonly Histogram<double> MaintenanceDuration =
-        Meter.CreateHistogram<double>("workhorse.maintenance.duration", "ms", "Workhorse maintenance phase duration");
+    internal static readonly Lazy<Counter<long>> MaintenanceRuns =
+        CreateCounter<long>("workhorse.maintenance.runs", "{run}", "Workhorse maintenance phase executions");
 
-    internal static readonly Histogram<double> MaintenanceDrift =
-        Meter.CreateHistogram<double>("workhorse.maintenance.drift", "ms", "Delay beyond a worker maintenance loop's configured cadence");
+    internal static readonly Lazy<Counter<long>> MaintenanceRows =
+        CreateCounter<long>("workhorse.maintenance.rows", "{row}", "Rows affected by Workhorse maintenance phases");
+
+    internal static readonly Lazy<Counter<long>> MaintenanceErrors =
+        CreateCounter<long>("workhorse.maintenance.errors", "{error}", "Workhorse maintenance phase failures");
+
+    internal static readonly Lazy<Histogram<double>> ClaimDuration =
+        CreateHistogram("workhorse.claim.duration", "ms", "PostgreSQL claim operation latency");
+
+    internal static readonly Lazy<Histogram<double>> HandlerDuration =
+        CreateHistogram("workhorse.handler.duration", "ms", "Handler execution latency");
+
+    internal static readonly Lazy<Histogram<double>> HandlerBatchSize =
+        CreateHistogram("workhorse.handler.batch.size", "{task}", "Tasks delivered in one batch handler invocation");
+
+    internal static readonly Lazy<Histogram<double>> HandlerBatchLinger =
+        CreateHistogram("workhorse.handler.batch.linger", "ms", "Time from the first batch member arriving until dispatch");
+
+    internal static readonly Lazy<Histogram<double>> ScheduleLag =
+        CreateHistogram("workhorse.schedule.lag", "s", "Delay between a scheduled occurrence and its durable firing");
+
+    internal static readonly Lazy<Histogram<double>> MaintenanceDuration =
+        CreateHistogram("workhorse.maintenance.duration", "ms", "Workhorse maintenance phase duration");
+
+    internal static readonly Lazy<Histogram<double>> MaintenanceDrift =
+        CreateHistogram("workhorse.maintenance.drift", "ms", "Delay beyond a worker maintenance loop's configured cadence");
 
     /// <summary>
     /// Starts an internal span whose parent is the current activity, or returns <c>null</c> when no

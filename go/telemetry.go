@@ -78,30 +78,30 @@ func (handler recoveringLogHandler) WithGroup(name string) (derived slog.Handler
 
 type workerMetrics struct {
 	enabled           bool
-	claimed           otelmetric.Int64Counter
-	completed         otelmetric.Int64Counter
-	failed            otelmetric.Int64Counter
-	retried           otelmetric.Int64Counter
-	expiredLeases     otelmetric.Int64Counter
-	claimDuration     otelmetric.Float64Histogram
-	handlerDuration   otelmetric.Float64Histogram
-	handlerRuntime    otelmetric.Float64Counter
-	handlerExecutions otelmetric.Int64Counter
-	batchSize         otelmetric.Int64Histogram
-	batchLinger       otelmetric.Float64Histogram
-	heartbeatFailures otelmetric.Int64Counter
+	claimed           metricCounter[int64]
+	completed         metricCounter[int64]
+	failed            metricCounter[int64]
+	retried           metricCounter[int64]
+	expiredLeases     metricCounter[int64]
+	claimDuration     metricHistogram[float64]
+	handlerDuration   metricHistogram[float64]
+	handlerRuntime    metricCounter[float64]
+	handlerExecutions metricCounter[int64]
+	batchSize         metricHistogram[int64]
+	batchLinger       metricHistogram[float64]
+	heartbeatFailures metricCounter[int64]
 	// heartbeatRoundFailures counts the rounds that failed before PostgreSQL gave a verdict.
-	heartbeatRoundFailures otelmetric.Int64Counter
+	heartbeatRoundFailures metricCounter[int64]
 	// heartbeatLateRenewals counts the accepted renewals that found less than one interval left.
-	heartbeatLateRenewals otelmetric.Int64Counter
+	heartbeatLateRenewals metricCounter[int64]
 	// The maintenance and schedule instruments of TypeScript (SM-2107).
-	maintenanceRuns     otelmetric.Int64Counter
-	maintenanceRows     otelmetric.Int64Counter
-	maintenanceDuration otelmetric.Float64Histogram
-	maintenanceErrors   otelmetric.Int64Counter
-	maintenanceDrift    otelmetric.Float64Histogram
-	schedulesFired      otelmetric.Int64Counter
-	scheduleLag         otelmetric.Float64Histogram
+	maintenanceRuns     metricCounter[int64]
+	maintenanceRows     metricCounter[int64]
+	maintenanceDuration metricHistogram[float64]
+	maintenanceErrors   metricCounter[int64]
+	maintenanceDrift    metricHistogram[float64]
+	schedulesFired      metricCounter[int64]
+	scheduleLag         metricHistogram[float64]
 }
 
 const maxTraceContextBytes = 1_024
@@ -119,211 +119,55 @@ func injectTraceContext(ctx context.Context) map[string]string {
 	return carrier
 }
 
-// newWorkerMetrics binds the instruments of a worker to the global meter provider. If the process
-// registered no meter provider, it builds no instrument. internal/otelglobal checks this without
-// the provider at package start, so a provider that another package registered before this
-// package started also gets the metrics. If the provider panics while the worker builds the
-// instruments, the worker records no metric.
-func newWorkerMetrics() (metrics *workerMetrics, err error) {
-	if otelglobal.NoMeterProvider(otel.GetMeterProvider()) {
-		return &workerMetrics{}, nil
+func newWorkerMetrics() *workerMetrics {
+	provider := otel.GetMeterProvider()
+	if otelglobal.NoMeterProvider(provider) {
+		return &workerMetrics{}
 	}
-	defer func() {
-		if recover() != nil {
-			metrics, err = &workerMetrics{}, nil
-		}
-	}()
-	return bindWorkerMetrics()
-}
-
-func bindWorkerMetrics() (*workerMetrics, error) {
-	meter := otel.Meter(telemetryInstrumentationName)
-	claimed, err := meter.Int64Counter(
-		tasksClaimedInstrument,
-		otelmetric.WithDescription(tasksClaimedDescription),
-		otelmetric.WithUnit(telemetryTaskUnit),
-	)
-	if err != nil {
-		return nil, err
+	int64Counter := func(name, description, unit string) metricCounter[int64] {
+		return &lazyCounter[int64]{create: func() (metricCounter[int64], error) {
+			return provider.Meter(telemetryInstrumentationName).Int64Counter(name, otelmetric.WithDescription(description), otelmetric.WithUnit(unit))
+		}}
 	}
-	completed, err := meter.Int64Counter(
-		tasksCompletedInstrument,
-		otelmetric.WithDescription(tasksCompletedDescription),
-		otelmetric.WithUnit(telemetryTaskUnit),
-	)
-	if err != nil {
-		return nil, err
+	float64Counter := func(name, description, unit string) metricCounter[float64] {
+		return &lazyCounter[float64]{create: func() (metricCounter[float64], error) {
+			return provider.Meter(telemetryInstrumentationName).Float64Counter(name, otelmetric.WithDescription(description), otelmetric.WithUnit(unit))
+		}}
 	}
-	failed, err := meter.Int64Counter(
-		tasksFailedInstrument,
-		otelmetric.WithDescription(tasksFailedDescription),
-		otelmetric.WithUnit(telemetryTaskUnit),
-	)
-	if err != nil {
-		return nil, err
+	int64Histogram := func(name, description, unit string) metricHistogram[int64] {
+		return &lazyHistogram[int64]{create: func() (metricHistogram[int64], error) {
+			return provider.Meter(telemetryInstrumentationName).Int64Histogram(name, otelmetric.WithDescription(description), otelmetric.WithUnit(unit))
+		}}
 	}
-	retried, err := meter.Int64Counter(
-		tasksRetriedInstrument,
-		otelmetric.WithDescription(tasksRetriedDescription),
-		otelmetric.WithUnit(telemetryTaskUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	expiredLeases, err := meter.Int64Counter(
-		expiredLeasesInstrument,
-		otelmetric.WithDescription(expiredLeasesDescription),
-		otelmetric.WithUnit(telemetryLeaseUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	claimDuration, err := meter.Float64Histogram(
-		claimDurationInstrument,
-		otelmetric.WithDescription(claimDurationDescription),
-		otelmetric.WithUnit(telemetryMillisecondsUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	handlerDuration, err := meter.Float64Histogram(
-		handlerDurationInstrument,
-		otelmetric.WithDescription(handlerDurationDescription),
-		otelmetric.WithUnit(telemetryMillisecondsUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	handlerRuntime, err := meter.Float64Counter(
-		handlerRuntimeInstrument,
-		otelmetric.WithDescription(handlerRuntimeDescription),
-		otelmetric.WithUnit(telemetryMillisecondsUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	handlerExecutions, err := meter.Int64Counter(
-		handlerExecutionsInstrument,
-		otelmetric.WithDescription(handlerExecutionsDescription),
-		otelmetric.WithUnit(telemetryExecutionUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	batchSize, err := meter.Int64Histogram(
-		handlerBatchSizeInstrument,
-		otelmetric.WithDescription(handlerBatchSizeDescription),
-		otelmetric.WithUnit(telemetryTaskUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	batchLinger, err := meter.Float64Histogram(
-		handlerBatchLingerInstrument,
-		otelmetric.WithDescription(handlerBatchLingerDescription),
-		otelmetric.WithUnit(telemetryMillisecondsUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	heartbeatFailures, err := meter.Int64Counter(
-		heartbeatFailuresInstrument,
-		otelmetric.WithDescription(heartbeatFailuresDescription),
-		otelmetric.WithUnit(telemetryHeartbeatUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	heartbeatRoundFailures, err := meter.Int64Counter(
-		heartbeatRoundFailuresInstrument,
-		otelmetric.WithDescription(heartbeatRoundFailuresDescription),
-		otelmetric.WithUnit(telemetryRoundUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	heartbeatLateRenewals, err := meter.Int64Counter(
-		heartbeatLateRenewalsInstrument,
-		otelmetric.WithDescription(heartbeatLateRenewalsDescription),
-		otelmetric.WithUnit(telemetryRenewalUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	maintenanceRuns, err := meter.Int64Counter(
-		maintenanceRunsInstrument,
-		otelmetric.WithDescription(maintenanceRunsDescription),
-		otelmetric.WithUnit(telemetryRunUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	maintenanceRows, err := meter.Int64Counter(
-		maintenanceRowsInstrument,
-		otelmetric.WithDescription(maintenanceRowsDescription),
-		otelmetric.WithUnit(telemetryRowUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	maintenanceDuration, err := meter.Float64Histogram(
-		maintenanceDurationInstrument,
-		otelmetric.WithDescription(maintenanceDurationDescription),
-		otelmetric.WithUnit(telemetryMillisecondsUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	maintenanceErrors, err := meter.Int64Counter(
-		maintenanceErrorsInstrument,
-		otelmetric.WithDescription(maintenanceErrorsDescription),
-		otelmetric.WithUnit(telemetryErrorUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	maintenanceDrift, err := meter.Float64Histogram(
-		maintenanceDriftInstrument,
-		otelmetric.WithDescription(maintenanceDriftDescription),
-		otelmetric.WithUnit(telemetryMillisecondsUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	schedulesFired, err := meter.Int64Counter(
-		schedulesFiredInstrument,
-		otelmetric.WithDescription(schedulesFiredDescription),
-		otelmetric.WithUnit(telemetryOccurrenceUnit),
-	)
-	if err != nil {
-		return nil, err
-	}
-	scheduleLag, err := meter.Float64Histogram(
-		scheduleLagInstrument,
-		otelmetric.WithDescription(scheduleLagDescription),
-		otelmetric.WithUnit(telemetrySecondsUnit),
-	)
-	if err != nil {
-		return nil, err
+	float64Histogram := func(name, description, unit string) metricHistogram[float64] {
+		return &lazyHistogram[float64]{create: func() (metricHistogram[float64], error) {
+			return provider.Meter(telemetryInstrumentationName).Float64Histogram(name, otelmetric.WithDescription(description), otelmetric.WithUnit(unit))
+		}}
 	}
 	return &workerMetrics{
-		enabled: true, claimed: recoveringInt64Counter{claimed}, completed: recoveringInt64Counter{completed},
-		failed: recoveringInt64Counter{failed}, retried: recoveringInt64Counter{retried},
-		expiredLeases: recoveringInt64Counter{expiredLeases}, claimDuration: recoveringFloat64Histogram{claimDuration},
-		handlerDuration:   recoveringFloat64Histogram{handlerDuration},
-		handlerRuntime:    recoveringFloat64Counter{handlerRuntime},
-		handlerExecutions: recoveringInt64Counter{handlerExecutions}, batchSize: recoveringInt64Histogram{batchSize},
-		batchLinger: recoveringFloat64Histogram{batchLinger}, heartbeatFailures: recoveringInt64Counter{heartbeatFailures},
-		heartbeatRoundFailures: recoveringInt64Counter{heartbeatRoundFailures},
-		heartbeatLateRenewals:  recoveringInt64Counter{heartbeatLateRenewals},
-		maintenanceRuns:        recoveringInt64Counter{maintenanceRuns},
-		maintenanceRows:        recoveringInt64Counter{maintenanceRows},
-		maintenanceDuration:    recoveringFloat64Histogram{maintenanceDuration},
-		maintenanceErrors:      recoveringInt64Counter{maintenanceErrors},
-		maintenanceDrift:       recoveringFloat64Histogram{maintenanceDrift},
-		schedulesFired:         recoveringInt64Counter{schedulesFired},
-		scheduleLag:            recoveringFloat64Histogram{scheduleLag},
-	}, nil
+		enabled:                true,
+		claimed:                int64Counter(tasksClaimedInstrument, tasksClaimedDescription, telemetryTaskUnit),
+		completed:              int64Counter(tasksCompletedInstrument, tasksCompletedDescription, telemetryTaskUnit),
+		failed:                 int64Counter(tasksFailedInstrument, tasksFailedDescription, telemetryTaskUnit),
+		retried:                int64Counter(tasksRetriedInstrument, tasksRetriedDescription, telemetryTaskUnit),
+		expiredLeases:          int64Counter(expiredLeasesInstrument, expiredLeasesDescription, telemetryLeaseUnit),
+		claimDuration:          float64Histogram(claimDurationInstrument, claimDurationDescription, telemetryMillisecondsUnit),
+		handlerDuration:        float64Histogram(handlerDurationInstrument, handlerDurationDescription, telemetryMillisecondsUnit),
+		handlerRuntime:         float64Counter(handlerRuntimeInstrument, handlerRuntimeDescription, telemetryMillisecondsUnit),
+		handlerExecutions:      int64Counter(handlerExecutionsInstrument, handlerExecutionsDescription, telemetryExecutionUnit),
+		batchSize:              int64Histogram(handlerBatchSizeInstrument, handlerBatchSizeDescription, telemetryTaskUnit),
+		batchLinger:            float64Histogram(handlerBatchLingerInstrument, handlerBatchLingerDescription, telemetryMillisecondsUnit),
+		heartbeatFailures:      int64Counter(heartbeatFailuresInstrument, heartbeatFailuresDescription, telemetryHeartbeatUnit),
+		heartbeatRoundFailures: int64Counter(heartbeatRoundFailuresInstrument, heartbeatRoundFailuresDescription, telemetryRoundUnit),
+		heartbeatLateRenewals:  int64Counter(heartbeatLateRenewalsInstrument, heartbeatLateRenewalsDescription, telemetryRenewalUnit),
+		maintenanceRuns:        int64Counter(maintenanceRunsInstrument, maintenanceRunsDescription, telemetryRunUnit),
+		maintenanceRows:        int64Counter(maintenanceRowsInstrument, maintenanceRowsDescription, telemetryRowUnit),
+		maintenanceDuration:    float64Histogram(maintenanceDurationInstrument, maintenanceDurationDescription, telemetryMillisecondsUnit),
+		maintenanceErrors:      int64Counter(maintenanceErrorsInstrument, maintenanceErrorsDescription, telemetryErrorUnit),
+		maintenanceDrift:       float64Histogram(maintenanceDriftInstrument, maintenanceDriftDescription, telemetryMillisecondsUnit),
+		schedulesFired:         int64Counter(schedulesFiredInstrument, schedulesFiredDescription, telemetryOccurrenceUnit),
+		scheduleLag:            float64Histogram(scheduleLagInstrument, scheduleLagDescription, telemetrySecondsUnit),
+	}
 }
 
 // maintenanceLoop is the workhorse.maintenance.loop of a phase. A tick phase has the loop tick. A
@@ -399,47 +243,49 @@ func (metrics *workerMetrics) recordScheduleFired(ctx context.Context, namespace
 // discardTelemetryPanic is deferred directly, so its recover stops a panic of the provider.
 func discardTelemetryPanic() { _ = recover() }
 
-type recoveringInt64Counter struct{ otelmetric.Int64Counter }
-
-func (counter recoveringInt64Counter) Add(ctx context.Context, value int64, options ...otelmetric.AddOption) {
-	defer discardTelemetryPanic()
-	counter.Int64Counter.Add(ctx, value, options...)
+type metricCounter[T int64 | float64] interface {
+	Add(context.Context, T, ...otelmetric.AddOption)
 }
 
-type recoveringFloat64Counter struct{ otelmetric.Float64Counter }
-
-func (counter recoveringFloat64Counter) Add(
-	ctx context.Context,
-	value float64,
-	options ...otelmetric.AddOption,
-) {
-	defer discardTelemetryPanic()
-	counter.Float64Counter.Add(ctx, value, options...)
+type metricHistogram[T int64 | float64] interface {
+	Record(context.Context, T, ...otelmetric.RecordOption)
 }
 
-type recoveringInt64Histogram struct{ otelmetric.Int64Histogram }
-
-func (histogram recoveringInt64Histogram) Record(
-	ctx context.Context,
-	value int64,
-	options ...otelmetric.RecordOption,
-) {
-	defer discardTelemetryPanic()
-	histogram.Int64Histogram.Record(ctx, value, options...)
+func resolveInstrument[T any](cached *atomic.Pointer[T], create func() (T, error)) (T, error) {
+	if existing := cached.Load(); existing != nil {
+		return *existing, nil
+	}
+	instrument, err := create()
+	if err == nil && !cached.CompareAndSwap(nil, &instrument) {
+		return *cached.Load(), nil
+	}
+	return instrument, err
 }
 
-type recoveringFloat64Histogram struct{ otelmetric.Float64Histogram }
-
-func (histogram recoveringFloat64Histogram) Record(
-	ctx context.Context,
-	value float64,
-	options ...otelmetric.RecordOption,
-) {
-	defer discardTelemetryPanic()
-	histogram.Float64Histogram.Record(ctx, value, options...)
+type lazyCounter[T int64 | float64] struct {
+	cached atomic.Pointer[metricCounter[T]]
+	create func() (metricCounter[T], error)
 }
 
-// recoveringSpan drops a span operation whose provider panics.
+func (counter *lazyCounter[T]) Add(ctx context.Context, value T, options ...otelmetric.AddOption) {
+	defer discardTelemetryPanic()
+	if instrument, err := resolveInstrument(&counter.cached, counter.create); err == nil {
+		instrument.Add(ctx, value, options...)
+	}
+}
+
+type lazyHistogram[T int64 | float64] struct {
+	cached atomic.Pointer[metricHistogram[T]]
+	create func() (metricHistogram[T], error)
+}
+
+func (histogram *lazyHistogram[T]) Record(ctx context.Context, value T, options ...otelmetric.RecordOption) {
+	defer discardTelemetryPanic()
+	if instrument, err := resolveInstrument(&histogram.cached, histogram.create); err == nil {
+		instrument.Record(ctx, value, options...)
+	}
+}
+
 type recoveringSpan struct{ trace.Span }
 
 func (span recoveringSpan) End(options ...trace.SpanEndOption) {

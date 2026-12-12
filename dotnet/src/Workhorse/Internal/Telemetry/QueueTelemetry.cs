@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Diagnostics.Metrics;
 
 namespace Workhorse.Internal.Telemetry;
 
@@ -11,22 +10,6 @@ namespace Workhorse.Internal.Telemetry;
 internal static class QueueTelemetry
 {
     /// <summary>
-    /// Holds the two enqueue counters in their own static class, as <see cref="AdminTelemetry"/>
-    /// holds the redrive counter. A listener can throw when the meter publishes a counter. Then only
-    /// this class stays broken, and the enqueue counts are lost. The spans and the other
-    /// instruments of <see cref="Instrumentation"/> stay usable.
-    /// </summary>
-    internal static class EnqueueCounters
-    {
-        internal static readonly Counter<long> Outcomes =
-            Instrumentation.Meter.CreateCounter<long>(
-                "workhorse.tasks.enqueue.outcomes", "{request}", "Enqueue requests by PostgreSQL acceptance outcome");
-
-        internal static readonly Counter<long> Enqueued =
-            Instrumentation.Meter.CreateCounter<long>("workhorse.tasks.enqueued", "{task}", "Tasks accepted for durable execution");
-    }
-
-    /// <summary>
     /// Counts one <c>enqueue_many_v1</c> result, as TypeScript and the JVM do: each result in
     /// <c>workhorse.tasks.enqueue.outcomes</c>, by queue and outcome, and an accepted result in
     /// <c>workhorse.tasks.enqueued</c>, by queue and task type (SM-2106). The queue calls this after
@@ -35,11 +18,9 @@ internal static class QueueTelemetry
     /// </summary>
     internal static void Enqueue(string queue, string taskType, EnqueueOutcome outcome)
     {
-        // The first access to EnqueueCounters publishes the counters, and a listener can throw
-        // there too, so each check is inside its guard.
         try
         {
-            var outcomes = EnqueueCounters.Outcomes;
+            var outcomes = Instrumentation.EnqueueOutcomes.Value;
             if (outcomes.Enabled)
             {
                 outcomes.Add(
@@ -60,7 +41,7 @@ internal static class QueueTelemetry
 
         try
         {
-            var enqueued = EnqueueCounters.Enqueued;
+            var enqueued = Instrumentation.TasksEnqueued.Value;
             if (enqueued.Enabled)
             {
                 enqueued.Add(
@@ -82,13 +63,12 @@ internal static class QueueTelemetry
     /// </summary>
     internal static void Cancellation(string status)
     {
-        // The first access to Instrumentation publishes its instruments, and a listener can throw
-        // there too, so the check is inside the guard.
         try
         {
-            if (Instrumentation.TasksCancellation.Enabled)
+            var counter = Instrumentation.TasksCancellation.Value;
+            if (counter.Enabled)
             {
-                Instrumentation.TasksCancellation.Add(1, new KeyValuePair<string, object?>(Names.CancellationStatus, status));
+                counter.Add(1, new KeyValuePair<string, object?>(Names.CancellationStatus, status));
             }
         }
         catch (Exception)

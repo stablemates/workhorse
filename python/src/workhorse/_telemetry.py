@@ -6,7 +6,7 @@ import re
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from functools import cache
+from dataclasses import dataclass
 from typing import Final, Literal, Protocol, cast
 
 import psycopg
@@ -133,14 +133,6 @@ class _NoOpSpan:
         pass
 
     def add_event(self, name: str, attributes: Attributes | None = None) -> None:
-        pass
-
-
-class _NoOpInstrument:
-    def add(self, amount: int | float, attributes: Attributes | None = None) -> None:
-        pass
-
-    def record(self, amount: int | float, attributes: Attributes | None = None) -> None:
         pass
 
 
@@ -331,145 +323,137 @@ def _otel_logger() -> _OtelLogger | None:
     return _LOOKUP.logger
 
 
-def _counter(name: str, description: str, unit: str) -> _Counter:
+def _meter() -> metrics.Meter | None:
+    """Skip the proxy. It creates its instruments in the application's set_meter_provider call."""
     if not _OTEL_AVAILABLE:
-        return _NoOpInstrument()
-    return cast(
-        _Counter,
-        metrics.get_meter(INSTRUMENTATION_NAME).create_counter(
-            name,
-            description=description,
-            unit=unit,
-        ),
-    )
+        return None
+    provider = metrics.get_meter_provider()
+    if type(provider).__name__ == "_ProxyMeterProvider":
+        return None
+    return provider.get_meter(INSTRUMENTATION_NAME)
 
 
-def _histogram(name: str, description: str, unit: str) -> _Histogram:
-    if not _OTEL_AVAILABLE:
-        return _NoOpInstrument()
-    return cast(
-        _Histogram,
-        metrics.get_meter(INSTRUMENTATION_NAME).create_histogram(
-            name,
-            description=description,
-            unit=unit,
-        ),
-    )
+@dataclass
+class _LazyCounter:
+    name: str
+    description: str
+    unit: str
+    counter: _Counter | None = None
+
+    def add(self, amount: int | float, attributes: Attributes | None = None) -> None:
+        if self.counter is None:
+            meter = _meter()
+            if meter is None:
+                return
+            self.counter = cast(
+                _Counter,
+                meter.create_counter(self.name, description=self.description, unit=self.unit),
+            )
+        self.counter.add(amount, attributes)
 
 
-_claimed = _counter("workhorse.tasks.claimed", "Tasks claimed for handler execution", "{task}")
-_completed = _counter("workhorse.tasks.completed", "Tasks completed under a valid lease", "{task}")
-_failed = _counter("workhorse.tasks.failed", "Handler failures submitted to PostgreSQL", "{task}")
-_retried = _counter(
+@dataclass
+class _LazyHistogram:
+    name: str
+    description: str
+    unit: str
+    histogram: _Histogram | None = None
+
+    def record(self, amount: int | float, attributes: Attributes | None = None) -> None:
+        if self.histogram is None:
+            meter = _meter()
+            if meter is None:
+                return
+            self.histogram = cast(
+                _Histogram,
+                meter.create_histogram(self.name, description=self.description, unit=self.unit),
+            )
+        self.histogram.record(amount, attributes)
+
+
+_claimed = _LazyCounter("workhorse.tasks.claimed", "Tasks claimed for handler execution", "{task}")
+_completed = _LazyCounter(
+    "workhorse.tasks.completed", "Tasks completed under a valid lease", "{task}"
+)
+_failed = _LazyCounter(
+    "workhorse.tasks.failed", "Handler failures submitted to PostgreSQL", "{task}"
+)
+_retried = _LazyCounter(
     "workhorse.tasks.retried", "Failed or expired tasks returned to live work", "{task}"
 )
-_expired_leases = _counter(
+_expired_leases = _LazyCounter(
     "workhorse.leases.expired", "Expired leases recovered by maintenance", "{lease}"
 )
-_handler_runtime = _counter("workhorse.handler.runtime", "Cumulative handler execution time", "ms")
-_handler_executions = _counter(
+_handler_runtime = _LazyCounter(
+    "workhorse.handler.runtime", "Cumulative handler execution time", "ms"
+)
+_handler_executions = _LazyCounter(
     "workhorse.handler.executions", "Worker handler activations by outcome", "{execution}"
 )
-_heartbeat_failures = _counter(
+_heartbeat_failures = _LazyCounter(
     "workhorse.worker.heartbeat.failure",
     "Worker heartbeats rejected by PostgreSQL ownership or timing checks",
     "{heartbeat}",
 )
-_heartbeat_round_failures = _counter(
+_heartbeat_round_failures = _LazyCounter(
     "workhorse.worker.heartbeat.round_failure",
     "Worker heartbeat rounds that failed before PostgreSQL gave a verdict",
     "{round}",
 )
-_heartbeat_late_renewals = _counter(
+_heartbeat_late_renewals = _LazyCounter(
     "workhorse.worker.heartbeat.late_renewal",
     "Accepted lease renewals that found less than one heartbeat interval left",
     "{renewal}",
 )
-# The cancellation counter is created on its first count, inside the guard of
-# record_cancellation, so a meter that rejects it cannot stop the import of the SDK. A test can set
-# _cancellations to replace it.
-_cancellations: _Counter | None = None
-
-
-@cache
-def _cancellation_counter() -> _Counter:
-    return _counter(
-        "workhorse.tasks.cancellation", "Task cancellation requests by durable result", "{request}"
-    )
-
-
-# The redrive counter follows the cancellation counter: it is created on its first count, inside
-# the guard of record_redrive. A test can set _redrives to replace it.
-_redrives: _Counter | None = None
-
-
-@cache
-def _redrive_counter() -> _Counter:
-    return _counter(
-        "workhorse.tasks.redrive", "Task redrive requests by durable result", "{request}"
-    )
-
-
-# The enqueue counters follow the cancellation counter: each is created on its first count, inside
-# the guard of record_enqueue. A test can set _enqueue_outcomes or _enqueued to replace them.
-_enqueue_outcomes: _Counter | None = None
-_enqueued: _Counter | None = None
-
-
-@cache
-def _enqueue_outcome_counter() -> _Counter:
-    return _counter(
-        "workhorse.tasks.enqueue.outcomes",
-        "Enqueue requests by PostgreSQL acceptance outcome",
-        "{request}",
-    )
-
-
-@cache
-def _enqueued_counter() -> _Counter:
-    return _counter("workhorse.tasks.enqueued", "Tasks accepted for durable execution", "{task}")
-
-
-_schedules_fired = _counter(
+_cancellations = _LazyCounter(
+    "workhorse.tasks.cancellation", "Task cancellation requests by durable result", "{request}"
+)
+_redrives = _LazyCounter(
+    "workhorse.tasks.redrive", "Task redrive requests by durable result", "{request}"
+)
+_enqueue_outcomes = _LazyCounter(
+    "workhorse.tasks.enqueue.outcomes",
+    "Enqueue requests by PostgreSQL acceptance outcome",
+    "{request}",
+)
+_enqueued = _LazyCounter(
+    "workhorse.tasks.enqueued", "Tasks accepted for durable execution", "{task}"
+)
+_schedules_fired = _LazyCounter(
     "workhorse.schedule.fired", "Recurring schedule occurrences durably fired", "{occurrence}"
 )
-_maintenance_runs = _counter(
+_maintenance_runs = _LazyCounter(
     "workhorse.maintenance.runs", "Workhorse maintenance phase executions", "{run}"
 )
-_maintenance_rows = _counter(
+_maintenance_rows = _LazyCounter(
     "workhorse.maintenance.rows", "Rows affected by Workhorse maintenance phases", "{row}"
 )
-_maintenance_errors = _counter(
+_maintenance_errors = _LazyCounter(
     "workhorse.maintenance.errors", "Workhorse maintenance phase failures", "{error}"
 )
-_claim_duration = _histogram("workhorse.claim.duration", "PostgreSQL claim operation latency", "ms")
-_handler_duration = _histogram("workhorse.handler.duration", "Handler execution latency", "ms")
-_handler_batch_size = _histogram(
+_claim_duration = _LazyHistogram(
+    "workhorse.claim.duration", "PostgreSQL claim operation latency", "ms"
+)
+_handler_duration = _LazyHistogram("workhorse.handler.duration", "Handler execution latency", "ms")
+_handler_batch_size = _LazyHistogram(
     "workhorse.handler.batch.size", "Tasks delivered in one batch handler invocation", "{task}"
 )
-_handler_batch_linger = _histogram(
+_handler_batch_linger = _LazyHistogram(
     "workhorse.handler.batch.linger",
     "Time from the first batch member arriving until dispatch",
     "ms",
 )
-_schedule_lag = _histogram(
+_schedule_lag = _LazyHistogram(
     "workhorse.schedule.lag", "Delay between a scheduled occurrence and its durable firing", "s"
 )
-_maintenance_duration = _histogram(
+_maintenance_duration = _LazyHistogram(
     "workhorse.maintenance.duration", "Workhorse maintenance phase duration", "ms"
 )
-# The drift histogram follows the cancellation counter: it is created on its first value, inside
-# the guard of record_maintenance_drift. A test can set _maintenance_drift to replace it.
-_maintenance_drift: _Histogram | None = None
-
-
-@cache
-def _maintenance_drift_histogram() -> _Histogram:
-    return _histogram(
-        "workhorse.maintenance.drift",
-        "Delay beyond a worker maintenance loop's configured cadence",
-        "ms",
-    )
+_maintenance_drift = _LazyHistogram(
+    "workhorse.maintenance.drift",
+    "Delay beyond a worker maintenance loop's configured cadence",
+    "ms",
+)
 
 
 def task_span_attributes(task: TaskRecord) -> dict[str, AttributeValue]:
@@ -674,9 +658,7 @@ def record_cancellation(status: str) -> None:
     The count observes a cancellation that PostgreSQL already made durable. If the meter raises,
     the cancel result must not change, so the failure stops here and the count is lost.
     """
-    with suppress(Exception):
-        counter = _cancellations if _cancellations is not None else _cancellation_counter()
-        counter.add(1, {"workhorse.cancellation.status": status})
+    _guarded_add(_cancellations, 1, {"workhorse.cancellation.status": status})
 
 
 def record_enqueue(queue: str, task_type: str, outcome: str) -> None:
@@ -687,16 +669,13 @@ def record_enqueue(queue: str, task_type: str, outcome: str) -> None:
     transaction can still roll back. If the meter raises, the enqueue result must not change, so
     the failure stops here and that value is lost. Each counter has its own guard.
     """
-    with suppress(Exception):
-        outcomes = (
-            _enqueue_outcomes if _enqueue_outcomes is not None else _enqueue_outcome_counter()
+    _guarded_add(
+        _enqueue_outcomes, 1, {"workhorse.queue.name": queue, "workhorse.enqueue.outcome": outcome}
+    )
+    if outcome == "accepted":
+        _guarded_add(
+            _enqueued, 1, {"workhorse.queue.name": queue, "workhorse.task.type": task_type}
         )
-        outcomes.add(1, {"workhorse.queue.name": queue, "workhorse.enqueue.outcome": outcome})
-    if outcome != "accepted":
-        return
-    with suppress(Exception):
-        enqueued = _enqueued if _enqueued is not None else _enqueued_counter()
-        enqueued.add(1, {"workhorse.queue.name": queue, "workhorse.task.type": task_type})
 
 
 def record_redrive(status: str, count: int = 1) -> None:
@@ -707,9 +686,7 @@ def record_redrive(status: str, count: int = 1) -> None:
     """
     if count <= 0:
         return
-    with suppress(Exception):
-        counter = _redrives if _redrives is not None else _redrive_counter()
-        counter.add(count, {"workhorse.redrive.status": status})
+    _guarded_add(_redrives, count, {"workhorse.redrive.status": status})
 
 
 def record_heartbeat_failure(status: str) -> None:
@@ -943,14 +920,11 @@ def record_maintenance_drift(loop: str, elapsed_seconds: float, cadence_ms: int)
     ``background_routines``. A run before its cadence records zero. The value observes the loop,
     so an error of the meter stops here and the loop continues.
     """
-    with suppress(Exception):
-        histogram = (
-            _maintenance_drift if _maintenance_drift is not None else _maintenance_drift_histogram()
-        )
-        histogram.record(
-            max(0.0, elapsed_seconds * 1000 - cadence_ms),
-            {"workhorse.maintenance.loop": loop},
-        )
+    _guarded_record(
+        _maintenance_drift,
+        max(0.0, elapsed_seconds * 1000 - cadence_ms),
+        {"workhorse.maintenance.loop": loop},
+    )
 
 
 def record_schedule_fired(namespace: str, name: str, lag_seconds: float) -> None:

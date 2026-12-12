@@ -1,6 +1,6 @@
 // Package cancellationmetric counts the cancel_v1 results of the queue and of the dashboard.
 //
-// A worker binds its instruments when it is constructed. A queue has no such moment that every
+// A worker selects its provider when it is constructed. A queue has no such moment that every
 // caller passes before it registers a meter provider, and the dashboard runs cancel_v1 itself. Thus
 // Record reads the global meter provider on each call. A cancellation is an operator action, so
 // the lookup costs little.

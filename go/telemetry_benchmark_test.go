@@ -8,10 +8,7 @@ import (
 )
 
 func BenchmarkWorkerMetricsNoProvider(b *testing.B) {
-	metrics, err := newWorkerMetrics()
-	if err != nil {
-		b.Fatal(err)
-	}
+	metrics := newWorkerMetrics()
 	// A test that ran before in this process can leave the start delegate with a provider.
 	if metrics.enabled {
 		b.Skip("a meter provider is registered; run this benchmark alone with -run '^$'")

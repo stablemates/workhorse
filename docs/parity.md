@@ -383,9 +383,14 @@ removed their rows.
 The idiom of an SDK is not a difference. For example, Rust spans are `tracing` spans, and .NET uses
 an `ActivitySource` and a `Meter`.
 
-A meter that fails is not a difference. Each of the seven SDKs discards a value that the meter
-cannot take, and the operation keeps its result
+A meter that fails is not a difference. If a meter cannot make an instrument, each SDK discards
+that value and tries again on the next value. The operation keeps its result
 ([Metric failures](architecture/telemetry.md#metric-failures)).
+
+The Go and Rust workers select their meter provider at construction. Their queues and admins read
+it for each call or batch, because the application can register a provider after it creates them.
+The Python and Ruby SDKs wait for a provider because their OpenTelemetry proxies create
+instruments outside the guard when the application registers a provider.
 
 Three rows of the table are about the spans that the Go and Rust workers do not emit. They
 have different conditions:

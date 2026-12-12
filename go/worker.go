@@ -666,10 +666,7 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 	logger = newRecoveringLogger(logger)
 	runPermit := make(chan struct{}, 1)
 	runPermit <- struct{}{}
-	metrics, err := newWorkerMetrics()
-	if err != nil {
-		return nil, fmt.Errorf(workerMetricCreationErrorFormat, err)
-	}
+	metrics := newWorkerMetrics()
 	worker := &Worker{
 		pool:                       pool,
 		queues:                     uniqueQueues,

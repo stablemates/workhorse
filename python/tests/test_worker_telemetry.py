@@ -2567,6 +2567,65 @@ def test_a_failing_instrument_loses_only_its_own_value(monkeypatch: pytest.Monke
     assert [amount for amount, _ in lag.records] == [3.0]
 
 
+@pytest.mark.parametrize("install_first", [True, False])
+def test_instrument_failure_does_not_stop_import_or_provider_installation(
+    install_first: bool,
+) -> None:
+    script = textwrap.dedent(
+        """
+        import sys
+        from collections import Counter
+        from opentelemetry import metrics
+
+        attempts = Counter()
+        values = Counter()
+
+        class Meter(metrics.NoOpMeter):
+            def create_counter(self, name, *args, **kwargs):
+                attempts[name] += 1
+                if name == "workhorse.maintenance.runs" and attempts[name] == 1:
+                    raise RuntimeError("counter creation failed")
+                class Counter:
+                    def add(self, amount, attributes):
+                        values[name] += amount
+                return Counter()
+
+            def create_histogram(self, name, *args, **kwargs):
+                attempts[name] += 1
+                raise RuntimeError("histogram creation failed")
+
+        class Provider(metrics.NoOpMeterProvider):
+            def get_meter(self, *args, **kwargs):
+                return Meter("workhorse")
+
+        if sys.argv[1] == "True":
+            metrics.set_meter_provider(Provider())
+        import workhorse._telemetry as telemetry
+        if sys.argv[1] == "False":
+            telemetry.record_maintenance("tick", "recover", 1, 2.0, False, False)
+            telemetry.record_maintenance_drift("tick", 2.0, 1000)
+            telemetry.record_cancellation("canceled")
+            metrics.set_meter_provider(Provider())
+
+        assert not attempts, attempts
+        for _ in range(3):
+            telemetry.record_maintenance("tick", "recover", 1, 2.0, False, False)
+        assert attempts["workhorse.maintenance.runs"] == 2, attempts
+        assert attempts["workhorse.maintenance.duration"] == 3, attempts
+        assert values["workhorse.maintenance.runs"] == 2, values
+        assert values["workhorse.maintenance.rows"] == 3, values
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(install_first)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
 def test_a_meter_that_rejects_the_drift_histogram_does_not_stop_the_import() -> None:
     """A meter can refuse to create the drift histogram. The SDK creates it on its first value,
     inside the guard, so the import of the SDK does not fail and the value is lost. A fresh

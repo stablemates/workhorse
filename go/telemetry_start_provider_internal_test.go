@@ -38,9 +38,47 @@ func (instrumentPanickingProvider) Meter(string, ...otelmetric.MeterOption) otel
 	return instrumentPanickingMeter{}
 }
 
-// The meter provider belongs to the caller. If it panics while the worker builds its instruments,
-// the worker records no metric, and the worker is still built. This is true for a registered
-// provider and for a restored start delegate that sends to it.
+type refusingMeter struct {
+	noopmetric.Meter
+	attempts map[string]int
+}
+
+func (meter refusingMeter) Int64Counter(name string, options ...otelmetric.Int64CounterOption) (otelmetric.Int64Counter, error) {
+	meter.attempts[name]++
+	if name == tasksFailedInstrument && meter.attempts[name] == 1 {
+		return nil, errors.New("counter creation failed")
+	}
+	return meter.Meter.Int64Counter(name, options...)
+}
+
+type refusingProvider struct {
+	noopmetric.MeterProvider
+	meter refusingMeter
+}
+
+func (provider refusingProvider) Meter(string, ...otelmetric.MeterOption) otelmetric.Meter {
+	return provider.meter
+}
+
+func TestWorkerRetriesOnlyTheCounterThatFailedCreation(t *testing.T) {
+	if earlyprovider.RunWithStartDelegates(t) {
+		return
+	}
+	attempts := make(map[string]int)
+	otel.SetMeterProvider(refusingProvider{meter: refusingMeter{attempts: attempts}})
+	metrics := newWorkerMetrics()
+	if len(attempts) != 0 {
+		t.Fatalf("worker construction created instruments: %v", attempts)
+	}
+	for range 3 {
+		metrics.failed.Add(t.Context(), 1)
+		metrics.retried.Add(t.Context(), 1)
+	}
+	if attempts[tasksFailedInstrument] != 2 || attempts[tasksRetriedInstrument] != 1 {
+		t.Fatalf("unexpected creation attempts: %v", attempts)
+	}
+}
+
 func TestWorkerMetricsRecoverFromAPanicOfTheMeterProvider(t *testing.T) {
 	if earlyprovider.RunWithStartDelegates(t) {
 		return
@@ -52,19 +90,9 @@ func TestWorkerMetricsRecoverFromAPanicOfTheMeterProvider(t *testing.T) {
 			if restore {
 				otel.SetMeterProvider(meterDelegate)
 			}
-			func() {
-				defer func() {
-					if recovered := recover(); recovered != nil {
-						t.Errorf("%T, restored %v: the provider panic left newWorkerMetrics: %v", provider, restore, recovered)
-					}
-				}()
-				metrics, err := newWorkerMetrics()
-				if err != nil {
-					t.Errorf("%T, restored %v: newWorkerMetrics() error = %v", provider, restore, err)
-				} else if metrics.enabled {
-					t.Errorf("%T, restored %v: a panicking provider gave the worker metrics", provider, restore)
-				}
-			}()
+			metrics := newWorkerMetrics()
+			metrics.claimed.Add(t.Context(), 1)
+			metrics.claimDuration.Record(t.Context(), 1)
 		}
 	}
 }
@@ -161,10 +189,7 @@ func TestHandlerSpanWithoutAProviderLeavesTheCallerSpan(t *testing.T) {
 
 func assertNoWorkerTelemetry(t *testing.T) {
 	t.Helper()
-	metrics, err := newWorkerMetrics()
-	if err != nil {
-		t.Fatal(err)
-	}
+	metrics := newWorkerMetrics()
 	if metrics.enabled {
 		t.Errorf("the start delegate %T gave the worker metrics", otel.GetMeterProvider())
 	}
@@ -199,10 +224,7 @@ func registerTestProviders(t *testing.T) (*sdkmetric.ManualReader, *tracetest.Sp
 func assertWorkerTelemetry(t *testing.T, reader *sdkmetric.ManualReader, recorder *tracetest.SpanRecorder) {
 	t.Helper()
 	task := ClaimedTask{ID: "task", Queue: "early", Type: "early-type", Attempt: 1}
-	metrics, err := newWorkerMetrics()
-	if err != nil {
-		t.Fatal(err)
-	}
+	metrics := newWorkerMetrics()
 	if !metrics.enabled {
 		t.Errorf("the global meter provider %T gave the worker no metrics", otel.GetMeterProvider())
 	} else {

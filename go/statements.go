@@ -557,7 +557,6 @@ const (
 	maintenanceDriftDescription          = "Delay beyond a worker maintenance loop's configured cadence"
 	schedulesFiredDescription            = "Recurring schedule occurrences durably fired"
 	scheduleLagDescription               = "Delay between a scheduled occurrence and its durable firing"
-	workerMetricCreationErrorFormat      = "create worker metrics: %w"
 	workerHeartbeatCapacityErrorFormat   = "worker needs a pool with a known maximum size of at least 3 connections (found %d); give the worker a pool with a maximum size of at least 3"
 	workerStartupConnectionErrorFormat   = "worker cannot start: pool %s (MaxConns %d): %s did not complete within the startup budget of %s: %w (check that the database accepts connections, or grow the pool)"
 	workerStartupPoolFormat              = "%s:%d/%s"

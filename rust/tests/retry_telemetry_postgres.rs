@@ -51,7 +51,6 @@ async fn each_retry_records_one_retry_span_and_one_retried_count() {
     let meter_provider = SdkMeterProvider::builder()
         .with_reader(PeriodicReader::builder(metrics.clone()).build())
         .build();
-    // The worker binds its instruments to the global provider when it is built.
     opentelemetry::global::set_meter_provider(meter_provider.clone());
     let spans = InMemorySpanExporter::default();
     let tracer_provider = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();

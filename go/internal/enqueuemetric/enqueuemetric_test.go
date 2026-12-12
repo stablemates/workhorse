@@ -45,6 +45,31 @@ type countingCounter struct{ metricnoop.Int64Counter }
 
 func (countingCounter) Add(context.Context, int64, ...otelmetric.AddOption) { counted++ }
 
+type retryMeter struct {
+	metricnoop.Meter
+	attempts map[string]int
+}
+
+func (meter retryMeter) Int64Counter(name string, _ ...otelmetric.Int64CounterOption) (otelmetric.Int64Counter, error) {
+	meter.attempts[name]++
+	if name == outcomesName && meter.attempts[name] == 1 {
+		panic("counter creation failed")
+	}
+	return countingCounter{}, nil
+}
+
+func TestRecordRetriesAFailedCreationWithinTheBatch(t *testing.T) {
+	previous := otel.GetMeterProvider()
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+	attempts := make(map[string]int)
+	otel.SetMeterProvider(failingProvider{meter: retryMeter{attempts: attempts}})
+	counted = 0
+	Record(t.Context(), []Result{{Outcome: acceptedOutcome}, {Outcome: acceptedOutcome}, {Outcome: acceptedOutcome}})
+	if counted != 5 || attempts[outcomesName] != 2 || attempts[enqueuedName] != 1 {
+		t.Fatalf("got %d values and these creation attempts: %v", counted, attempts)
+	}
+}
+
 // SM-2106: a meter that panics when it makes one counter or takes a value does not reach the
 // caller. The other counter still gets its values.
 func TestRecordDiscardsTheValuesOfAFailingMeter(t *testing.T) {

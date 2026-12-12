@@ -90,7 +90,9 @@ impl Metrics {
     /// worker.
     #[cfg(all(test, feature = "opentelemetry"))]
     pub(crate) fn with_meter(meter: &opentelemetry::metrics::Meter) -> Self {
-        Self { instruments: otel::Instruments::with_meter(meter) }
+        let instruments = otel::Instruments::new();
+        instruments.meter.get_or_init(|| meter.clone());
+        Self { instruments }
     }
 
     /// Adds `value` to `counter`. If the meter panics, the value is lost, and the worker step
@@ -187,7 +189,7 @@ pub(crate) fn panicking_meter(
 
 /// Counts one `cancel_v1` result in `workhorse.tasks.cancellation`, by its durable status.
 ///
-/// A worker binds its instruments when it is built. A queue and the dashboard backend have no such
+/// A worker selects its provider when it is built. A queue and the dashboard backend have no such
 /// moment that every caller passes after it registers a meter provider, so this reads the global
 /// meter provider on each call. A cancellation is an operator action, so the lookup costs little.
 /// If the provider panics, the count is lost and the cancel result does not change.
@@ -245,41 +247,46 @@ pub(crate) fn record_enqueue<'a>(results: impl IntoIterator<Item = (&'a str, &'a
     #[cfg(feature = "opentelemetry")]
     {
         use opentelemetry::KeyValue;
-        let mut instruments = None;
-        contain(|| {
-            let meter = opentelemetry::global::meter("workhorse");
-            let outcomes = meter
-                .u64_counter("workhorse.tasks.enqueue.outcomes")
-                .with_description("Enqueue requests by PostgreSQL acceptance outcome")
-                .with_unit("{request}")
-                .build();
-            let enqueued = meter
-                .u64_counter("workhorse.tasks.enqueued")
-                .with_description("Tasks accepted for durable execution")
-                .with_unit("{task}")
-                .build();
-            instruments = Some((outcomes, enqueued));
-        });
-        let Some((outcomes, enqueued)) = instruments else { return };
+        let mut meter = None;
+        let mut outcomes = None;
+        let mut enqueued = None;
         for (queue, task_type, outcome) in results {
             contain(|| {
-                outcomes.add(
-                    1,
-                    &[
-                        KeyValue::new("workhorse.queue.name", queue.to_owned()),
-                        KeyValue::new("workhorse.enqueue.outcome", outcome.to_owned()),
-                    ],
-                );
-            });
-            if outcome == "accepted" {
-                contain(|| {
-                    enqueued.add(
+                outcomes
+                    .get_or_insert_with(|| {
+                        meter
+                            .get_or_insert_with(|| opentelemetry::global::meter("workhorse"))
+                            .u64_counter("workhorse.tasks.enqueue.outcomes")
+                            .with_description("Enqueue requests by PostgreSQL acceptance outcome")
+                            .with_unit("{request}")
+                            .build()
+                    })
+                    .add(
                         1,
                         &[
                             KeyValue::new("workhorse.queue.name", queue.to_owned()),
-                            KeyValue::new("workhorse.task.type", task_type.to_owned()),
+                            KeyValue::new("workhorse.enqueue.outcome", outcome.to_owned()),
                         ],
                     );
+            });
+            if outcome == "accepted" {
+                contain(|| {
+                    enqueued
+                        .get_or_insert_with(|| {
+                            meter
+                                .get_or_insert_with(|| opentelemetry::global::meter("workhorse"))
+                                .u64_counter("workhorse.tasks.enqueued")
+                                .with_description("Tasks accepted for durable execution")
+                                .with_unit("{task}")
+                                .build()
+                        })
+                        .add(
+                            1,
+                            &[
+                                KeyValue::new("workhorse.queue.name", queue.to_owned()),
+                                KeyValue::new("workhorse.task.type", task_type.to_owned()),
+                            ],
+                        );
                 });
             }
         }
@@ -331,7 +338,11 @@ pub(crate) fn retry_span(task: &ClaimedTask) -> tracing::Span {
 
 #[cfg(feature = "opentelemetry")]
 mod otel {
-    use opentelemetry::metrics::{Counter as OtelCounter, Histogram as OtelHistogram};
+    use std::sync::{Arc, OnceLock};
+
+    use opentelemetry::metrics::{
+        Counter as OtelCounter, Histogram as OtelHistogram, Meter, MeterProvider,
+    };
     use opentelemetry::trace::{
         SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
     };
@@ -339,147 +350,196 @@ mod otel {
 
     use super::{Attribute, Attributes, Counter, Histogram};
 
+    struct Instrument<T> {
+        name: &'static str,
+        description: &'static str,
+        unit: &'static str,
+        value: OnceLock<T>,
+    }
+
+    impl<T> Instrument<T> {
+        fn new(name: &'static str, description: &'static str, unit: &'static str) -> Self {
+            Self { name, description, unit, value: OnceLock::new() }
+        }
+    }
+
     pub(super) struct Instruments {
-        counters: Vec<OtelCounter<u64>>,
-        runtime: OtelCounter<f64>,
-        histograms: Vec<OtelHistogram<f64>>,
-        batch_size: OtelHistogram<u64>,
+        provider: Arc<dyn MeterProvider + Send + Sync>,
+        pub(super) meter: OnceLock<Meter>,
+        counters: Vec<Instrument<OtelCounter<u64>>>,
+        runtime: OnceLock<OtelCounter<f64>>,
+        histograms: Vec<Instrument<OtelHistogram<f64>>>,
+        batch_size: OnceLock<OtelHistogram<u64>>,
     }
 
     impl Instruments {
         pub(super) fn new() -> Self {
-            Self::with_meter(&opentelemetry::global::meter("workhorse"))
-        }
-
-        pub(super) fn with_meter(meter: &opentelemetry::metrics::Meter) -> Self {
-            let counter = |name: &'static str, description: &'static str, unit: &'static str| {
-                meter.u64_counter(name).with_description(description).with_unit(unit).build()
-            };
-            let histogram = |name: &'static str, description: &'static str, unit: &'static str| {
-                meter.f64_histogram(name).with_description(description).with_unit(unit).build()
-            };
             Self {
+                provider: opentelemetry::global::meter_provider(),
+                meter: OnceLock::new(),
                 counters: vec![
-                    counter(
+                    Instrument::new(
                         "workhorse.tasks.claimed",
                         "Tasks claimed for handler execution",
                         "{task}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.tasks.completed",
                         "Tasks completed under a valid lease",
                         "{task}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.tasks.failed",
                         "Handler failures submitted to PostgreSQL",
                         "{task}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.tasks.retried",
                         "Failed or expired tasks returned to live work",
                         "{task}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.leases.expired",
                         "Expired leases recovered by maintenance",
                         "{lease}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.handler.executions",
                         "Worker handler activations by outcome",
                         "{execution}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.worker.heartbeat.failure",
                         "Worker heartbeats rejected by PostgreSQL ownership or timing checks",
                         "{heartbeat}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.worker.heartbeat.round_failure",
                         "Worker heartbeat rounds that failed before PostgreSQL gave a verdict",
                         "{round}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.worker.heartbeat.late_renewal",
                         "Accepted lease renewals that found less than one heartbeat interval left",
                         "{renewal}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.maintenance.runs",
                         "Workhorse maintenance phase executions",
                         "{run}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.maintenance.rows",
                         "Rows affected by Workhorse maintenance phases",
                         "{row}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.maintenance.errors",
                         "Workhorse maintenance phase failures",
                         "{error}",
                     ),
-                    counter(
+                    Instrument::new(
                         "workhorse.schedule.fired",
                         "Recurring schedule occurrences durably fired",
                         "{occurrence}",
                     ),
                 ],
-                runtime: meter
-                    .f64_counter("workhorse.handler.runtime")
-                    .with_description("Cumulative handler execution time")
-                    .with_unit("ms")
-                    .build(),
+                runtime: OnceLock::new(),
                 histograms: vec![
-                    histogram(
+                    Instrument::new(
                         "workhorse.claim.duration",
                         "PostgreSQL claim operation latency",
                         "ms",
                     ),
-                    histogram("workhorse.handler.duration", "Handler execution latency", "ms"),
-                    histogram(
+                    Instrument::new(
+                        "workhorse.handler.duration",
+                        "Handler execution latency",
+                        "ms",
+                    ),
+                    Instrument::new(
                         "workhorse.handler.batch.linger",
                         "Time from the first batch member arriving until dispatch",
                         "ms",
                     ),
-                    histogram(
+                    Instrument::new(
                         "workhorse.maintenance.duration",
                         "Workhorse maintenance phase duration",
                         "ms",
                     ),
-                    histogram(
+                    Instrument::new(
                         "workhorse.maintenance.drift",
                         "Delay beyond a worker maintenance loop's configured cadence",
                         "ms",
                     ),
-                    histogram(
+                    Instrument::new(
                         "workhorse.schedule.lag",
                         "Delay between a scheduled occurrence and its durable firing",
                         "s",
                     ),
                 ],
-                batch_size: meter
-                    .u64_histogram("workhorse.handler.batch.size")
-                    .with_description("Tasks delivered in one batch handler invocation")
-                    .with_unit("{task}")
-                    .build(),
+                batch_size: OnceLock::new(),
             }
+        }
+
+        fn meter(&self) -> &Meter {
+            self.meter.get_or_init(|| self.provider.meter("workhorse"))
         }
 
         pub(super) fn add(&self, counter: Counter, value: f64, attributes: &Attributes<'_>) {
             let attributes = key_values(attributes);
             match counter {
-                Counter::HandlerRuntime => self.runtime.add(value, &attributes),
-                counter => self.counters[counter as usize].add(value as u64, &attributes),
+                Counter::HandlerRuntime => self
+                    .runtime
+                    .get_or_init(|| {
+                        self.meter()
+                            .f64_counter("workhorse.handler.runtime")
+                            .with_description("Cumulative handler execution time")
+                            .with_unit("ms")
+                            .build()
+                    })
+                    .add(value, &attributes),
+                counter => {
+                    let instrument = &self.counters[counter as usize];
+                    instrument
+                        .value
+                        .get_or_init(|| {
+                            self.meter()
+                                .u64_counter(instrument.name)
+                                .with_description(instrument.description)
+                                .with_unit(instrument.unit)
+                                .build()
+                        })
+                        .add(value as u64, &attributes);
+                }
             }
         }
 
         pub(super) fn record(&self, histogram: Histogram, value: f64, attributes: &Attributes<'_>) {
             let attributes = key_values(attributes);
             match histogram {
-                Histogram::BatchSize => self.batch_size.record(value as u64, &attributes),
-                histogram => self.histograms[histogram as usize].record(value, &attributes),
+                Histogram::BatchSize => self
+                    .batch_size
+                    .get_or_init(|| {
+                        self.meter()
+                            .u64_histogram("workhorse.handler.batch.size")
+                            .with_description("Tasks delivered in one batch handler invocation")
+                            .with_unit("{task}")
+                            .build()
+                    })
+                    .record(value as u64, &attributes),
+                histogram => {
+                    let instrument = &self.histograms[histogram as usize];
+                    instrument
+                        .value
+                        .get_or_init(|| {
+                            self.meter()
+                                .f64_histogram(instrument.name)
+                                .with_description(instrument.description)
+                                .with_unit(instrument.unit)
+                                .build()
+                        })
+                        .record(value, &attributes);
+                }
             }
         }
     }
@@ -548,13 +608,54 @@ mod contain_tests {
 
 #[cfg(all(test, feature = "opentelemetry"))]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use opentelemetry::metrics::{
+        Counter as OtelCounter, InstrumentBuilder, InstrumentProvider, Meter,
+    };
     use opentelemetry::trace::{SpanId, TraceId, TracerProvider};
     use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
     use serde_json::json;
     use tracing_subscriber::layer::SubscriberExt;
 
-    use super::handler_span;
+    use super::{handler_span, Counter, Metrics};
     use crate::worker::ClaimedTask;
+
+    #[test]
+    fn a_failed_counter_creation_loses_only_its_first_value() {
+        #[derive(Default)]
+        struct Provider(Mutex<Vec<String>>);
+
+        impl InstrumentProvider for Provider {
+            fn u64_counter(
+                &self,
+                builder: InstrumentBuilder<'_, OtelCounter<u64>>,
+            ) -> OtelCounter<u64> {
+                let mut attempts = self.0.lock().unwrap();
+                attempts.push(builder.name.to_string());
+                let first = attempts.len() == 1;
+                drop(attempts);
+                assert!(!first, "counter creation failed");
+                OtelCounter::new(Arc::new(Recorder))
+            }
+        }
+
+        struct Recorder;
+        impl opentelemetry::metrics::SyncInstrument<u64> for Recorder {
+            fn measure(&self, _: u64, _: &[opentelemetry::KeyValue]) {}
+        }
+
+        let provider = Arc::new(Provider::default());
+        let metrics = Metrics::with_meter(&Meter::new(provider.clone()));
+        assert!(provider.0.lock().unwrap().is_empty());
+        for counter in [Counter::Failed, Counter::Retried, Counter::Failed, Counter::Failed] {
+            metrics.add(counter, 1.0, &[]);
+        }
+        assert_eq!(
+            *provider.0.lock().unwrap(),
+            ["workhorse.tasks.failed", "workhorse.tasks.retried", "workhorse.tasks.failed"]
+        );
+    }
 
     fn task(trace_context: Option<serde_json::Value>) -> ClaimedTask {
         ClaimedTask {

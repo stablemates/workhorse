@@ -12,6 +12,11 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A listener cannot stop later spans and metrics at instrument publication
+
+The meter publishes each instrument on its first value. If a listener throws at publication,
+only that value is lost. Later spans and other instruments stay usable. The next value tries again.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write

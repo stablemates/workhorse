@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Workhorse.Internal.Database;
@@ -121,21 +122,35 @@ public sealed class WorkerListenerIsolationTests(ScratchDatabase database) : Tel
         Assert.All(reached, name => Assert.True(thrown.ContainsKey(name), $"the listener threw on {name}"));
     }
 
+    [Fact]
+    public void AHandlerWithoutTraceContextDoesNotInheritAnUnrelatedActivityWithOnlyAMeterListener()
+    {
+        Recorder.Dispose();
+        using var listener = CountingListener(new());
+        using var unrelated = new Activity("unrelated").Start();
+        var attempt = WorkerTelemetry.StartAttempt(TaskWithoutTraceContext(QueueName));
+        Assert.Null(Activity.Current);
+        Assert.NotNull(attempt);
+        attempt.Finish(Outcome.Completed);
+    }
+
+    private static ClaimedTask TaskWithoutTraceContext(string queue) => new()
+    {
+        Id = Guid.NewGuid(),
+        Queue = queue,
+        Type = "email.send",
+        Priority = 0,
+        Payload = JsonDocument.Parse("null").RootElement.Clone(),
+        RedactErrorDetails = false,
+        Attempt = 1,
+        MaxAttempts = 2,
+        FenceToken = 1,
+    };
+
     /// <summary>Calls each recording method of <see cref="WorkerTelemetry"/> one time, with a value for each worker instrument.</summary>
     private static void RecordEachWorkerInstrument(string queue)
     {
-        var task = new ClaimedTask
-        {
-            Id = Guid.NewGuid(),
-            Queue = queue,
-            Type = "email.send",
-            Priority = 0,
-            Payload = JsonDocument.Parse("null").RootElement.Clone(),
-            RedactErrorDetails = false,
-            Attempt = 1,
-            MaxAttempts = 2,
-            FenceToken = 1,
-        };
+        var task = TaskWithoutTraceContext(queue);
         ClaimedTask[] claimed = [task];
         WorkerTelemetry.Claimed(null, queue, Monotonic.Now(), claimed, 0, static entry => entry, fullTier: false);
         WorkerTelemetry.Batch(task.Type, claimed, full: true, lingerMs: 5);

@@ -12,6 +12,11 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### A meter panic cannot stop `Worker::new`
+
+The worker makes each instrument on its first value. If the meter panics, only that value is lost.
+The next value tries again. The two enqueue counters also retry separately within one batch.
+
 ### Breaking: a task type or a worker queue name of more than 256 bytes is an error
 
 A dashboard read had to handle a task type or a worker queue name of any length. Now each write
