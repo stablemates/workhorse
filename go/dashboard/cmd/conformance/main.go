@@ -41,10 +41,8 @@ func main() {
 		panic(err)
 	}
 	defer sqlDatabase.Close()
-	// mode is "writable", "read-only", or "redact-error-stacks", the writable deployment with
-	// RedactErrorStacks on.
 	harness := func(executor workhorse.Executor, mode string) http.Handler {
-		readOnly := mode == "read-only"
+		readOnly := mode == "read-only" || mode == "legacy-read-only"
 		procedures := map[string]dashboard.Procedure{}
 		if !readOnly {
 			queue := workhorse.NewQueue(executor, "conformance-demo")
@@ -67,13 +65,24 @@ func main() {
 				return map[string]any{"paused": rows[0]["paused"]}, nil
 			}
 		}
-		handler, err := dashboard.NewHandler(dashboard.HandlerOptions{Executor: executor,
+		admins := []string{"conformance"}
+		if mode == "operator" {
+			admins = []string{"browser-operator"}
+		}
+		options := dashboard.HandlerOptions{Executor: executor,
 			Authorize: func(*http.Request) dashboard.Authorization {
 				return dashboard.Authorization{Principal: &dashboard.Principal{Actor: "conformance"}}
 			},
 			Path: "/workhorse", Environment: "conformance", ConfiguredWorkers: []string{"conformance-worker"}, MaintenanceLoops: map[string]int{"tickIntervalMs": 1000}, ReadOnly: readOnly, RedactErrorStacks: mode == "redact-error-stacks", Procedures: procedures, AllowedHosts: []string{"dashboard.conformance.test"},
 			// The statementTimeoutMs of the conformance harness.
-			StatementTimeout: 5 * time.Second})
+			StatementTimeout: 5 * time.Second}
+		var handler http.Handler
+		var err error
+		if mode == "legacy" || mode == "legacy-read-only" {
+			handler, err = dashboard.NewHandler(options)
+		} else {
+			handler, err = dashboard.NewHandlerWithAdminActors(options, admins)
+		}
 		if err != nil {
 			panic(err)
 		}
@@ -83,6 +92,9 @@ func main() {
 		return map[string]http.Handler{
 			"writable":            harness(executor, "writable"),
 			"read-only":           harness(executor, "read-only"),
+			"operator":            harness(executor, "operator"),
+			"legacy":              harness(executor, "legacy"),
+			"legacy-read-only":    harness(executor, "legacy-read-only"),
 			"redact-error-stacks": harness(executor, "redact-error-stacks"),
 		}
 	}

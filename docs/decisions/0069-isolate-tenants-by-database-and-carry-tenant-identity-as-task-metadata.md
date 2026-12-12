@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-09-16
+- **Later decision:** [ADR 0141](0141-limit-dashboard-mutations-to-verified-admin-actors.md) adds dashboard roles without tenant isolation.
 - **Related:** SM-7, SM-10, [ADR 0053](0053-start-migrations-at-0-1-0-and-keep-them-additive.md),
   [ADR 0054](0054-define-what-1-0-0-promises.md),
   [ADR 0067](0067-add-named-budgets-that-span-queues.md)

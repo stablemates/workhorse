@@ -1655,6 +1655,7 @@ run.workhorse.dashboard.Dashboard: public void doFilter(jakarta.servlet.ServletR
 
 @NullMarked public static final class run.workhorse.dashboard.Dashboard.Builder
 run.workhorse.dashboard.Dashboard.Builder: public run.workhorse.dashboard.Dashboard build()
+run.workhorse.dashboard.Dashboard.Builder: public run.workhorse.dashboard.Dashboard.Builder adminActors(java.util.List<java.lang.String>)
 run.workhorse.dashboard.Dashboard.Builder: public run.workhorse.dashboard.Dashboard.Builder allowedHosts(java.util.List<java.lang.String>)
 run.workhorse.dashboard.Dashboard.Builder: public run.workhorse.dashboard.Dashboard.Builder auditActor(java.lang.String)
 run.workhorse.dashboard.Dashboard.Builder: public run.workhorse.dashboard.Dashboard.Builder browserModules(java.util.List<java.lang.String>)

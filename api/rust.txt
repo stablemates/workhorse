@@ -3277,6 +3277,7 @@ pub type workhorse::RetryPolicy = serde_json::map::Map<alloc::string::String, se
 #[cfg(feature = "dashboard")] impl !core::panic::unwind_safe::RefUnwindSafe for workhorse::dashboard::ProcedureError
 #[cfg(feature = "dashboard")] impl !core::panic::unwind_safe::UnwindSafe for workhorse::dashboard::ProcedureError
 #[cfg(feature = "dashboard")] #[non_exhaustive] pub struct workhorse::dashboard::DashboardOptions<E>
+#[cfg(feature = "dashboard")] pub workhorse::dashboard::DashboardOptions::admin_actors: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 #[cfg(feature = "dashboard")] pub workhorse::dashboard::DashboardOptions::allowed_hosts: alloc::vec::Vec<alloc::string::String>
 #[cfg(feature = "dashboard")] pub workhorse::dashboard::DashboardOptions::authorize: workhorse::dashboard::Authorize
 #[cfg(feature = "dashboard")] pub workhorse::dashboard::DashboardOptions::browser_modules: alloc::vec::Vec<alloc::string::String>

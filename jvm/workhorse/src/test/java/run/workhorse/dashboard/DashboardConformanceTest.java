@@ -105,8 +105,13 @@ class DashboardConformanceTest {
                       (Long) Objects.requireNonNull(harness.get("statementTimeoutMs"))));
       Queue demo =
           new Queue(source, QueueOptions.builder().defaultQueue("conformance-demo").build());
+      Dashboard legacyHost = options.build();
+      Dashboard legacyReadOnlyHost = options.readOnly(true).build();
       Dashboard host =
           options
+              .readOnly(false)
+              .adminActors(
+                  List.of((String) Objects.requireNonNull(harness.get("authenticatedActor"))))
               .enqueueTest(
                   (input, actor) -> {
                     Map<String, @Nullable Object> request = object(input);
@@ -141,9 +146,14 @@ class DashboardConformanceTest {
       Dashboard readOnlyHost = options.readOnly(true).build();
       // The writable deployment with the stack redaction option on.
       Dashboard redactingHost = options.readOnly(false).redactErrorStacks(true).build();
+      Dashboard operatorHost =
+          options.redactErrorStacks(false).adminActors(List.of("browser-operator")).build();
 
       try (TestServer server = new TestServer("", host);
           TestServer readOnly = new TestServer("", readOnlyHost);
+          TestServer operator = new TestServer("", operatorHost);
+          TestServer legacy = new TestServer("", legacyHost);
+          TestServer legacyReadOnly = new TestServer("", legacyReadOnlyHost);
           TestServer redacting = new TestServer("", redactingHost)) {
         int count = 0;
         // The scenarios run strictly in order, so a later seed runs after the earlier exchanges.
@@ -161,6 +171,9 @@ class DashboardConformanceTest {
             TestServer selected =
                 switch (String.valueOf(exchange.getOrDefault("mode", "writable"))) {
                   case "read-only" -> readOnly;
+                  case "operator" -> operator;
+                  case "legacy" -> legacy;
+                  case "legacy-read-only" -> legacyReadOnly;
                   case "redact-error-stacks" -> redacting;
                   default -> server;
                 };

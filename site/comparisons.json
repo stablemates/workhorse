@@ -260,7 +260,7 @@
           "row": "React operator dashboard"
         },
         "page": "/docs/dashboard",
-        "note": "Free. No single sign-on or role-based access control."
+        "note": "Free. Embedded hosts can give read-only or admin access. No single sign-on or custom roles."
       }
     },
     {

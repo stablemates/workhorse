@@ -291,6 +291,43 @@ More detail: [Overview: Workspace routing](../architecture/overview.md#workspace
 
 </details>
 
+## Limit controls to verified admins
+
+**Example.**
+
+1. The application verifies Dana and returns a principal with the actor `dana`.
+2. Dana opens a task on a writable dashboard. The admin list does not include `dana`.
+3. Dana can read the task. The server refuses a request to cancel it, even if the request names
+   an admin in the audit data.
+
+To use these roles, set the admin list on the embedded host. Use stable actor names from your
+application, not a name or role from the request. Only an exact match gives admin access. A bare
+allow gives read-only access. An empty list makes everyone read-only. Omit the list to keep the
+existing rules. Construct a new host to change the list.
+
+An admin cannot change a read-only workspace. Some controls can still appear for a read-only
+operator. The server refuses those requests. Both roles can read the same data. They do not
+isolate tenants or change the built-in login.
+
+<details>
+<summary>Reference: configure the admin list</summary>
+
+| Host            | Option                                |
+| --------------- | ------------------------------------- |
+| TypeScript      | `adminActors` with `authorize`        |
+| Python and Ruby | `admin_actors`                        |
+| Go              | `dashboard.NewHandlerWithAdminActors` |
+| Rust            | `DashboardOptions.admin_actors`       |
+| Java and Kotlin | `Dashboard.Builder.adminActors`       |
+| .NET            | `DashboardOptions.AdminActors`        |
+
+With the Spring Boot starter, register a `DashboardCustomizer` bean that calls
+`builder.adminActors(names)`. The starter has no property for the list.
+
+More detail: [Dashboard: Embedded dashboard roles](../architecture/dashboard.md#embedded-dashboard-roles).
+
+</details>
+
 ## Record who changes queue state
 
 Workhorse records an actor for each change that an operator makes. An actor is the name that the

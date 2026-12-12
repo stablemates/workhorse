@@ -36,6 +36,27 @@ RSpec.describe W::Dashboard do
   end
 
   describe "request routing" do
+    it "refuses invalid actor text before it serves a page" do
+      [42, "\xff".b, "\xff".b.force_encoding("UTF-8")].each do |actor|
+        expect { dashboard(admin_actors: [actor]) }.to raise_error(ArgumentError)
+        app = dashboard(admin_actors: ["admin"], authorize: ->(_env) { W::Dashboard::Principal.new(actor) })
+        expect(app.call(env_for("/workhorse/tasks")).first).to eq(403)
+      end
+    end
+
+    it "limits controls to a verified admin on a writable host" do
+      admins = ["operator"]
+      expect { dashboard(admin_actors: [" \t"]) }.to raise_error(ArgumentError)
+      [dashboard(admin_actors: admins, authorize: ->(_env) { true }, audit_actor: "operator", enqueue_test: ->(*) { raise }),
+        dashboard(admin_actors: admins, read_only: true, enqueue_test: ->(*) { raise }),
+        dashboard(admin_actors: [], enqueue_test: ->(*) { raise })].each do |app|
+        expect(app.call(env_for("/workhorse/tasks"))[2].join).to include('"demoTools":false')
+        expect(rpc(app, "enqueueTest", {}).last.dig("json", "message")).to eq("This dashboard is read-only")
+      end
+      app = dashboard(admin_actors: admins, procedures: {custom: ->(*) { raise }})
+      expect(rpc(app, "custom", {}).first).to eq(404)
+    end
+
     it "answers 404 for a path outside its mount point" do
       status, = dashboard.call(env_for("/elsewhere"))
 

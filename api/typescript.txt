@@ -1926,6 +1926,8 @@ interface DashboardHostOptions {
   */
   statementTimeoutMs?: number;
   auditActor?: string;
+  /** Only these verified actors can use controls on a writable host. Requires `authorize`. */
+  adminActors?: readonly string[];
   /** Trusted host-owned ES modules loaded before the dashboard browser entry. */
   browserModules?: readonly string[];
   /**

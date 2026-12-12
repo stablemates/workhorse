@@ -54,63 +54,46 @@ def test_python_dashboard_read_procedures_match_the_shared_contract(database_url
                 assert row is not None
                 return {"paused": row[0]}
 
-            host = DashboardHost(
-                dashboard_connection,
-                authorize=lambda _: DashboardPrincipal(harness["authenticatedActor"]),
-                path=harness["basePath"],
-                environment=harness["environment"],
-                configured_workers=tuple(harness["configuredWorkers"]),
-                maintenance_loops=harness["maintenanceLoops"],
-                allowed_hosts=(harness["origin"].removeprefix("http://"),),
-                statement_timeout_ms=harness["statementTimeoutMs"],
-                enqueue_test=lambda input, _actor: {
-                    "taskId": Queue(dashboard_connection, default_queue="conformance-demo").enqueue(
-                        f"conformance.demo-{cast(dict[str, object], input)['kind']}",
-                        {},
-                        EnqueueOptions(
-                            priority=cast(int, cast(dict[str, object], input).get("priority", 0))
-                        ),
-                    )
-                },
-                set_schedule_paused=set_schedule_paused,
-            )
-            read_only_host = DashboardHost(
-                dashboard_connection,
-                authorize=lambda _: DashboardPrincipal(harness["authenticatedActor"]),
-                path=harness["basePath"],
-                environment=harness["environment"],
-                configured_workers=tuple(harness["configuredWorkers"]),
-                maintenance_loops=harness["maintenanceLoops"],
-                allowed_hosts=(harness["origin"].removeprefix("http://"),),
-                statement_timeout_ms=harness["statementTimeoutMs"],
-                read_only=True,
-            )
-            # The writable deployment with the stack redaction option on.
-            redacting_host = DashboardHost(
-                dashboard_connection,
-                authorize=lambda _: DashboardPrincipal(harness["authenticatedActor"]),
-                path=harness["basePath"],
-                environment=harness["environment"],
-                configured_workers=tuple(harness["configuredWorkers"]),
-                maintenance_loops=harness["maintenanceLoops"],
-                allowed_hosts=(harness["origin"].removeprefix("http://"),),
-                statement_timeout_ms=harness["statementTimeoutMs"],
-                redact_error_stacks=True,
-            )
+            def deployment(*, read_only=False, redact=False, admin=harness["authenticatedActor"]):
+                return DashboardHost(
+                    dashboard_connection,
+                    authorize=lambda _: DashboardPrincipal(harness["authenticatedActor"]),
+                    read_only=read_only,
+                    redact_error_stacks=redact,
+                    admin_actors=None if admin is None else (admin,),
+                    path=harness["basePath"],
+                    environment=harness["environment"],
+                    configured_workers=tuple(harness["configuredWorkers"]),
+                    maintenance_loops=harness["maintenanceLoops"],
+                    allowed_hosts=(harness["origin"].removeprefix("http://"),),
+                    statement_timeout_ms=harness["statementTimeoutMs"],
+                    enqueue_test=lambda input, _actor: {
+                        "taskId": Queue(
+                            dashboard_connection, default_queue="conformance-demo"
+                        ).enqueue(
+                            f"conformance.demo-{cast(dict[str, object], input)['kind']}",
+                            {},
+                            EnqueueOptions(
+                                priority=cast(
+                                    int, cast(dict[str, object], input).get("priority", 0)
+                                )
+                            ),
+                        )
+                    },
+                    set_schedule_paused=set_schedule_paused,
+                )
+
+            host = deployment()
             hosts = {
                 "writable": host,
-                "read-only": read_only_host,
-                "redact-error-stacks": redacting_host,
+                "read-only": deployment(read_only=True),
+                "operator": deployment(admin="browser-operator"),
+                "legacy": deployment(admin=None),
+                "legacy-read-only": deployment(admin=None, read_only=True),
+                "redact-error-stacks": deployment(redact=True),
             }
-            exchanges = fixture["scenarios"][1]["exchanges"]
-            for exchange in exchanges:
-                status, body = request(host, harness["origin"], exchange, references)
-                assert status == exchange["expect"]["status"], (exchange["id"], body)
-                assert_value(exchange["expect"]["body"], body, references, exchange["id"])
-                for name, pointer in exchange.get("capture", {}).items():
-                    references[name] = read_pointer(body, pointer)
             # The scenarios run strictly in order, so a later seed runs after the earlier exchanges.
-            for scenario in fixture["scenarios"][2:]:
+            for scenario in fixture["scenarios"][1:]:
                 for step in scenario.get("seed", []):
                     execute_seed_step(connection, scenario["id"], step, references)
                 for exchange in scenario.get("exchanges", []):

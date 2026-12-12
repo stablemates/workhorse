@@ -79,6 +79,53 @@ def _host(
     )
 
 
+@pytest.mark.parametrize(
+    "identity,read_only,admins",
+    [
+        (True, False, ("admin",)),
+        (DashboardPrincipal("reader"), False, ("admin",)),
+        (DashboardPrincipal("admin"), True, ("admin",)),
+        (DashboardPrincipal("admin"), False, ()),
+    ],
+)
+def test_role_limits_controls(identity, read_only, admins) -> None:
+    host = DashboardHost(
+        _Connection(),
+        authorize=lambda _: identity,
+        audit_actor="admin",
+        read_only=read_only,
+        admin_actors=admins,
+        _skip_compatibility_check=True,
+        enqueue_test=lambda *_: pytest.fail("must not dispatch"),
+        _procedures={"custom": lambda *_: pytest.fail("unclassified")},
+    )
+    assert b'"demoTools":false' in _request(host, "/workhorse/tasks")[2]
+    for name, code in [("enqueueTest", "403 Forbidden"), ("custom", "404 Not Found")]:
+        status, _, body = _request(
+            host,
+            "/workhorse/rpc/dashboard/" + name,
+            method="POST",
+            origin="https://example.test",
+            body={},
+        )
+        assert status == code
+        if name == "enqueueTest":
+            assert json.loads(body)["json"]["message"] == "This dashboard is read-only"
+
+
+def test_invalid_principal_actor_cannot_use_roles() -> None:
+    host = DashboardHost(
+        _Connection(), authorize=lambda _: DashboardPrincipal(42), admin_actors=("admin",)
+    )
+    assert _request(host, "/workhorse/tasks")[0] == "403 Forbidden"
+
+
+def test_invalid_admin_list() -> None:
+    for actors in ["admin", b"admin", (" \t",), (None,)]:
+        with pytest.raises(ValueError, match="admin_actors"):
+            DashboardHost(_Connection(), authorize=lambda _: True, admin_actors=actors)
+
+
 def test_dashboard_host_serves_the_embedded_application() -> None:
     status, headers, _ = _request(_host(), "/workhorse")
     assert status == "302 Found"

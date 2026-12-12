@@ -185,18 +185,30 @@ reorder authorization behind procedure execution:
    without `Origin` continues, because a top-level navigation sends none. Thus a host CORS policy
    that allows credentials cannot let a page on another origin read the dashboard (ADR 0029).
    For a procedure, this check follows the 405 method check.
-5. **Input validation**, then the procedure.
+5. **Access to the procedure.** With roles on, refuse a name outside the contract with
+   `404 NOT_FOUND`. A mutation requires a writable deployment and, when roles are on, a verified
+   principal whose actor is on the host's admin list. Otherwise return `403 FORBIDDEN` with
+   `This dashboard is read-only` before reading the body or checking for an optional action.
+6. **Input validation**, then the procedure.
+
+For example, a read-only operator sends a same-origin POST with a malformed body to a
+mutation. The host returns 403. On a writable mount, the same request from a verified admin
+reaches input validation and returns 400.
+
+The diagram shows a mutation on a writable host without roles. With roles on, the host also
+checks procedure access between the origin check and input validation.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/dashboard-request-order-narrow-dark.png">
   <source media="(max-width: 600px)" srcset="../../site/public/diagrams/dashboard-request-order-narrow-light.png">
   <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/dashboard-request-order-dark.png">
-  <img src="../../site/public/diagrams/dashboard-request-order-light.png" width="960" alt="Each owned request passes four checks before its procedure runs">
+  <img src="../../site/public/diagrams/dashboard-request-order-light.png" width="960" alt="On a writable host without roles, a mutation passes the host, authorization, schema and origin checks before input validation">
 </picture>
 
-Mutations additionally require the backend to be writable: a read-only backend answers
-`FORBIDDEN` for every `mutation: true` procedure. Audit attribution (`audit.actor`) is
-server-assigned from the authenticated principal; the client-supplied value is ignored.
+The router explicitly classifies each procedure. The other hosts use the mutation lists generated
+from `procedures.json`. Replacements keep that classification. A read must not change state.
+The server assigns audit attribution. Neither the audit fallback nor a client value such as
+`audit.actor` or `requestedBy` supplies a principal. See [embedded dashboard roles](../../docs/architecture/dashboard.md#embedded-dashboard-roles).
 
 ## Serving the application
 
@@ -261,7 +273,10 @@ The file's `scenarios` run strictly in order against one freshly installed schem
   (task ids, fence tokens) by row pointer for later `$ref` citations.
 - An `exchange` posts one literal oRPC envelope from `request` (after `$ref` resolution) to
   `POST {basePath}/rpc/dashboard/{procedure}` and asserts the exact response `status` and `body`.
-  `mode` selects the writable or read-only deployment (default `"writable"`), `origin` sends the
+  `mode` selects a listed admin on a writable deployment (default `"writable"`), a listed admin
+  on a read-only deployment (`"read-only"`), a non-admin on a writable deployment (`"operator"`),
+  a writable or read-only deployment without an admin list (`"legacy"` or `"legacy-read-only"`),
+  or the writable deployment with stack redaction (`"redact-error-stacks"`). `origin` sends the
   harness origin, the mismatched `crossOrigin`, or no Origin header (default `"same"`), `host`
   addresses the request to the harness origin's host or to the host of `crossOrigin` (default
   `"same"`), and `method` overrides POST for the 405 fixture.
@@ -294,6 +309,10 @@ The fixtures must cover each of these cases. The verifier fails the run when one
 
 - Every procedure in `manifest.json` has a successful exchange.
 - Every mutation has a cross-origin rejection and a read-only `FORBIDDEN` exchange.
+- Without an admin list, a redrive preview succeeds on a writable deployment and gets
+  `FORBIDDEN` on a read-only deployment.
+- In `operator` mode every read succeeds with each control flag false and every mutation returns
+  `FORBIDDEN`, even when the browser supplies the admin name in the audit data.
 - An exchange covers each of the 400, 404, and 405 error envelopes.
 - An exchange refuses a foreign host with 421.
 - An exchange refuses a read procedure with a cross-origin `Origin` with 403.

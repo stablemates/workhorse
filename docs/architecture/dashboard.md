@@ -3141,6 +3141,49 @@ The CLI reads `WORKHORSE_DASHBOARD_USERNAME` and `WORKHORSE_DASHBOARD_PASSWORD_H
 
 `createDashboardHost` accepts either `authorize` or `singleAdmin`, and rejects both or neither.
 
+### Embedded dashboard roles
+
+An embedded host can limit controls to a list of admin actors. Omit the option to keep the
+existing access rules. Set an empty list to make every authorized operator read-only. The host
+copies the list at construction. To change it, construct a new host.
+
+| Host            | How to enable roles                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| TypeScript      | Set `adminActors` to an array with `authorize`, not `singleAdmin`. The list applies to all workspaces.              |
+| Python          | Pass a tuple of names as `admin_actors` to `DashboardHost`. `None` disables roles.                                  |
+| Go              | Call `dashboard.NewHandlerWithAdminActors(options, actors)` instead of `NewHandler`. A `nil` slice counts as empty. |
+| Rust            | Set `DashboardOptions.admin_actors` to `Some` with a vector of names. `None` disables roles.                        |
+| Ruby            | Pass an array as `admin_actors:`. `nil` disables roles.                                                             |
+| Java and Kotlin | Call `Dashboard.Builder.adminActors` with a list of names.                                                          |
+| .NET            | Set `DashboardOptions.AdminActors` to a list of names. `null` disables roles.                                       |
+
+The Spring Boot starter has no property for the admin list. Register a `DashboardCustomizer`
+bean that calls `builder.adminActors(names)`. The starter applies the customizer after it sets
+the dashboard properties. The list cannot override `workhorse.dashboard.read-only`.
+
+Use stable, distinct names from the application session. Each configured name must be a string
+with at least one character above U+0020. The host rejects an invalid list at construction. On
+each request, only an exact match on the verified principal's actor gives the admin role. The
+host does not trim, normalize or change case. A bare allow gives read-only access even if the
+audit actor is on the list. Neither `audit.actor` nor `requestedBy` can grant access.
+
+An admin can use only the actions that the host and workspace allow. A read-only operator gets
+the same data, but the server sets the built-in control flags and `demoTools` to false. Controls without
+a flag can remain visible, including cancel, redrive, run now and schedule pause. After the
+origin check, the server refuses a read-only mutation with `403 FORBIDDEN` before it reads the
+body. With roles on, both roles get `404 NOT_FOUND` for a procedure outside the contract. A
+host replacement keeps the declared classification. A replacement read must not change state.
+It supplies its own flags, which cannot grant permission to use a control.
+
+Each [execution tree](#follow-a-task-in-the-execution-tree) expansion calls `taskDetail` and needs
+authorization for that request. Both roles can read child and dependency links, checkpoint permits
+and [claim budget evidence](#claim-budget) in task details. Both roles receive the same
+[task indicators](#task-indicators) in `featureHints` on task lists and task details.
+A worker name or handler version does not identify the operator.
+
+Roles do not filter rows, isolate tenants or govern the CLI, SDK or direct SQL access. Use a
+separate database for each tenant that needs isolation. See [ADR 0141](../decisions/0141-limit-dashboard-mutations-to-verified-admin-actors.md).
+
 ### Mutations and attribution
 
 Each state-changing router declaration uses `mutationProcedure`, which stores `mutation: true` in

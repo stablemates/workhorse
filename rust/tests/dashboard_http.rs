@@ -96,7 +96,7 @@ fn location<B>(response: &http::Response<B>) -> &str {
 }
 
 /// Procedures that change state, in contract order.
-const MUTATIONS: [&str; 17] = [
+const MUTATIONS: [&str; 19] = [
     "enqueueTest",
     "setSchedulePaused",
     "setQueuePaused",
@@ -114,6 +114,8 @@ const MUTATIONS: [&str; 17] = [
     "completeHumanWait",
     "redriveTask",
     "redriveDeadLetters",
+    "previewRedriveDeadLetters",
+    "cancelTaskGroup",
 ];
 
 fn audit() -> Value {
@@ -468,6 +470,39 @@ async fn a_tier_switch_records_the_principal_and_reports_a_refusal() {
     let input = json!({ "queue": "tiered", "tier": "medium", "audit": audit() });
     let (status, body) = send_json(dashboard, call("setQueueTier", input)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn roles_restrict_controls_before_dispatch() {
+    let Some(database) = support::scratch_database("dashboard_roles").await else {
+        return;
+    };
+    let mut invalid = options(pool(database.url()), "operator");
+    invalid.admin_actors = Some(vec![" \t".into()]);
+    assert!(dashboard::handler(invalid).is_err());
+    for capped in [false, true] {
+        let mut config = options(pool(database.url()), "operator");
+        config.read_only = capped;
+        config.admin_actors = Some(if capped { vec!["operator".into()] } else { vec![] });
+        for name in ["custom", "enqueueTest"] {
+            config.procedures.insert(
+                name.into(),
+                dashboard::procedure(|_, _| async { panic!("unexpected dispatch") }),
+            );
+        }
+        let service = dashboard::handler(config).unwrap();
+        let (_, page) =
+            send(service.clone(), request("GET", "/workhorse/tasks", Value::Null)).await;
+        assert!(page.contains(r#""demoTools":false"#));
+        for (name, expected) in
+            [("custom", StatusCode::NOT_FOUND), ("enqueueTest", StatusCode::FORBIDDEN)]
+        {
+            let uri = format!("https://example.test/workhorse/rpc/dashboard/{name}");
+            let (status, _) =
+                send(service.clone(), mutation(&uri, "https://example.test", json!({}))).await;
+            assert_eq!(status, expected);
+        }
+    }
 }
 
 #[tokio::test]

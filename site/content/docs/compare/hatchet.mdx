@@ -75,8 +75,8 @@ Hatchet is the better choice in these cases:
 - Several people operate the dashboard with different permissions. Hatchet gives each user of a
   tenant a
   [role](https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/user-roles.mdx#L9-L18),
-  from viewer to owner. The Workhorse dashboard has no single sign-on and no role-based access
-  control.
+  from viewer to owner. An embedded Workhorse dashboard supports two fixed roles, read-only
+  operator and admin. It does not supply single sign-on or custom roles.
 - You must cancel or replay many runs at one time. Hatchet
   [cancels or replays runs in bulk](https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/bulk-retries-and-cancellations.mdx#L12-L17),
   by their IDs or by filters such as a task, a status, and a time range.

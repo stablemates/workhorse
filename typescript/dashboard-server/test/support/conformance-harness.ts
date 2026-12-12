@@ -109,7 +109,8 @@ export function createDashboardConformanceTransport(
     authorize: () => ({ actor: harness.authenticatedActor }),
     allowedHosts: [new URL(harness.origin).host],
   };
-  const writable = createDashboardHost({
+  const adminActors = [harness.authenticatedActor];
+  const writableOptions = {
     ...shared,
     ...controllers,
     operator: {
@@ -120,15 +121,26 @@ export function createDashboardConformanceTransport(
     },
     scheduleController,
     settingsController,
-  });
-  const readOnly = createDashboardHost({ ...shared, operator: { mode: "read-only" } });
+  } satisfies Parameters<typeof createDashboardHost>[0];
+  const legacy = createDashboardHost(writableOptions);
+  const writable = createDashboardHost({ ...writableOptions, adminActors });
+  const operator = createDashboardHost({ ...writableOptions, adminActors: ["browser-operator"] });
+  const readOnly = createDashboardHost({ ...shared, adminActors, operator: { mode: "read-only" } });
   const redacting = createDashboardHost({
     ...shared,
+    adminActors,
     ...controllers,
     operator: { mode: "writable" },
     redactErrorStacks: true,
   });
-  const hosts = { writable, "read-only": readOnly, "redact-error-stacks": redacting };
+  const hosts = {
+    writable,
+    legacy,
+    "legacy-read-only": createDashboardHost({ ...shared, operator: { mode: "read-only" } }),
+    operator,
+    "read-only": readOnly,
+    "redact-error-stacks": redacting,
+  };
 
   return { handle: (mode, request) => hosts[mode].handle(request) };
 }

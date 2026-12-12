@@ -36,6 +36,7 @@ use serde_json::{json, Map, Value};
 pub use bytes;
 pub use http;
 pub use http_body_util;
+use v1_generated::MUTATIONS;
 pub use v1_generated::PROCEDURES;
 
 use crate::{Error, Executor};
@@ -155,6 +156,9 @@ pub struct DashboardOptions<E> {
     pub environment: String,
     /// Refuses every mutation with 403 Forbidden.
     pub read_only: bool,
+    /// Only these verified actors can use controls on a writable host. An empty list gives
+    /// read-only access to everyone. `None` keeps the existing access rules.
+    pub admin_actors: Option<Vec<String>>,
     /// Script URLs the application shell loads as modules.
     pub browser_modules: Vec<String>,
     /// Worker names the dashboard lists even before they report.
@@ -197,6 +201,7 @@ impl<E> DashboardOptions<E> {
             path: "/workhorse".into(),
             environment: "development".into(),
             read_only: false,
+            admin_actors: None,
             browser_modules: Vec::new(),
             configured_workers: Vec::new(),
             maintenance_loops: None,
@@ -222,6 +227,10 @@ impl<E: Executor> Clone for DashboardService<E> {
 
 /// Builds the dashboard service. It refuses an allowed host that is not a bare `host[:port]`.
 pub fn handler<E: Executor>(options: DashboardOptions<E>) -> Result<DashboardService<E>, Error> {
+    if options.admin_actors.iter().flatten().any(|actor| !actor.chars().any(|symbol| symbol > ' '))
+    {
+        return Err(Error::invalid("dashboard admin actors must be nonblank"));
+    }
     let mut allowed_hosts = HashSet::new();
     for entry in &options.allowed_hosts {
         let bare = entry.parse::<http::uri::Authority>().is_ok_and(|authority| {
@@ -242,7 +251,6 @@ pub fn handler<E: Executor>(options: DashboardOptions<E>) -> Result<DashboardSer
         options.executor,
         options.environment,
         options.configured_workers,
-        options.read_only,
         options.maintenance_loops.unwrap_or_else(|| json!({ "tickIntervalMs": 1000 })),
         options.statement_timeout,
         options.redact_error_stacks,
@@ -253,6 +261,7 @@ pub fn handler<E: Executor>(options: DashboardOptions<E>) -> Result<DashboardSer
         allowed_hosts,
         authorize: options.authorize,
         read_only: options.read_only,
+        admin_actors: options.admin_actors.map(|names| names.into_iter().collect()),
         https: options.https,
         browser_modules: options.browser_modules,
         extensions: options.procedures,
@@ -282,29 +291,6 @@ where
     }
 }
 
-/// Procedures that change state. Each needs a same-origin request and a writable dashboard.
-const MUTATIONS: [&str; 19] = [
-    "enqueueTest",
-    "setSchedulePaused",
-    "setQueuePaused",
-    "purgeQueue",
-    "setQueueTier",
-    "setQueueHistory",
-    "setWorkerPaused",
-    "overrideMaintenancePolicy",
-    "revertMaintenancePolicy",
-    "overrideRetentionPolicy",
-    "revertRetentionPolicy",
-    "runTaskNow",
-    "cancelTask",
-    "signalTask",
-    "completeHumanWait",
-    "redriveTask",
-    "redriveDeadLetters",
-    "previewRedriveDeadLetters",
-    "cancelTaskGroup",
-];
-
 /// Mutations only a host extension implements.
 const OPTIONAL_MUTATIONS: [&str; 2] = ["enqueueTest", "setSchedulePaused"];
 
@@ -321,6 +307,7 @@ struct Host<E: Executor> {
     allowed_hosts: HashSet<String>,
     authorize: Authorize,
     read_only: bool,
+    admin_actors: Option<HashSet<String>>,
     https: bool,
     browser_modules: Vec<String>,
     extensions: HashMap<String, Procedure>,
@@ -383,11 +370,22 @@ impl<E: Executor> Host<E> {
         if relative.starts_with("assets/") {
             return asset(relative);
         }
+        let restricted = self
+            .admin_actors
+            .as_ref()
+            .is_some_and(|admins| self.read_only || !admins.contains(&actor));
         if let Some(procedure) = relative.strip_prefix("rpc/dashboard/") {
-            let request = RpcRequest { parts: &parts, scheme: &scheme, host, procedure, actor };
+            let request = RpcRequest {
+                parts: &parts,
+                scheme: &scheme,
+                host,
+                procedure,
+                actor,
+                writable: !self.read_only && !restricted,
+            };
             return self.rpc(request, body).await;
         }
-        self.application(&actor)
+        self.application(&actor, restricted)
     }
 
     /// Maps a request path to one under the mount path. A router that strips the mount prefix
@@ -436,9 +434,12 @@ impl<E: Executor> Host<E> {
                 let error = json!({ "error": "A same-origin mutation request is required" });
                 return json_response(403, &error);
             }
-            if self.read_only {
+            if !request.writable {
                 return rpc_error(RpcError::new(403, "FORBIDDEN", "This dashboard is read-only"));
             }
+        }
+        if self.admin_actors.is_some() && !PROCEDURES.contains(&name) {
+            return rpc_error(RpcError::new(404, "NOT_FOUND", "Procedure not found"));
         }
         let extension = self.extensions.get(name);
         if extension.is_none() && !backend::BUILT_INS.contains(&name) {
@@ -461,7 +462,7 @@ impl<E: Executor> Host<E> {
         }
         let result = match extension {
             Some(procedure) => procedure(input, request.actor).await,
-            None => match self.backend.call(name, input, &request.actor).await {
+            None => match self.backend.call(name, input, &request.actor, request.writable).await {
                 Some(result) => result,
                 None => Err(RpcError::new(404, "NOT_FOUND", "Procedure not found").into()),
             },
@@ -484,7 +485,7 @@ impl<E: Executor> Host<E> {
         }
     }
 
-    fn application(&self, actor: &str) -> Response {
+    fn application(&self, actor: &str, restricted: bool) -> Response {
         let files = match bundle() {
             Ok(files) => files,
             Err(message) => return json_response(500, &json!({ "error": message })),
@@ -496,7 +497,7 @@ impl<E: Executor> Host<E> {
             "auditActor": actor,
             "workhorseVersion": env!("CARGO_PKG_VERSION"),
             "authentication": null,
-            "demoTools": self.extensions.contains_key("enqueueTest"),
+            "demoTools": !restricted && self.extensions.contains_key("enqueueTest"),
             "workspaces": [],
             "workspace": null,
         });
@@ -525,6 +526,7 @@ struct RpcRequest<'a> {
     host: &'a str,
     procedure: &'a str,
     actor: String,
+    writable: bool,
 }
 
 /// The text of a request body that the host could not read. The TypeScript host gives the same text.

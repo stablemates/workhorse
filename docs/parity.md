@@ -1583,6 +1583,45 @@ backend behind the `dashboard` feature. Ruby serves it as a Rack application tha
 Servlet filter that the host application registers. .NET serves it from `Workhorse.AspNetCore`,
 whose `MapWorkhorseDashboard` maps it on an ASP.NET Core route.
 
+### Embedded dashboard roles
+
+All seven hosts support the two roles in [ADR 0141](decisions/0141-limit-dashboard-mutations-to-verified-admin-actors.md).
+The [host options](architecture/dashboard.md#embedded-dashboard-roles) differ. Go uses a separate
+constructor, Rust an optional vector, the JVM a builder method and the others an optional list.
+An enabled empty list never grants admin access. In Go, a `nil` slice passed to
+`NewHandlerWithAdminActors` counts as an empty list. Use `NewHandler` to omit the list.
+The hosts report invalid configuration with
+their own errors: TypeScript `TypeError`, Python `ValueError`, Go and Rust an error result, Ruby
+`ArgumentError`, Java `IllegalArgumentException` and .NET `ArgumentException`. Each SDK supplies
+its own error text. On the JVM, a `null` list or entry raises `NullPointerException`. To omit
+the list after you set it, use a new builder. An empty list keeps roles on. The Spring Boot
+starter uses a `DashboardCustomizer` bean to set the list, not a configuration property.
+
+- Go and Rust require a principal. Other hosts also accept a bare allow. It supplies only an
+  audit actor and cannot grant admin access. Existing principal checks still apply. For example,
+  .NET rejects an actor that contains only Unicode whitespace.
+- Use valid Unicode names. Go rejects invalid UTF-8 in the list. Ruby requires ASCII or valid
+  UTF-8 for the list, the principal actor and the audit actor for a bare allow. With roles on,
+  Ruby returns 403 for an invalid actor encoding. TypeScript, Python and Ruby return 403 for
+  a non-string principal actor. The Python option declares a tuple and also accepts a list at runtime.
+- Only TypeScript has workspaces and the separate built-in login. A workspace can restrict an
+  admin. The built-in login cannot use the list. A TypeScript controller can set `requestedBy`
+  for audit records. This cannot change the role.
+- TypeScript binds controllers. The other hosts can bind procedures by name (a private test
+  option in Python). With roles on, an extra name gets 404 before dispatch. A replacement read
+  does not receive the role and must not change state. Its flags cannot grant access.
+- On writable mounts with roles on, Go, Python and Ruby keep a separate queue health cache for
+  each role. The roles can see snapshots from different times. The other hosts share the cache
+  across roles. Both designs cache only the health document, not the control flags.
+- Only TypeScript emits the [RPC failure log](architecture/telemetry.md#rpc-logs) for a read-only
+  refusal. All hosts return the same `403 FORBIDDEN` response for a read-only mutation.
+- With roles off, an unknown procedure gets 404 with `Not Found` and an RPC failure log in
+  TypeScript. The other hosts use `Procedure not found`. With roles on, all hosts use
+  `Procedure not found` and return before the RPC log.
+- The procedure path starts with `{basePath}/rpc/dashboard/`. For a same-origin POST to
+  `{basePath}/rpc/other`, TypeScript returns an RPC 404. The other hosts treat the path as
+  a page request. No host runs a procedure for that path.
+
 ## Schema tooling
 
 This section records which SDK can install and migrate the schema without Node.js. A deployment

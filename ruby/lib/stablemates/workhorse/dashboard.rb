@@ -49,13 +49,7 @@ require_relative "dashboard/request_numbers"
 module Stablemates
   module Workhorse
     class Dashboard
-      MUTATIONS = %w[
-        enqueueTest setSchedulePaused setQueuePaused purgeQueue setQueueTier setQueueHistory
-        setWorkerPaused
-        overrideMaintenancePolicy revertMaintenancePolicy overrideRetentionPolicy revertRetentionPolicy
-        runTaskNow cancelTask signalTask completeHumanWait redriveTask redriveDeadLetters previewRedriveDeadLetters
-        cancelTaskGroup
-      ].freeze
+      MUTATIONS = V1::MUTATIONS
       OPTIONAL_MUTATIONS = %w[enqueueTest setSchedulePaused].freeze
       CONTENT_TYPES = {
         ".css" => "text/css; charset=utf-8",
@@ -121,7 +115,7 @@ module Stablemates
       # +logger+ receives the events of each control action, as the +logger:+ of Queue.new and
       # Admin.new does. Without one, the dashboard writes no record.
       def initialize(executor, authorize:, path: "/workhorse", environment: "development", audit_actor: nil,
-        read_only: false, browser_modules: [], configured_workers: [], maintenance_loops: nil,
+        read_only: false, admin_actors: nil, browser_modules: [], configured_workers: [], maintenance_loops: nil,
         enqueue_test: nil, set_schedule_paused: nil, allowed_hosts: [], procedures: {},
         statement_timeout_ms: DEFAULT_STATEMENT_TIMEOUT_MS, redact_error_stacks: false, logger: nil)
         raise ArgumentError, "authorize must respond to call" unless authorize.respond_to?(:call)
@@ -135,14 +129,29 @@ module Stablemates
         @authorize = authorize
         @audit_actor = audit_actor
         @read_only = read_only
+        unless admin_actors.nil?
+          raise ArgumentError, "admin_actors must be an array" unless admin_actors.is_a?(Array)
+
+          @admin_actors = admin_actors.map do |actor|
+            unless actor_text?(actor) && actor.each_codepoint.any? { |symbol| symbol > 32 }
+              raise ArgumentError, "admin_actors must contain nonblank actor names"
+            end
+            actor.dup.freeze
+          end.freeze
+        end
         @browser_modules = browser_modules.dup.freeze
-        backend = Backend.new(@executor, environment: environment, configured_workers: configured_workers,
-          maintenance_loops: maintenance_loops || {"tickIntervalMs" => 1_000}, read_only: read_only,
-          statement_timeout_ms: statement_timeout_ms, redact_error_stacks: redact_error_stacks, logger: logger)
         extensions = procedures.to_h { |name, handler| [name.to_s, handler] }
         extensions["enqueueTest"] = enqueue_test if enqueue_test
         extensions["setSchedulePaused"] = set_schedule_paused if set_schedule_paused
-        @procedures = backend.procedures.merge(extensions.transform_values { |handler| application_procedure(handler) }).freeze
+        overrides = extensions.transform_values { |handler| application_procedure(handler) }
+        procedures_for = lambda do |restricted|
+          Backend.new(@executor, environment: environment, configured_workers: configured_workers,
+            maintenance_loops: maintenance_loops || {"tickIntervalMs" => 1_000}, read_only: restricted,
+            statement_timeout_ms: statement_timeout_ms, redact_error_stacks: redact_error_stacks, logger: logger)
+            .procedures.merge(overrides).freeze
+        end
+        @procedures = procedures_for.call(read_only)
+        @restricted = (@admin_actors && !read_only) ? procedures_for.call(true) : @procedures
         @lock = Mutex.new
         # A read runs as several statements in one transaction. On one caller-owned PG::Connection,
         # the dashboard runs one procedure at a time, so a statement of another request cannot run
@@ -172,6 +181,7 @@ module Stablemates
 
         # A verified principal names the actor; the audit actor stands in only for a bare true.
         actor = (authorization == true) ? (@audit_actor || "dashboard") : authorization.actor
+        return json(403, {"error" => "Forbidden"}) if @admin_actors && !actor_text?(actor)
         begin
           assert_compatible
         rescue CompatibilityError => e
@@ -191,9 +201,10 @@ module Stablemates
         return [302, {"location" => "#{@base_path}/tasks"}, []] if [@base_path, "#{@base_path}/"].include?(path)
         return asset(path[(@base_path.length + 1)..]) if path.start_with?("#{@base_path}/assets/")
 
-        return rpc(env, path.delete_prefix(rpc_prefix), actor) if path.start_with?(rpc_prefix)
+        restricted = @admin_actors && (@read_only || !authorization.is_a?(Principal) || !@admin_actors.include?(actor))
+        return rpc(env, path.delete_prefix(rpc_prefix), actor, restricted) if path.start_with?(rpc_prefix)
 
-        application(actor)
+        application(actor, restricted)
       end
 
       # "" for the root, otherwise "/" followed by the non-empty segments of +path+.
@@ -265,7 +276,11 @@ module Stablemates
         !path.nil? && path.start_with?(LIBRARY_ROOT)
       end
 
-      def rpc(env, procedure, actor)
+      def actor_text?(actor)
+        actor.is_a?(String) && (actor.ascii_only? || (actor.encoding == Encoding::UTF_8 && actor.valid_encoding?))
+      end
+
+      def rpc(env, procedure, actor, restricted)
         unless env["REQUEST_METHOD"] == "POST"
           return rpc_error(405, "METHOD_NOT_SUPPORTED", "Method Not Supported", headers: {"allow" => "POST"})
         end
@@ -275,9 +290,11 @@ module Stablemates
 
         if MUTATIONS.include?(procedure)
           return json(403, {"error" => "A same-origin mutation request is required"}) unless same_origin?(env)
-          return rpc_error(403, "FORBIDDEN", "This dashboard is read-only") if @read_only
+          return rpc_error(403, "FORBIDDEN", "This dashboard is read-only") if @read_only || restricted
         end
-        handler = @procedures[procedure]
+        return rpc_error(404, "NOT_FOUND", "Procedure not found") if @admin_actors && !V1::PROCEDURES.include?(procedure)
+
+        handler = (restricted ? @restricted : @procedures)[procedure]
         if handler.nil?
           if OPTIONAL_MUTATIONS.include?(procedure)
             return rpc_error(403, "FORBIDDEN", "This dashboard host does not provide the #{procedure} action")
@@ -423,14 +440,14 @@ module Stablemates
 
       def scheme(env) = (env["rack.url_scheme"] || "http").to_s
 
-      def application(actor)
+      def application(actor, restricted)
         config = {
           "basePath" => @base_path,
           "rpcUrl" => "#{@base_path}/rpc",
           "auditActor" => actor,
           "workhorseVersion" => VERSION,
           "authentication" => nil,
-          "demoTools" => @procedures.key?("enqueueTest"),
+          "demoTools" => !restricted && @procedures.key?("enqueueTest"),
           "workspaces" => [],
           "workspace" => nil
         }

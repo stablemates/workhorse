@@ -100,11 +100,12 @@ function normalizeNullableUnions(value: unknown): unknown {
 function routerProcedures(): Map<string, { mutation: boolean; input: unknown }> {
   const procedures = new Map<string, { mutation: boolean; input: unknown }>();
   for (const [name, candidate] of Object.entries(dashboardRouter.dashboard)) {
-    if (!isProcedure(candidate)) continue;
-    const definition = candidate["~orpc"];
+    if (!isProcedure(candidate) || typeof candidate["~orpc"].meta.mutation !== "boolean") {
+      throw new Error(`Classify dashboard.${name} as a read or a mutation`);
+    }
     procedures.set(name, {
-      mutation: definition.meta.mutation === true,
-      input: definition.inputSchema,
+      mutation: candidate["~orpc"].meta.mutation,
+      input: candidate["~orpc"].inputSchema,
     });
   }
   return procedures;

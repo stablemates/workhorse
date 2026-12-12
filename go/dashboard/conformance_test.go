@@ -118,6 +118,9 @@ func runDashboardConformance(t *testing.T, open func(*testing.T, string, *pgxpoo
 	hosts := map[string]http.Handler{
 		"writable":            newDashboardConformanceHandler(t, fixture.Harness, executor, "writable"),
 		"read-only":           newDashboardConformanceHandler(t, fixture.Harness, executor, "read-only"),
+		"operator":            newDashboardConformanceHandler(t, fixture.Harness, executor, "operator"),
+		"legacy":              newDashboardConformanceHandler(t, fixture.Harness, executor, "legacy"),
+		"legacy-read-only":    newDashboardConformanceHandler(t, fixture.Harness, executor, "legacy-read-only"),
 		"redact-error-stacks": newDashboardConformanceHandler(t, fixture.Harness, executor, "redact-error-stacks"),
 	}
 	// The scenarios run strictly in order. A later seed can change state that an earlier
@@ -159,7 +162,7 @@ func runDashboardConformance(t *testing.T, open func(*testing.T, string, *pgxpoo
 // "redact-error-stacks" mode is the writable deployment with RedactErrorStacks on.
 func newDashboardConformanceHandler(t *testing.T, harness dashboardHarness, executor workhorse.Executor, mode string) http.Handler {
 	t.Helper()
-	readOnly := mode == "read-only"
+	readOnly := mode == "read-only" || mode == "legacy-read-only"
 	procedures := map[string]Procedure{}
 	if !readOnly {
 		queue := workhorse.NewQueue(executor, "conformance-demo")
@@ -185,7 +188,11 @@ $1::text, $2::text, $3::boolean, $4::text, $5::text) AS paused`, value["namespac
 			return map[string]any{"paused": rows[0]["paused"]}, nil
 		}
 	}
-	handler, err := NewHandler(HandlerOptions{
+	admins := []string{harness.AuthenticatedActor}
+	if mode == "operator" {
+		admins = []string{"browser-operator"}
+	}
+	options := HandlerOptions{
 		Executor: executor,
 		Authorize: func(*http.Request) Authorization {
 			return Authorization{Principal: &Principal{Actor: harness.AuthenticatedActor}}
@@ -195,7 +202,14 @@ $1::text, $2::text, $3::boolean, $4::text, $5::text) AS paused`, value["namespac
 		ConfiguredWorkers: harness.ConfiguredWorkers, MaintenanceLoops: harness.MaintenanceLoops,
 		Procedures: procedures, AllowedHosts: []string{strings.TrimPrefix(harness.Origin, "http://")},
 		StatementTimeout: time.Duration(harness.StatementTimeoutMs) * time.Millisecond,
-	})
+	}
+	var handler http.Handler
+	var err error
+	if mode == "legacy" || mode == "legacy-read-only" {
+		handler, err = NewHandler(options)
+	} else {
+		handler, err = NewHandlerWithAdminActors(options, admins)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

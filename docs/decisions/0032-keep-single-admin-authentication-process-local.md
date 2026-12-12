@@ -2,6 +2,7 @@
 
 - **Status:** Accepted; login throttling superseded by [ADR 0093](0093-key-single-admin-login-throttling-by-transport-peer.md)
 - **Date:** 2026-08-16
+- **Related access decision:** [ADR 0141](0141-limit-dashboard-mutations-to-verified-admin-actors.md) keeps roles outside `singleAdmin`.
 - **Related:** [ADR 0018](0018-framework-neutral-dashboard-host.md), [ADR 0022](0022-built-in-dashboard-authentication.md), [ADR 0029](0029-embeddable-dashboard-backends.md)
 - **Clarifies:** the baseline session model selected by ADR 0022
 

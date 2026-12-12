@@ -24,6 +24,7 @@ from .._compatibility import assert_sync_compatible as _assert_sync_compatible
 from .._version import WORKHORSE_VERSION as _WORKHORSE_VERSION
 from ..dashboard_v1 import (
     _INPUT_SCHEMAS,
+    _MUTATIONS,
     DashboardInputValidationError,
     validate_input,
 )
@@ -40,29 +41,6 @@ from ._connections import (
 )
 from ._errors import DashboardRPCError as _DashboardRPCError
 
-_MUTATIONS = frozenset(
-    {
-        "enqueueTest",
-        "setSchedulePaused",
-        "setQueuePaused",
-        "purgeQueue",
-        "setQueueTier",
-        "setQueueHistory",
-        "setWorkerPaused",
-        "overrideMaintenancePolicy",
-        "revertMaintenancePolicy",
-        "overrideRetentionPolicy",
-        "revertRetentionPolicy",
-        "runTaskNow",
-        "cancelTask",
-        "signalTask",
-        "completeHumanWait",
-        "redriveTask",
-        "redriveDeadLetters",
-        "previewRedriveDeadLetters",
-        "cancelTaskGroup",
-    }
-)
 _OPTIONAL_MUTATIONS = frozenset({"enqueueTest", "setSchedulePaused"})
 # The largest RPC request body the host reads, the same bound the Go and Rust hosts apply.
 _MAX_REQUEST_BYTES = 2 << 20
@@ -673,6 +651,7 @@ class DashboardHost:
         environment: str = "development",
         audit_actor: str | None = None,
         read_only: bool = False,
+        admin_actors: tuple[str, ...] | None = None,
         browser_modules: tuple[str, ...] = (),
         configured_workers: tuple[str, ...] = (),
         maintenance_loops: Mapping[str, int] | None = None,
@@ -698,31 +677,46 @@ class DashboardHost:
         self._environment = environment
         self._audit_actor = audit_actor
         self._read_only = read_only
+        if admin_actors is not None and (
+            not isinstance(admin_actors, (tuple, list))
+            or any(
+                not isinstance(actor, str) or not any(symbol > " " for symbol in actor)
+                for actor in admin_actors
+            )
+        ):
+            raise ValueError("admin_actors must contain nonblank actor names")
+        self._admin_actors = None if admin_actors is None else frozenset(admin_actors)
         self._browser_modules = browser_modules
         self._executor = _LentExecutor(source)
         # A pool or one connection reaches one database, so one passing check holds for the life
         # of the host. A factory can give a connection to another database, so the host checks
         # each new factory connection, and it reads the health document again for it.
         self._factory = source if isinstance(source, _FactoryConnections) else None
-        backend = _DashboardBackend(
-            self._executor,
-            environment=environment,
-            configured_workers=configured_workers,
-            maintenance_loops=maintenance_loops or {"tickIntervalMs": 1_000},
-            read_only=read_only,
-            statement_timeout_ms=statement_timeout_ms,
-            redact_error_stacks=redact_error_stacks,
-            connection_generation=None if self._factory is None else self._factory.generation,
-        )
+
+        def builtins(restricted: bool) -> dict[str, Callable[[object, str], object]]:
+            return _DashboardBackend(
+                self._executor,
+                environment=environment,
+                configured_workers=configured_workers,
+                maintenance_loops=maintenance_loops or {"tickIntervalMs": 1_000},
+                read_only=restricted,
+                statement_timeout_ms=statement_timeout_ms,
+                redact_error_stacks=redact_error_stacks,
+                connection_generation=None if self._factory is None else self._factory.generation,
+            ).procedures()
+
         extensions = dict(_procedures or {})
         if enqueue_test is not None:
             extensions["enqueueTest"] = enqueue_test
         if set_schedule_paused is not None:
             extensions["setSchedulePaused"] = set_schedule_paused
-        self._procedures = {
-            **backend.procedures(),
-            **{name: _application_procedure(handler) for name, handler in extensions.items()},
-        }
+        overrides = {name: _application_procedure(handler) for name, handler in extensions.items()}
+        self._procedures = {**builtins(read_only), **overrides}
+        self._restricted = (
+            self._procedures
+            if admin_actors is None or read_only
+            else {**builtins(True), **overrides}
+        )
         # With a pool, the public callbacks run after the host gives its connection back, so a
         # callback can borrow from the same pool without waiting for the connection that its own
         # request holds. With one connection or a factory, the host runs one procedure at a time,
@@ -785,6 +779,8 @@ class DashboardHost:
             actor = self._audit_actor or "dashboard"
         elif isinstance(authorization, DashboardPrincipal):
             actor = authorization.actor
+            if self._admin_actors is not None and not isinstance(actor, str):
+                return self._json(403, {"error": "Forbidden"})
         else:
             # False, None, or any other value grants nothing, so the request fails closed.
             return self._json(401, {"error": "Unauthorized"})
@@ -805,9 +801,12 @@ class DashboardHost:
         asset_prefix = self.base_path + "/assets/"
         if path.startswith(asset_prefix):
             return self._asset(path[len(self.base_path) + 1 :])
+        restricted = self._admin_actors is not None and (
+            self._read_only or authorization is True or actor not in self._admin_actors
+        )
         if path.startswith(rpc_prefix):
-            return self._rpc(environ, path[len(rpc_prefix) :], actor)
-        return self._application(actor)
+            return self._rpc(environ, path[len(rpc_prefix) :], actor, restricted)
+        return self._application(actor, restricted)
 
     def _compatibility_refusal(self, error: Exception) -> DashboardResponse:
         if isinstance(error, _ProtocolCompatibilityError):
@@ -843,7 +842,9 @@ class DashboardHost:
             _assert_sync_compatible(self._executor)
             self._factory.checked()
 
-    def _rpc(self, environ: dict[str, object], procedure: str, actor: str) -> DashboardResponse:
+    def _rpc(
+        self, environ: dict[str, object], procedure: str, actor: str, restricted: bool
+    ) -> DashboardResponse:
         if str(environ.get("REQUEST_METHOD", "GET")) != "POST":
             refused = self._rpc_error(405, "METHOD_NOT_SUPPORTED", "Method Not Supported")
             return DashboardResponse(
@@ -854,9 +855,11 @@ class DashboardHost:
         if procedure in _MUTATIONS:
             if not self._same_origin(environ):
                 return self._json(403, {"error": "A same-origin mutation request is required"})
-            if self._read_only:
+            if self._read_only or restricted:
                 return self._rpc_error(403, "FORBIDDEN", "This dashboard is read-only")
-        handler = self._procedures.get(procedure)
+        if self._admin_actors is not None and procedure not in _INPUT_SCHEMAS:
+            return self._rpc_error(404, "NOT_FOUND", "Procedure not found")
+        handler = (self._restricted if restricted else self._procedures).get(procedure)
         if handler is None:
             if procedure in _OPTIONAL_MUTATIONS:
                 return self._rpc_error(
@@ -1017,7 +1020,7 @@ class DashboardHost:
         host = str(environ.get("HTTP_HOST", ""))
         return _canonical_host(parsed.netloc, parsed.scheme) == _canonical_host(host, scheme)
 
-    def _application(self, actor: str) -> DashboardResponse:
+    def _application(self, actor: str, restricted: bool) -> DashboardResponse:
         template = self._bundle_files()["app/index.html"].decode()
         config: dict[str, object] = {
             "basePath": self.base_path,
@@ -1025,7 +1028,7 @@ class DashboardHost:
             "auditActor": actor,
             "workhorseVersion": _WORKHORSE_VERSION,
             "authentication": None,
-            "demoTools": "enqueueTest" in self._procedures,
+            "demoTools": not restricted and "enqueueTest" in self._procedures,
             "workspaces": [],
             "workspace": None,
         }

@@ -35,6 +35,12 @@ public sealed class DashboardOptions
     public bool ReadOnly { get; init; }
 
     /// <summary>
+    /// Only these verified actors can use controls on a writable host. An empty list gives
+    /// read-only access to everyone. Null keeps the host's existing access rules.
+    /// </summary>
+    public IReadOnlyList<string>? AdminActors { get; init; }
+
+    /// <summary>
     /// Removes the stack of each worker error from task detail, the event feed, and event detail,
     /// also from <c>details.error</c> of a <c>failed</c> or <c>retry_scheduled</c> event. The event
     /// search then does not match a withheld stack. A request cannot change it. The default

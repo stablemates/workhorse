@@ -44,7 +44,13 @@ export interface DashboardConformanceSeedStep {
  * The backend deployment that answers an exchange. "redact-error-stacks" is the writable
  * deployment with the stack redaction option of the host on.
  */
-export type DashboardConformanceMode = "writable" | "read-only" | "redact-error-stacks";
+export type DashboardConformanceMode =
+  | "writable"
+  | "read-only"
+  | "operator"
+  | "legacy"
+  | "legacy-read-only"
+  | "redact-error-stacks";
 export type DashboardConformanceOrigin = "same" | "cross" | "none";
 export type DashboardConformanceHost = "same" | "foreign";
 
@@ -203,6 +209,17 @@ export async function verifyDashboardConformanceFixtures(
   return { scenarios: fixtures.scenarios.length, seedSteps, exchanges };
 }
 
+const operatorCapabilities: Record<string, readonly string[]> = {
+  tasks: ["canCompleteHumanWait"],
+  tasksCursor: ["canCompleteHumanWait"],
+  queues: ["canPause", "canPurge", "canSetTier", "canSetHistory"],
+  workers: ["canManageWorkers"],
+  settings: ["editable"],
+  taskDetail: ["canSignal", "canCompleteHumanWait"],
+  humanWaits: ["canSignal", "canComplete"],
+  taskGroupDetail: ["canCancel"],
+};
+
 /**
  * Require the fixtures to exercise the whole procedure surface: a successful exchange for every
  * procedure, plus the cross-origin rejection and read-only FORBIDDEN behavior for every mutation,
@@ -216,6 +233,9 @@ function assertConformanceCoverage(
   const succeeded = new Set<string>();
   const crossRejected = new Set<string>();
   const readOnlyForbidden = new Set<string>();
+  const operatorCoverage = new Set<string>();
+  let legacyPreviewServed = false;
+  let legacyPreviewRefused = false;
   const errorStatuses = new Set<number>();
   let foreignHostRefused = false;
   let crossOriginReadRefused = false;
@@ -229,6 +249,31 @@ function assertConformanceCoverage(
       if (status >= 400) errorStatuses.add(status);
       if (status === 421 && exchange.host === "foreign") foreignHostRefused = true;
       const read = manifest.procedures[exchange.procedure]?.mutation === false;
+      const expected = exchange.expect.body as { json?: Record<string, JsonValue> };
+      const forbidden =
+        status === 403 &&
+        expected.json?.code === "FORBIDDEN" &&
+        expected.json.defined === false &&
+        expected.json.status === 403 &&
+        expected.json.message === "This dashboard is read-only";
+      const sameOriginPost = origin === "same" && (exchange.method ?? "POST") === "POST";
+      if (sameOriginPost && exchange.procedure === "previewRedriveDeadLetters") {
+        if (mode === "legacy" && status === 200) legacyPreviewServed = true;
+        if (mode === "legacy-read-only" && forbidden) legacyPreviewRefused = true;
+      }
+      if (mode === "operator" && sameOriginPost) {
+        const flags = operatorCapabilities[exchange.procedure] ?? [];
+        const input = exchange.request as { json?: { audit?: { actor?: string } } } | null;
+        if (
+          read
+            ? status === 200 && flags.every((flag) => expected.json?.[flag] === false)
+            : forbidden &&
+              exchange.requestText === undefined &&
+              input?.json?.audit?.actor === "browser-operator"
+        ) {
+          operatorCoverage.add(exchange.procedure);
+        }
+      }
       if (read && mode === "writable" && origin === "cross" && status === 403) {
         crossOriginReadRefused = true;
       }
@@ -241,15 +286,18 @@ function assertConformanceCoverage(
       if (status === 403 && mode === "writable" && origin !== "same") {
         crossRejected.add(exchange.procedure);
       }
-      if (status === 403 && mode === "read-only" && origin === "same") {
+      if (forbidden && mode === "read-only" && sameOriginPost) {
         readOnlyForbidden.add(exchange.procedure);
       }
     }
   }
 
   const missing: string[] = [];
+  if (!legacyPreviewServed) missing.push("no successful preview without an admin list");
+  if (!legacyPreviewRefused) missing.push("no read-only preview refusal without an admin list");
   for (const [name, { mutation }] of Object.entries(manifest.procedures)) {
     if (!succeeded.has(name)) missing.push(`${name} has no successful exchange`);
+    if (!operatorCoverage.has(name)) missing.push(`${name} has no read-only operator exchange`);
     if (mutation && !crossRejected.has(name)) {
       missing.push(`${name} has no cross-origin rejection exchange`);
     }

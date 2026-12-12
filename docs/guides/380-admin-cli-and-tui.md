@@ -642,7 +642,7 @@ action, but it does not check that identity.
 
 Thus, access to the database URL gives access to each guarded command. The
 [dashboard](370-dashboard-authentication.md) adds authentication and records a trusted actor for
-each change. Workhorse has no roles.
+each change. The CLI does not check dashboard roles.
 
 <details>
 <summary>Reference: attribution in the terminal</summary>

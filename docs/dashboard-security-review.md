@@ -42,6 +42,10 @@ a writable operator.
 
 - Enumerate the surface from `dashboard/v1/procedures.json`, not from memory. Count the procedures
   and count the mutations.
+- Check the `operator` exchanges for every read and mutation. Confirm that only an exact match on
+  a verified principal can grant admin access. Test a bare allow where supported, a forged audit
+  actor, an empty list, a read-only mount and an unknown procedure. Confirm a denied mutation
+  cannot read the body or call a controller. Check the page and read results for control flags.
 - Read `typescript/dashboard-server/src/server/router-authorization.test.ts`. It names one valid
   input per state-changing procedure, asserts that set equals the router's own mutation set, and
   drives each one against a read-only operator to assert `FORBIDDEN` before any query runs. A new
@@ -57,7 +61,7 @@ a writable operator.
 - Confirm the application page lists a workspace only after `authorize(request, workspace)` grants
   it for that request. `authorizedWorkspaceLinks` builds the list per request, so a principal
   denied a workspace never sees its name or database labels.
-- For each SDK host, compare its mutation set with the 18 mutations in `procedures.json`. Confirm
+- For each SDK host, compare its mutation set with all mutations in `procedures.json`. Confirm
   that its authorization callback runs before each page, asset, and procedure. A host with one
   workspace must write no other workspace into its runtime configuration.
 

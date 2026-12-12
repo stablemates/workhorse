@@ -109,6 +109,36 @@ public sealed class DashboardHostTests(ScratchDatabase database) : IClassFixture
     }
 
     [Fact]
+    public async Task RestrictsControlsToVerifiedAdminsOnWritableHosts()
+    {
+        DashboardOptions Host(string[] actors, bool readOnly, bool bareAllow) => new()
+        {
+            DataSource = database.DataSource,
+            Authorize = _ => ValueTask.FromResult(bareAllow ? DashboardAuthorization.Allow() : DashboardAuthorization.Principal("operator", null)),
+            AdminActors = actors,
+            AuditActor = "operator",
+            ReadOnly = readOnly,
+            Procedures = new Dictionary<string, DashboardProcedure>
+            {
+                ["custom"] = (_, _, _) => throw new InvalidOperationException(),
+            },
+            EnqueueTest = (_, _, _) => throw new InvalidOperationException(),
+        };
+        Assert.Throws<ArgumentException>(() => new DashboardHost("/workhorse", Host([" \t"], false, false), NullLogger.Instance));
+        foreach (var options in new[] { Host(["operator"], false, true), Host(["operator"], true, false), Host([], false, false) })
+        {
+            await using var server = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard("/workhorse", options));
+            Assert.Contains("\"demoTools\":false", (await server.GetAsync("/workhorse/tasks")).Text, StringComparison.Ordinal);
+            var denied = await server.PostAsync("/workhorse/rpc/dashboard/enqueueTest", "{");
+            Assert.Equal(403, denied.Status);
+            Assert.Contains("This dashboard is read-only", denied.Text, StringComparison.Ordinal);
+            var unknown = await server.PostAsync("/workhorse/rpc/dashboard/custom", "{");
+            Assert.Equal(404, unknown.Status);
+            Assert.Contains("Procedure not found", unknown.Text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task UsesTheAuditActorOnlyForABareAllow()
     {
         var allowed = Options(_ => ValueTask.FromResult(DashboardAuthorization.Allow()));

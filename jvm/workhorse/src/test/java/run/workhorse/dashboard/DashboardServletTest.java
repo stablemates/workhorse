@@ -202,6 +202,41 @@ class DashboardServletTest {
   }
 
   @Test
+  void restrictsControlsToVerifiedAdminsOnWritableHosts() throws Exception {
+    assertThrows(IllegalArgumentException.class, () -> builder().adminActors(List.of(" \t")));
+    for (Dashboard.Builder options :
+        List.of(
+            builder(request -> DashboardAuthorization.allow())
+                .auditActor("operator")
+                .adminActors(List.of("operator")),
+            builder().adminActors(List.of("operator")).readOnly(true),
+            builder().adminActors(List.of()))) {
+      Dashboard app =
+          options
+              .procedures(
+                  Map.of(
+                      "custom",
+                      (input, actor) -> {
+                        throw new AssertionError();
+                      }))
+              .enqueueTest(
+                  (input, actor) -> {
+                    throw new AssertionError();
+                  })
+              .build();
+      try (TestServer server = new TestServer("", app)) {
+        assertTrue(server.get("/workhorse/tasks").text().contains("\"demoTools\":false"));
+        TestServer.Response denied = server.post("/workhorse/rpc/dashboard/enqueueTest", "{");
+        assertEquals(403, denied.status());
+        assertTrue(denied.text().contains("This dashboard is read-only"));
+        TestServer.Response unknown = server.post("/workhorse/rpc/dashboard/custom", "{");
+        assertEquals(404, unknown.status());
+        assertTrue(unknown.text().contains("Procedure not found"));
+      }
+    }
+  }
+
+  @Test
   void answers401OnADenyAndUsesTheAuditActorOnlyForABareAllow() throws Exception {
     try (TestServer denied =
         new TestServer("", builder(r -> DashboardAuthorization.deny()).build())) {

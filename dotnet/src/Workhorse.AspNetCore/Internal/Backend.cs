@@ -81,31 +81,33 @@ internal sealed class Backend
     }
 
     /// <summary>Procedure name to its built-in answer.</summary>
-    internal Dictionary<string, BuiltInProcedure> Procedures() => new(StringComparer.Ordinal)
+    internal Dictionary<string, BuiltInProcedure> Procedures() => Procedures(!_readOnly);
+
+    internal Dictionary<string, BuiltInProcedure> Procedures(bool writable) => new(StringComparer.Ordinal)
     {
         ["meta"] = (_, _, _) => Task.FromResult<string?>(Write(new JsonObject { ["environment"] = _environment })),
         ["taskCounts"] = (_, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardTaskCountsV1, null, token),
-        ["tasks"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardTasksV1, TaskQuery(input, !_readOnly), token),
+        ["tasks"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardTasksV1, TaskQuery(input, writable), token),
         ["tasksCursor"] = (input, _, token) =>
-            ResultAsync(DashboardSqlCatalogue.DashboardTasksCursorV1, With(input, ("canCompleteHumanWait", !_readOnly)), token),
+            ResultAsync(DashboardSqlCatalogue.DashboardTasksCursorV1, With(input, ("canCompleteHumanWait", writable)), token),
         ["activity"] = (input, _, token) => ResultAsync(DashboardSqlCatalogue.DashboardActivityV1, input, token),
         ["taskFacets"] = (input, _, token) =>
             ResultAsync(DashboardSqlCatalogue.DashboardTaskFacetsV1, TaskFacetsQuery(input), token),
-        ["queues"] = QueuesAsync,
+        ["queues"] = (_, _, token) => QueuesAsync(writable, token),
         ["cron"] = (_, _, token) =>
             ResultAsync(DashboardSqlCatalogue.DashboardCronV1, new JsonObject { ["maintenanceLoops"] = _maintenanceLoops.DeepClone() }, token),
         ["workers"] = (_, _, token) => ResultAsync(
             DashboardSqlCatalogue.DashboardWorkersV1,
-            new JsonObject { ["configuredWorkers"] = _configuredWorkers.DeepClone(), ["canManageWorkers"] = !_readOnly },
+            new JsonObject { ["configuredWorkers"] = _configuredWorkers.DeepClone(), ["canManageWorkers"] = writable },
             token),
-        ["humanWaits"] = HumanWaitsAsync,
+        ["humanWaits"] = (_, _, token) => HumanWaitsAsync(writable, token),
         ["events"] = (input, _, token) =>
             ResultAsync(DashboardSqlCatalogue.DashboardEventsV1, With(input, ("redactErrorStacks", _redactErrorStacks)), token),
         ["eventDetail"] = async (input, _, token) => Found(
             await ResultAsync(
                 DashboardSqlCatalogue.DashboardEventDetailV1, With(input, ("redactErrorStacks", _redactErrorStacks)), token).ConfigureAwait(false),
             "Event not found"),
-        ["taskDetail"] = TaskDetailAsync,
+        ["taskDetail"] = (input, _, token) => TaskDetailAsync(input, writable, token),
 
         // Task detail withholds a large checkpoint value, payload, or result and reports its size,
         // so an operator opens that one value with these two procedures.
@@ -113,7 +115,7 @@ internal sealed class Backend
             Found(await ResultAsync(DashboardSqlCatalogue.DashboardCheckpointValueV1, input, token).ConfigureAwait(false), "Checkpoint not found"),
         ["taskValue"] = async (input, _, token) =>
             Found(await ResultAsync(DashboardSqlCatalogue.DashboardTaskValueV1, input, token).ConfigureAwait(false), "Task not found"),
-        ["settings"] = SettingsAsync,
+        ["settings"] = (_, _, token) => SettingsAsync(writable, token),
         ["system"] = SystemAsync,
 
         // The SQL function applies each default, truncates and clamps each number, and reports it.
@@ -145,7 +147,7 @@ internal sealed class Backend
         // from the TypeScript server, so every backend answers them with the same JSON.
         ["taskGroups"] = (input, _, token) => SharedAsync("taskGroups", V1.TaskGroups, input, token),
         ["taskGroupDetail"] = async (input, _, token) => Found(
-            await SharedAsync("taskGroupDetail", V1.TaskGroupDetail, With(input, ("canCancel", !_readOnly)), token).ConfigureAwait(false),
+            await SharedAsync("taskGroupDetail", V1.TaskGroupDetail, With(input, ("canCancel", writable)), token).ConfigureAwait(false),
             "Task group not found"),
         ["cancelTaskGroup"] = CancelTaskGroupAsync,
     };
@@ -175,7 +177,7 @@ internal sealed class Backend
         return query;
     }
 
-    private async Task<string?> QueuesAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    private async Task<string?> QueuesAsync(bool writable, CancellationToken cancellationToken)
     {
         var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
         var result = await _statements.ReadResultAsync(
@@ -189,7 +191,6 @@ internal sealed class Backend
         }
 
         // This host provides every queue mutation, so writable mode alone sets the flags.
-        var writable = !_readOnly;
         page["canPause"] = writable;
         page["canPurge"] = writable;
         page["canSetTier"] = writable;
@@ -197,12 +198,12 @@ internal sealed class Backend
         return Write(page);
     }
 
-    private async Task<string?> SettingsAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    private async Task<string?> SettingsAsync(bool writable, CancellationToken cancellationToken)
     {
         var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
         return await ResultAsync(
             DashboardSqlCatalogue.DashboardSettingsV1,
-            new JsonObject { ["writable"] = !_readOnly, ["settingsController"] = true, ["health"] = health },
+            new JsonObject { ["writable"] = writable, ["settingsController"] = true, ["health"] = health },
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -214,22 +215,22 @@ internal sealed class Backend
         return await ResultAsync(DashboardSqlCatalogue.DashboardSystemV1, query, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string?> HumanWaitsAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    private async Task<string?> HumanWaitsAsync(bool writable, CancellationToken cancellationToken)
     {
         var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
         return await ResultAsync(
             DashboardSqlCatalogue.DashboardHumanWaitsV1,
-            new JsonObject { ["canComplete"] = !_readOnly, ["canSignal"] = !_readOnly, ["health"] = health },
+            new JsonObject { ["canComplete"] = writable, ["canSignal"] = writable, ["health"] = health },
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<string?> TaskDetailAsync(JsonObject input, string actor, CancellationToken cancellationToken)
+    private async Task<string?> TaskDetailAsync(JsonObject input, bool writable, CancellationToken cancellationToken)
     {
         var health = await QueueHealthAsync(cancellationToken).ConfigureAwait(false);
         // The host has already dropped each input key that the request schema does not declare, so
         // only the host option sets redactErrorStacks.
         var query = With(
-            input, ("canSignal", !_readOnly), ("canCompleteHumanWait", !_readOnly), ("redactErrorStacks", _redactErrorStacks));
+            input, ("canSignal", writable), ("canCompleteHumanWait", writable), ("redactErrorStacks", _redactErrorStacks));
         query["health"] = health;
         return Found(await ResultAsync(DashboardSqlCatalogue.DashboardTaskDetailV1, query, cancellationToken).ConfigureAwait(false), "Task not found");
     }

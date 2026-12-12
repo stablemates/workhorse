@@ -97,6 +97,8 @@ export interface DashboardHostOptions {
    */
   statementTimeoutMs?: number;
   auditActor?: string;
+  /** Only these verified actors can use controls on a writable host. Requires `authorize`. */
+  adminActors?: readonly string[];
   /** Trusted host-owned ES modules loaded before the dashboard browser entry. */
   browserModules?: readonly string[];
   /**
@@ -413,14 +415,14 @@ function readOnlyMutation(): Response {
   );
 }
 
-function rpcNotFound(): Response {
+function rpcNotFound(message = "Not Found"): Response {
   return Response.json(
     {
       json: {
         defined: false,
         code: "NOT_FOUND",
         status: 404,
-        message: "Not Found",
+        message,
       },
     },
     { status: 404 },
@@ -559,6 +561,18 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
   if (Boolean(options.authorize) === Boolean(options.singleAdmin)) {
     throw new TypeError("Configure exactly one dashboard authorization mode");
   }
+  if (
+    options.adminActors !== undefined &&
+    (!options.authorize || !Array.isArray(options.adminActors))
+  ) {
+    throw new TypeError("Dashboard adminActors requires an array and an authorize callback");
+  }
+  const adminActors = options.adminActors === undefined ? undefined : new Set(options.adminActors);
+  for (const actor of adminActors ?? []) {
+    if (typeof actor !== "string" || !/[!-\u{10ffff}]/u.test(actor)) {
+      throw new TypeError("Dashboard adminActors must contain nonblank actor names");
+    }
+  }
   if (Boolean(options.database) === Boolean(options.workspaces)) {
     throw new TypeError("Configure exactly one of a dashboard database or dashboard workspaces");
   }
@@ -692,6 +706,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
     url: URL,
     authenticatedActor: string,
     workspace: HostWorkspace,
+    operator: DashboardOperator,
   ): Promise<Response> {
     const template = options.dev ? await options.dev.readTemplate() : await readPackagedTemplate();
     const nonce = randomBytes(16).toString("base64");
@@ -706,7 +721,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         authentication: singleAdmin
           ? { loginUrl: `${path}/login`, logoutUrl: `${path}/logout` }
           : null,
-        demoTools: Boolean(workspace.operator.enqueueTest),
+        demoTools: Boolean(operator.enqueueTest),
         workspaces: await authorizedWorkspaceLinks(request, workspace),
         workspace: workspace.name,
       },
@@ -769,6 +784,9 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         typeof authorization === "object"
           ? authorization.actor
           : (options.auditActor ?? "dashboard");
+      if (adminActors !== undefined && typeof authenticatedActor !== "string") {
+        return Response.json({ error: "Forbidden" }, { status: 403 });
+      }
 
       if (!workspace) {
         // The redirect names the default workspace, so a foreign page must not read it either.
@@ -785,6 +803,13 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         return Response.json({ error: "Unknown dashboard workspace" }, { status: 404 });
       }
       const basePath = workspace.basePath;
+      const operator: DashboardOperator =
+        adminActors !== undefined &&
+        (typeof authorization !== "object" ||
+          !adminActors.has(authenticatedActor) ||
+          workspace.operator.mode !== "writable")
+          ? { mode: "read-only" }
+          : workspace.operator;
 
       workspace.compatibility ??= assertSchemaCompatible(workspace.queryable, {
         caller: "dashboard",
@@ -820,14 +845,26 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         // The oRPC matcher ignores the method, and the demo's operator throttles count only POST
         // as a mutation, so any other method must be refused before it can reach a procedure.
         if (request.method !== "POST") return methodNotSupported();
-        const rejection = isDashboardMutation(procedure)
+        const mutation = isDashboardMutation(procedure);
+        const rejection = mutation
           ? rejectCrossOriginMutation(request)
           : rejectCrossOriginRead(request);
         if (rejection) return rejection;
         const startedAt = performance.now();
         // A read-only host refuses a mutation before it reads the body, as the other six hosts do.
         // So a body that is not JSON, or that holds a number past the double range, gets 403 too.
-        if (isDashboardMutation(procedure) && workspace.operator.mode !== "writable") {
+        if (adminActors !== undefined) {
+          const name = pathname.slice(`${rpcPrefix}/dashboard/`.length);
+          const routes = dashboardRouter.dashboard;
+          if (
+            !pathname.startsWith(`${rpcPrefix}/dashboard/`) ||
+            !Object.hasOwn(routes, name) ||
+            typeof routes[name as keyof typeof routes]["~orpc"].meta.mutation !== "boolean"
+          ) {
+            return rpcNotFound("Procedure not found");
+          }
+        }
+        if (mutation && operator.mode !== "writable") {
           const forbidden = readOnlyMutation();
           logRpcRequest(procedure, performance.now() - startedAt, forbidden.status, workspace.name);
           return forbidden;
@@ -844,7 +881,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
             configuredWorkers: workspace.configuredWorkers,
             environment: workspace.environment,
             maintenanceLoops: workspace.maintenanceLoops,
-            operator: workspace.operator,
+            operator,
             scheduleController: workspace.scheduleController,
             queueController: workspace.queueController,
             taskController: workspace.taskController,
@@ -880,7 +917,7 @@ export function createDashboardHost(options: DashboardHostOptions): DashboardHos
         return new Response(null, { status: 302, headers: { location: `${basePath}/tasks` } });
       }
 
-      return serveApplication(request, url, authenticatedActor, workspace);
+      return serveApplication(request, url, authenticatedActor, workspace, operator);
     },
   };
 }

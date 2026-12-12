@@ -42,7 +42,7 @@ fn text(value: &Value, key: &str) -> String {
 }
 
 fn service(harness: &Value, pool: &Pool, mode: &str) -> DashboardService<Pool> {
-    let read_only = mode == "read-only";
+    let read_only = matches!(mode, "read-only" | "legacy-read-only");
     let actor = text(harness, "authenticatedActor");
     let authorize = dashboard::authorize(move |_parts| {
         let actor = actor.clone();
@@ -52,6 +52,11 @@ fn service(harness: &Value, pool: &Pool, mode: &str) -> DashboardService<Pool> {
     options.path = text(harness, "basePath");
     options.environment = text(harness, "environment");
     options.read_only = read_only;
+    options.admin_actors = match mode {
+        "legacy" | "legacy-read-only" => None,
+        "operator" => Some(vec!["browser-operator".into()]),
+        _ => Some(vec![text(harness, "authenticatedActor")]),
+    };
     options.redact_error_stacks = mode == "redact-error-stacks";
     options.configured_workers = harness["configuredWorkers"]
         .as_array()
@@ -201,6 +206,9 @@ async fn dashboard_satisfies_every_shared_http_scenario() {
     let mut references = References::new();
     let host = service(harness, &pool, "writable");
     let read_only_host = service(harness, &pool, "read-only");
+    let operator_host = service(harness, &pool, "operator");
+    let legacy_host = service(harness, &pool, "legacy");
+    let legacy_read_only_host = service(harness, &pool, "legacy-read-only");
     let redacting_host = service(harness, &pool, "redact-error-stacks");
     let mut failures = Vec::new();
     let mut executed = 0;
@@ -215,6 +223,9 @@ async fn dashboard_satisfies_every_shared_http_scenario() {
             let location = format!("{}/{}", text(scenario, "id"), text(item, "id"));
             let selected = match item.get("mode").and_then(Value::as_str) {
                 Some("read-only") => &read_only_host,
+                Some("operator") => &operator_host,
+                Some("legacy") => &legacy_host,
+                Some("legacy-read-only") => &legacy_read_only_host,
                 Some("redact-error-stacks") => &redacting_host,
                 _ => &host,
             };

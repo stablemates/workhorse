@@ -56,27 +56,7 @@ import run.workhorse.internal.SdkVersion;
  * no transaction. The filter is blocking and uses no asynchronous servlet API.
  */
 public final class Dashboard implements Filter {
-  private static final Set<String> MUTATIONS =
-      Set.of(
-          "enqueueTest",
-          "setSchedulePaused",
-          "setQueuePaused",
-          "purgeQueue",
-          "setQueueTier",
-          "setQueueHistory",
-          "setWorkerPaused",
-          "overrideMaintenancePolicy",
-          "revertMaintenancePolicy",
-          "overrideRetentionPolicy",
-          "revertRetentionPolicy",
-          "runTaskNow",
-          "cancelTask",
-          "signalTask",
-          "completeHumanWait",
-          "redriveTask",
-          "redriveDeadLetters",
-          "previewRedriveDeadLetters",
-          "cancelTaskGroup");
+  private static final Set<String> MUTATIONS = Set.copyOf(V1.MUTATIONS);
   private static final Set<String> OPTIONAL_MUTATIONS = Set.of("enqueueTest", "setSchedulePaused");
   private static final Map<String, String> CONTENT_TYPES =
       Map.of(
@@ -137,6 +117,8 @@ public final class Dashboard implements Filter {
   private final DashboardAuthorizer authorize;
   private final String auditActor;
   private final boolean readOnly;
+  private final @Nullable Set<String> adminActors;
+  private final Map<String, Backend.Procedure> restrictedReads;
   private final List<String> browserModules;
   private final Map<String, Backend.Procedure> builtIns;
   private final Map<String, DashboardProcedure> extensions;
@@ -152,18 +134,18 @@ public final class Dashboard implements Filter {
     this.authorize = builder.authorize;
     this.auditActor = builder.auditActor;
     this.readOnly = builder.readOnly;
+    this.adminActors = builder.adminActors;
     this.browserModules = List.copyOf(builder.browserModules);
     this.codec = builder.codec;
-    Map<String, Backend.Procedure> procedures =
+    Backend backend =
         new Backend(
-                builder.connections,
-                builder.environment,
-                builder.configuredWorkers,
-                builder.maintenanceLoops,
-                builder.readOnly,
-                builder.statementTimeout,
-                builder.redactErrorStacks)
-            .procedures();
+            builder.connections,
+            builder.environment,
+            builder.configuredWorkers,
+            builder.maintenanceLoops,
+            builder.readOnly,
+            builder.statementTimeout,
+            builder.redactErrorStacks);
     Map<String, DashboardProcedure> added = new HashMap<>(builder.procedures);
     if (builder.enqueueTest != null) {
       added.put("enqueueTest", builder.enqueueTest);
@@ -171,9 +153,15 @@ public final class Dashboard implements Filter {
     if (builder.setSchedulePaused != null) {
       added.put("setSchedulePaused", builder.setSchedulePaused);
     }
-    procedures.keySet().removeAll(added.keySet());
-    this.builtIns = Map.copyOf(procedures);
     this.extensions = Map.copyOf(added);
+    this.builtIns = builtIns(backend, readOnly);
+    this.restrictedReads = adminActors == null || readOnly ? builtIns : builtIns(backend, true);
+  }
+
+  private Map<String, Backend.Procedure> builtIns(Backend backend, boolean restricted) {
+    Map<String, Backend.Procedure> procedures = backend.procedures(restricted);
+    procedures.keySet().removeAll(extensions.keySet());
+    return Map.copyOf(procedures);
   }
 
   /**
@@ -247,6 +235,11 @@ public final class Dashboard implements Filter {
       case DashboardAuthorization.Allow allow -> actor = auditActor;
       case DashboardAuthorization.Principal principal -> actor = principal.actor();
     }
+    boolean restricted =
+        adminActors != null
+            && (readOnly
+                || !(authorization instanceof DashboardAuthorization.Principal)
+                || !adminActors.contains(actor));
 
     Reply refusal = assertCompatible();
     if (refusal != null) {
@@ -264,9 +257,9 @@ public final class Dashboard implements Filter {
       return asset(path.substring(basePath.length() + 1));
     }
     if (path.startsWith(rpcPrefix)) {
-      return rpc(request, path.substring(rpcPrefix.length()), actor);
+      return rpc(request, path.substring(rpcPrefix.length()), actor, restricted);
     }
-    return application(context, actor);
+    return application(context, actor, restricted);
   }
 
   /** A refusal is not cached, so the dashboard recovers once an operator migrates the schema. */
@@ -300,7 +293,8 @@ public final class Dashboard implements Filter {
     }
   }
 
-  private Reply rpc(HttpServletRequest request, String procedure, String actor) throws IOException {
+  private Reply rpc(HttpServletRequest request, String procedure, String actor, boolean restricted)
+      throws IOException {
     if (!"POST".equals(request.getMethod())) {
       Reply refused = rpcError(405, "METHOD_NOT_SUPPORTED", "Method Not Supported", null);
       // RFC 9110 requires the Allow header on a 405 answer, as the TypeScript host sends it.
@@ -314,11 +308,14 @@ public final class Dashboard implements Filter {
       if (!sameOrigin(request)) {
         return json(403, Map.of("error", "A same-origin mutation request is required"));
       }
-      if (readOnly) {
+      if (readOnly || restricted) {
         return rpcError(403, "FORBIDDEN", "This dashboard is read-only", null);
       }
     }
-    Backend.Procedure builtIn = builtIns.get(procedure);
+    if (adminActors != null && !V1.PROCEDURES.contains(procedure)) {
+      return rpcError(404, "NOT_FOUND", "Procedure not found", null);
+    }
+    Backend.Procedure builtIn = (restricted ? restrictedReads : builtIns).get(procedure);
     DashboardProcedure extension = extensions.get(procedure);
     if (builtIn == null && extension == null) {
       if (OPTIONAL_MUTATIONS.contains(procedure)) {
@@ -630,14 +627,14 @@ public final class Dashboard implements Filter {
                 Objects.requireNonNullElse(request.getHeader("Host"), ""), request.getScheme()));
   }
 
-  private Reply application(String context, String actor) {
+  private Reply application(String context, String actor, boolean restricted) {
     Map<String, @Nullable Object> config = new LinkedHashMap<>();
     config.put("basePath", context + basePath);
     config.put("rpcUrl", context + basePath + "/rpc");
     config.put("auditActor", actor);
     config.put("workhorseVersion", version());
     config.put("authentication", null);
-    config.put("demoTools", extensions.containsKey("enqueueTest"));
+    config.put("demoTools", !restricted && extensions.containsKey("enqueueTest"));
     config.put("workspaces", List.of());
     config.put("workspace", null);
     StringBuilder modules = new StringBuilder();
@@ -845,6 +842,7 @@ public final class Dashboard implements Filter {
     private String environment = "development";
     private String auditActor = "dashboard";
     private boolean readOnly;
+    private @Nullable Set<String> adminActors;
     private List<String> browserModules = List.of();
     private List<String> configuredWorkers = List.of();
     private Map<String, @Nullable Object> maintenanceLoops = Map.of("tickIntervalMs", 1000L);
@@ -887,6 +885,15 @@ public final class Dashboard implements Filter {
     /** Refuses every control, and tells the browser to offer none. */
     public Builder readOnly(boolean readOnly) {
       this.readOnly = readOnly;
+      return this;
+    }
+
+    /** Limits controls on a writable host to these verified actors. An empty list allows none. */
+    public Builder adminActors(List<String> actors) {
+      if (actors.stream().anyMatch(actor -> actor.trim().isEmpty())) {
+        throw new IllegalArgumentException("Dashboard admin actors must be nonblank");
+      }
+      this.adminActors = Set.copyOf(actors);
       return this;
     }
 

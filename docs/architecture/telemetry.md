@@ -1877,6 +1877,9 @@ The embedded SDK hosts read at most 2,097,152 bytes (`2 << 20`) of an RPC reques
 Only the TypeScript host writes these two records. `createDashboardHost` records the status and
 duration of a matched RPC. The other hosts log [specific failures](#log-content-limits) instead of
 each HTTP result. A signal conflict gives HTTP 200 and counts as a completed RPC.
+The TypeScript host also logs `workhorse.dashboard.rpc_failed` at Error when it refuses a
+read-only mutation with 403 before reading the body. This includes a role refusal. The record has
+no role attribute. The early 404 for an unknown procedure with roles on does not emit this record.
 
 | Event                               | Severity and condition                                                  |
 | ----------------------------------- | ----------------------------------------------------------------------- |

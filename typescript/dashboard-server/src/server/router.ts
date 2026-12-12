@@ -142,7 +142,7 @@ const boundedRead = os
     }
   });
 
-const procedure = os
+const baseProcedure = os
   .$context<DashboardRpcContext>()
   .$meta<DashboardProcedureMeta>({})
   .use(boundedRead);
@@ -156,7 +156,8 @@ const mutationAuthorization = os
     refuseNumbersPastDoubleRange(input);
     return next();
   });
-const mutationProcedure = procedure.meta({ mutation: true }).use(mutationAuthorization);
+const readProcedure = baseProcedure.meta({ mutation: false });
+const mutationProcedure = baseProcedure.meta({ mutation: true }).use(mutationAuthorization);
 
 /**
  * The refusal for a mutation that a writable host does not provide, because it wires no controller
@@ -640,9 +641,9 @@ function redrivePage(action: "redriveDeadLetters" | "previewRedriveDeadLetters")
 
 export const dashboardRouter = {
   dashboard: {
-    meta: procedure.handler(({ context }) => ({ environment: context.environment })),
-    taskCounts: procedure.handler(({ context }) => readDashboardTaskCounts(context.database)),
-    tasks: procedure
+    meta: readProcedure.handler(({ context }) => ({ environment: context.environment })),
+    taskCounts: readProcedure.handler(({ context }) => readDashboardTaskCounts(context.database)),
+    tasks: readProcedure
       .input(tasksInput)
       .handler(({ context, input }) =>
         readDashboardTasks(
@@ -653,7 +654,7 @@ export const dashboardRouter = {
             Boolean(context.taskController?.completeHumanWait),
         ),
       ),
-    tasksCursor: procedure
+    tasksCursor: readProcedure
       .input(tasksCursorInput)
       .handler(({ context, input }) =>
         readDashboardTasksCursor(
@@ -664,12 +665,12 @@ export const dashboardRouter = {
             Boolean(context.taskController?.completeHumanWait),
         ),
       ),
-    taskFacets: procedure
+    taskFacets: readProcedure
       .input(taskFacetsInput)
       .handler(({ context, input }) =>
         readDashboardTaskFacets(context.database, context.configuredWorkers, input?.facet ?? null),
       ),
-    activity: procedure
+    activity: readProcedure
       .input(activityInput)
       .handler(({ context, input }) =>
         readDashboardActivity(
@@ -682,12 +683,12 @@ export const dashboardRouter = {
           input.worker,
         ),
       ),
-    events: procedure
+    events: readProcedure
       .input(eventsInput)
       .handler(({ context, input }) =>
         readDashboardEvents(context.database, input, context.redactErrorStacks),
       ),
-    eventDetail: procedure.input(eventDetailInput).handler(async ({ context, input }) => {
+    eventDetail: readProcedure.input(eventDetailInput).handler(async ({ context, input }) => {
       const detail = await readDashboardEventDetail(
         context.database,
         input,
@@ -696,10 +697,10 @@ export const dashboardRouter = {
       if (!detail) throw new ORPCError("NOT_FOUND", { message: "Event not found" });
       return detail;
     }),
-    cron: procedure.handler(({ context }) =>
+    cron: readProcedure.handler(({ context }) =>
       readDashboardCron(context.database, context.maintenanceLoops),
     ),
-    queues: procedure.handler(({ context }) => {
+    queues: readProcedure.handler(({ context }) => {
       const writable = context.operator.mode === "writable";
       const controller = context.queueController;
       return readDashboardQueues(context.database, context.readQueueHealth, {
@@ -709,7 +710,7 @@ export const dashboardRouter = {
         canSetHistory: writable && Boolean(controller?.setQueueHistory),
       });
     }),
-    system: procedure
+    system: readProcedure
       .input(systemInput)
       .handler(({ context, input }) =>
         readDashboardSystem(
@@ -718,7 +719,7 @@ export const dashboardRouter = {
           context.readQueueHealth,
         ),
       ),
-    workers: procedure.handler(({ context }) => {
+    workers: readProcedure.handler(({ context }) => {
       const canManageWorkers =
         context.operator.mode === "writable" && Boolean(context.workerController?.setWorkerPaused);
       return readDashboardWorkers(context.database, context.configuredWorkers, canManageWorkers);
@@ -727,10 +728,10 @@ export const dashboardRouter = {
      * The statistics export: the rolling statistics and the current settings of the database as one
      * read-only document, for analysis outside Workhorse.
      */
-    statsExport: procedure
+    statsExport: readProcedure
       .input(statsExportInput)
       .handler(({ context, input }) => readDashboardStatsExport(context.database, input)),
-    settings: procedure.handler(({ context }) =>
+    settings: readProcedure.handler(({ context }) =>
       readDashboardSettings(
         context.database,
         context.operator.mode === "writable",
@@ -738,10 +739,10 @@ export const dashboardRouter = {
         context.readQueueHealth,
       ),
     ),
-    previewRetentionPolicy: procedure
+    previewRetentionPolicy: readProcedure
       .input(z.object({ definition: retentionDefinition }))
       .handler(({ context, input }) => context.admin.previewRetentionPolicy(input.definition)),
-    taskDetail: procedure.input(taskDetailInput).handler(async ({ context, input }) => {
+    taskDetail: readProcedure.input(taskDetailInput).handler(async ({ context, input }) => {
       const detail = await readDashboardTaskDetail(
         context.database,
         input.id,
@@ -761,11 +762,17 @@ export const dashboardRouter = {
      * Task detail reports the size of a value too large to carry inline and withholds it, so the
      * drawer opens one value when an operator asks for it rather than every value on every open.
      */
-    checkpointValue: procedure.input(checkpointValueInput).handler(async ({ context, input }) => {
-      const checkpoint = await readDashboardCheckpointValue(context.database, input.id, input.name);
-      if (!checkpoint) throw new ORPCError("NOT_FOUND", { message: "Checkpoint not found" });
-      return checkpoint;
-    }),
+    checkpointValue: readProcedure
+      .input(checkpointValueInput)
+      .handler(async ({ context, input }) => {
+        const checkpoint = await readDashboardCheckpointValue(
+          context.database,
+          input.id,
+          input.name,
+        );
+        if (!checkpoint) throw new ORPCError("NOT_FOUND", { message: "Checkpoint not found" });
+        return checkpoint;
+      }),
     /**
      * One task's whole stored payload or result, read on its own.
      *
@@ -773,12 +780,12 @@ export const dashboardRouter = {
      * megabyte payload is transferred when an operator asks to see it rather than every time they
      * open the task.
      */
-    taskValue: procedure.input(taskValueInput).handler(async ({ context, input }) => {
+    taskValue: readProcedure.input(taskValueInput).handler(async ({ context, input }) => {
       const value = await readDashboardTaskValue(context.database, input.id, input.kind);
       if (!value) throw new ORPCError("NOT_FOUND", { message: "Task not found" });
       return value;
     }),
-    humanWaits: procedure.handler(({ context }) =>
+    humanWaits: readProcedure.handler(({ context }) =>
       readDashboardHumanWaits(
         context.database,
         context.admin,
@@ -788,22 +795,25 @@ export const dashboardRouter = {
       ),
     ),
     /** One page of task groups (ADR 0095), newest first, with an optional state filter. */
-    taskGroups: procedure
+    taskGroups: readProcedure
       .input(taskGroupsInput)
       .handler(({ context, input }) => readDashboardTaskGroups(context.database, input)),
     /**
      * One task group with its progress counts, one page of its member tasks, its callbacks, and
      * its newest events.
      */
-    taskGroupDetail: procedure.input(taskGroupDetailInput).handler(async ({ context, input }) => {
-      const detail = await readDashboardTaskGroupDetail(context.database, {
-        ...input,
-        canCancel:
-          context.operator.mode === "writable" && Boolean(context.taskController?.cancelTaskGroup),
-      });
-      if (!detail) throw new ORPCError("NOT_FOUND", { message: "Task group not found" });
-      return detail;
-    }),
+    taskGroupDetail: readProcedure
+      .input(taskGroupDetailInput)
+      .handler(async ({ context, input }) => {
+        const detail = await readDashboardTaskGroupDetail(context.database, {
+          ...input,
+          canCancel:
+            context.operator.mode === "writable" &&
+            Boolean(context.taskController?.cancelTaskGroup),
+        });
+        if (!detail) throw new ORPCError("NOT_FOUND", { message: "Task group not found" });
+        return detail;
+      }),
     enqueueTest: mutationProcedure.input(enqueueTestInput).handler(async ({ context, input }) => {
       if (!context.operator.enqueueTest) {
         throw actionUnavailable("enqueueTest");

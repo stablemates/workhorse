@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	workhorse "github.com/stablemates/workhorse/go"
 )
@@ -86,6 +87,8 @@ type HandlerOptions struct {
 
 type handler struct {
 	options                HandlerOptions
+	adminActors            map[string]bool
+	readOnlyProcedures     map[string]Procedure
 	basePath               string
 	allowedHosts           map[string]bool
 	skipCompatibilityCheck bool
@@ -98,16 +101,6 @@ type handler struct {
 	// uses several statements in one transaction there, and a statement of another request must
 	// not run inside it. It is nil for a pool or a database/sql database.
 	procedureMu *sync.Mutex
-}
-
-var mutations = map[string]bool{
-	"enqueueTest": true, "setSchedulePaused": true, "setQueuePaused": true,
-	"purgeQueue": true, "setQueueTier": true, "setQueueHistory": true,
-	"setWorkerPaused": true, "overrideMaintenancePolicy": true,
-	"revertMaintenancePolicy": true, "overrideRetentionPolicy": true,
-	"revertRetentionPolicy": true, "runTaskNow": true, "cancelTask": true,
-	"signalTask": true, "completeHumanWait": true,
-	"redriveTask": true, "redriveDeadLetters": true, "previewRedriveDeadLetters": true, "cancelTaskGroup": true,
 }
 
 var optionalMutations = map[string]bool{
@@ -134,9 +127,26 @@ func NewHandler(options HandlerOptions) (http.Handler, error) {
 	return newHandler(options, false)
 }
 
+// NewHandlerWithAdminActors limits controls on a writable host to the verified actors in the list.
+// An empty or nil list gives read-only access to everyone. NewHandler keeps the existing rules.
+func NewHandlerWithAdminActors(options HandlerOptions, actors []string) (http.Handler, error) {
+	admins := make(map[string]bool, len(actors))
+	for _, actor := range actors {
+		if !utf8.ValidString(actor) || strings.IndexFunc(actor, func(symbol rune) bool { return symbol > ' ' }) < 0 {
+			return nil, errors.New("dashboard admin actors must be nonblank UTF-8 names")
+		}
+		admins[actor] = true
+	}
+	return buildHandler(options, false, admins)
+}
+
 // newHandler builds the handler. skipCompatibilityCheck is reserved for this package's transport
 // tests, whose executor cannot reach PostgreSQL; a caller-facing handler always runs the check.
 func newHandler(options HandlerOptions, skipCompatibilityCheck bool) (http.Handler, error) {
+	return buildHandler(options, skipCompatibilityCheck, nil)
+}
+
+func buildHandler(options HandlerOptions, skipCompatibilityCheck bool, admins map[string]bool) (http.Handler, error) {
 	if options.Executor == nil {
 		return nil, errors.New("dashboard executor is required")
 	}
@@ -161,11 +171,18 @@ func newHandler(options HandlerOptions, skipCompatibilityCheck bool) (http.Handl
 	if options.StatementTimeout == 0 {
 		options.StatementTimeout = DefaultStatementTimeout
 	}
-	builtins := (&backend{executor: options.Executor, reader: newBoundedReader(options.Executor, options.StatementTimeout), admin: workhorse.NewAdmin(options.Executor), environment: options.Environment, configuredWorkers: options.ConfiguredWorkers, readOnly: options.ReadOnly, redactErrorStacks: options.RedactErrorStacks, maintenanceLoops: options.MaintenanceLoops}).procedures()
-	for name, procedure := range options.Procedures {
-		builtins[name] = procedure
+	procedures := func(readOnly bool) map[string]Procedure {
+		builtins := (&backend{executor: options.Executor, reader: newBoundedReader(options.Executor, options.StatementTimeout), admin: workhorse.NewAdmin(options.Executor), environment: options.Environment, configuredWorkers: options.ConfiguredWorkers, readOnly: readOnly, redactErrorStacks: options.RedactErrorStacks, maintenanceLoops: options.MaintenanceLoops}).procedures()
+		for name, procedure := range options.Procedures {
+			builtins[name] = procedure
+		}
+		return builtins
 	}
-	options.Procedures = builtins
+	var readOnlyProcedures map[string]Procedure
+	if admins != nil && !options.ReadOnly {
+		readOnlyProcedures = procedures(true)
+	}
+	options.Procedures = procedures(options.ReadOnly)
 	var allowedHosts map[string]bool
 	if len(options.AllowedHosts) > 0 {
 		allowedHosts = make(map[string]bool, len(options.AllowedHosts))
@@ -182,7 +199,7 @@ func newHandler(options HandlerOptions, skipCompatibilityCheck bool) (http.Handl
 	if singleConnection(options.Executor) {
 		procedureMu = &sync.Mutex{}
 	}
-	return &handler{options: options, basePath: normalizePath(options.Path), allowedHosts: allowedHosts, skipCompatibilityCheck: skipCompatibilityCheck, procedureMu: procedureMu}, nil
+	return &handler{options: options, basePath: normalizePath(options.Path), allowedHosts: allowedHosts, skipCompatibilityCheck: skipCompatibilityCheck, procedureMu: procedureMu, adminActors: admins, readOnlyProcedures: readOnlyProcedures}, nil
 }
 
 // canonicalHost lowercases a host[:port] and drops the scheme's default port, so one address has
@@ -227,6 +244,7 @@ func (host *handler) ServeHTTP(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	actor := authorization.Principal.Actor
+	restricted := host.adminActors != nil && (host.options.ReadOnly || !host.adminActors[actor])
 	if err := host.assertCompatible(request.Context()); err != nil {
 		var refusal *workhorse.CompatibilityError
 		message := unverifiedCompatibility
@@ -258,10 +276,10 @@ func (host *handler) ServeHTTP(response http.ResponseWriter, request *http.Reque
 		return
 	}
 	if strings.HasPrefix(pathname, rpcPrefix) {
-		host.serveRPC(response, request, strings.TrimPrefix(pathname, rpcPrefix), actor)
+		host.serveRPC(response, request, strings.TrimPrefix(pathname, rpcPrefix), actor, restricted)
 		return
 	}
-	host.serveApplication(response, actor)
+	host.serveApplication(response, actor, restricted)
 }
 
 func (host *handler) owns(pathname string) bool {
@@ -287,7 +305,7 @@ func (host *handler) assertCompatible(ctx context.Context) error {
 	return nil
 }
 
-func (host *handler) serveRPC(response http.ResponseWriter, request *http.Request, name, actor string) {
+func (host *handler) serveRPC(response http.ResponseWriter, request *http.Request, name, actor string, restricted bool) {
 	if request.Method != http.MethodPost {
 		response.Header().Set("Allow", http.MethodPost)
 		writeRPCError(response, http.StatusMethodNotAllowed, "METHOD_NOT_SUPPORTED", "Method Not Supported")
@@ -302,12 +320,19 @@ func (host *handler) serveRPC(response http.ResponseWriter, request *http.Reques
 			writeJSON(response, http.StatusForbidden, map[string]any{"error": "A same-origin mutation request is required"})
 			return
 		}
-		if host.options.ReadOnly {
+		if host.options.ReadOnly || restricted {
 			writeRPCError(response, http.StatusForbidden, "FORBIDDEN", "This dashboard is read-only")
 			return
 		}
 	}
+	if _, known := inputSchemas[name]; host.adminActors != nil && !known {
+		writeRPCError(response, http.StatusNotFound, "NOT_FOUND", "Procedure not found")
+		return
+	}
 	procedure := host.options.Procedures[name]
+	if restricted && host.readOnlyProcedures != nil {
+		procedure = host.readOnlyProcedures[name]
+	}
 	if procedure == nil {
 		if optionalMutations[name] {
 			writeRPCError(response, http.StatusForbidden, "FORBIDDEN", "This dashboard host does not provide the "+name+" action")
@@ -537,7 +562,7 @@ func sameOrigin(request *http.Request) bool {
 	return canonicalHost(parsed.Host, parsed.Scheme) == canonicalHost(request.Host, scheme)
 }
 
-func (host *handler) serveApplication(response http.ResponseWriter, actor string) {
+func (host *handler) serveApplication(response http.ResponseWriter, actor string, restricted bool) {
 	assets, err := host.bundle()
 	if err != nil {
 		// The error can name a file of the bundle, so it stays in the log.
@@ -552,7 +577,7 @@ func (host *handler) serveApplication(response http.ResponseWriter, actor string
 		"auditActor":       actor,
 		"workhorseVersion": workhorse.Version,
 		"authentication":   nil,
-		"demoTools":        host.options.Procedures["enqueueTest"] != nil,
+		"demoTools":        !restricted && host.options.Procedures["enqueueTest"] != nil,
 		"workspaces":       []any{},
 		"workspace":        nil,
 	}

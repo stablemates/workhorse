@@ -11441,6 +11441,189 @@
               }
             }
           }
+        },
+        {
+          "id": "operator-task-detail-group-member",
+          "procedure": "taskDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "groupMemberTask"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [
+                  "conformance"
+                ],
+                "group": {
+                  "id": {
+                    "$ref": "taskGroup"
+                  },
+                  "state": "sealed",
+                  "position": 1
+                },
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "conformance-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "8"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "succeeded",
+                    "attempt": 1,
+                    "details": {
+                      "fence_token": "8"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": {
+                    "error": null,
+                    "state": "succeeded",
+                    "result": {
+                      "ok": true
+                    },
+                    "attempt": 1,
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "resultBytes": 12,
+                    "resultOmitted": false
+                  },
+                  "runtime": null
+                },
+                "payload": {
+                  "member": 1
+                },
+                "attempts": [
+                  {
+                    "error": null,
+                    "attempt": 1,
+                    "outcome": "succeeded",
+                    "workerId": "conformance-worker",
+                    "claimedAt": {
+                      "$type": "timestamp"
+                    },
+                    "elapsedMs": {
+                      "$type": "number"
+                    },
+                    "startedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durationMs": {
+                      "$type": "number"
+                    },
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "executionMs": {
+                      "$type": "number"
+                    }
+                  }
+                ],
+                "identity": {
+                  "id": {
+                    "$ref": "groupMemberTask"
+                  },
+                  "type": "conformance.group-member",
+                  "queue": "conformance-groups",
+                  "state": "succeeded",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": false,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "featureHints": {
+                  "groupId": {
+                    "$ref": "taskGroup"
+                  }
+                },
+                "payloadBytes": 13,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
         }
       ]
     },
@@ -12455,6 +12638,1333 @@
             "status": 421,
             "body": {
               "error": "Misdirected Request"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "operator-access",
+      "exchanges": [
+        {
+          "id": "operator-meta",
+          "procedure": "meta",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-taskCounts",
+          "procedure": "taskCounts",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-tasks",
+          "procedure": "tasks",
+          "mode": "operator",
+          "request": {
+            "json": {}
+          },
+          "coerce": {
+            "body.json.page": "any",
+            "body.json.sort": "any",
+            "body.json.tags": "any",
+            "body.json.count": "any",
+            "body.json.tasks": "any",
+            "body.json.total": "any",
+            "body.json.filter": "any",
+            "body.json.hasMore": "any",
+            "body.json.pageSize": "any",
+            "body.json.capturedAt": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": {
+                  "$type": "any"
+                },
+                "sort": {
+                  "$type": "any"
+                },
+                "tags": {
+                  "$type": "any"
+                },
+                "count": {
+                  "$type": "any"
+                },
+                "queue": null,
+                "tasks": {
+                  "$type": "any"
+                },
+                "total": {
+                  "$type": "any"
+                },
+                "filter": {
+                  "$type": "any"
+                },
+                "search": null,
+                "worker": null,
+                "hasMore": {
+                  "$type": "any"
+                },
+                "pageSize": {
+                  "$type": "any"
+                },
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "any"
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-tasksCursor",
+          "procedure": "tasksCursor",
+          "mode": "operator",
+          "request": {
+            "json": {}
+          },
+          "coerce": {
+            "body.json.page": "any",
+            "body.json.sort": "any",
+            "body.json.tags": "any",
+            "body.json.count": "any",
+            "body.json.tasks": "any",
+            "body.json.filter": "any",
+            "body.json.pageSize": "any",
+            "body.json.capturedAt": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": {
+                  "$type": "any"
+                },
+                "sort": {
+                  "$type": "any"
+                },
+                "tags": {
+                  "$type": "any"
+                },
+                "count": {
+                  "$type": "any"
+                },
+                "queue": null,
+                "tasks": {
+                  "$type": "any"
+                },
+                "total": null,
+                "filter": {
+                  "$type": "any"
+                },
+                "search": null,
+                "worker": null,
+                "pageSize": {
+                  "$type": "any"
+                },
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "any"
+                },
+                "nextCursor": null,
+                "previousCursor": null,
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-taskFacets",
+          "procedure": "taskFacets",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-activity",
+          "procedure": "activity",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "period": "1h",
+              "groupBy": "task"
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-events",
+          "procedure": "events",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "window": "1h",
+              "pageSize": 25
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-eventDetail",
+          "procedure": "eventDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "eventDetailId"
+              }
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-cron",
+          "procedure": "cron",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-queues",
+          "procedure": "queues",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json.queues": "any",
+            "body.json.budgets": "any",
+            "body.json.capturedAt": "any",
+            "body.json.budgetsCapped": "any",
+            "body.json.rateLimitPoliciesCapped": "any",
+            "body.json.concurrencyPoliciesCapped": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "queues": {
+                  "$type": "any"
+                },
+                "budgets": {
+                  "$type": "any"
+                },
+                "capturedAt": {
+                  "$type": "any"
+                },
+                "budgetsCapped": {
+                  "$type": "any"
+                },
+                "rateLimitPoliciesCapped": {
+                  "$type": "any"
+                },
+                "concurrencyPoliciesCapped": {
+                  "$type": "any"
+                },
+                "canPause": false,
+                "canPurge": false,
+                "canSetTier": false,
+                "canSetHistory": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-system",
+          "procedure": "system",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "window": "1h"
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-workers",
+          "procedure": "workers",
+          "mode": "operator",
+          "request": {},
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "workers": [
+                  {
+                    "id": "conformance-worker",
+                    "pid": 4242,
+                    "paused": false,
+                    "queues": [
+                      "conformance"
+                    ],
+                    "draining": false,
+                    "hostname": "conformance-host",
+                    "startedAt": {
+                      "$type": "timestamp"
+                    },
+                    "lastSeenAt": {
+                      "$type": "timestamp"
+                    },
+                    "registered": true,
+                    "sdkVersion": "1.2.3",
+                    "workerName": "Mail delivery",
+                    "activeSlots": 0,
+                    "activeTasks": 0,
+                    "concurrency": 2,
+                    "sdkLanguage": "conformance-sdk",
+                    "failedAttempts": 3,
+                    "lastHeartbeatAt": {
+                      "$type": "timestamp"
+                    },
+                    "completedAttempts": 6,
+                    "averageExecutionMs": {
+                      "$type": "number"
+                    },
+                    "scheduleNamespaces": [
+                      "conformance"
+                    ]
+                  }
+                ],
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canManageWorkers": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-statsExport",
+          "procedure": "statsExport",
+          "mode": "operator",
+          "request": {
+            "json": {}
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-settings",
+          "procedure": "settings",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json.workers": "any",
+            "body.json.retention": "any",
+            "body.json.capturedAt": "any",
+            "body.json.maintenance": "any",
+            "body.json.recommendationInputs": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "workers": {
+                  "$type": "any"
+                },
+                "editable": false,
+                "retention": {
+                  "$type": "any"
+                },
+                "capturedAt": {
+                  "$type": "any"
+                },
+                "maintenance": {
+                  "$type": "any"
+                },
+                "recommendationInputs": {
+                  "$type": "any"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-previewRetentionPolicy",
+          "procedure": "previewRetentionPolicy",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "definition": {
+                "statisticsRetentionDays": 3
+              }
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-taskDetail",
+          "procedure": "taskDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "succeededTask"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [
+                  "conformance"
+                ],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "conformance-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "1"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "checkpoint_saved",
+                    "attempt": 1,
+                    "details": {
+                      "name": "conformance-step",
+                      "fence_token": "1"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "succeeded",
+                    "attempt": 1,
+                    "details": {
+                      "fence_token": "1"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": {
+                    "error": null,
+                    "state": "succeeded",
+                    "result": {
+                      "ok": true
+                    },
+                    "attempt": 1,
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "resultBytes": 12,
+                    "resultOmitted": false
+                  },
+                  "runtime": null
+                },
+                "payload": {
+                  "step": 1
+                },
+                "attempts": [
+                  {
+                    "error": null,
+                    "attempt": 1,
+                    "outcome": "succeeded",
+                    "workerId": "conformance-worker",
+                    "claimedAt": {
+                      "$type": "timestamp"
+                    },
+                    "elapsedMs": {
+                      "$type": "number"
+                    },
+                    "startedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durationMs": {
+                      "$type": "number"
+                    },
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "executionMs": {
+                      "$type": "number"
+                    }
+                  }
+                ],
+                "identity": {
+                  "id": {
+                    "$ref": "succeededTask"
+                  },
+                  "type": "conformance.succeed",
+                  "queue": "conformance",
+                  "state": "succeeded",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": false,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [
+                  {
+                    "name": "conformance-step",
+                    "value": {
+                      "stage": "prepared"
+                    },
+                    "attempt": 1,
+                    "workerId": "conformance-worker",
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "fenceToken": "1",
+                    "valueBytes": 21,
+                    "valueOmitted": false
+                  }
+                ],
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "featureHints": {
+                  "hasCheckpoints": true
+                },
+                "payloadBytes": 11,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-checkpointValue",
+          "procedure": "checkpointValue",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "succeededTask"
+              },
+              "name": "conformance-step"
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-taskValue",
+          "procedure": "taskValue",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "succeededTask"
+              },
+              "kind": "payload"
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-humanWaits",
+          "procedure": "humanWaits",
+          "mode": "operator",
+          "request": {},
+          "coerce": {
+            "body.json.waits": "any",
+            "body.json.capturedAt": "any",
+            "body.json.diagnostics": "any",
+            "body.json.signalWaits": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "waits": {
+                  "$type": "any"
+                },
+                "canSignal": false,
+                "capturedAt": {
+                  "$type": "any"
+                },
+                "canComplete": false,
+                "diagnostics": {
+                  "$type": "any"
+                },
+                "signalWaits": {
+                  "$type": "any"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-taskGroups",
+          "procedure": "taskGroups",
+          "mode": "operator",
+          "request": {
+            "json": {}
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-taskGroupDetail",
+          "procedure": "taskGroupDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "taskGroup"
+              }
+            }
+          },
+          "coerce": {
+            "body.json.group": "any",
+            "body.json.events": "any",
+            "body.json.members": "any",
+            "body.json.eventsTruncated": "any"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "group": {
+                  "$type": "any"
+                },
+                "events": {
+                  "$type": "any"
+                },
+                "members": {
+                  "$type": "any"
+                },
+                "canCancel": false,
+                "nextAfter": null,
+                "eventsTruncated": {
+                  "$type": "any"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-enqueueTest",
+          "procedure": "enqueueTest",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "kind": "success",
+              "priority": 0,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-setSchedulePaused",
+          "procedure": "setSchedulePaused",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "kind": "user",
+              "namespace": "conformance",
+              "name": "nightly-report",
+              "paused": true,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-setQueuePaused",
+          "procedure": "setQueuePaused",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "conformance-paused",
+              "paused": true,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-purgeQueue",
+          "procedure": "purgeQueue",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "conformance-purge",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-setQueueTier",
+          "procedure": "setQueueTier",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "conformance-tier",
+              "tier": "fast",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-setQueueHistory",
+          "procedure": "setQueueHistory",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "conformance-fast",
+              "recordAttempts": true,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-setWorkerPaused",
+          "procedure": "setWorkerPaused",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "workerId": "conformance-worker",
+              "paused": true,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-overrideMaintenancePolicy",
+          "procedure": "overrideMaintenancePolicy",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "definition": {
+                "historyRetentionLocalTime": "01:30"
+              },
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-revertMaintenancePolicy",
+          "procedure": "revertMaintenancePolicy",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "settings": [
+                "historyRetentionLocalTime"
+              ],
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-overrideRetentionPolicy",
+          "procedure": "overrideRetentionPolicy",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "definition": {
+                "statisticsRetentionDays": 7
+              },
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-revertRetentionPolicy",
+          "procedure": "revertRetentionPolicy",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "settings": [
+                "statisticsRetentionDays"
+              ],
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-runTaskNow",
+          "procedure": "runTaskNow",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-cancelTask",
+          "procedure": "cancelTask",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance cancel",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-signalTask",
+          "procedure": "signalTask",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "name": "approval",
+              "payload": {
+                "approved": true
+              },
+              "idempotencyKey": "conformance-signal",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-completeHumanWait",
+          "procedure": "completeHumanWait",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "name": "review",
+              "result": {
+                "approved": true
+              },
+              "idempotencyKey": "conformance-human",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance exchange",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-redriveTask",
+          "procedure": "redriveTask",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-one"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-redriveDeadLetters",
+          "procedure": "redriveDeadLetters",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": null,
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-previewRedriveDeadLetters",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": null,
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-cancelTaskGroup",
+          "procedure": "cancelTaskGroup",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": "00000000-0000-4000-8000-000000000001",
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance group cancel",
+                "requestId": "conformance-request"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
             }
           }
         }
@@ -15135,6 +16645,80 @@
       ]
     },
     {
+      "id": "operator-request-order",
+      "exchanges": [
+        {
+          "id": "operator-before-parser",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "operator",
+          "request": null,
+          "requestText": "{\"json\":{},\"json\":{}}",
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "origin-before-operator",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "operator",
+          "request": null,
+          "requestText": "{\"json\":{},\"json\":{}}",
+          "origin": "cross",
+          "expect": {
+            "status": 403,
+            "body": {
+              "error": "A same-origin mutation request is required"
+            }
+          }
+        },
+        {
+          "id": "method-before-operator",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "operator",
+          "method": "GET",
+          "origin": "cross",
+          "request": {},
+          "expect": {
+            "status": 405,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "METHOD_NOT_SUPPORTED",
+                "status": 405,
+                "message": "Method Not Supported"
+              }
+            }
+          }
+        },
+        {
+          "id": "admin-reaches-parser",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "writable",
+          "request": null,
+          "requestText": "{\"json\":{},\"json\":{}}",
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "BAD_REQUEST",
+                "status": 400,
+                "message": "Malformed request. Ensure the request body is properly formatted and the 'Content-Type' header is set correctly."
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "mutations",
       "exchanges": [
         {
@@ -16298,6 +17882,75 @@
                 "canCancel": true,
                 "nextAfter": null,
                 "eventsTruncated": false
+              }
+            }
+          }
+        },
+        {
+          "id": "legacy-read-only-preview-redrive-dead-letters",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "legacy-read-only",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": "conformance.redrive.batch",
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "expect": {
+            "status": 403,
+            "body": {
+              "json": {
+                "defined": false,
+                "code": "FORBIDDEN",
+                "status": 403,
+                "message": "This dashboard is read-only"
+              }
+            }
+          }
+        },
+        {
+          "id": "legacy-preview-redrive-dead-letters",
+          "procedure": "previewRedriveDeadLetters",
+          "mode": "legacy",
+          "request": {
+            "json": {
+              "queue": "conformance-redrive",
+              "taskType": "conformance.redrive.batch",
+              "tags": [],
+              "limit": 10,
+              "cursor": null,
+              "audit": {
+                "actor": "browser-operator",
+                "reason": "conformance redrive",
+                "requestId": "conformance-redrive-batch"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "results": [
+                  {
+                    "status": "eligible",
+                    "sourceTaskId": {
+                      "$ref": "redriveBatchTask"
+                    },
+                    "targetTaskId": null,
+                    "sourceState": "failed",
+                    "targetState": null,
+                    "requestedAt": null
+                  }
+                ],
+                "nextCursor": null
               }
             }
           }
@@ -26815,6 +28468,262 @@
               }
             }
           }
+        },
+        {
+          "id": "operator-suspended-detail",
+          "procedure": "taskDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "permitTask"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "permit-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "15"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "checkpoint_permit_scheduled",
+                    "attempt": 1,
+                    "details": {
+                      "cost": 3,
+                      "name": "translate",
+                      "budget": "provider",
+                      "wake_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "15",
+                      "denial_count": 1
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": null,
+                  "runtime": {
+                    "error": null,
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "scheduled",
+                    "attempt": 1,
+                    "readyAt": null,
+                    "waitName": "permit:15",
+                    "workerId": null,
+                    "expiresAt": null,
+                    "acquiredAt": null,
+                    "fenceToken": "0",
+                    "heartbeatAt": null,
+                    "cancellation": null,
+                    "attemptStartedAt": {
+                      "$type": "timestamp"
+                    },
+                    "attemptTimeoutAt": null,
+                    "checkpointPermit": {
+                      "cost": 3,
+                      "name": "translate",
+                      "budget": "provider",
+                      "wakeAt": {
+                        "$type": "timestamp"
+                      },
+                      "denialCount": 1
+                    }
+                  }
+                },
+                "payload": {},
+                "attempts": [],
+                "identity": {
+                  "id": {
+                    "$ref": "permitTask"
+                  },
+                  "type": "translate",
+                  "queue": "permit",
+                  "state": "scheduled",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": false,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "featureHints": {
+                  "permitCost": 3,
+                  "permitName": "translate",
+                  "permitBudget": "provider",
+                  "permitWakeAt": {
+                    "$type": "timestamp"
+                  }
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-suspending-worker",
+          "procedure": "tasks",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "worker": "permit-worker",
+              "queue": "permit"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "permit",
+                "tasks": [
+                  {
+                    "id": {
+                      "$ref": "permitTask"
+                    },
+                    "tags": [],
+                    "type": "translate",
+                    "wait": null,
+                    "keyed": false,
+                    "queue": "permit",
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "scheduled",
+                    "wakeAt": null,
+                    "attempt": 1,
+                    "priority": 0,
+                    "waitName": "permit:15",
+                    "workerId": null,
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "humanWait": null,
+                    "updatedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durability": null,
+                    "finishedAt": null,
+                    "signalWait": null,
+                    "enqueueMode": null,
+                    "maxAttempts": 25,
+                    "retryPolicy": null,
+                    "cancellation": null,
+                    "errorMessage": null,
+                    "featureHints": {
+                      "permitCost": 3,
+                      "permitName": "translate",
+                      "permitBudget": "provider",
+                      "permitWakeAt": {
+                        "$type": "timestamp"
+                      }
+                    },
+                    "lastWorkerId": "permit-worker",
+                    "blockedReason": null,
+                    "prerequisiteTaskIds": []
+                  }
+                ],
+                "total": 1,
+                "filter": "all",
+                "search": null,
+                "worker": "permit-worker",
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
         }
       ]
     },
@@ -27435,6 +29344,503 @@
                 "nextCursor": null,
                 "previousCursor": null,
                 "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-ready-detail",
+          "procedure": "taskDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "readyBudgetTask"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": null,
+                  "runtime": {
+                    "error": null,
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "ready",
+                    "attempt": 1,
+                    "readyAt": {
+                      "$type": "timestamp"
+                    },
+                    "waitName": null,
+                    "workerId": null,
+                    "expiresAt": null,
+                    "acquiredAt": null,
+                    "fenceToken": "0",
+                    "heartbeatAt": null,
+                    "cancellation": null,
+                    "attemptStartedAt": null,
+                    "attemptTimeoutAt": null
+                  }
+                },
+                "payload": {},
+                "attempts": [],
+                "identity": {
+                  "id": {
+                    "$ref": "readyBudgetTask"
+                  },
+                  "type": "send",
+                  "queue": "claims",
+                  "state": "ready",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": false,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "claimBudget": {
+                  "cost": 1,
+                  "name": "vendor",
+                  "current": {
+                    "burst": 1,
+                    "defined": true,
+                    "maxActive": null,
+                    "rateLimit": 1,
+                    "atCapacity": null,
+                    "cooldownUntil": null,
+                    "tokensReadyAt": {
+                      "$type": "timestamp"
+                    },
+                    "rateIntervalMs": 3600000,
+                    "availableTokens": 0
+                  }
+                },
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "featureHints": {
+                  "budgetCost": 1,
+                  "budgetName": "vendor",
+                  "budgetBurst": 1,
+                  "budgetRateLimit": 1,
+                  "budgetRateIntervalMs": 3600000
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-completed-detail",
+          "procedure": "taskDetail",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "completedBudgetTask"
+              }
+            }
+          },
+          "coerce": {
+            "body.json.attempts.*.durationMs": "number",
+            "body.json.attempts.*.executionMs": "number",
+            "body.json.attempts.*.elapsedMs": "number",
+            "body.json.events.*.details.claim_budget.ready_wait_ms": "integer"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "claims-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "16",
+                      "claim_budget": {
+                        "cost": 1,
+                        "name": "vendor",
+                        "burst": 1,
+                        "rate_limit": 1,
+                        "rate_wait_ms": null,
+                        "ready_wait_ms": {
+                          "$type": "integer"
+                        },
+                        "rate_interval_ms": 3600000
+                      }
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "succeeded",
+                    "attempt": 1,
+                    "details": {
+                      "fence_token": "16"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": {
+                    "error": null,
+                    "state": "succeeded",
+                    "result": {},
+                    "attempt": 1,
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "resultBytes": 2,
+                    "resultOmitted": false
+                  },
+                  "runtime": null
+                },
+                "payload": {},
+                "attempts": [
+                  {
+                    "error": null,
+                    "attempt": 1,
+                    "outcome": "succeeded",
+                    "workerId": "claims-worker",
+                    "claimedAt": {
+                      "$type": "timestamp"
+                    },
+                    "elapsedMs": {
+                      "$type": "number"
+                    },
+                    "startedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durationMs": {
+                      "$type": "number"
+                    },
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "executionMs": {
+                      "$type": "number"
+                    }
+                  }
+                ],
+                "identity": {
+                  "id": {
+                    "$ref": "completedBudgetTask"
+                  },
+                  "type": "send",
+                  "queue": "claims",
+                  "state": "succeeded",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": false,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "claimBudget": {
+                  "cost": 1,
+                  "name": "vendor"
+                },
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "featureHints": {
+                  "budgetCost": 1,
+                  "budgetName": "vendor"
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-ready-tasks",
+          "procedure": "tasks",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "claims",
+              "filter": "queued"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "claims",
+                "tasks": [
+                  {
+                    "id": {
+                      "$ref": "readyBudgetTask"
+                    },
+                    "tags": [],
+                    "type": "send",
+                    "wait": null,
+                    "keyed": false,
+                    "queue": "claims",
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "ready",
+                    "wakeAt": null,
+                    "attempt": 1,
+                    "priority": 0,
+                    "waitName": null,
+                    "workerId": null,
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "humanWait": null,
+                    "updatedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durability": null,
+                    "finishedAt": null,
+                    "signalWait": null,
+                    "enqueueMode": null,
+                    "maxAttempts": 25,
+                    "retryPolicy": null,
+                    "cancellation": null,
+                    "errorMessage": null,
+                    "featureHints": {
+                      "budgetCost": 1,
+                      "budgetName": "vendor",
+                      "budgetBurst": 1,
+                      "budgetRateLimit": 1,
+                      "budgetRateIntervalMs": 3600000
+                    },
+                    "lastWorkerId": null,
+                    "blockedReason": null,
+                    "prerequisiteTaskIds": []
+                  }
+                ],
+                "total": 1,
+                "filter": "queued",
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": false
+              }
+            }
+          }
+        },
+        {
+          "id": "operator-completed-tasks-cursor",
+          "procedure": "tasksCursor",
+          "mode": "operator",
+          "request": {
+            "json": {
+              "queue": "claims",
+              "filter": "completed"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": "claims",
+                "tasks": [
+                  {
+                    "id": {
+                      "$ref": "completedBudgetTask"
+                    },
+                    "tags": [],
+                    "type": "send",
+                    "wait": null,
+                    "keyed": false,
+                    "queue": "claims",
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "succeeded",
+                    "wakeAt": null,
+                    "attempt": 1,
+                    "priority": 0,
+                    "waitName": null,
+                    "workerId": null,
+                    "createdAt": {
+                      "$type": "timestamp"
+                    },
+                    "humanWait": null,
+                    "updatedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durability": null,
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "signalWait": null,
+                    "enqueueMode": null,
+                    "maxAttempts": 25,
+                    "retryPolicy": null,
+                    "cancellation": null,
+                    "errorMessage": null,
+                    "featureHints": {
+                      "budgetCost": 1,
+                      "budgetName": "vendor"
+                    },
+                    "lastWorkerId": null,
+                    "blockedReason": null,
+                    "prerequisiteTaskIds": []
+                  }
+                ],
+                "total": null,
+                "filter": "completed",
+                "search": null,
+                "worker": null,
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "nextCursor": null,
+                "previousCursor": null,
+                "canCompleteHumanWait": false
               }
             }
           }

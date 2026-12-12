@@ -39,12 +39,13 @@ public sealed partial class DashboardConformanceTests(ScratchDatabase database) 
         }
 
         var demo = new Queue(dataSource, new QueueOptions { DefaultQueue = "conformance-demo" });
-        DashboardOptions Options(bool readOnly, bool redactErrorStacks = false) => new()
+        DashboardOptions Options(bool readOnly, bool redactErrorStacks = false, bool restricted = false, bool legacy = false) => new()
         {
             DataSource = dataSource,
             Authorize = _ => ValueTask.FromResult(DashboardAuthorization.Principal(Text(harness["authenticatedActor"]), null)),
             Environment = Text(harness["environment"]),
             ReadOnly = readOnly,
+            AdminActors = legacy ? null : [restricted ? "browser-operator" : Text(harness["authenticatedActor"])],
             RedactErrorStacks = redactErrorStacks,
             ConfiguredWorkers = [.. harness["configuredWorkers"]!.AsArray().Select(Text)],
             MaintenanceLoops = harness["maintenanceLoops"]!.AsObject()
@@ -73,6 +74,9 @@ public sealed partial class DashboardConformanceTests(ScratchDatabase database) 
 
         await using var writable = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard(Text(harness["basePath"]), Options(readOnly: false)));
         await using var readOnly = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard(Text(harness["basePath"]), Options(readOnly: true)));
+        await using var restricted = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard(Text(harness["basePath"]), Options(readOnly: false, restricted: true)));
+        await using var legacy = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard(Text(harness["basePath"]), Options(readOnly: false, legacy: true)));
+        await using var legacyReadOnly = await DashboardServer.StartAsync(app => app.MapWorkhorseDashboard(Text(harness["basePath"]), Options(readOnly: true, legacy: true)));
         // The writable deployment with the stack redaction option on.
         await using var redacting = await DashboardServer.StartAsync(
             app => app.MapWorkhorseDashboard(Text(harness["basePath"]), Options(readOnly: false, redactErrorStacks: true)));
@@ -95,6 +99,9 @@ public sealed partial class DashboardConformanceTests(ScratchDatabase database) 
                     var server = (exchange["mode"]?.GetValue<string>() ?? "writable") switch
                     {
                         "read-only" => readOnly,
+                        "operator" => restricted,
+                        "legacy" => legacy,
+                        "legacy-read-only" => legacyReadOnly,
                         "redact-error-stacks" => redacting,
                         _ => writable,
                     };

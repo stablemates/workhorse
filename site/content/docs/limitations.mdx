@@ -160,7 +160,8 @@ credential rotation, and a limit on login attempts. It does not have more than o
 single sign-on (SSO), or tenant isolation.
 
 Workaround: put the dashboard behind the existing authentication of your application. Return the
-verified operator from `authorize`.
+verified operator from `authorize`. An embedded host can list the verified admins who can use
+controls. Other authorized operators can read the same data.
 
 ## Give each isolated tenant its own database
 

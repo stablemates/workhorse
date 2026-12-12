@@ -42,6 +42,46 @@ func testHandler(t *testing.T, authorize Authorize) http.Handler {
 	return handler
 }
 
+func TestRolesLimitControls(t *testing.T) {
+	options := HandlerOptions{Executor: rejectingExecutor{}, Authorize: func(*http.Request) Authorization {
+		return Authorization{Principal: &Principal{Actor: "operator"}}
+	}, Procedures: map[string]Procedure{}}
+	for _, name := range []string{"custom", "enqueueTest"} {
+		options.Procedures[name] = func(context.Context, any, string) (any, error) { panic("unexpected dispatch") }
+	}
+	for _, invalid := range []string{"", " \t", "\xff"} {
+		if _, err := NewHandlerWithAdminActors(options, []string{invalid}); err == nil {
+			t.Fatal("accepted invalid admin name")
+		}
+	}
+	for _, capped := range []bool{true, false} {
+		options.ReadOnly = capped
+		var admins []string
+		if capped {
+			admins = []string{"operator"}
+		}
+		service, err := NewHandlerWithAdminActors(options, admins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.(*handler).skipCompatibilityCheck = true
+		page := httptest.NewRecorder()
+		service.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "https://example.test/workhorse/tasks", nil))
+		if !strings.Contains(page.Body.String(), `"demoTools":false`) {
+			t.Fatal("read-only operator can see test controls")
+		}
+		for name, expected := range map[string]int{"custom": 404, "enqueueTest": 403} {
+			request := httptest.NewRequest(http.MethodPost, "https://example.test/workhorse/rpc/dashboard/"+name, strings.NewReader("{"))
+			request.Header.Set("Origin", "https://example.test")
+			response := httptest.NewRecorder()
+			service.ServeHTTP(response, request)
+			if response.Code != expected {
+				t.Fatalf("%s: %d", name, response.Code)
+			}
+		}
+	}
+}
+
 func TestHandlerServesApplicationAndRPC(t *testing.T) {
 	handler := testHandler(t, func(*http.Request) Authorization {
 		return Authorization{Principal: &Principal{Actor: "operator@example.test"}}

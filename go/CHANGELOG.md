@@ -46,6 +46,11 @@ starting new processes. Migration 0122 adds `worker_name` and `register_worker_v
 require schema 129. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
+### Embedded dashboard roles
+
+Use `NewHandlerWithAdminActors` to list the verified actors who can use dashboard controls.
+Other authorized operators get read-only access. Existing hosts keep their access rules.
+
 ### Breaking: stricter dashboard requests
 
 The dashboard now refuses a number token longer than 1,000 characters after an optional minus sign.

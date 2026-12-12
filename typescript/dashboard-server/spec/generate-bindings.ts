@@ -11,6 +11,7 @@ import {
 type Schema = Record<string, unknown>;
 
 interface ProcedureSchema {
+  mutation: boolean;
   input: Schema | null;
   output: Schema | null;
 }
@@ -448,6 +449,14 @@ function pythonAll(names: string[]): string {
   return `__all__ = [\n${sorted.map((name) => `    ${JSON.stringify(name)},`).join("\n")}\n]`;
 }
 
+function mutations(contract: DashboardContract): string[] {
+  return Object.entries(contract.procedures).flatMap(([name, procedure]) => {
+    if (typeof procedure.mutation !== "boolean")
+      throw new TypeError(`Unclassified procedure: ${name}`);
+    return procedure.mutation ? [JSON.stringify(name)] : [];
+  });
+}
+
 function inputSchemas(contract: DashboardContract): Record<string, Schema | null> {
   return Object.fromEntries(
     Object.entries(contract.procedures).map(([name, procedure]) => [name, procedure.input]),
@@ -544,6 +553,12 @@ import (
 
 ${declarations}
 ${goStatements()}
+var mutations = map[string]bool{
+${mutations(contract)
+  .map((name) => `${name}: true,`)
+  .join("\n")}
+}
+
 var inputSchemas = func() map[string]any {
 	var schemas map[string]any
 	if err := json.Unmarshal([]byte(${JSON.stringify(schemas)}), &schemas); err != nil { panic(err) }
@@ -669,6 +684,7 @@ from typing import Literal, NotRequired, Required, TypedDict
 
 ${declarations}
 
+_MUTATIONS = frozenset([${mutations(contract).join(", ")}])
 _INPUT_SCHEMAS: dict[str, object] = json.loads(${JSON.stringify(schemas)})
 
 ${sharedStatements
@@ -830,6 +846,8 @@ pub const PROCEDURES: &[&str] = &[
 ${procedures}
 ];
 
+pub(super) const MUTATIONS: &[&str] = &[${mutations(contract).join(", ")}];
+
 /// Each procedure's JSON Schema 2020-12 request schema, or \`null\` when it accepts no input.
 pub(crate) const INPUT_SCHEMAS: &str = r${hashes}"${schemas}"${hashes};
 ${sharedStatements
@@ -857,6 +875,12 @@ module Stablemates
         # Every dashboard/v1 procedure, in contract order.
         PROCEDURES = [
 ${procedures}
+        ].freeze
+
+        MUTATIONS = [
+${mutations(contract)
+  .map((name) => `          ${name},`)
+  .join("\n")}
         ].freeze
 
         # Each procedure's JSON Schema 2020-12 request schema, or null when it accepts no input.
@@ -902,6 +926,12 @@ final class V1 {
   static final List<String> PROCEDURES =
       List.of(
 ${procedures});
+
+  static final List<String> MUTATIONS =
+      List.of(
+${mutations(contract)
+  .map((name) => `          ${name}`)
+  .join(",\n")});
 
   /** Each procedure's JSON Schema 2020-12 request schema, or null when it accepts no input. */
   static final String INPUT_SCHEMAS =
@@ -973,6 +1003,13 @@ internal static class V1
     internal static readonly IReadOnlyList<string> Procedures =
     [
 ${procedures}
+    ];
+
+    internal static readonly IReadOnlyList<string> Mutations =
+    [
+${mutations(contract)
+  .map((name) => `        ${name},`)
+  .join("\n")}
     ];
 
     /// <summary>Each procedure's JSON Schema 2020-12 request schema, or <c>null</c> when it accepts no input.</summary>

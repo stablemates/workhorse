@@ -120,6 +120,14 @@ The storage an operator owns, such as an object store, that holds the files cold
 each finished day. PostgreSQL records which days it holds, and Workhorse does not read from it.
 _Avoid_: Archive, backup, cold storage
 
+**Dashboard principal**:
+The identity that an application verifies and returns to the embedded dashboard. Its actor names
+the operator. The audit actor that a host uses without a principal is not a verified identity.
+
+**Dashboard role**:
+The access that an embedded dashboard gives an authorized operator when the host sets an admin
+list. A read-only operator can inspect data. An admin can also use the controls the host permits.
+
 **Schedule pause**:
 A durable operator override that prevents a configured recurring schedule from firing until an
 operator resumes it. Deployment synchronization does not clear it.

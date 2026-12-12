@@ -174,10 +174,14 @@ final class Backend {
 
   /** Procedure name to its built-in answer. */
   Map<String, Procedure> procedures() {
+    return procedures(readOnly);
+  }
+
+  Map<String, Procedure> procedures(boolean readOnly) {
     Map<String, Procedure> procedures = new LinkedHashMap<>();
     procedures.put("meta", (input, actor) -> orderedMap("environment", environment));
     procedures.put("taskCounts", (input, actor) -> result(SqlCatalogue.DASHBOARD_TASK_COUNTS_V1));
-    procedures.put("tasks", (input, actor) -> tasks(input));
+    procedures.put("tasks", (input, actor) -> tasks(input, readOnly));
     procedures.put(
         "tasksCursor",
         (input, actor) ->
@@ -195,7 +199,7 @@ final class Backend {
           }
           return result(SqlCatalogue.DASHBOARD_TASK_FACETS_V1, query);
         });
-    procedures.put("queues", (input, actor) -> queues());
+    procedures.put("queues", (input, actor) -> queues(readOnly));
     procedures.put(
         "cron",
         (input, actor) ->
@@ -223,7 +227,7 @@ final class Backend {
             found(
                 result(SqlCatalogue.DASHBOARD_EVENT_DETAIL_V1, withStackRedaction(input)),
                 "Event not found"));
-    procedures.put("taskDetail", (input, actor) -> taskDetail(input));
+    procedures.put("taskDetail", (input, actor) -> taskDetail(input, readOnly));
     // Task detail withholds a large checkpoint value, payload, or result and reports its size, so
     // an operator opens that one value with these two procedures.
     procedures.put(
@@ -295,7 +299,7 @@ final class Backend {
     return procedures;
   }
 
-  private @Nullable Object tasks(Map<String, ? extends @Nullable Object> input) {
+  private @Nullable Object tasks(Map<String, ? extends @Nullable Object> input, boolean readOnly) {
     Map<String, @Nullable Object> query = new LinkedHashMap<>();
     query.put("filter", "all");
     query.put("queue", null);
@@ -323,7 +327,7 @@ final class Backend {
     return with(input, "redactErrorStacks", redactErrorStacks);
   }
 
-  private Object taskDetail(Map<String, ? extends @Nullable Object> input) {
+  private Object taskDetail(Map<String, ? extends @Nullable Object> input, boolean readOnly) {
     Map<String, @Nullable Object> query = withStackRedaction(input);
     query.put("canSignal", !readOnly);
     query.put("canCompleteHumanWait", !readOnly);
@@ -944,7 +948,7 @@ final class Backend {
    * The queues page with its capability flags. This host provides every queue mutation, so writable
    * mode alone sets the flags.
    */
-  private Map<String, @Nullable Object> queues() {
+  private Map<String, @Nullable Object> queues(boolean readOnly) {
     Map<String, @Nullable Object> page = Json.object(result(SqlCatalogue.DASHBOARD_QUEUES_V1));
     if (page == null) {
       throw new WorkhorseException("dashboard_queues_v1 did not return an object");

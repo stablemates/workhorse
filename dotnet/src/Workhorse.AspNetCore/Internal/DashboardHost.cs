@@ -27,27 +27,7 @@ namespace Workhorse.AspNetCore.Internal;
 /// </remarks>
 internal sealed partial class DashboardHost
 {
-    private static readonly FrozenSet<string> Mutations = FrozenSet.Create(
-        StringComparer.Ordinal,
-        "enqueueTest",
-        "setSchedulePaused",
-        "setQueuePaused",
-        "purgeQueue",
-        "setQueueTier",
-        "setQueueHistory",
-        "setWorkerPaused",
-        "overrideMaintenancePolicy",
-        "revertMaintenancePolicy",
-        "overrideRetentionPolicy",
-        "revertRetentionPolicy",
-        "runTaskNow",
-        "cancelTask",
-        "signalTask",
-        "completeHumanWait",
-        "redriveTask",
-        "redriveDeadLetters",
-        "previewRedriveDeadLetters",
-        "cancelTaskGroup");
+    private static readonly FrozenSet<string> Mutations = V1.Mutations.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenSet<string> OptionalMutations = FrozenSet.Create(StringComparer.Ordinal, "enqueueTest", "setSchedulePaused");
 
@@ -99,6 +79,8 @@ internal sealed partial class DashboardHost
     private readonly Func<HttpContext, ValueTask<DashboardAuthorization>> _authorize;
     private readonly string _auditActor;
     private readonly bool _readOnly;
+    private readonly FrozenSet<string>? _adminActors;
+    private readonly FrozenDictionary<string, BuiltInProcedure> _restrictedReads;
     private readonly IReadOnlyList<string> _browserModules;
     private readonly FrozenDictionary<string, BuiltInProcedure> _builtIns;
     private readonly FrozenDictionary<string, DashboardProcedure> _extensions;
@@ -121,6 +103,11 @@ internal sealed partial class DashboardHost
         _authorize = options.Authorize;
         _auditActor = options.AuditActor;
         _readOnly = options.ReadOnly;
+        _adminActors = options.AdminActors?.ToFrozenSet(StringComparer.Ordinal);
+        if (_adminActors?.Any(actor => actor is null || !actor.Any(symbol => symbol > ' ')) == true)
+        {
+            throw new ArgumentException("Dashboard admin actors must be nonblank.", nameof(options));
+        }
         _browserModules = [.. options.BrowserModules ?? []];
         _json = options.Json ?? DefaultJson;
         _dataSource = options.DataSource;
@@ -133,7 +120,6 @@ internal sealed partial class DashboardHost
             options.ReadOnly,
             options.StatementTimeout,
             options.RedactErrorStacks);
-        var procedures = _backend.Procedures();
         var added = new Dictionary<string, DashboardProcedure>(options.Procedures ?? new Dictionary<string, DashboardProcedure>(), StringComparer.Ordinal);
         if (options.EnqueueTest is { } enqueueTest)
         {
@@ -145,12 +131,19 @@ internal sealed partial class DashboardHost
             added["setSchedulePaused"] = setSchedulePaused;
         }
 
-        foreach (var name in added.Keys)
+        FrozenDictionary<string, BuiltInProcedure> BuiltIns(bool writable)
         {
-            procedures.Remove(name);
+            var procedures = _backend.Procedures(writable);
+            foreach (var name in added.Keys)
+            {
+                procedures.Remove(name);
+            }
+
+            return procedures.ToFrozenDictionary(StringComparer.Ordinal);
         }
 
-        _builtIns = procedures.ToFrozenDictionary(StringComparer.Ordinal);
+        _builtIns = BuiltIns(!_readOnly);
+        _restrictedReads = _adminActors is null || _readOnly ? _builtIns : BuiltIns(false);
         _extensions = added.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
@@ -240,12 +233,14 @@ internal sealed partial class DashboardHost
             return Asset(rest[1..]);
         }
 
+        var restricted = _adminActors is not null && (_readOnly || authorization is not DashboardAuthorization.PrincipalResult ||
+            !_adminActors.Contains(actor));
         if (rpc)
         {
-            return await RpcAsync(context, rest["/rpc/dashboard/".Length..], actor).ConfigureAwait(false);
+            return await RpcAsync(context, rest["/rpc/dashboard/".Length..], actor, restricted).ConfigureAwait(false);
         }
 
-        return Application(mount, actor);
+        return Application(mount, actor, restricted);
     }
 
     /// <summary>
@@ -295,7 +290,7 @@ internal sealed partial class DashboardHost
         }
     }
 
-    private async Task<Reply> RpcAsync(HttpContext context, string procedure, string actor)
+    private async Task<Reply> RpcAsync(HttpContext context, string procedure, string actor, bool restricted)
     {
         var request = context.Request;
         if (!HttpMethods.IsPost(request.Method))
@@ -320,13 +315,18 @@ internal sealed partial class DashboardHost
                 return Json(403, new JsonObject { ["error"] = "A same-origin mutation request is required" });
             }
 
-            if (_readOnly)
+            if (_readOnly || restricted)
             {
                 return RpcError(403, "FORBIDDEN", "This dashboard is read-only");
             }
         }
 
-        _builtIns.TryGetValue(procedure, out var builtIn);
+        if (_adminActors is not null && !V1.Procedures.Contains(procedure, StringComparer.Ordinal))
+        {
+            return RpcError(404, "NOT_FOUND", "Procedure not found");
+        }
+
+        (restricted ? _restrictedReads : _builtIns).TryGetValue(procedure, out var builtIn);
         _extensions.TryGetValue(procedure, out var extension);
         if (builtIn is null && extension is null)
         {
@@ -811,7 +811,7 @@ internal sealed partial class DashboardHost
             && parsed.Port == target.Port;
     }
 
-    private Reply Application(string mount, string actor)
+    private Reply Application(string mount, string actor, bool restricted)
     {
         var config = new JsonObject
         {
@@ -820,7 +820,7 @@ internal sealed partial class DashboardHost
             ["auditActor"] = actor,
             ["workhorseVersion"] = Version(),
             ["authentication"] = null,
-            ["demoTools"] = _extensions.ContainsKey("enqueueTest"),
+            ["demoTools"] = !restricted && _extensions.ContainsKey("enqueueTest"),
             ["workspaces"] = new JsonArray(),
             ["workspace"] = null,
         };

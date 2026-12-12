@@ -89,7 +89,6 @@ pub(super) struct Backend<E: Executor> {
     statement_timeout_ms: String,
     pub(super) environment: String,
     pub(super) configured_workers: Vec<String>,
-    pub(super) read_only: bool,
     pub(super) maintenance_loops: Value,
     redact_error_stacks: bool,
     health: Mutex<Option<(Value, Instant)>>,
@@ -100,7 +99,6 @@ impl<E: Executor> Backend<E> {
         executor: E,
         environment: String,
         configured_workers: Vec<String>,
-        read_only: bool,
         maintenance_loops: Value,
         statement_timeout: Duration,
         redact_error_stacks: bool,
@@ -110,7 +108,6 @@ impl<E: Executor> Backend<E> {
             statement_timeout_ms: statement_timeout.as_millis().to_string(),
             environment,
             configured_workers,
-            read_only,
             maintenance_loops,
             redact_error_stacks,
             health: Mutex::new(None),
@@ -122,8 +119,13 @@ impl<E: Executor> Backend<E> {
     }
 
     /// Runs one built-in procedure; `None` when `name` is not one.
-    pub(super) async fn call(&self, name: &str, input: Value, actor: &str) -> Option<Procedure> {
-        let writable = !self.read_only;
+    pub(super) async fn call(
+        &self,
+        name: &str,
+        input: Value,
+        actor: &str,
+        writable: bool,
+    ) -> Option<Procedure> {
         Some(match name {
             "meta" => Ok(json!({ "environment": self.environment })),
             "taskCounts" => self.json_query(sql::DASHBOARD_TASK_COUNTS_V1, None).await,
@@ -135,8 +137,8 @@ impl<E: Executor> Backend<E> {
                 }
                 self.json_query(sql::DASHBOARD_TASK_FACETS_V1, Some(query)).await
             }
-            "queues" => self.queues().await,
-            "tasks" => self.tasks(input).await,
+            "queues" => self.queues(writable).await,
+            "tasks" => self.tasks(input, writable).await,
             "tasksCursor" => {
                 let mut value = document(input);
                 value.insert("canCompleteHumanWait".into(), writable.into());
@@ -156,7 +158,7 @@ impl<E: Executor> Backend<E> {
                 });
                 self.json_query(sql::DASHBOARD_WORKERS_V1, Some(input)).await
             }
-            "humanWaits" => self.human_waits().await,
+            "humanWaits" => self.human_waits(writable).await,
             "events" => {
                 let input = self.with_stack_redaction(input);
                 self.json_query(sql::DASHBOARD_EVENTS_V1, Some(input)).await
@@ -170,7 +172,7 @@ impl<E: Executor> Backend<E> {
             "previewRetentionPolicy" => {
                 self.json_query(sql::DASHBOARD_RETENTION_PREVIEW_V1, Some(input)).await
             }
-            "taskDetail" => self.task_detail(input).await,
+            "taskDetail" => self.task_detail(input, writable).await,
             "settings" => self.settings(writable).await,
             "system" => self.system(input).await,
             // The SQL function applies each default, truncates and clamps each number, and reports it.
@@ -322,7 +324,7 @@ impl<E: Executor> Backend<E> {
         Ok(value)
     }
 
-    async fn tasks(&self, input: Value) -> Procedure {
+    async fn tasks(&self, input: Value, writable: bool) -> Procedure {
         let mut value = document(input);
         let defaults = json!({
             "filter": "all", "queue": null, "page": 1, "worker": null, "taskType": null,
@@ -334,11 +336,11 @@ impl<E: Executor> Backend<E> {
                 value.entry(key).or_insert(default);
             }
         }
-        value.insert("canCompleteHumanWait".into(), (!self.read_only).into());
+        value.insert("canCompleteHumanWait".into(), writable.into());
         self.json_query(sql::DASHBOARD_TASKS_V1, Some(value.into())).await
     }
 
-    async fn queues(&self) -> Procedure {
+    async fn queues(&self, writable: bool) -> Procedure {
         let health = self.queue_health().await?;
         let input = json!({ "health": health });
         let Value::Object(mut page) =
@@ -347,7 +349,6 @@ impl<E: Executor> Backend<E> {
             return Err(Error::invalid("dashboard_queues_v1 did not return an object").into());
         };
         // This host provides every queue mutation, so writable mode alone sets the flags.
-        let writable = !self.read_only;
         for flag in ["canPause", "canPurge", "canSetTier", "canSetHistory"] {
             page.insert(flag.into(), writable.into());
         }
@@ -369,9 +370,8 @@ impl<E: Executor> Backend<E> {
         self.json_query(sql::DASHBOARD_SYSTEM_V1, Some(value.into())).await
     }
 
-    async fn human_waits(&self) -> Procedure {
+    async fn human_waits(&self, writable: bool) -> Procedure {
         let health = self.queue_health().await?;
-        let writable = !self.read_only;
         let input = json!({ "canComplete": writable, "canSignal": writable, "health": health });
         self.json_query(sql::DASHBOARD_HUMAN_WAITS_V1, Some(input)).await
     }
@@ -385,11 +385,11 @@ impl<E: Executor> Backend<E> {
         value.into()
     }
 
-    async fn task_detail(&self, input: Value) -> Procedure {
+    async fn task_detail(&self, input: Value, writable: bool) -> Procedure {
         let mut value = document(self.with_stack_redaction(input));
         let health = self.queue_health().await?;
-        value.insert("canSignal".into(), (!self.read_only).into());
-        value.insert("canCompleteHumanWait".into(), (!self.read_only).into());
+        value.insert("canSignal".into(), writable.into());
+        value.insert("canCompleteHumanWait".into(), writable.into());
         value.insert("health".into(), health);
         found(
             self.optional_query(sql::DASHBOARD_TASK_DETAIL_V1, value.into()).await,

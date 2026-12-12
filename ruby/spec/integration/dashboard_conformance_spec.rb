@@ -128,6 +128,7 @@ RSpec.describe "Dashboard against the dashboard/v1 conformance fixtures" do
 
       options = {
         authorize: ->(_env) { W::Dashboard::Principal.new(harness.fetch("authenticatedActor")) },
+        admin_actors: [harness.fetch("authenticatedActor")],
         path: harness.fetch("basePath"),
         environment: harness.fetch("environment"),
         configured_workers: harness.fetch("configuredWorkers"),
@@ -151,6 +152,9 @@ RSpec.describe "Dashboard against the dashboard/v1 conformance fixtures" do
       # The writable deployment with the stack redaction option on.
       redacting_host = W::Dashboard.new(connection, **options, redact_error_stacks: true)
       hosts = {"writable" => host, "read-only" => read_only_host, "redact-error-stacks" => redacting_host}
+      hosts["operator"] = W::Dashboard.new(connection, **options, admin_actors: ["browser-operator"])
+      hosts["legacy"] = W::Dashboard.new(connection, **options, admin_actors: nil)
+      hosts["legacy-read-only"] = W::Dashboard.new(connection, **options, admin_actors: nil, read_only: true)
 
       # The scenarios run strictly in order, so a later seed runs after the earlier exchanges.
       fixture.fetch("scenarios").drop(1).each do |scenario|

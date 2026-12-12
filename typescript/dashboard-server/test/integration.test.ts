@@ -5,7 +5,7 @@ import type { RouterClient } from "@orpc/server";
 import { describe, expect, it } from "vitest";
 import { Worker } from "../../core/src/index.js";
 import { createIntegrationTestContext } from "../../core/test/support/integration.js";
-import { createDashboardHost } from "../src/server/host.js";
+import { createDashboardHost, type DashboardHostOptions } from "../src/server/host.js";
 import { createDashboardOperatorControllers } from "../src/server/operator-controllers.js";
 import { readDashboardTaskDetail } from "../src/server/read-model.js";
 import { dashboardDatabase } from "../src/server/sql.js";
@@ -113,7 +113,9 @@ describe("dashboard batch execution detail", () => {
   });
 });
 
-function writableClient(): RouterClient<DashboardRouter> {
+function writableClient(
+  access: Pick<DashboardHostOptions, "authorize" | "adminActors"> = {},
+): RouterClient<DashboardRouter> {
   const controllers = createDashboardOperatorControllers({
     run: (_action, operation) => operation({ admin, queue }),
   });
@@ -121,6 +123,7 @@ function writableClient(): RouterClient<DashboardRouter> {
     database: pool,
     path: "/",
     authorize: () => ({ actor: "authenticated-operator" }),
+    ...access,
     ...controllers,
   });
   return createORPCClient(
@@ -137,6 +140,55 @@ function writableClient(): RouterClient<DashboardRouter> {
     }),
   );
 }
+it("authorizes each execution tree lookup without granting the operator controls", async () => {
+  const parentId = await queue.enqueue("tree-parent", null);
+  const worker = new Worker(queue, { workerName: "tree-worker" }).handle(
+    "tree-parent",
+    async (_payload, context) => context.runChild("invoice", "tree-child", null),
+  );
+  expect(await worker.runOnce()).toBe(true);
+  let authorized = true;
+  const { dashboard } = writableClient({
+    authorize: () => authorized && { actor: "reader" },
+    adminActors: ["admin"],
+  });
+  const parent = await dashboard.taskDetail({ id: parentId });
+  const childId = parent.childLineage.records[0]!.childTaskId;
+  expect(parent).toMatchObject({
+    identity: { id: parentId, state: "blocked" },
+    featureHints: { hasChildren: true, hasDependencies: true },
+    childLineage: { records: [{ parentTaskId: parentId, childTaskId: childId, name: "invoice" }] },
+    canSignal: false,
+    canCompleteHumanWait: false,
+  });
+  const dependentId = await queue.enqueue("tree-dependent", null, {
+    dependencies: {
+      prerequisiteTaskIds: [childId],
+      onSuccess: "release",
+      onFailure: "fail",
+      onCancellation: "cancel",
+    },
+  });
+  await expect(dashboard.taskDetail({ id: childId })).resolves.toMatchObject({
+    identity: { id: childId, state: "ready" },
+    featureHints: { isChild: true },
+    childLineage: { records: [{ parentTaskId: parentId, childTaskId: childId }] },
+    dependencyLineage: {
+      records: expect.arrayContaining([
+        expect.objectContaining({ dependentTaskId: dependentId, prerequisiteTaskId: childId }),
+      ]),
+    },
+    canSignal: false,
+    canCompleteHumanWait: false,
+  });
+  await expect(
+    dashboard.cancelTask({ id: childId, audit: { ...audit("cancel child"), actor: "admin" } }),
+  ).rejects.toMatchObject({ code: "FORBIDDEN", message: "This dashboard is read-only" });
+  await expect(admin.getTask(childId)).resolves.toMatchObject({ state: "ready" });
+  authorized = false;
+  await expect(dashboard.taskDetail({ id: childId })).rejects.toThrow(/Forbidden/);
+});
+
 const audit = (reason: string) => ({
   actor: "spoofed-operator",
   reason,
