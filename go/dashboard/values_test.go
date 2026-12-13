@@ -18,6 +18,61 @@ const storedValues = `{
 
 type storedValueExecutor struct{}
 
+func TestTaskFeatureHintsPreserveLegacyTypes(t *testing.T) {
+	for _, legacy := range []any{
+		DashboardTaskRow{}, DashboardTaskDetail{}, TaskDetailOutput{},
+		DashboardTaskDetailWithPermit{}, DashboardTaskDetailWithClaimBudget{},
+	} {
+		if _, added := reflect.TypeOf(legacy).FieldByName("FeatureHints"); added {
+			t.Fatalf("a new field breaks positional literals of %T", legacy)
+		}
+	}
+}
+
+func TestTaskListsWithFeatureHints(t *testing.T) {
+	data := []byte(`{"tasks":[
+		{"id":"one","featureHints":{"queuePaused":false,"enqueueWindowMs":250,"debounceSchedule":"preserve"}},
+		{"id":"two"}
+	]}`)
+	var page DashboardTasksPageWithFeatureHints
+	var cursor DashboardTasksCursorPageWithFeatureHints
+	if err := json.Unmarshal(data, &page); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &cursor); err != nil {
+		t.Fatal(err)
+	}
+	for _, rows := range [][]DashboardTaskRowWithFeatureHints{page.Tasks, cursor.Tasks} {
+		if len(rows) != 2 || rows[0].ID != "one" || rows[1].ID != "two" || rows[1].FeatureHints != nil {
+			t.Fatalf("unexpected task rows: %+v", rows)
+		}
+		hints := rows[0].FeatureHints
+		if hints == nil || hints.QueuePaused == nil || *hints.QueuePaused ||
+			hints.EnqueueWindowMs == nil || *hints.EnqueueWindowMs != 250 ||
+			hints.DebounceSchedule == nil || *hints.DebounceSchedule != "preserve" || hints.HasConcurrencyKey != nil {
+			t.Fatalf("unexpected task row hints: %+v", hints)
+		}
+	}
+}
+
+func TestTaskDetailWithFeatureHints(t *testing.T) {
+	data := []byte(`{
+		"identity":{"id":"one"},
+		"claimBudget":{"name":"provider","cost":3},
+		"featureHints":{"permitName":"translate"}
+	}`)
+	var detail DashboardTaskDetailWithFeatureHints
+	if err := json.Unmarshal(data, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Identity.ID != "one" || detail.ClaimBudget == nil || detail.ClaimBudget.Name != "provider" {
+		t.Fatal("task detail lost the task identity or claim budget")
+	}
+	if hints := detail.FeatureHints; hints == nil || hints.PermitName == nil || *hints.PermitName != "translate" {
+		t.Fatalf("unexpected task detail hints: %+v", hints)
+	}
+}
+
 func TestTaskDetailWithClaimBudget(t *testing.T) {
 	for _, legacy := range []any{DashboardTaskDetail{}, TaskDetailOutput{}, DashboardTaskDetailWithPermit{}} {
 		if _, added := reflect.TypeOf(legacy).FieldByName("ClaimBudget"); added {

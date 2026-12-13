@@ -82,6 +82,16 @@ when present. See [Claim budget](../../docs/architecture/dashboard.md#claim-budg
 In Go, decode both optional fields with `DashboardTaskDetailWithClaimBudget`. A new type preserves
 unkeyed struct literals for `DashboardTaskDetail`, `TaskDetailOutput` and `DashboardTaskDetailWithPermit`.
 
+Since schema 128, each row of `tasks` and `tasksCursor` and the root of `taskDetail` can include
+`featureHints`. The object and all its fields are optional. Use only the evidence in the response.
+Current limits do not identify a blocker. Only an active permit suspension supplies permit hints.
+An absent hint does not exclude earlier use. See [Task indicators](../../docs/architecture/dashboard.md#task-indicators).
+
+TypeScript and Python use `DashboardTaskFeatureHints`. In Go, decode the corresponding response
+with `DashboardTasksPageWithFeatureHints`, `DashboardTasksCursorPageWithFeatureHints` or
+`DashboardTaskDetailWithFeatureHints`. Both pages use `DashboardTaskRowWithFeatureHints`.
+The existing Go types keep their fields so that positional literals still compile.
+
 `pnpm dashboard-bundle:generate` rebuilds the application, writes the deterministic tracked
 archive, and fetches it into the Go module and Python package. `pnpm dashboard-bundle:check`
 rebuilds and compares all three copies. `pnpm dashboard-bundle:fetch` materializes the committed

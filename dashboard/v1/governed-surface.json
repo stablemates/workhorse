@@ -6003,6 +6003,120 @@
         "events[].type": {
           "type": "string"
         },
+        "featureHints": {
+          "type": "object"
+        },
+        "featureHints.budgetBurst": {
+          "type": "number"
+        },
+        "featureHints.budgetCost": {
+          "type": "number"
+        },
+        "featureHints.budgetMaxActive": {
+          "type": "number"
+        },
+        "featureHints.budgetName": {
+          "type": "string"
+        },
+        "featureHints.budgetRateIntervalMs": {
+          "type": "number"
+        },
+        "featureHints.budgetRateLimit": {
+          "type": "number"
+        },
+        "featureHints.cooldownUntil": {
+          "type": "string"
+        },
+        "featureHints.deadlineAt": {
+          "type": "string"
+        },
+        "featureHints.debounceSchedule": {
+          "type": "enum",
+          "enum": [
+            "preserve",
+            "reset"
+          ]
+        },
+        "featureHints.enqueueMode": {
+          "type": "enum",
+          "enum": [
+            "debounce",
+            "idempotency",
+            "throttle"
+          ]
+        },
+        "featureHints.enqueueWindowMs": {
+          "type": "number"
+        },
+        "featureHints.executionTimeoutMs": {
+          "type": "number"
+        },
+        "featureHints.groupId": {
+          "type": "string"
+        },
+        "featureHints.hasBatch": {
+          "type": "boolean"
+        },
+        "featureHints.hasCheckpoints": {
+          "type": "boolean"
+        },
+        "featureHints.hasChildren": {
+          "type": "boolean"
+        },
+        "featureHints.hasConcurrencyKey": {
+          "type": "boolean"
+        },
+        "featureHints.hasDependencies": {
+          "type": "boolean"
+        },
+        "featureHints.isChild": {
+          "type": "boolean"
+        },
+        "featureHints.keyBurst": {
+          "type": "number"
+        },
+        "featureHints.keyRateIntervalMs": {
+          "type": "number"
+        },
+        "featureHints.keyRateLimit": {
+          "type": "number"
+        },
+        "featureHints.permitBudget": {
+          "type": "string"
+        },
+        "featureHints.permitCost": {
+          "type": "number"
+        },
+        "featureHints.permitName": {
+          "type": "string"
+        },
+        "featureHints.permitWakeAt": {
+          "type": "string"
+        },
+        "featureHints.queueBurst": {
+          "type": "number"
+        },
+        "featureHints.queueMaxActive": {
+          "type": "number"
+        },
+        "featureHints.queueMaxActivePerKey": {
+          "type": "number"
+        },
+        "featureHints.queuePaused": {
+          "type": "boolean"
+        },
+        "featureHints.queueRateIntervalMs": {
+          "type": "number"
+        },
+        "featureHints.queueRateLimit": {
+          "type": "number"
+        },
+        "featureHints.scheduleName": {
+          "type": "string"
+        },
+        "featureHints.scheduleNamespace": {
+          "type": "string"
+        },
         "group": {
           "type": "null|object"
         },
@@ -6952,6 +7066,120 @@
         "tasks[].errorMessage": {
           "type": "null|string"
         },
+        "tasks[].featureHints": {
+          "type": "object"
+        },
+        "tasks[].featureHints.budgetBurst": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetCost": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetMaxActive": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetName": {
+          "type": "string"
+        },
+        "tasks[].featureHints.budgetRateIntervalMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetRateLimit": {
+          "type": "number"
+        },
+        "tasks[].featureHints.cooldownUntil": {
+          "type": "string"
+        },
+        "tasks[].featureHints.deadlineAt": {
+          "type": "string"
+        },
+        "tasks[].featureHints.debounceSchedule": {
+          "type": "enum",
+          "enum": [
+            "preserve",
+            "reset"
+          ]
+        },
+        "tasks[].featureHints.enqueueMode": {
+          "type": "enum",
+          "enum": [
+            "debounce",
+            "idempotency",
+            "throttle"
+          ]
+        },
+        "tasks[].featureHints.enqueueWindowMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.executionTimeoutMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.groupId": {
+          "type": "string"
+        },
+        "tasks[].featureHints.hasBatch": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasCheckpoints": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasChildren": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasConcurrencyKey": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasDependencies": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.isChild": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.keyBurst": {
+          "type": "number"
+        },
+        "tasks[].featureHints.keyRateIntervalMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.keyRateLimit": {
+          "type": "number"
+        },
+        "tasks[].featureHints.permitBudget": {
+          "type": "string"
+        },
+        "tasks[].featureHints.permitCost": {
+          "type": "number"
+        },
+        "tasks[].featureHints.permitName": {
+          "type": "string"
+        },
+        "tasks[].featureHints.permitWakeAt": {
+          "type": "string"
+        },
+        "tasks[].featureHints.queueBurst": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queueMaxActive": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queueMaxActivePerKey": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queuePaused": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.queueRateIntervalMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queueRateLimit": {
+          "type": "number"
+        },
+        "tasks[].featureHints.scheduleName": {
+          "type": "string"
+        },
+        "tasks[].featureHints.scheduleNamespace": {
+          "type": "string"
+        },
         "tasks[].finishedAt": {
           "type": "null|string"
         },
@@ -7377,6 +7605,120 @@
         },
         "tasks[].errorMessage": {
           "type": "null|string"
+        },
+        "tasks[].featureHints": {
+          "type": "object"
+        },
+        "tasks[].featureHints.budgetBurst": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetCost": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetMaxActive": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetName": {
+          "type": "string"
+        },
+        "tasks[].featureHints.budgetRateIntervalMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.budgetRateLimit": {
+          "type": "number"
+        },
+        "tasks[].featureHints.cooldownUntil": {
+          "type": "string"
+        },
+        "tasks[].featureHints.deadlineAt": {
+          "type": "string"
+        },
+        "tasks[].featureHints.debounceSchedule": {
+          "type": "enum",
+          "enum": [
+            "preserve",
+            "reset"
+          ]
+        },
+        "tasks[].featureHints.enqueueMode": {
+          "type": "enum",
+          "enum": [
+            "debounce",
+            "idempotency",
+            "throttle"
+          ]
+        },
+        "tasks[].featureHints.enqueueWindowMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.executionTimeoutMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.groupId": {
+          "type": "string"
+        },
+        "tasks[].featureHints.hasBatch": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasCheckpoints": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasChildren": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasConcurrencyKey": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.hasDependencies": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.isChild": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.keyBurst": {
+          "type": "number"
+        },
+        "tasks[].featureHints.keyRateIntervalMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.keyRateLimit": {
+          "type": "number"
+        },
+        "tasks[].featureHints.permitBudget": {
+          "type": "string"
+        },
+        "tasks[].featureHints.permitCost": {
+          "type": "number"
+        },
+        "tasks[].featureHints.permitName": {
+          "type": "string"
+        },
+        "tasks[].featureHints.permitWakeAt": {
+          "type": "string"
+        },
+        "tasks[].featureHints.queueBurst": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queueMaxActive": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queueMaxActivePerKey": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queuePaused": {
+          "type": "boolean"
+        },
+        "tasks[].featureHints.queueRateIntervalMs": {
+          "type": "number"
+        },
+        "tasks[].featureHints.queueRateLimit": {
+          "type": "number"
+        },
+        "tasks[].featureHints.scheduleName": {
+          "type": "string"
+        },
+        "tasks[].featureHints.scheduleNamespace": {
+          "type": "string"
         },
         "tasks[].finishedAt": {
           "type": "null|string"

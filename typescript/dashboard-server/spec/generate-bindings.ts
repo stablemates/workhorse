@@ -487,18 +487,32 @@ function goStatements(): string {
 }
 
 function goWireDeclarations([name, schema]: [string, Schema]): string[] {
-  if (name !== "DashboardTaskDetail") return [goDeclaration(name, schema)];
+  if (name === "DashboardTasksPage" || name === "DashboardTasksCursorPage") {
+    const page = structuredClone(schema);
+    const tasks = (page.properties as Record<string, Schema>).tasks!;
+    tasks.items = { $ref: "#/$defs/DashboardTaskRowWithFeatureHints" };
+    return [goDeclaration(name, schema), goDeclaration(`${name}WithFeatureHints`, page)];
+  }
+  if (name !== "DashboardTaskDetail" && name !== "DashboardTaskRow") {
+    return [goDeclaration(name, schema)];
+  }
   const legacy = structuredClone(schema);
-  delete (legacy.properties as Record<string, Schema>).claimBudget;
+  const properties = legacy.properties as Record<string, Schema>;
+  const hints = goType(properties.featureHints!);
+  delete properties.featureHints;
+  const base = name === "DashboardTaskRow" ? name : "DashboardTaskDetailWithClaimBudget";
+  const withHints = `type ${name}WithFeatureHints struct {
+    ${base}
+    FeatureHints *${hints} \`json:"featureHints,omitempty"\`
+}\n`;
+  if (name === "DashboardTaskRow") return [goDeclaration(name, legacy), withHints];
+  const withClaimBudget = goDeclaration(base, legacy);
+  delete properties.claimBudget;
   const withPermit = goDeclaration("DashboardTaskDetailWithPermit", legacy);
-  const current = (legacy.properties as Record<string, Schema>).current!;
+  const current = properties.current!;
   const runtime = nullableBranch((current.properties as Record<string, Schema>).runtime!)!;
   delete (runtime.properties as Record<string, Schema>).checkpointPermit;
-  return [
-    goDeclaration(name, legacy),
-    withPermit,
-    goDeclaration("DashboardTaskDetailWithClaimBudget", schema),
-  ];
+  return [goDeclaration(name, legacy), withPermit, withClaimBudget, withHints];
 }
 
 function generateGo(contract: DashboardContract): string {

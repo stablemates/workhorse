@@ -17,6 +17,10 @@ The unit of work Workhorse enqueues, claims, retries, and records: one row in `w
 with an identity that survives retries, waits, and worker changes.
 _Avoid_: Job, message, work item, activity
 
+**Task indicator**:
+A dashboard icon and label that show a current wait, a setting, or past use of a feature.
+The dashboard uses the task data and the optional `featureHints` field to select the indicators.
+
 **Task group**:
 A set of full-tier tasks that Workhorse tracks as one unit. After the group is sealed and every
 member task is terminal, Workhorse enqueues the group's callback tasks. A task joins at most one

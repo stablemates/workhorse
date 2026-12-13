@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 
-import { MantineProvider } from "@mantine/core";
+import { MantineProvider, Table } from "@mantine/core";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { DashboardTaskRow } from "./wire.js";
 import { taskEventsLinkProps } from "./task-events-link.js";
 import { initialTaskFacetStates } from "./task-facets.js";
 
@@ -16,6 +17,142 @@ function render(component: unknown, props: Record<string, unknown>): string {
     createElement(MantineProvider, null, createElement(component as never, props)),
   );
 }
+
+describe("task indicators", () => {
+  const task: DashboardTaskRow = {
+    id: "invoice-123",
+    queue: "billing",
+    type: "billing.invoice",
+    state: "ready",
+    blockedReason: null,
+    prerequisiteTaskIds: [],
+    priority: 7,
+    keyed: true,
+    enqueueMode: "throttle",
+    attempt: 1,
+    maxAttempts: 1,
+    retryPolicy: null,
+    cancellation: null,
+    runAt: null,
+    workerId: null,
+    lastWorkerId: null,
+    finishedAt: null,
+    errorMessage: null,
+    createdAt: "2026-09-20T12:00:00Z",
+    updatedAt: "2026-09-20T12:00:00Z",
+    durability: null,
+    waitName: null,
+    wakeAt: null,
+    wait: null,
+    signalWait: null,
+    humanWait: null,
+    tags: [],
+    featureHints: { queuePaused: true, hasBatch: true },
+  };
+
+  it("omits zero priority and puts a three-digit priority inside one flag tile", async () => {
+    const { TaskFeatureStrip } = await import("./components/task-feature-list.js");
+    const plain = { ...task, keyed: false, enqueueMode: null, featureHints: {}, priority: 0 };
+    expect(render(TaskFeatureStrip, { task: plain })).not.toContain("task-feature-strip");
+    const html = render(TaskFeatureStrip, { task: { ...plain, priority: 100 } });
+    expect(html).toContain('aria-label="Indicators: Configured: Priority 100"');
+    expect(html.match(/class="task-feature-icon"/g)).toHaveLength(1);
+    expect(html).toMatch(/data-indicator="priority"[^>]*><svg.*<\/svg>100<\/span>/);
+    expect(html.match(/<button/g)).toHaveLength(1);
+  });
+
+  it("shows four indicators instead of a +1 and names their meanings", async () => {
+    const { TaskFeatureStrip } = await import("./components/task-feature-list.js");
+    const html = render(TaskFeatureStrip, { task });
+    expect(html.match(/class="task-feature-icon"/g)).toHaveLength(4);
+    expect(html).not.toContain("task-feature-strip__more");
+    expect(html).toContain("Waiting now: Queue paused");
+    expect(html).toContain("Configured: Priority 7");
+    expect(html).toContain("Configured: Throttle");
+    expect(html).toContain("Recorded: Batch");
+    expect(html).toContain('aria-haspopup="dialog"');
+  });
+
+  it("reserves a flag tile after two waits and counts the displaced wait in +N", async () => {
+    const { TaskFeatureStrip } = await import("./components/task-feature-list.js");
+    const crowded = {
+      ...task,
+      priority: 15,
+      featureHints: {
+        ...task.featureHints,
+        budgetName: "invoice-api",
+        budgetCost: 3,
+        budgetRateLimit: 1,
+        budgetRateIntervalMs: 1500,
+        budgetBurst: 1,
+        cooldownUntil: task.updatedAt,
+      },
+    };
+    const strip = render(TaskFeatureStrip, { task: crowded });
+    expect(Array.from(strip.matchAll(/data-indicator="([^"]+)"/g), (match) => match[1])).toEqual([
+      "cooldown",
+      "budget-shortage",
+      "priority",
+    ]);
+    expect(strip).toContain("Waiting now: Queue paused; Configured: Priority 15");
+    expect(strip).toContain("</svg>15</span>");
+    expect(strip).toContain(">+6<");
+  });
+
+  it("keeps hidden indicators in the named trigger and the full grouped list", async () => {
+    const { TaskFeatureStrip, TaskFeatureList } = await import("./components/task-feature-list.js");
+    const { taskFeatures } = await import("./task-features.js");
+    const crowded = { ...task, featureHints: { ...task.featureHints, budgetName: "invoice-api" } };
+    const strip = render(TaskFeatureStrip, { task: crowded });
+    expect(strip.match(/class="task-feature-icon"/g)).toHaveLength(3);
+    expect(strip).toContain(">+2<");
+    expect(strip).toContain("Recorded: Batch");
+    const features = taskFeatures(crowded);
+    const list = render(TaskFeatureList, { features });
+    expect(list.match(/<li>/g)).toHaveLength(5);
+    expect(list).toContain(">Waiting now<");
+    expect(list).toContain(">Configured<");
+    expect(list).toContain(">Recorded<");
+    expect(list).toContain(">Priority 7<");
+    expect(list).not.toContain("</svg>7</span>");
+    for (const feature of features) {
+      expect(list).toContain(`>${feature.label}<`);
+      expect(list).toContain(`>${feature.description}<`);
+    }
+  });
+
+  it.each([false, true])(
+    "keeps a single indicator button outside the task button (compact: %s)",
+    async (compact) => {
+      const { TaskListRow } = await import("./components/task-row.js");
+      const row = createElement(TaskListRow, {
+        task,
+        compact,
+        pendingAction: null,
+        shownAt: Date.parse(task.updatedAt),
+        timeZone: "UTC",
+        eventsHref: "/events?task=invoice-123",
+        onOpen: () => undefined,
+        onAction: () => undefined,
+        canRunNow: true,
+        canCompleteHumanWait: false,
+      });
+      const html = render(Table, { children: createElement(Table.Tbody, null, row) });
+      const taskCell = html.slice(
+        html.indexOf("task-table__col--task"),
+        html.indexOf("task-table__col--tags"),
+      );
+      expect(taskCell).not.toContain(">P7<");
+      expect(taskCell).toContain("Configured: Priority 7");
+      expect(taskCell.match(/<\/svg>7<\/span>/g)).toHaveLength(1);
+      expect(taskCell).not.toContain(">Throttle<");
+      expect(taskCell.match(/aria-label="Indicators:/g)).toHaveLength(1);
+      expect(taskCell.indexOf("</button>")).toBeLessThan(taskCell.indexOf("task-feature-strip"));
+      expect(taskCell.includes("task-table__col--features")).toBe(!compact);
+      expect(taskCell.match(/<\/td>/g)).toHaveLength(compact ? 1 : 2);
+    },
+  );
+});
 
 describe("task listing identity", () => {
   it("links a task menu to its exact Events feed in a new window", () => {

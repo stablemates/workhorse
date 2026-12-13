@@ -246,7 +246,7 @@ export function ConcurrencyPolicyLine({ task }: { task: DashboardTaskDetail }) {
   );
 }
 /**
- * Absolute lifetime and per-attempt execution limits persisted with the task definition.
+ * The deadline and execution timeout stored with the task definition.
  *
  * A task without limits says so instead of omitting the row: an operator asking "why is this
  * still running?" needs "no limit is set" as an answer, not a gap where the answer would be.
@@ -262,19 +262,14 @@ export function TimingPolicyLine({ task }: { task: DashboardTaskDetail }) {
         <Text c="dimmed" size="xs">
           None set
         </Text>
-        <HelpButton
-          label="Time limits"
-          help="No lifetime deadline and no per-attempt execution limit."
-        />
+        <HelpButton label="Time limits" help="No lifetime deadline and no execution timeout." />
       </MetaRow>
     );
   }
   const runtimeTimeoutAt = task.current.runtime?.attemptTimeoutAt ?? null;
   const parts = [
     deadlineAt === null ? null : `deadline ${formatExact(deadlineAt)}`,
-    executionTimeoutMs === null
-      ? null
-      : `${formatDuration(executionTimeoutMs)} active execution per attempt`,
+    executionTimeoutMs === null ? null : `execution timeout ${formatDuration(executionTimeoutMs)}`,
     runtimeTimeoutAt === null ? null : `current timeout target ${formatExact(runtimeTimeoutAt)}`,
   ].filter((part): part is string => part !== null);
   return (

@@ -49,6 +49,7 @@ import {
   Text,
   VisuallyHidden,
 } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import { Menu, Select } from "../dropdown-activity.js";
 import {
   ArrowCounterClockwise,
@@ -106,6 +107,7 @@ export const TasksPage = memo(function TasksPage({
   activityPollTick: number;
 }) {
   const client = useDashboardClient();
+  const compact = useMediaQuery("(max-width: 48em)");
   const [chartVisible, setChartVisible] = useState(readTaskChartVisibility);
   const timeZone = useSyncExternalStore(
     subscribeTimeZone,
@@ -585,6 +587,9 @@ export const TasksPage = memo(function TasksPage({
                 <Table.Th className="task-table__col--status">Status</Table.Th>
                 <Table.Th className="task-table__col--queue">Queue</Table.Th>
                 <Table.Th className="task-table__col--task">Task</Table.Th>
+                {compact ? null : (
+                  <Table.Th className="task-table__col--features">Indicators</Table.Th>
+                )}
                 <Table.Th className="task-table__col--tags">Tags</Table.Th>
                 <Table.Th className="task-table__col--steps" ta="right">
                   Steps
@@ -603,7 +608,7 @@ export const TasksPage = memo(function TasksPage({
             <Table.Tbody>
               {data.tasks.length === 0 ? (
                 <Table.Tr>
-                  <Table.Td colSpan={10}>
+                  <Table.Td colSpan={compact ? 10 : 11}>
                     <Center mih={120}>
                       <Text c="dimmed" size="sm">
                         No tasks match this filter.
@@ -616,6 +621,7 @@ export const TasksPage = memo(function TasksPage({
                   <TaskListRow
                     key={task.id}
                     task={task}
+                    compact={compact}
                     eventsHref={taskEventsHref(task.id)}
                     onOpen={inspectTask}
                     onAction={runRowAction}

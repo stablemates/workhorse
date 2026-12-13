@@ -102,6 +102,12 @@ export function useConfirmationActivity(opened: boolean): void {
   useEffect(() => track(opened), [opened, track]);
 }
 
+export function useTaskFeatureActivity(): void {
+  useRefreshBlocker(true, dashboardRefreshBlockers.taskFeatures);
+  const track = useTrackedDropdown();
+  useEffect(() => track(true), [track]);
+}
+
 function useTrackedSelectDropdown(
   onDropdownOpen: (() => void) | undefined,
   onDropdownClose: (() => void) | undefined,

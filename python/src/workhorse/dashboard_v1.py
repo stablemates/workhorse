@@ -1424,6 +1424,7 @@ class DashboardTaskDetailTruncated(TypedDict, total=False):
 
 
 class DashboardTaskDetail(TypedDict, total=False):
+    featureHints: NotRequired[DashboardTaskFeatureHints]
     tags: Required[list[str]]
     humanWait: Required[DashboardHumanWaitSummary | None]
     canCompleteHumanWait: Required[bool]
@@ -1455,6 +1456,43 @@ class DashboardTaskFacets(TypedDict, total=False):
     workers: Required[list[str]]
     taskTypes: Required[list[str]]
     tags: Required[list[str]]
+
+
+class DashboardTaskFeatureHints(TypedDict, total=False):
+    deadlineAt: NotRequired[str]
+    executionTimeoutMs: NotRequired[float]
+    hasConcurrencyKey: NotRequired[bool]
+    queueMaxActive: NotRequired[float]
+    queueMaxActivePerKey: NotRequired[float]
+    queueRateLimit: NotRequired[float]
+    queueRateIntervalMs: NotRequired[float]
+    queueBurst: NotRequired[float]
+    keyRateLimit: NotRequired[float]
+    keyRateIntervalMs: NotRequired[float]
+    keyBurst: NotRequired[float]
+    budgetName: NotRequired[str]
+    budgetCost: NotRequired[float]
+    budgetMaxActive: NotRequired[float]
+    budgetRateLimit: NotRequired[float]
+    budgetRateIntervalMs: NotRequired[float]
+    budgetBurst: NotRequired[float]
+    cooldownUntil: NotRequired[str]
+    permitName: NotRequired[str]
+    permitBudget: NotRequired[str]
+    permitCost: NotRequired[float]
+    permitWakeAt: NotRequired[str]
+    groupId: NotRequired[str]
+    scheduleName: NotRequired[str]
+    scheduleNamespace: NotRequired[str]
+    hasChildren: NotRequired[bool]
+    isChild: NotRequired[bool]
+    hasCheckpoints: NotRequired[bool]
+    hasDependencies: NotRequired[bool]
+    hasBatch: NotRequired[bool]
+    enqueueMode: NotRequired[Literal["debounce", "idempotency", "throttle"]]
+    enqueueWindowMs: NotRequired[float]
+    debounceSchedule: NotRequired[Literal["preserve", "reset"]]
+    queuePaused: NotRequired[bool]
 
 
 class DashboardTaskGroup(TypedDict, total=False):
@@ -1564,6 +1602,7 @@ class DashboardTaskRowWait(TypedDict, total=False):
 
 
 class DashboardTaskRow(TypedDict, total=False):
+    featureHints: NotRequired[DashboardTaskFeatureHints]
     id: Required[str]
     queue: Required[str]
     type: Required[str]
@@ -2839,6 +2878,7 @@ __all__ = [
     "DashboardTaskDetailTruncated",
     "DashboardTaskDetailWaitsItem",
     "DashboardTaskFacets",
+    "DashboardTaskFeatureHints",
     "DashboardTaskGroup",
     "DashboardTaskGroupCallback",
     "DashboardTaskGroupCallbackFailure",

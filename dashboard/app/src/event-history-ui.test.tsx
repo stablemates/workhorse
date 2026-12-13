@@ -303,6 +303,25 @@ describe("dashboard event history", () => {
     expect(history).not.toMatch(/granted|Wait elapsed/i);
   });
 
+  it("shows the configured execution timeout between the deadline and the current target", async () => {
+    const { TimingPolicyLine } = await import("./components/task-detail-durability.js");
+    const { formatExact } = await import("./preferences.js");
+    const task = taskWithEvents([]);
+    const render = () =>
+      renderToStaticMarkup(
+        createElement(MantineProvider, null, createElement(TimingPolicyLine, { task })),
+      );
+    expect(render()).toContain("Time limits: No lifetime deadline and no execution timeout.");
+    const deadlineAt = "2026-08-15T12:01:00.000Z";
+    const attemptTimeoutAt = "2026-08-15T12:00:05.000Z";
+    task.identity.deadlineAt = deadlineAt;
+    task.identity.executionTimeoutMs = 5_000;
+    task.current = { runtime: { attemptTimeoutAt } } as DashboardTaskDetail["current"];
+    expect(render()).toContain(
+      `deadline ${formatExact(deadlineAt)} · execution timeout 5.0 s · current timeout target ${formatExact(attemptTimeoutAt)}`,
+    );
+  });
+
   it("reads the current permit without history and never uses an earlier worker", async () => {
     const { CheckpointPermitLine } = await import("./components/task-detail-durability.js");
     const { lastTaskWorker } = await import("./components/task-detail-overview.js");

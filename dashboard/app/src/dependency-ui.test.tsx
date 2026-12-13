@@ -416,15 +416,27 @@ describe("task child detail", () => {
     );
   }
 
-  it("keeps the claim budget above the tree on the task page", async () => {
-    const html = renderToStaticMarkup(
+  it("shows indicators, claim budget and execution tree in order on the task page", async () => {
+    const page = document.createElement("div");
+    page.innerHTML = renderToStaticMarkup(
       await taskPage("checkout", ["receipt"], {} as DashboardClient),
     );
-    expect(html.match(/>Claim budget</g)).toHaveLength(1);
-    expect(html).toContain(">Execution tree<");
-    expect(html.indexOf(">Claim budget<")).toBeLessThan(html.indexOf(">Execution tree<"));
-    expect(html.split(">Execution tree<")[1]).not.toContain("catalog-pages");
-    expect(html).toContain('aria-label="Expand receipt"');
+    const headings = Array.from(page.querySelectorAll("h3")).filter((heading) =>
+      ["Indicators", "Claim budget", "Execution tree"].includes(heading.textContent ?? ""),
+    );
+    expect(headings.map((heading) => [heading.id, heading.textContent])).toEqual([
+      ["task-features-heading", "Indicators"],
+      ["claim-budget-heading", "Claim budget"],
+      ["execution-tree-heading", "Execution tree"],
+    ]);
+    const indicators = page.querySelector('section[aria-labelledby="task-features-heading"]')!;
+    const budget = page.querySelector('section[aria-labelledby="claim-budget-heading"]')!;
+    const tree = page.querySelector('section[aria-labelledby="execution-tree-heading"]')!;
+    const labels = Array.from(indicators.querySelectorAll("li p"));
+    expect(labels.filter((label) => label.textContent === "Claim budget")).toHaveLength(1);
+    expect(budget.textContent).toContain("catalog-pages");
+    expect(tree.textContent).not.toContain("catalog-pages");
+    expect(tree.querySelector('button[aria-label="Expand receipt"]')).not.toBeNull();
   });
 
   it("reopens cached children, pages locally and isolates pending reads by root", async ({
