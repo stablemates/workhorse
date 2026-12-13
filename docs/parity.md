@@ -1424,6 +1424,11 @@ before 1.0.0.
 
 <!-- END GENERATED PARITY PRODUCT -->
 
+The [execution tree](architecture/dashboard.md#follow-a-task-in-the-execution-tree) combines task
+lookups. In the CLI, use `workhorse admin task` for each task and `workhorse admin timeline` for
+retained events for single children, child sets and permits. The CLI does not draw a tree.
+Its task snapshot omits the permit and the join and release fields of each link.
+
 `workhorse health` also checks the [planner statistics of the task table](architecture/operations.md#planner-statistics-of-an-empty-task-table)
 in `pg_class`. Only the CLI writes this warning to standard error. The statistics indicate a risk,
 not an exceeded budget. The warning is not part of the queue health snapshot that the seven SDKs,

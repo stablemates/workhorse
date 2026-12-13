@@ -25,9 +25,9 @@ import {
 } from "../components/task-detail-relations.js";
 import { HelpButton } from "../components/help-button.js";
 import { ClaimBudgetSection } from "../components/task-detail-budget.js";
+import { ExecutionTree } from "../components/execution-tree.js";
 import {
   CheckpointPermitLine,
-  ChildLine,
   ConcurrencyPolicyLine,
   DependencyLine,
   DurableWaits,
@@ -262,11 +262,16 @@ function TaskDetailContent({
           <ConcurrencyPolicyLine task={task} />
           <CheckpointPermitLine task={task} />
           <DependencyLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
-          <ChildLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
           <RedriveLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
         </Stack>
       </Box>
       <ClaimBudgetSection task={task} />
+      <ExecutionTree
+        key={task.identity.id}
+        task={task}
+        taskLinkHref={taskLinkHref}
+        onOpenTask={onOpenTask}
+      />
       <BatchExecutions task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
       <DrawerSection id="task-input-heading" title="Input">
         <TaskStoredValue

@@ -169,6 +169,25 @@ body {
   padding-top: var(--mantine-spacing-md);
 }
 
+.execution-tree {
+  overflow-wrap: anywhere;
+}
+
+.execution-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.execution-tree__child {
+  border-inline-start: 2px solid var(--mantine-color-default-border);
+  padding: 6px 0 6px var(--mantine-spacing-xs);
+}
+
+.execution-tree__child[data-expanded="true"] {
+  border-color: var(--mantine-primary-color-filled);
+}
+
 /*
  * Fixed label column for the metadata rows in the drawer overview, so every value starts on the
  * same vertical line instead of each row wrapping at its own offset.

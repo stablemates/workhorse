@@ -1,12 +1,12 @@
-import { MantineProvider } from "@mantine/core";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
+/** @vitest-environment happy-dom */
 
-Object.defineProperty(globalThis, "localStorage", {
-  value: { getItem: () => null, setItem: () => undefined },
-});
+import { MantineProvider } from "@mantine/core";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import type { DashboardClient } from "@stablemates/workhorse-dashboard-server";
+import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
 
 async function renderDependency(
   identity: Partial<DashboardTaskDetail["identity"]>,
@@ -57,28 +57,58 @@ async function renderRedrive(
   );
 }
 
-async function renderChild(childLineage: DashboardTaskDetail["childLineage"]): Promise<string> {
-  const { ChildLine } = await import("./dashboard.js");
-  const task = { identity: { id: "parent-task" }, childLineage } as DashboardTaskDetail;
+async function renderChild(
+  childLineage: DashboardTaskDetail["childLineage"],
+  state: DashboardTaskDetail["identity"]["state"] = "running",
+  id = "parent-task",
+): Promise<string> {
+  const { ExecutionTree } = await import("./components/execution-tree.js");
+  const { DashboardClientContext } = await import("./core.js");
+  const task = {
+    identity: { id, state, type: "checkout" },
+    childLineage,
+  } as DashboardTaskDetail;
   return renderToStaticMarkup(
     createElement(
       MantineProvider,
       null,
-      createElement(ChildLine, {
-        task,
-        taskLinkHref: (taskId: string) => `/tasks?task=${taskId}`,
-      }),
+      createElement(
+        DashboardClientContext.Provider,
+        { value: {} as DashboardClient },
+        createElement(ExecutionTree, {
+          task,
+          taskLinkHref: (taskId: string) => `/tasks?task=${taskId}`,
+        }),
+      ),
     ),
   );
 }
 
 describe("task dependency detail", () => {
   it("shows the prerequisite identity and blocked reason", async () => {
-    const html = await renderDependency({
-      prerequisiteTaskId: "prerequisite-task",
-      prerequisiteTaskIds: ["prerequisite-task"],
-      blockedReason: "prerequisite_pending",
-    });
+    const html = await renderDependency(
+      {
+        state: "blocked",
+        prerequisiteTaskId: "prerequisite-task",
+        prerequisiteTaskIds: ["prerequisite-task"],
+        blockedReason: "prerequisite_pending",
+      },
+      {
+        records: [
+          {
+            dependentTaskId: "selected-task",
+            prerequisiteTaskId: "prerequisite-task",
+            createdAt: "2026-08-14T11:00:00.000Z",
+            releasedAt: null,
+            resolution: null,
+            onSuccess: "release",
+            onFailure: "fail",
+            onCancellation: "cancel",
+          },
+        ],
+        truncated: false,
+      },
+    );
     expect(html).toContain("prerequisite-task");
     expect(html).toContain("blocked");
     expect(html).toContain("Blocked until every prerequisite satisfies the dependency policy");
@@ -183,7 +213,7 @@ describe("task dependency detail", () => {
   it("hides dependency edges that mirror a parent-child edge", async () => {
     // Spawning a child inserts both a task_child edge and a task_dependency edge for the same
     // pair, so without filtering the child's drawer names its parent twice: once as
-    // "Dependent" here and once as "Parent" in ChildLine.
+    // "Dependent" here and once as "Parent" in the execution tree.
     const html = await renderDependency(
       {},
       {
@@ -309,7 +339,237 @@ describe("task redrive detail", () => {
 });
 
 describe("task child detail", () => {
-  it("shows terminal child failure evidence instead of calling it waiting", async () => {
+  const unjoined = {
+    records: [
+      {
+        parentTaskId: "parent-task",
+        childTaskId: "child-task",
+        name: "receipt",
+        type: "orders.receipt",
+        createdAt: "2026-08-15T12:00:00.000Z",
+        joinedAt: null,
+        outcomeState: "succeeded",
+        error: null,
+      },
+    ],
+    truncated: false,
+  } satisfies DashboardTaskDetail["childLineage"];
+
+  function pageTask(id: string, children: string[]): DashboardTaskDetail {
+    return {
+      identity: {
+        id,
+        type: id,
+        state: "ready",
+        createdAt: unjoined.records[0]!.createdAt,
+        prerequisiteTaskIds: [],
+        retryPolicy: null,
+        maxAttempts: 3,
+        deadlineAt: null,
+        executionTimeoutMs: null,
+      },
+      current: { runtime: null, outcome: null },
+      claimBudget: { name: "catalog-pages", cost: 3 },
+      childLineage: {
+        records: children.map((name) => ({
+          ...unjoined.records[0],
+          parentTaskId: id,
+          childTaskId: name,
+          name,
+          type: `orders.${name}`,
+          outcomeState: null,
+        })),
+        truncated: false,
+      },
+      dependencyLineage: { records: [], truncated: false },
+      redriveLineage: { records: [], truncated: false },
+      concurrencyPolicy: null,
+      progress: null,
+      truncated: {},
+      attempts: [],
+      batchExecutions: [],
+      checkpoints: [],
+      waits: [],
+      events: [],
+    } as unknown as DashboardTaskDetail;
+  }
+
+  async function taskPage(rootId: string, children: string[], client: DashboardClient) {
+    const { TaskDetailPage } = await import("./pages/task-detail.js");
+    const { DashboardClientContext } = await import("./core.js");
+    return createElement(
+      MantineProvider,
+      null,
+      createElement(
+        DashboardClientContext.Provider,
+        { value: client },
+        createElement(TaskDetailPage, {
+          auditActor: "",
+          task: pageTask(rootId, children),
+          host: {
+            taskLinkHref: (id: string) => `/task?id=${id}`,
+          } as import("./pages/task-detail.js").TaskDetailHost,
+          tasksHref: "/tasks",
+          followLink: () => undefined,
+        }),
+      ),
+    );
+  }
+
+  it("keeps the claim budget above the tree on the task page", async () => {
+    const html = renderToStaticMarkup(
+      await taskPage("checkout", ["receipt"], {} as DashboardClient),
+    );
+    expect(html.match(/>Claim budget</g)).toHaveLength(1);
+    expect(html).toContain(">Execution tree<");
+    expect(html.indexOf(">Claim budget<")).toBeLessThan(html.indexOf(">Execution tree<"));
+    expect(html.split(">Execution tree<")[1]).not.toContain("catalog-pages");
+    expect(html).toContain('aria-label="Expand receipt"');
+  });
+
+  it("reopens cached children, pages locally and isolates pending reads by root", async ({
+    onTestFinished,
+  }) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    onTestFinished(async () => {
+      await act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    });
+
+    const shipping = Promise.withResolvers<DashboardTaskDetail>();
+    const refund = Promise.withResolvers<DashboardTaskDetail>();
+    const taskDetail = vi.fn<DashboardClient["taskDetail"]>(async ({ id }) => {
+      if (id === "shipping") return shipping.promise;
+      if (id === "refund") return refund.promise;
+      return pageTask(id, ["receipt"]);
+    });
+    const client = { taskDetail } as unknown as DashboardClient;
+    const show = async (id: string, children: string[]) => {
+      const page = await taskPage(id, children, client);
+      await act(() => root.render(page));
+    };
+    const tree = () => container.querySelector(".execution-tree")!;
+    const button = (label: string) => {
+      const match = Array.from(tree().querySelectorAll("button")).find(
+        (item) => (item.getAttribute("aria-label") ?? item.textContent) === label,
+      );
+      if (!match) throw new Error(`Missing tree button: ${label}`);
+      return match;
+    };
+    const click = (label: string) => act(() => button(label).click());
+
+    await show("checkout", [
+      "payment",
+      "shipping",
+      ...Array.from({ length: 9 }, (_, index) => `item-${index}`),
+    ]);
+    expect(taskDetail).not.toHaveBeenCalled();
+    await click("Expand payment");
+    expect(tree().textContent).toContain("receipt");
+    await click("Collapse payment");
+    expect(tree().textContent).not.toContain("receipt");
+    await click("Expand payment");
+    expect(tree().textContent).toContain("receipt");
+    expect(taskDetail).toHaveBeenCalledTimes(1);
+
+    await click("Next");
+    expect(tree().textContent).toContain("item-8");
+    expect(tree().textContent).not.toContain("payment");
+    await click("Previous");
+    expect(tree().textContent).toContain("payment");
+    expect(tree().textContent).not.toContain("item-8");
+    expect(tree().textContent).not.toContain("receipt");
+    await click("Expand payment");
+    expect(tree().textContent).toContain("receipt");
+    expect(taskDetail).toHaveBeenCalledTimes(1);
+
+    await click("Expand shipping");
+    expect(tree().textContent).toContain("Loading task");
+    expect(taskDetail).toHaveBeenCalledTimes(2);
+    await show("return", ["refund", "restock"]);
+    expect(tree().textContent).not.toContain("Loading task");
+    expect(button("Expand refund").disabled).toBe(false);
+    expect(button("Expand refund").getAttribute("aria-expanded")).toBe("false");
+    expect(taskDetail).toHaveBeenCalledTimes(2);
+    await click("Expand refund");
+    expect(tree().textContent).toContain("Loading task");
+    expect(button("Expand restock").disabled).toBe(true);
+    await act(async () => shipping.resolve(pageTask("shipping", ["late-parcel"])));
+    expect(tree().textContent).not.toContain("late-parcel");
+    expect(tree().textContent).toContain("Loading task");
+    expect(button("Expand restock").disabled).toBe(true);
+    await act(async () => refund.resolve(pageTask("refund", ["replacement"])));
+    expect(tree().textContent).toContain("Loaded at");
+    expect(tree().textContent).toContain("replacement");
+    expect(button("Expand restock").disabled).toBe(false);
+    expect(taskDetail.mock.calls).toEqual([
+      [{ id: "payment" }],
+      [{ id: "shipping" }],
+      [{ id: "refund" }],
+    ]);
+  });
+
+  it.each(["canceled", "failed"] as const)(
+    "distinguishes a successful unjoined child from a %s parent",
+    async (state) => {
+      const html = await renderChild(unjoined, state);
+      expect(html).toContain("succeeded");
+      expect(html).toContain(`not joined · parent ${state}`);
+      expect(html).not.toContain("result ready");
+    },
+  );
+
+  it("links to the parent without inferring its status from an unjoined success", async () => {
+    const html = await renderChild(unjoined, "succeeded", "child-task");
+    expect(html).toContain('href="/tasks?task=parent-task"');
+    expect(html).toContain("receipt · not joined · open parent for status");
+    expect(html).not.toContain("result ready");
+  });
+
+  it("separates the parent link and pages only the returned direct children", async () => {
+    const incoming = {
+      parentTaskId: "ancestor",
+      childTaskId: "parent-task",
+      name: "checkout",
+      type: "checkout",
+      createdAt: "2026-08-15T12:00:00.000Z",
+      joinedAt: null,
+      outcomeState: null,
+      error: null,
+    };
+    const html = await renderChild({
+      records: [
+        incoming,
+        ...Array.from({ length: 11 }, (_, index) => ({
+          ...incoming,
+          parentTaskId: "parent-task",
+          childTaskId: `leaf-${index}`,
+          name: `step-${index}`,
+        })),
+      ],
+      truncated: true,
+    });
+    expect(html).toContain('href="/tasks?task=ancestor"');
+    expect(html).toContain('aria-label="Expand step-9"');
+    expect(html).not.toContain("step-10");
+    expect(html).toContain("Next");
+    expect(html).toContain("not finished");
+    expect(html).toContain("This list is incomplete.");
+    expect(html).toContain("0 of 11 children joined in this list");
+  });
+
+  it("does not hide truncation when no child link remains", async () => {
+    expect(await renderChild({ records: [], truncated: true })).toContain(
+      "This list is incomplete.",
+    );
+    expect(await renderChild({ records: [], truncated: false })).not.toContain("Execution tree");
+  });
+
+  it("links to the failed child without exposing its error", async () => {
     const html = await renderChild({
       records: [
         {
@@ -327,8 +587,9 @@ describe("task child detail", () => {
     });
     expect(html).toContain("failed-child");
     expect(html).toContain("failed");
-    expect(html).toContain("PaymentDeclined");
-    expect(html).not.toContain("waiting");
+    expect(html).not.toContain("PaymentDeclined");
+    expect(html).not.toContain("card declined");
+    expect(html).not.toContain("not finished");
     expect(html).toContain('href="/tasks?task=failed-child"');
   });
 
