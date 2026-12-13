@@ -74,7 +74,7 @@ From a configured repository checkout, run it against your disposable developmen
 
 ```bash
 WORKHORSE_DATABASE_URL=postgres://user:password@localhost:5432/application \
-  pnpm exec tsx scripts/with-env.ts go -C go run ./examples/bun
+  pnpm exec tsx scripts/with-env.ts go -C go/examples/bun run .
 ```
 
 ## Give Workhorse the embedded transaction, not the Bun wrapper
@@ -165,12 +165,12 @@ From a configured checkout, run the focused fixture:
 
 ```bash
 WORKHORSE_REQUIRE_DATABASE=1 \
-  pnpm exec tsx scripts/with-env.ts go -C go test -count=1 -v ./examples/bun
+  pnpm exec tsx scripts/with-env.ts go -C go/examples/bun test -count=1 -v .
 ```
 
 The [maintained fixture](https://github.com/stablemates/workhorse/blob/main/go/examples/bun/transaction_test.go)
 creates scratch databases from the test database of the checkout. It drops them at teardown.
-`pnpm go:test` finds the fixture, so CI needs no second test step.
+CI runs this module with `pnpm go:test:frameworks`.
 
 <details>
 <summary>Reference: tested versions and fixture method</summary>
@@ -198,7 +198,7 @@ for each change. These results do not prove support for every Bun PostgreSQL dri
 
 - In the Go database CI lane, `WORKHORSE_REQUIRE_DATABASE=1` makes a missing database URL a
   failure, not a skip.
-- The `go:test:unit` lane has no database. It skips the fixture with `-short`.
+- The `go:test:unit` lane has no database. It tests only the SDK module.
 - The proof used no provider account and no hosted database.
 
 More detail: [Schema and protocol: Module and executors](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#module-and-executors).

@@ -1,0 +1,16 @@
+[project]
+name = "workhorse-example-langgraph"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "stablemates-workhorse",
+  "langgraph==1.2.24",
+  "langgraph-checkpoint-postgres==3.2.1",
+  "psycopg[binary]==3.3.9",
+]
+
+[tool.uv.sources]
+stablemates-workhorse = { path = "../..", editable = true }
+
+[dependency-groups]
+dev = ["asyncpg>=0.31,<1", "mypy>=1.18,<3", "pytest>=8.4,<10", "pytest-asyncio>=1.2,<2"]

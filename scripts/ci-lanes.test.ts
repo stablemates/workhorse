@@ -115,7 +115,11 @@ function importClosure(entry: string): Set<string> {
 }
 
 function unitTest(file: string): boolean {
-  return /\.test\.[cm]?ts$/.test(file) && !matchesAny(file, databaseTestFiles);
+  return (
+    /\.test\.[cm]?ts$/.test(file) &&
+    !file.startsWith("typescript/frameworks/") &&
+    !matchesAny(file, databaseTestFiles)
+  );
 }
 
 const gateJobs = new Set(["plan", "required", "notify"]);
@@ -1080,6 +1084,7 @@ describe("planning lanes for a push to main", () => {
     "python/pyproject.toml",
     "python/src/workhorse/_version.py",
     "python/uv.lock",
+    "python/frameworks/sqlalchemy/uv.lock",
     "go/version.go",
     "rust/Cargo.toml",
     "Cargo.lock",
@@ -1087,6 +1092,7 @@ describe("planning lanes for a push to main", () => {
     "dotnet/Directory.Build.props",
     "ruby/lib/stablemates/workhorse/version.rb",
     "ruby/Gemfile.lock",
+    "ruby/frameworks/sequel/Gemfile.lock",
     "ruby/gemfiles/rails_8_1.gemfile.lock",
     "sql/releases/0089.sql",
     ".github/workflows/release.yml",
@@ -1127,6 +1133,8 @@ describe("planning lanes for a push to main", () => {
         (file) =>
           file.endsWith("CHANGELOG.md") ||
           matchesGlob(file, ".github/workflows/release*.yml") ||
+          matchesGlob(file, "python/frameworks/*/uv.lock") ||
+          matchesGlob(file, "ruby/frameworks/*/Gemfile.lock") ||
           matchesGlob(file, "ruby/gemfiles/*.lock"),
       ),
     ];

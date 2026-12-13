@@ -3,7 +3,7 @@ import type { MikroORM } from "@mikro-orm/postgresql";
 import { createKyselyAdapter, KyselyQueryError } from "@stablemates/workhorse-kysely";
 import { CompiledQuery } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDatabaseTestHarness } from "../../core/test/support/db.js";
+import { createDatabaseTestHarness } from "../../../core/test/support/db.js";
 import { acceptMikroOrder, createMikroOrm, MikroOrder } from "../examples/mikroorm.js";
 
 const database = createDatabaseTestHarness(import.meta.url, {
@@ -350,7 +350,7 @@ describe("MikroORM 7.2.1 through the shipped Kysely adapter", () => {
         "--conditions=workhorse-source",
         "--import",
         "tsx",
-        "typescript/adapter-conformance/examples/mikroorm.ts",
+        "typescript/frameworks/mikroorm-example/examples/mikroorm.ts",
       ],
       {
         env: { ...process.env, DATABASE_URL: database.databaseUrl },

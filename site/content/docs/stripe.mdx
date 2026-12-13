@@ -9,7 +9,7 @@ step safe to repeat, so a customer never gets two credits for one invoice.
 
 The recipe is a complete TypeScript example that you can copy into your application. It is not a
 Stripe package. The source is
-[`typescript/examples/stripe-invoice-paid.ts`](https://github.com/stablemates/workhorse/blob/main/typescript/examples/stripe-invoice-paid.ts).
+[`typescript/frameworks/stripe-example/examples/stripe-invoice-paid.ts`](https://github.com/stablemates/workhorse/blob/main/typescript/frameworks/stripe-example/examples/stripe-invoice-paid.ts).
 
 ## Follow one event from Stripe to the credit
 
@@ -112,7 +112,7 @@ replies `503`.
 | Database error, or too many requests                                      | `503`          |
 | Acceptance waits more than 1 second for a lock, for example at commit     | `503`          |
 
-More detail: [`stripe-invoice-paid.ts`](https://github.com/stablemates/workhorse/blob/main/typescript/examples/stripe-invoice-paid.ts).
+More detail: [`stripe-invoice-paid.ts`](https://github.com/stablemates/workhorse/blob/main/typescript/frameworks/stripe-example/examples/stripe-invoice-paid.ts).
 
 </details>
 
@@ -197,7 +197,7 @@ The sample uses fixed limits. If you change them, change your proxy limits too.
 | Worker concurrency                    | 2                                   |
 | Task attempts and retry delay         | 5 attempts, 1 second                |
 
-More detail: [`stripe-invoice-paid.ts`](https://github.com/stablemates/workhorse/blob/main/typescript/examples/stripe-invoice-paid.ts).
+More detail: [`stripe-invoice-paid.ts`](https://github.com/stablemates/workhorse/blob/main/typescript/frameworks/stripe-example/examples/stripe-invoice-paid.ts).
 
 </details>
 

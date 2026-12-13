@@ -7,8 +7,6 @@
     "typecheck": "tsc -b tsconfig.json"
   },
   "devDependencies": {
-    "@mikro-orm/core": "7.2.11",
-    "@mikro-orm/postgresql": "7.2.11",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "@stablemates/workhorse": "workspace:*",
@@ -21,7 +19,6 @@
     "knex": "3.3.0",
     "kysely": "0.29.9",
     "magicast": "0.5.5",
-    "objection": "3.9.4",
     "pg": "8.23.1",
     "prisma": "7.10.1",
     "typeorm": "1.1.3",

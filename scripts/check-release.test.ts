@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkRelease } from "./check-release.js";
 import { corePackage } from "./packages.js";
+import { pythonFrameworkProjects } from "./python-frameworks.js";
 
 const current = (await corePackage()).version;
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
@@ -136,6 +137,7 @@ async function writeFixture(root: string, version: string, pep440 = version): Pr
     "Cargo.lock": `[[package]]\nname = "workhorse"\nversion = "${version}"\n`,
     "ruby/lib/stablemates/workhorse/version.rb": `module Stablemates\n  module Workhorse\n    VERSION = "${version}"\n  end\nend\n`,
     "ruby/Gemfile.lock": `PATH\n  specs:\n    stablemates-workhorse (${version.replace("-", ".pre.")})\n`,
+    "ruby/frameworks/sequel/Gemfile.lock": `PATH\n  specs:\n    stablemates-workhorse (${version.replace("-", ".pre.")})\n`,
     "jvm/gradle.properties": `# The train version.\nversion=${version}\norg.gradle.daemon=false\n`,
     "dotnet/Directory.Build.props": `<Project>\n  <PropertyGroup>\n    <Version>${version}</Version>\n  </PropertyGroup>\n</Project>\n`,
     "ruby/gemfiles/rails_8_1.gemfile.lock": `PATH\n  specs:\n    stablemates-workhorse (${version.replace("-", ".pre.")})\n`,
@@ -156,6 +158,9 @@ async function writeFixture(root: string, version: string, pep440 = version): Pr
     "jvm/CHANGELOG.md": `# Changelog\n\n## ${version} — 2026-10-20\n`,
     "dotnet/CHANGELOG.md": `# Changelog\n\n## ${version} — 2026-10-20\n`,
   };
+  for (const project of pythonFrameworkProjects) {
+    files[`${project}/uv.lock`] = files["python/uv.lock"]!;
+  }
   for (const [relativePath, contents] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(root, relativePath)), { recursive: true });
     await writeFile(path.join(root, relativePath), contents);
@@ -194,11 +199,13 @@ describe("checkRelease across the release train", () => {
     ["python/pyproject.toml", '"0.8.0"', '"0.7.1"'],
     ["python/src/workhorse/_version.py", '"0.8.0"', '"0.7.1"'],
     ["python/uv.lock", '"0.8.0"', '"0.7.1"'],
+    ["python/frameworks/langgraph/uv.lock", '"0.8.0"', '"0.7.1"'],
     ["go/version.go", '"0.8.0"', '"0.7.1"'],
     ["rust/Cargo.toml", '"0.8.0"', '"0.7.1"'],
     ["Cargo.lock", '"0.8.0"', '"0.7.1"'],
     ["ruby/lib/stablemates/workhorse/version.rb", '"0.8.0"', '"0.7.1"'],
     ["ruby/Gemfile.lock", "(0.8.0)", "(0.7.1)"],
+    ["ruby/frameworks/sequel/Gemfile.lock", "(0.8.0)", "(0.7.1)"],
     ["ruby/gemfiles/rails_8_1.gemfile.lock", "(0.8.0)", "(0.7.1)"],
     ["support.json", "download/v0.8.0/", "download/v0.7.1/"],
     ["support.json", "workhorse@0.8.0 ", "workhorse@0.7.1 "],

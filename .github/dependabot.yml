@@ -34,10 +34,9 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # The pnpm workspace root. One entry covers every workspace package, because pnpm-lock.yaml at the
-  # root is the single lockfile CI installs from.
+  # The main pnpm workspace and the separate example workspace.
   - package-ecosystem: npm
-    directory: /
+    directories: [/, /typescript/frameworks]
     schedule:
       interval: monthly
     cooldown:
@@ -146,20 +145,31 @@ updates:
       semver-major-days: 30
     open-pull-requests-limit: 5
     groups:
-      # Each example certifies one exact version of its framework, and its document and site page
-      # name that version. A new version is a certification, so it gets its own pull request. If
-      # the example tests fail, the other Python updates still merge. On 2026-10-26,
-      # pydantic-ai-slim 2.60.0 failed the PydanticAI example tests and held ruff back with it
-      # (SM-1841). LangGraph moves its two packages together; pydantic-ai-slim arrives alone.
-      langgraph:
-        patterns: ["langgraph*"]
       python:
         patterns: ["*"]
         update-types: [minor, patch]
-        exclude-patterns: ["langgraph*", "pydantic-ai*"]
+
+  - package-ecosystem: uv
+    directories:
+      - /python/frameworks/langgraph
+      - /python/frameworks/pydanticai
+      - /python/frameworks/sqlalchemy
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    open-pull-requests-limit: 5
+    groups:
+      langgraph:
+        patterns: ["langgraph*"]
+      framework-tools:
+        patterns: ["*"]
+        exclude-patterns: ["langgraph*", "pydantic-ai*", "sqlalchemy"]
+        update-types: [minor, patch]
 
   - package-ecosystem: gomod
-    directory: /go
+    directories: [/go, /go/examples/bun, /go/examples/gorm, /go/examples/sqlx]
     schedule:
       interval: monthly
     cooldown:
@@ -171,13 +181,13 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # The Ruby gem's Gemfile.lock. Dependabot reads only the Gemfile in this directory, so it does not
+  # Dependabot reads the SDK and Sequel Gemfiles, but it does not
   # update ruby/gemfiles/rails_8_1.gemfile.lock. When a Ruby update changes ruby/Gemfile,
   # `pnpm ruby:lockfile-check` fails the pull request until someone relocks that file on the branch.
   # `pnpm ruby:vuln` audits that lockfile as well, and an advisory there fails CI until someone
   # relocks it.
   - package-ecosystem: bundler
-    directory: /ruby
+    directories: [/ruby, /ruby/frameworks/sequel]
     schedule:
       interval: monthly
     cooldown:

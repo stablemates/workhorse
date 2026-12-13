@@ -44,9 +44,9 @@ It inserts a new order, and Sequel disconnects after the block. From a source ch
 against your development database:
 
 ```sh
-pnpm ruby:install
+BUNDLE_FROZEN=true BUNDLE_GEMFILE="$PWD/ruby/frameworks/sequel/Gemfile" pnpm ruby:install
 WORKHORSE_DATABASE_URL="$APPLICATION_DATABASE_URL" pnpm exec tsx scripts/with-env.ts \
-  sh -c 'cd ruby && bundle exec ruby -Ilib examples/sequel.rb'
+  sh -c 'cd ruby && BUNDLE_GEMFILE="$PWD/frameworks/sequel/Gemfile" bundle exec ruby -Ilib examples/sequel.rb'
 ```
 
 To run the isolated regression suite, run `pnpm ruby:test:sequel`. The suite creates scratch
@@ -202,7 +202,7 @@ More detail: [Compatibility: Supported versions](https://github.com/stablemates/
   to select the same server.
 - [The native PostgreSQL adapter of Sequel](https://github.com/jeremyevans/sequel/blob/5.109.0/lib/sequel/adapters/postgres.rb)
   defines its `PG::Connection` subclass.
-- [The regression specs](https://github.com/stablemates/workhorse/blob/main/ruby/spec/integration/sequel_spec.rb)
+- [The regression specs](https://github.com/stablemates/workhorse/blob/main/ruby/frameworks/sequel/sequel_spec.rb)
   prove physical identity, visibility, commit, rollback, ownership, errors, and shard selection.
 
 ## Next

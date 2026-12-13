@@ -267,6 +267,7 @@ export const RELEASE_FILES = [
   "python/pyproject.toml",
   "python/src/workhorse/_version.py",
   "python/uv.lock",
+  "python/frameworks/*/uv.lock",
   "go/version.go",
   "rust/Cargo.toml",
   "Cargo.lock",
@@ -274,6 +275,7 @@ export const RELEASE_FILES = [
   "dotnet/Directory.Build.props",
   "ruby/lib/stablemates/workhorse/version.rb",
   "ruby/Gemfile.lock",
+  "ruby/frameworks/*/Gemfile.lock",
   "ruby/gemfiles/*.lock",
   // The frozen clean-install schema of each release.
   "sql/releases/**",

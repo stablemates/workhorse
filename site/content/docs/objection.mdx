@@ -133,8 +133,9 @@ commit.
 
 ## Run the tested recipe
 
-The [maintained recipe](https://github.com/stablemates/workhorse/blob/main/typescript/examples/objection.ts)
-runs against a real PostgreSQL fixture in the TypeScript database lane of CI. This recipe does not
+The [maintained recipe](https://github.com/stablemates/workhorse/blob/main/typescript/frameworks/objection-example/examples/objection.ts)
+runs against PostgreSQL in the TypeScript CI job. Run `pnpm test:integration:objection` to test it
+in a configured checkout. This recipe does not
 certify other versions, other drivers, custom parsers, or patched query execution.
 
 ## Next

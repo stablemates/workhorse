@@ -52,6 +52,10 @@
     "typescript/adapter-conformance": {
       "ignoreDependencies": ["magicast"]
     },
+    "typescript/frameworks/*-example": {
+      "entry": ["test/**/*.test.ts"],
+      "project": ["examples/**/*.ts", "test/**/*.ts"]
+    },
     "typescript/prisma": {
       "ignoreDependencies": ["@prisma/client"]
     },

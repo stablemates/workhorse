@@ -13,8 +13,8 @@ provider integration. PydanticAI does not get Workhorse persistence automaticall
 ## Run the local proof
 
 The repository example uses Python 3.12 or later, `pydantic-ai-slim==2.75.0`, and the Psycopg
-driver of the Python SDK. The local proof uses Psycopg 3.3.6, psycopg-pool 3.3.2, and PostgreSQL
-18.6. PydanticAI is a development dependency. It is not a dependency of the installed Workhorse SDK.
+driver of the Python SDK. The command creates a separate environment from `python/frameworks/pydanticai/uv.lock`.
+The Python SDK does not install PydanticAI.
 
 Configure the checkout with its pinned tools and a local PostgreSQL. Then run:
 
@@ -32,8 +32,8 @@ The example uses `FunctionModel`, one allowed `credit` tool, and a fixed local r
 network tool, model credential, or paid request. Its tool adds credit to a local PostgreSQL account.
 A denied request changes no account.
 
-The maintained test file is `python/tests/test_pydanticai_approval.py`. The existing
-`pnpm python:test` discovery runs it one time. The tests also use a `TestModel` with an explicitly
+`pnpm python:test:frameworks` runs `python/tests/frameworks/test_pydanticai_approval.py`.
+The tests also use a `TestModel` with an explicitly
 restricted tool list. By default, `TestModel` can call every registered tool.
 
 ## Follow one approval from request to result

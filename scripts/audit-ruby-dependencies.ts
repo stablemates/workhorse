@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { access, open, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { rubyFrameworkLockfiles } from "./ruby-frameworks.js";
 
 /**
  * Dependency advisory scanning for the Ruby gem.
  *
  * `pnpm npm:vuln`, `pnpm python:vuln`, `pnpm go:vuln` and `pnpm rust:vuln` fail their line's build
  * on an advisory the upstream database reports. This is the Ruby equivalent. bundler-audit reads
- * `ruby/Gemfile.lock` and every locked Rails gemfile under `ruby/gemfiles/` against the
+ * the SDK, Sequel and Rails lockfiles against the
  * ruby-advisory-db, and the build fails unless the repository has written down why a reported
  * advisory is acceptable.
  *
@@ -392,11 +393,12 @@ export function describeProblems(problems: readonly AuditProblem[]): string {
   return `Ruby dependency advisories need a decision:\n\n${lines.join("\n")}`;
 }
 
-/** `Gemfile.lock` and every locked Rails gemfile, relative to `ruby/`. */
+/** `Gemfile.lock` and every locked gemfile, relative to `ruby/`. */
 export async function lockfilesToAudit(): Promise<readonly string[]> {
   const gemfiles = await readdir(path.join(rubyRoot, "gemfiles"));
   return [
     "Gemfile.lock",
+    ...(await rubyFrameworkLockfiles(rubyRoot)),
     ...gemfiles
       .filter((name) => name.endsWith(".gemfile.lock"))
       .toSorted()

@@ -46,7 +46,14 @@ const requiredFiles = [
 ] as const;
 
 /** Prefixes that belong to the checkout and never to the published gem. */
-const excludedPrefixes = ["spec/", "examples/", "gemfiles/", "release-consumer/", "tools/"];
+const excludedPrefixes = [
+  "spec/",
+  "examples/",
+  "frameworks/",
+  "gemfiles/",
+  "release-consumer/",
+  "tools/",
+];
 
 /** Variables that would point the consumer at the checkout's bundle or gems. */
 const inheritedRubyVariables = /^(BUNDLE_|BUNDLER_|GEM_|RUBYOPT$|RUBYLIB$)/;

@@ -15,7 +15,7 @@ async function globFiles(patterns: string | string[]): Promise<string[]> {
 describe("database test classification", () => {
   it("classifies every test that imports a database harness", async () => {
     const [testFiles, classifiedFiles] = await Promise.all([
-      globFiles("typescript/*/test/**/*.test.ts"),
+      globFiles(["typescript/*/test/**/*.test.ts", "typescript/frameworks/*/test/**/*.test.ts"]),
       globFiles(databaseTestFiles),
     ]);
     const classified = new Set(classifiedFiles);

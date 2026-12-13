@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IngressError, MAX_BODY_BYTES, verifyInvoice } from "../../examples/stripe-invoice-paid.js";
+import { IngressError, MAX_BODY_BYTES, verifyInvoice } from "../examples/stripe-invoice-paid.js";
 import { invoiceEvent, signedFixture, stripeScope } from "./support/stripe-invoice-fixture.js";
 
 describe("Stripe raw-byte signing and normalization", () => {

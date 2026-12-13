@@ -27,7 +27,7 @@ from workhorse import (
 )
 
 spec = importlib.util.spec_from_file_location(
-    "langgraph_approval", Path(__file__).parents[1] / "examples" / "langgraph_approval.py"
+    "langgraph_approval", Path(__file__).parents[2] / "examples" / "langgraph_approval.py"
 )
 assert spec is not None and spec.loader is not None
 bridge = importlib.util.module_from_spec(spec)
@@ -170,7 +170,7 @@ with ConnectionPool(sys.argv[1], min_size=3, max_size=5,
     def child(point: str) -> None:
         subprocess.run(
             [sys.executable, "-c", program, harness.database_url, point],
-            cwd=Path(__file__).parents[1] / "examples",
+            cwd=Path(__file__).parents[2] / "examples",
             check=True,
             timeout=20,
         )

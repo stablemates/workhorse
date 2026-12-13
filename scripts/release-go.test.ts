@@ -273,7 +273,13 @@ describe.skipIf(!onPosix)("scripts/release-go.sh", () => {
 
   describe("release gate", () => {
     const fullCheck = ["go:release-check 1.2.3", "db:reset:test", "db:reset:test-packed", "check"];
-    const goChecks = ["go:release-check 1.2.3", "db:reset:test", "go:test", "go:vuln"];
+    const goChecks = [
+      "go:release-check 1.2.3",
+      "db:reset:test",
+      "go:test",
+      "go:test:frameworks",
+      "go:vuln",
+    ];
 
     it("reuses a successful main CI push run of HEAD that planned every lane and runs only the Go checks", async () => {
       const { checkout, candidate } = await gateCandidate();

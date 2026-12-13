@@ -1,0 +1,9 @@
+{
+  "name": "workhorse-example-stripe",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@stablemates/workhorse": "link:../../core",
+    "stripe": "23.2.0"
+  }
+}

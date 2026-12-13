@@ -74,7 +74,7 @@ async function declaredRange(manifest: string, dependency: string): Promise<stri
  * `drizzle-orm >=0.45.0 <1`, `react >=19 <20` — admit every range below.
  */
 const shared = {
-  stripe: await declaredRange("package.json", "stripe"),
+  stripe: await declaredRange("typescript/frameworks/stripe-example/package.json", "stripe"),
   "drizzle-orm": await declaredRange("typescript/drizzle/package.json", "drizzle-orm"),
   pg: await declaredRange("typescript/core/package.json", "pg"),
   "@types/pg": await declaredRange("typescript/core/package.json", "@types/pg"),

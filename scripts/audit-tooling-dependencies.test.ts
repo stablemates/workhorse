@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Acceptance as JvmAcceptance,
@@ -35,6 +36,7 @@ import {
   selectedScans,
   toolingAcceptanceFileName,
 } from "./audit-tooling-dependencies.js";
+import { pythonFrameworkProjects } from "./python-frameworks.js";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 
@@ -311,6 +313,30 @@ describe("the npm scan of the tooling lane", () => {
 });
 
 describe("the Python scan of the tooling lane", () => {
+  it("audits every isolated framework without installing it in the SDK environment", async () => {
+    const projects = await readdir(path.join(repositoryRoot, "python/frameworks"), {
+      withFileTypes: true,
+    });
+    expect(
+      projects
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => `python/frameworks/${entry.name}`)
+        .toSorted(),
+    ).toEqual(pythonFrameworkProjects);
+    const packages = async (project: string) => {
+      const lock = parseToml(await readFile(path.join(repositoryRoot, project, "uv.lock"), "utf8"));
+      return (lock.package as { name: string }[]).map(({ name }) => name);
+    };
+    const sdk = await packages("python");
+    for (const project of pythonFrameworkProjects) {
+      const framework = path.basename(project);
+      const name = framework === "pydanticai" ? "pydantic-ai-slim" : framework;
+      expect(await packages(project)).toContain(name);
+      expect(sdk).not.toContain(name);
+    }
+    expect(sdk).not.toContain("orjson");
+  });
+
   const all = collectPythonFindings(pythonTooling);
   const production = collectPythonFindings(pythonProduction);
 

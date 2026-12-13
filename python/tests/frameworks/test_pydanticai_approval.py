@@ -39,7 +39,7 @@ from required_database import source_database_url
 
 from workhorse import AsyncWorker, EnqueueOptions, HumanWaitIdempotencyConflictError, Queue
 
-EXAMPLE = Path(__file__).parents[1] / "examples/pydanticai_approval.py"
+EXAMPLE = Path(__file__).parents[2] / "examples/pydanticai_approval.py"
 SPEC = importlib.util.spec_from_file_location("pydanticai_recipe", EXAMPLE)
 assert SPEC is not None and SPEC.loader is not None
 recipe = importlib.util.module_from_spec(SPEC)

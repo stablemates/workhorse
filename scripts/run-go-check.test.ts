@@ -107,7 +107,7 @@ it("runs every Go database test command of CI without cached results", async () 
   };
   const names = [...workflow.matchAll(/run: pnpm (go:test[\w:-]*)/g)].map((match) => match[1]);
 
-  expect(names).toEqual(expect.arrayContaining(["go:test", "go:test:race"]));
+  expect(names).toEqual(expect.arrayContaining(["go:test", "go:test:frameworks", "go:test:race"]));
   const databaseCommands = names
     .map((name) => ({ name, args: resolve(name ?? "").split(/\s+/) }))
     .filter(({ args }) => !args.includes("-short"));

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse as parseToml } from "smol-toml";
+import { parse as parseYaml } from "yaml";
 import {
   describePostgresSupport,
   MINIMUM_NODE_MAJOR,
@@ -11,6 +12,9 @@ import {
   SUPPORTED_POSTGRES_MAJORS,
 } from "../src/support.js";
 import { publishedPackages } from "../../../scripts/packages.js";
+import { goFrameworkModules } from "../../../scripts/go-frameworks.js";
+import { pythonFrameworkProjects } from "../../../scripts/python-frameworks.js";
+import { rubyFrameworkLockfiles } from "../../../scripts/ruby-frameworks.js";
 import { planLanes } from "../../../scripts/ci-lanes.js";
 import { buildCiMatrices, WEEKLY_COMPATIBILITY_SCHEDULE } from "../../../scripts/ci-matrix.js";
 
@@ -943,7 +947,10 @@ describe("continuous integration", () => {
     const full = buildCiMatrices(manifest, "schedule", WEEKLY_COMPATIBILITY_SCHEDULE);
 
     expect(pullRequest.typescript.include).toEqual([{ node: 24, postgres: 18 }]);
-    expect(pullRequest.python.include).toEqual([{ python: "3.14", postgres: 18 }]);
+    expect(pullRequest.python.include).toEqual([
+      { python: "3.14", postgres: 18, suite: "sdk" },
+      { python: "3.14", postgres: 18, suite: "frameworks" },
+    ]);
     expect(pullRequest.go.include).toEqual([{ go: "1.26", postgres: 18 }]);
     expect(pullRequest.rust.include).toEqual([{ postgres: 18 }]);
     expect(pullRequest.ruby.include).toEqual([{ ruby: "4.0", postgres: 18 }]);
@@ -962,7 +969,7 @@ describe("continuous integration", () => {
       manifest.support.node.tested.length * manifest.support.postgres.tested.length,
     );
     expect(full.python.include).toHaveLength(
-      manifest.support.python.tested.length * manifest.support.postgres.tested.length,
+      2 * manifest.support.python.tested.length * manifest.support.postgres.tested.length,
     );
     // The floor against every PostgreSQL, and the development compiler against the newest.
     expect(full.go.include).toHaveLength(manifest.support.postgres.tested.length + 1);
@@ -987,7 +994,8 @@ describe("continuous integration", () => {
     }
     for (const python of manifest.support.python.tested) {
       for (const postgres of manifest.support.postgres.tested) {
-        expect(full.python.include).toContainEqual({ python, postgres });
+        expect(full.python.include).toContainEqual({ python, postgres, suite: "sdk" });
+        expect(full.python.include).toContainEqual({ python, postgres, suite: "frameworks" });
       }
     }
     for (const postgres of manifest.support.postgres.tested) {
@@ -1064,7 +1072,9 @@ describe("continuous integration", () => {
     const weekly = `\n        if: github.event.schedule == '${WEEKLY_COMPATIBILITY_SCHEDULE}'`;
 
     // ADR 0083: a variation of a suite never delays a pull request.
-    expect(workflow).toContain(`- run: pnpm go:test\n      - run: pnpm go:test:race${weekly}`);
+    expect(workflow).toContain(
+      `- run: pnpm go:test\n      - run: pnpm go:test:frameworks\n      - run: pnpm go:test:race${weekly}`,
+    );
     expect(workflow).toContain(`- run: pnpm rust:test:no-features${weekly}`);
     expect(workflow).toContain(`- run: pnpm go:package-check${weekly}`);
     expect(workflow).toContain(`- run: pnpm rust:package-check${weekly}`);
@@ -1113,7 +1123,13 @@ describe("continuous integration", () => {
     expect(scripts["python:test"]).toContain("pytest python/tests");
     expect(scripts["python:vuln"]).toContain("audit-python-dependencies.sh");
     expect(scripts["go:test"]).toContain("run-go-check.ts test -count=1 ./...");
-    expect(scripts["go:test:race"]).toContain("run-go-check.ts test -count=1 -race ./...");
+    expect(scripts["go:test:frameworks"]).toContain(
+      "run-go-check.ts --frameworks test -count=1 ./...",
+    );
+    expect(scripts["go:test:race"]).toContain("run-go-check.ts --all test -count=1 -race ./...");
+    for (const script of ["go:lint", "go:vet", "go:vuln"]) {
+      expect(scripts[script]).toContain("run-go-check.ts --all");
+    }
     expect(scripts["go:vuln"]).toContain("govulncheck");
     expect(scripts["npm:vuln"]).toContain("audit-npm-dependencies.ts");
     expect(scripts["rust:vuln"]).toContain("audit-rust-dependencies.ts");
@@ -1312,8 +1328,21 @@ describe("continuous integration", () => {
     expect(unitLane).not.toContain("python:test");
     expect(unitLane).not.toContain("go:test");
     expect(unitLane).not.toContain("actions/setup-go");
-    expect(lane("python")).toMatch(/- run: pnpm python:test$/m);
+    expect(lane("python")).toContain("matrix: ${{ fromJSON(needs.plan.outputs.python) }}");
+    expect(lane("python")).toContain("- run: pnpm python:test\n        if: matrix.suite == 'sdk'");
+    expect(lane("python")).toContain(
+      "- run: pnpm python:test:frameworks\n        if: matrix.suite == 'frameworks'",
+    );
+    expect(scripts["test"]).toContain("pnpm python:test && pnpm python:test:frameworks");
     expect(lane("go")).toMatch(/- run: pnpm go:test$/m);
+    for (const [job, suite] of [
+      ["go", "go:test:frameworks"],
+      ["typescript", "typescript:test:frameworks"],
+      ["ruby", "ruby:test:sequel"],
+    ] as const) {
+      expect(lane(job)).toContain(`- run: pnpm ${suite}`);
+      expect(scripts.test).toContain(`pnpm ${suite}`);
+    }
     expect(releaseScope).toContain("run: pnpm build:runtime:check-dashboard-bundle");
     expect(releaseScope).toContain("run: pnpm npm:test:unit");
     expect(releaseScope).toContain("if command -v uv; then");
@@ -1816,19 +1845,23 @@ describe("continuous integration", () => {
   // Each line that `pnpm check` scans for advisories also receives Dependabot's monthly updates, so
   // a reported advisory arrives with a pull request that fixes it.
   it("updates every scanned language line through Dependabot", async () => {
-    const dependabot = await read(".github/dependabot.yml");
-    for (const [ecosystem, directory] of [
-      ["npm", "/"],
-      ["uv", "/python"],
-      ["gomod", "/go"],
-      ["bundler", "/ruby"],
-      ["cargo", "/"],
-      ["gradle", "/jvm"],
-      ["nuget", "/dotnet"],
-    ]) {
-      expect(dependabot).toContain(
-        `  - package-ecosystem: ${ecosystem}\n    directory: ${directory}\n`,
-      );
+    const rubyLockfiles = await rubyFrameworkLockfiles(path.join(repository, "ruby"));
+    const { updates } = parseYaml(await read(".github/dependabot.yml")) as {
+      updates: { "package-ecosystem": string; directory?: string; directories?: string[] }[];
+    };
+    for (const [ecosystem, expected] of Object.entries({
+      npm: ["/", "/typescript/frameworks"],
+      uv: ["/python", ...pythonFrameworkProjects.map((project) => `/${project}`)],
+      gomod: ["/go", ...goFrameworkModules.map((module) => `/${module}`)],
+      bundler: ["/ruby", ...rubyLockfiles.map((file) => `/ruby/${path.posix.dirname(file)}`)],
+      cargo: ["/"],
+      gradle: ["/jvm"],
+      nuget: ["/dotnet"],
+    })) {
+      const directories = updates
+        .filter((entry) => entry["package-ecosystem"] === ecosystem)
+        .flatMap((entry) => entry.directories ?? [entry.directory]);
+      expect.soft(directories, ecosystem).toEqual(expect.arrayContaining(expected));
     }
   });
 

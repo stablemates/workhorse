@@ -41,8 +41,7 @@ the complete setup and the error path.
 ## Set up the driver and the business table
 
 Add `github.com/jmoiron/sqlx` to your application. Register pgx stdlib with its blank import. The
-recipe dependency is in the Go module of the repository. The core source of Workhorse does not
-import sqlx.
+example module in `go/examples/sqlx/` requires sqlx. The Workhorse SDK module does not.
 
 ```go
 import (
@@ -102,12 +101,11 @@ From a configured checkout, run this command:
 
 ```sh
 WORKHORSE_REQUIRE_DATABASE=1 pnpm exec tsx scripts/with-env.ts \
-  go -C go test -count=1 -v ./examples/sqlx
+  go -C go/examples/sqlx test -count=1 -v .
 ```
 
 The fixture creates and drops an isolated scratch database. It installs both schemas and runs the
-actual CLI. The Go CI suite of the repository compiles and runs the fixture, so no additional
-integration suite is necessary.
+actual CLI. The Go CI job runs this module with `pnpm go:test:frameworks`.
 
 To run the example manually, follow the example README. The example uses a fixed UUID, so run it one
 time against a new disposable business schema.

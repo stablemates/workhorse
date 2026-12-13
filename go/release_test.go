@@ -162,10 +162,15 @@ func TestExamplesCompileAsExternalConsumers(t *testing.T) {
 		if !entry.IsDir() {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(exampleRoot, entry.Name(), "main.go")); err != nil {
+		source := filepath.Join(exampleRoot, entry.Name())
+		if _, err := os.Stat(filepath.Join(source, "go.mod")); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(source, "main.go")); err != nil {
 			t.Fatalf("read %s example: %v", entry.Name(), err)
 		}
-		source := filepath.Join(exampleRoot, entry.Name())
 		err := filepath.WalkDir(source, func(path string, file os.DirEntry, err error) error {
 			if err != nil || file.IsDir() {
 				return err
@@ -198,7 +203,7 @@ func TestExamplesCompileAsExternalConsumers(t *testing.T) {
 
 	command := exec.Command("go", "build", "-mod=mod", "./...")
 	command.Dir = consumerRoot
-	command.Env = append(os.Environ(), "GOWORK=off")
+	command.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("build examples as external consumers: %v\n%s", err, output)
 	}

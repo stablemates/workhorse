@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, glob, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -293,12 +293,23 @@ describe("an acceptance list the run cannot judge", () => {
 });
 
 describe("the audited lockfiles", () => {
-  it("are the gem's lockfile and every locked Rails gemfile", async () => {
+  it("are the gem's lockfile and every locked gemfile", async () => {
     const locked = (await readdir(path.join(repositoryRoot, "ruby", "gemfiles")))
       .filter((name) => name.endsWith(".gemfile.lock"))
       .map((name) => `gemfiles/${name}`);
     expect(locked.length).toBeGreaterThan(0);
-    expect(await lockfilesToAudit()).toEqual(["Gemfile.lock", ...locked.toSorted()]);
+    const frameworks = [];
+    for await (const lockfile of glob("frameworks/*/Gemfile.lock", {
+      cwd: path.join(repositoryRoot, "ruby"),
+    })) {
+      frameworks.push(lockfile);
+    }
+    expect(frameworks).toContain("frameworks/sequel/Gemfile.lock");
+    expect(await lockfilesToAudit()).toEqual([
+      "Gemfile.lock",
+      ...frameworks.toSorted(),
+      ...locked.toSorted(),
+    ]);
   });
 });
 

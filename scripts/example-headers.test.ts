@@ -15,7 +15,9 @@ const exampleDirectories = [
   "ruby/examples",
   "rust/examples",
   "typescript/examples",
-  "typescript/adapter-conformance/examples",
+  "typescript/frameworks/mikroorm-example/examples",
+  "typescript/frameworks/objection-example/examples",
+  "typescript/frameworks/stripe-example/examples",
 ];
 
 const commentPrefixes: Record<string, string> = {

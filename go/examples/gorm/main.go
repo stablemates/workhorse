@@ -43,7 +43,7 @@ func createOrder(ctx context.Context, db *gorm.DB, order Order) (string, error) 
 
 func main() {
 	if len(os.Args) != 3 || os.Getenv("WORKHORSE_DATABASE_URL") == "" {
-		fmt.Fprintln(os.Stderr, "set WORKHORSE_DATABASE_URL and run: go run ./examples/gorm ORDER_ID EMAIL")
+		fmt.Fprintln(os.Stderr, "set WORKHORSE_DATABASE_URL and run: go run . ORDER_ID EMAIL")
 		os.Exit(2)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
