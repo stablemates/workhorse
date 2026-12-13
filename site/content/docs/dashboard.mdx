@@ -926,10 +926,18 @@ Task details and the Events page show what happened to a task. They also show wh
 accepted the task. A keyed mode is [enqueue idempotency](/docs/idempotency),
 [debounce](/docs/debounce), or [throttle](/docs/throttle).
 
+In the task drawer or on the task page, find **Task history**. The timeline shows clock times
+beside events and recorded durations between them. The latest visible attempt opens by default.
+Earlier attempts start collapsed but show the failure reason if Workhorse recorded one.
+For a complete history with a first-attempt success, the timeline omits the attempt heading.
+If you see **Shown**, the counts cover only the events in the timeline.
+Expand the details to inspect technical data such as the fence token.
+
 In **Tasks**, open a task that names a budget. **Claim budget** shows its name and cost.
 While the task is ready, this section shows the current limits and any estimate for the full cost.
-In **Task history**, **Claimed** shows the wait before that claim when the event has budget data.
-**Succeeded** shows execution time separately. See [how to read the claim times](/docs/rate-limits#explain-the-wait-before-a-claim).
+If Workhorse recorded a token shortage, the timeline shows the minimum time the budget lacked
+tokens during the wait for a claim. Expand **Budget details** to check the limits at claim time.
+See [how to read the claim times](/docs/rate-limits#explain-the-wait-before-a-claim).
 
 In **Indicators**, look for **Idempotency**, **Debounce**, or **Throttle** to see how Workhorse
 handles a repeated request. If a host reports only that the task has a key, the label is **Keyed**.

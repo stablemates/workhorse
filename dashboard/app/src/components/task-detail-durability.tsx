@@ -2,17 +2,13 @@ import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-serve
 import { Badge, Box, Divider, Group, Paper, Stack, Text } from "@mantine/core";
 import { blockedDependencies } from "../execution-tree.js";
 import { describeTaskConcurrency } from "../concurrency-policy.js";
-import { readDashboardIdempotencyEvidence } from "@stablemates/workhorse-dashboard-server/wire";
 import {
   DependencyEdge,
   LineageNavigationProps,
   RelatedTaskLink,
   RelatedTaskLinks,
-  cancelEventDescription,
-  retryEventDescription,
 } from "./task-detail-relations.js";
 import {
-  formatClock,
   formatCountdown,
   formatDuration,
   formatExact,
@@ -23,18 +19,13 @@ import {
   DrawerSection,
   DurableWait,
   MetaRow,
-  type TaskEvent,
-  boundaryEventPresentation,
-  eventDetail,
-  genericEventLabel,
   waitPhaseColor,
   waitPhaseFor,
   waitPhaseLabel,
   waitReplayWording,
 } from "./task-detail-overview.js";
 import { HelpButton } from "./help-button.js";
-import { budgetEventDescription } from "./task-detail-budget.js";
-import { eventDetailSummary } from "../event-presentation.js";
+import { BoundaryTimeline } from "./boundary-timeline.js";
 import { formatCount } from "../count-format.js";
 
 /** Plain-English consequence of one dependency policy action, said of the dependent task. */
@@ -300,154 +291,6 @@ export function CheckpointPermitLine({ task }: { task: DashboardTaskDetail }) {
     </MetaRow>
   );
 }
-function fallbackEventSummary({ type, details }: TaskEvent) {
-  if (type === "claimed" && details && typeof details === "object" && "claim_budget" in details) {
-    const { claim_budget: _budget, ...otherDetails } = details;
-    return eventDetailSummary(otherDetails);
-  }
-  return eventDetailSummary(details);
-}
-/**
- * Compact ordered view of the recorded boundary events for this task. Repeated
- * claims inside one attempt are called out, because a durable wait releases
- * ownership without closing the logical attempt.
- */
-export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
-  // Acceptance is a boundary worth showing only when it deduplicated something. An unkeyed task
-  // keeps exactly the timeline it had before this feature existed.
-  const events = task.events.filter(
-    (event) => event.type !== "enqueued" || readDashboardIdempotencyEvidence(event) !== null,
-  );
-  if (events.length === 0) return null;
-  const claimsPerAttempt = new Map<number | null, number>();
-  const claimOrdinals = new Map<string, number>();
-  for (const event of events) {
-    if (event.type !== "claimed") continue;
-    const ordinal = (claimsPerAttempt.get(event.attempt) ?? 0) + 1;
-    claimsPerAttempt.set(event.attempt, ordinal);
-    claimOrdinals.set(event.id, ordinal);
-  }
-  const repeatedClaimAttempts: Array<number | null> = [];
-  for (const [attempt, count] of claimsPerAttempt) {
-    if (count > 1) repeatedClaimAttempts.push(attempt);
-  }
-  return (
-    <Box mt="md">
-      <Text fw={600} size="xs" mb={6}>
-        Task history
-      </Text>
-      {task.truncated.events ? (
-        <Text c="dimmed" size="xs" mb={6}>
-          This task recorded more events than the drawer shows. These are its most recent ones; the
-          event feed filtered by this task holds the rest.
-        </Text>
-      ) : null}
-      <Stack gap={4}>
-        {events.map((event) => {
-          const claimIndex = claimOrdinals.get(event.id) ?? null;
-          const name = eventDetail(event, "name");
-          const fence = eventDetail(event, "fence_token");
-          const worker = eventDetail(event, "worker_id");
-          const requestedBy = eventDetail(event, "requested_by");
-          const reason = eventDetail(event, "reason");
-          const retry = retryEventDescription(event, task.identity.retryPolicy ?? null);
-          const cancel = cancelEventDescription(event);
-          const permit =
-            event.type === "checkpoint_permit_scheduled" ||
-            event.type === "checkpoint_permit_elapsed";
-          const parts = [
-            name,
-            ...(permit
-              ? [
-                  `budget ${eventDetail(event, "budget")}`,
-                  `cost ${eventDetail(event, "cost")}`,
-                  `denials ${eventDetail(event, "denial_count")}`,
-                  `wake time ${formatExact(eventDetail(event, "wake_at"))}`,
-                ]
-              : []),
-            worker,
-            fence === null ? null : `fence ${fence}`,
-            requestedBy === null ? null : `by ${requestedBy}`,
-            reason === null ? null : `reason ${reason}`,
-            retry?.text ?? null,
-            cancel?.text ?? null,
-          ].filter((part): part is string => part !== null);
-          const budget = budgetEventDescription(task, event);
-          if (parts.length === 0 && !budget) {
-            const fallback = fallbackEventSummary(event);
-            if (fallback !== null) parts.push(fallback);
-          }
-          const eventLabel =
-            boundaryEventPresentation[event.type]?.label ?? genericEventLabel(event.type);
-          const summary = [
-            event.attempt === null ? "no attempt" : `attempt ${event.attempt}`,
-            ...(claimIndex === null ? [] : [`claim ${claimIndex}`]),
-            ...parts,
-          ].join(" · ");
-          const hoverDetails = [summary, cancel?.title ?? retry?.title]
-            .filter(Boolean)
-            .join("\n\n");
-          const row = (
-            <Group key={event.id} gap="xs" wrap="nowrap" align="flex-start">
-              <Badge
-                size="xs"
-                variant="light"
-                color={boundaryEventPresentation[event.type]?.color ?? "gray"}
-                tt="none"
-                miw={116}
-                styles={{ root: { justifyContent: "start" } }}
-                title={eventLabel}
-              >
-                {eventLabel}
-              </Badge>
-              {/* One line on a wide screen. styles.css lets it wrap on a narrow screen, where a
-                  touch has no hover title. */}
-              <Text
-                c="dimmed"
-                size="xs"
-                className="boundary-timeline__summary"
-                style={{ flex: 1, minWidth: 0 }}
-                lineClamp={1}
-                title={hoverDetails}
-              >
-                {summary}
-              </Text>
-              <Text c="dimmed" size="xs" title={formatExact(event.occurredAt)} ta="right">
-                {formatClock(event.occurredAt)}
-              </Text>
-            </Group>
-          );
-          return budget ? (
-            <Stack key={event.id} gap={2} mb={4}>
-              {row}
-              {budget.summary ? (
-                <Text size="xs" className="task-drawer__evidence-value">
-                  {budget.summary}
-                </Text>
-              ) : null}
-              {budget.policy ? (
-                <Text size="xs" c="dimmed" className="task-drawer__evidence-value">
-                  {budget.policy}
-                </Text>
-              ) : null}
-            </Stack>
-          ) : (
-            row
-          );
-        })}
-      </Stack>
-      {repeatedClaimAttempts.length > 0 ? (
-        <Text c="dimmed" size="xs" mt={6}>
-          {repeatedClaimAttempts.length === 1
-            ? `Attempt ${repeatedClaimAttempts[0]} has ${formatCount(claimsPerAttempt.get(repeatedClaimAttempts[0]!) ?? 0)} claims.`
-            : `Attempts ${repeatedClaimAttempts.join(", ")} each have more than one claim.`}{" "}
-          A suspension releases the lease but keeps the attempt open. Each claim has a different
-          fence token.
-        </Text>
-      ) : null}
-    </Box>
-  );
-}
 /** One stored wait row rendered with its release proof and immutable provenance. */
 function DurableWaitCard({
   task,
@@ -505,7 +348,7 @@ function DurableWaitCard({
       </Text>
       {suspended ? (
         <Stack gap={2}>
-          <Text c="dimmed" size="xs">
+          <Text className="task-drawer__evidence-value" c="dimmed" size="xs">
             Worker {runtime.workerId === null ? "null" : runtime.workerId} · fence{" "}
             {runtime.fenceToken}
           </Text>
@@ -542,7 +385,12 @@ function DurableWaitCard({
       <Text fw={600} size="xs" mb={4}>
         Immutable wait provenance
       </Text>
-      <Text c="dimmed" size="xs" title={formatExact(wait.createdAt)}>
+      <Text
+        className="task-drawer__evidence-value"
+        c="dimmed"
+        size="xs"
+        title={formatExact(wait.createdAt)}
+      >
         Authorized by {wait.workerId} · fence {wait.fenceToken} · attempt {wait.attempt} ·{" "}
         {formatRelative(wait.createdAt)}
       </Text>

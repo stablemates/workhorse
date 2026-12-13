@@ -174,8 +174,11 @@ export function cancelEventDescription(event: TaskEvent): { text: string; title:
         "is not undone by cancellation.",
     };
   }
-  const described = describeCancelOutcome("canceled");
-  return { text: "before any handler ran", title: described.exact };
+  if (source !== "immediate") return null;
+  return {
+    text: "no active claim",
+    title: "Workhorse canceled the task immediately because no worker held a claim.",
+  };
 }
 /**
  * Accepted deduplication evidence for one task, if Workhorse recorded any.

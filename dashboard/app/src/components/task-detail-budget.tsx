@@ -1,8 +1,8 @@
 import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
 import { Code, Group, Stack, Text } from "@mantine/core";
 import { formatCount } from "../count-format.js";
-import { formatDuration, formatExact } from "../preferences.js";
-import { DrawerSection, eventDetail, type TaskEvent } from "./task-detail-overview.js";
+import { formatExact } from "../preferences.js";
+import { DrawerSection, type TaskEvent } from "./task-detail-overview.js";
 
 type ClaimBudget = NonNullable<DashboardTaskDetail["claimBudget"]>;
 
@@ -28,10 +28,10 @@ function tokens(count: number): string {
   return `${formatCount(count)} ${count === 1 ? "token" : "tokens"}`;
 }
 
-function rateLabel(limit: unknown, interval: unknown, burst: unknown): string | null {
+function recordedRate(limit: unknown, interval: unknown, burst: unknown) {
   if (!positiveInteger(limit) || !positiveInteger(interval) || !positiveInteger(burst)) return null;
   const period = interval < 1_000 ? `${interval} ms` : `${interval / 1_000} s`;
-  return `${tokens(limit)} every ${period} · burst ${formatCount(burst)}`;
+  return { refill: `${tokens(limit)} every ${period}`, burst };
 }
 
 function timestamp(value: unknown): string | null {
@@ -47,11 +47,15 @@ function currentStatus({ cost, current }: ClaimBudget) {
   if (current?.defined !== true) return { reason: "Current budget status is unknown." };
 
   const { rateLimit, rateIntervalMs, burst, availableTokens, maxActive } = current;
-  const rate = rateLabel(rateLimit, rateIntervalMs, burst);
+  const rate = recordedRate(rateLimit, rateIntervalMs, burst);
   const available =
     rate && (availableTokens === 0 || positiveInteger(availableTokens)) ? availableTokens : null;
   const limits = [
-    rate ?? (rateLimit === null ? "No rate limit" : null),
+    rate
+      ? `${rate.refill} · burst ${formatCount(rate.burst)}`
+      : rateLimit === null
+        ? "No rate limit"
+        : null,
     available !== null ? `${tokens(available)} available` : null,
     positiveInteger(maxActive) ? `up to ${formatCount(maxActive)} active` : null,
   ]
@@ -106,7 +110,7 @@ export function ClaimBudgetSection({ task }: { task: DashboardTaskDetail }) {
   );
 }
 
-function waitLabel(ms: number): string {
+export function waitLabel(ms: number): string {
   if (ms < 1_000) return `${ms} ms`;
   if (ms < 60_000) return `${Math.floor(ms / 100) / 10} s`;
   const seconds = Math.floor(ms / 1_000);
@@ -117,48 +121,27 @@ function waitLabel(ms: number): string {
   return `${Math.floor(hours / 24)} days${hours % 24 ? ` ${hours % 24} hr` : ""}`;
 }
 
-function recordedBudget(event: TaskEvent) {
+export function recordedBudget(event: TaskEvent) {
   const details = event.details;
-  if (!details || typeof details !== "object" || !("claim_budget" in details)) return null;
-  return validBudget(details.claim_budget) ? details.claim_budget : null;
-}
-
-export function budgetEventDescription(task: DashboardTaskDetail, event: TaskEvent) {
-  if (event.type === "claimed") {
-    const budget = recordedBudget(event);
-    if (!budget) return null;
-    const { name, cost, ready_wait_ms: wait, rate_wait_ms: shortage } = budget;
-    const rate = rateLabel(budget.rate_limit, budget.rate_interval_ms, budget.burst);
-    const waited = wait === 0 || positiveInteger(wait);
-    const observed = waited && rate && positiveInteger(shortage) && shortage <= wait;
-    const summary = waited ? `Waited ${waitLabel(wait)} for claim.` : "";
-    const policy = `Cost ${tokens(cost)}${rate ? ` · ${rate}` : ""}`;
-    return {
-      summary: observed
-        ? `${summary} Budget ${name} lacked tokens for at least ${waitLabel(shortage)} of this wait.`
-        : summary,
-      policy: observed ? policy : `Budget ${name} · ${policy}`,
-    };
-  }
-  if (event.type !== "succeeded" || !positiveInteger(event.attempt)) return null;
-  const fence = eventDetail(event, "fence_token");
   if (
-    !fence ||
-    !/^\d+$/.test(fence) ||
-    !task.events.some(
-      (claim) =>
-        claim.type === "claimed" &&
-        claim.attempt === event.attempt &&
-        eventDetail(claim, "fence_token") === fence &&
-        recordedBudget(claim),
-    )
-  ) {
+    event.type !== "claimed" ||
+    !details ||
+    typeof details !== "object" ||
+    !("claim_budget" in details)
+  )
     return null;
-  }
-  const attempt = task.attempts?.find(
-    (item) => item.attempt === event.attempt && item.outcome === "succeeded",
-  );
-  return attempt && Number.isFinite(attempt.executionMs) && attempt.executionMs >= 0
-    ? { summary: `Final claim execution: ${formatDuration(attempt.executionMs)}`, policy: null }
-    : null;
+  const budget = details.claim_budget;
+  if (!validBudget(budget)) return null;
+  const { name, cost, ready_wait_ms: wait, rate_wait_ms: shortage } = budget;
+  const rate = recordedRate(budget.rate_limit, budget.rate_interval_ms, budget.burst);
+  const waited = wait === 0 || positiveInteger(wait);
+  return {
+    name,
+    cost: tokens(cost),
+    refill: rate?.refill,
+    burst: rate && tokens(rate.burst),
+    wait: waited ? waitLabel(wait) : null,
+    shortage:
+      waited && rate && positiveInteger(shortage) && shortage <= wait ? waitLabel(shortage) : null,
+  };
 }

@@ -1951,6 +1951,18 @@ caller supplied none, it comes from `queue_health_v1()`.
 TypeScript replaces the returned `durability: null` with `DashboardDurabilityProjector`. Python,
 Go, Rust, Ruby, the JVM, and .NET leave it null.
 
+#### Task history
+
+The task drawer and the task page show the same timeline. Each event shows its clock time.
+The timeline shows durations between events only when the records establish them. Expand the
+details to inspect technical data such as the fence token.
+
+The latest visible attempt opens by default. Earlier attempts start collapsed. Each summary
+includes the failure reason if Workhorse recorded one. For a complete history with a first-attempt
+success, the timeline omits the attempt heading. When records can be missing, **Shown** counts
+only the attempts and claims in the visible events. For a scheduled retry, **Time until promotion**
+measures the gap between the retry event and the promotion, not the configured retry delay.
+
 #### Claim budget
 
 Schema version 124 adds `claimBudget` to `dashboard_task_detail_v1` only when the task names a
@@ -1992,13 +2004,17 @@ policy. It does not reconstruct older events or assign a cause to gaps between c
   interval. Workhorse rounds down to whole milliseconds and limits
   the value to the range 0 through 9,007,199,254,740,991.
 - `rate_wait_ms` measures only the overlap with the last interval when the bucket could not cover
-  the cost at claim time. It starts at the later of `ready_at` and `budget_bucket.refilled_at`.
+  the cost at claim time. The timeline shows this duration as a lower bound on the token shortage.
+  The overlap starts at the later of `ready_at` and `budget_bucket.refilled_at`.
   It ends when refill covers that cost, no later than lease acquisition. If Workhorse cannot
   establish a positive overlap in whole milliseconds, it records null. It does not count refused
   claims or reconstruct earlier refills.
-- **Succeeded** shows `executionMs` from the final claim to completion when the successful
-  attempt and its matching budget claim remain available. The event match uses the attempt and
-  fence token. Execution excludes the time in `ready`.
+- The timeline shows `executionMs` only for success, failure or a scheduled retry with a matching
+  final claim. It checks the attempt and fence token. If a failure or retry has no fence token,
+  the worker and close time must match the attempt record. PostgreSQL can write the claim event
+  after lease acquisition, so its time must be between acquisition and close, inclusive.
+  A release or suspension ends the match.
+  The time until cancellation, timeout or lease recovery does not establish how long a handler ran.
 
 The claim requires `budget.updated_at <= budget_bucket.refilled_at` to report the overlap. Even a
 change to `maxActive` alone updates `budget.updated_at`. The latest bucket write must also precede

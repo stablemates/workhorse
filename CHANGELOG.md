@@ -24,6 +24,13 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Read task history by attempt
+
+The task drawer and the task page show event times, recorded waits and execution times on one timeline.
+For a scheduled retry, the timeline shows the observed time until promotion.
+The latest attempt opens by default. Earlier attempts show the failure reason, if recorded, even
+when collapsed. Expand the details to inspect technical data without a mouse.
+
 ### Handler versions
 
 Set `handlerVersion` on a direct enqueue to require an exact version on either tier. Register

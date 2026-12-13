@@ -8,7 +8,7 @@ Object.defineProperty(globalThis, "localStorage", {
   value: { getItem: () => null, setItem: () => undefined },
 });
 const { ClaimBudgetSection } = await import("./components/task-detail-budget.js");
-const { BoundaryTimeline } = await import("./components/task-detail-durability.js");
+const { BoundaryTimeline } = await import("./components/boundary-timeline.js");
 const { formatExact } = await import("./preferences.js");
 
 const current = {
@@ -133,13 +133,13 @@ describe("claim budget in Task history", () => {
     );
     expect(html).toContain(">Claim budget<");
     expect(html).toContain(
-      ">Waited 33 s for claim. Budget catalog-pages lacked tokens for at least 15 s of this wait.<",
+      "The <code>catalog-pages</code> budget lacked tokens for <strong>at least 15 s</strong> of this wait.",
     );
-    expect(html).toContain(">Cost 1 token · 1 token every 15 s · burst 1<");
-    expect(html).toContain(">Final claim execution: 132 ms<");
+    expect(html).toContain("<dt>Claim cost</dt><dd>1 token</dd>");
+    expect(html).toContain("<dt>Refill rate</dt><dd>1 token every 15 s</dd>");
+    expect(html).toContain("<dt>Burst</dt><dd>1 token</dd>");
     expect(html).not.toMatch(/90 tokens|55\.0 s|Estimated refill|denial|claim_budget/);
-    expect(html.indexOf("Waited 33 s")).toBeLessThan(html.indexOf(">Succeeded<"));
-    expect(html.indexOf("Final claim execution")).toBeGreaterThan(html.indexOf(">Succeeded<"));
+    expect(html).toMatch(/>33 s<.*Waiting for claim.*>Claimed<.*>132 ms<.*Executing.*>Succeeded</s);
   });
 
   it("keeps each wait with its claim and never rounds a lower bound up", () => {
@@ -148,21 +148,18 @@ describe("claim budget in Task history", () => {
       event("claimed", "7", { ...recorded, rate_wait_ms: 14_999 }),
       event("succeeded", "7"),
     ]);
-    expect(html).toContain(">Waited 100 ms for claim.<");
-    expect(html).toContain(
-      "Waited 33 s for claim. Budget catalog-pages lacked tokens for at least 14.9 s",
-    );
-    expect(html.match(/Final claim execution/g)).toHaveLength(1);
+    expect(html).toMatch(/>100 ms<.*>Claimed<.*>33 s<.*at least 14\.9 s.*>Claimed</s);
+    expect(html.match(/Executing/g)).toHaveLength(1);
     expect(html.match(/lacked tokens/g)).toHaveLength(1);
+    expect(html).toContain("more than one claim for the same attempt");
   });
 
   it("omits zero units and rounds the shortage down just before an hour", () => {
     const html = render(undefined, [
       event("claimed", "7", { ...recorded, ready_wait_ms: 3_600_000, rate_wait_ms: 3_599_999 }),
     ]);
-    expect(html).toContain(
-      "Waited 1 hr for claim. Budget catalog-pages lacked tokens for at least 59 min 59 s of this wait.",
-    );
+    expect(html).toContain(">1 hr<");
+    expect(html).toContain("at least 59 min 59 s");
   });
 
   it.each([
@@ -171,31 +168,35 @@ describe("claim budget in Task history", () => {
     [71 * 3_600_000, "2 days 23 hr"],
   ])("keeps the second unit of a %i ms ready wait", (wait, label) => {
     const html = render(undefined, [event("claimed", "7", { ...recorded, ready_wait_ms: wait })]);
-    expect(html).toContain(`Waited ${label} for claim.`);
+    expect(html).toContain(`>${label}<`);
   });
 
   it("does not attach execution to another attempt or a superseded claim", () => {
     const earlier = event("claimed", "6", recorded);
-    expect(render(undefined, [earlier, event("succeeded", "7")])).not.toContain(
-      "Final claim execution",
-    );
+    expect(render(undefined, [earlier, event("succeeded", "7")])).not.toContain("Executing");
+    expect(
+      render(undefined, [earlier, event("claimed", "7", recorded), event("succeeded", "6")]),
+    ).not.toContain("Executing");
     expect(render(undefined, [earlier, event("succeeded", "6", undefined, 1)])).not.toContain(
-      "Final claim execution",
+      "Executing",
     );
     expect(
       render(undefined, [
         event("claimed", "7", recorded, 1),
         event("succeeded", "7", undefined, 1),
       ]),
-    ).not.toContain("Final claim execution");
+    ).not.toContain("Executing");
   });
 
-  it("leaves legacy history unchanged and never derives a rate from task metadata", () => {
+  it("shows known execution for legacy claims but does not infer a wait or rate", () => {
     const events = [event("claimed", "7"), event("succeeded", "7")];
     const legacy = render(undefined, events);
     expect(legacy).toContain(">Claimed<");
-    expect(legacy).not.toMatch(/Claim budget|Waited|Final claim execution/);
-    expect(render(budget, events, "succeeded")).not.toMatch(/every|Waited|lacked tokens/);
+    expect(legacy).toContain(">132 ms<");
+    expect(legacy).not.toMatch(/Claim budget|Waiting for claim/);
+    expect(render(budget, events, "succeeded")).not.toMatch(
+      /every|Waiting for claim|lacked tokens/,
+    );
   });
 
   it("keeps other fallback details when the claim budget is malformed", () => {
@@ -206,7 +207,7 @@ describe("claim budget in Task history", () => {
       },
     ]);
     expect(html).toContain("source=scheduler");
-    expect(html).not.toMatch(/claim_budget|opaque|Waited/);
+    expect(html).not.toMatch(/claim_budget|opaque|Waiting for claim/);
   });
 
   it("does not dump malformed budget data or infer a token shortage from missing measurements", () => {
@@ -220,7 +221,9 @@ describe("claim budget in Task history", () => {
       event("claimed", "4", { name: "old", cost: 2 }),
     ]);
     expect(html).not.toMatch(/claim_budget|opaque|unknown|lacked tokens|undefined|NaN/);
-    expect(html).toContain(">Waited 33 s for claim.<");
-    expect(html).toContain(">Budget old · Cost 2 tokens<");
+    expect(html.match(/Waiting for claim/g)).toHaveLength(1);
+    expect(html).toContain(">33 s<");
+    expect(html).toContain("<dt>Budget</dt><dd>old</dd>");
+    expect(html).toContain("<dt>Claim cost</dt><dd>2 tokens</dd>");
   });
 });

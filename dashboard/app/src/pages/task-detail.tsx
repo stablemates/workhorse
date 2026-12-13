@@ -329,9 +329,15 @@ function TaskDetailContent({
                   </Text>
                   <StatusLabel state={attempt.outcome} />
                 </Group>
-                <Text c="dimmed" size="xs" mt={4} title={formatExact(attempt.startedAt)}>
-                  {attempt.workerId} · executing {formatDuration(attempt.executionMs)} · elapsed{" "}
-                  {formatDuration(attempt.elapsedMs)}
+                <Text
+                  className="task-drawer__evidence-value"
+                  c="dimmed"
+                  size="xs"
+                  mt={4}
+                  title={formatExact(attempt.startedAt)}
+                >
+                  {attempt.workerId} · final claim to close {formatDuration(attempt.executionMs)} ·
+                  elapsed {formatDuration(attempt.elapsedMs)}
                 </Text>
                 <Text c="dimmed" size="xs" title={formatExact(attempt.claimedAt)}>
                   Logical start {formatClock(attempt.startedAt)} · final claim{" "}
