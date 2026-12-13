@@ -1,5 +1,6 @@
 import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
-import { Badge, Box, Code, Divider, Group, Paper, Stack, Text } from "@mantine/core";
+import { Badge, Box, Divider, Group, Paper, Stack, Text } from "@mantine/core";
+import { blockedDependencies } from "../execution-tree.js";
 import { describeTaskConcurrency } from "../concurrency-policy.js";
 import { readDashboardIdempotencyEvidence } from "@stablemates/workhorse-dashboard-server/wire";
 import {
@@ -70,15 +71,12 @@ export function DependencyLine({
   task,
   ...navigation
 }: { task: DashboardTaskDetail } & LineageNavigationProps) {
-  // Spawning a child also inserts a dependency edge — the parent blocks until the child joins —
-  // so every parent-child pair would otherwise appear twice in this drawer: once here and once
-  // in ChildLine. ChildLine owns that relationship; this component shows only the dependencies
-  // an enqueue declared explicitly.
-  const childEdgeKeys = new Set(
+  const implicitChildDependencyKeys = new Set(
     (task.childLineage?.records ?? []).map((edge) => `${edge.parentTaskId}:${edge.childTaskId}`),
   );
   const explicitRecords = task.dependencyLineage.records.filter(
-    (edge) => !childEdgeKeys.has(`${edge.dependentTaskId}:${edge.prerequisiteTaskId}`),
+    (edge) =>
+      !implicitChildDependencyKeys.has(`${edge.dependentTaskId}:${edge.prerequisiteTaskId}`),
   );
   const ownChildIds = new Set(
     (task.childLineage?.records ?? [])
@@ -89,12 +87,16 @@ export function DependencyLine({
     (id) => !ownChildIds.has(id),
   );
   if (explicitPrerequisiteIds.length === 0 && explicitRecords.length === 0) return null;
-  const blocked = task.identity.blockedReason === "prerequisite_pending";
-  const summary = blocked
-    ? "Blocked until every prerequisite satisfies the dependency policy"
-    : task.identity.dependencyReleasedAt === null
-      ? "Dependency recorded"
-      : `Released ${formatRelative(task.identity.dependencyReleasedAt)}`;
+  const pending = blockedDependencies(task);
+  const uncertain = typeof pending === "string";
+  const blocked = pending && !uncertain && pending.prerequisites.length > 0;
+  const summary = uncertain
+    ? "The records do not show which prerequisites block this task."
+    : blocked
+      ? "Blocked until every prerequisite satisfies the dependency policy"
+      : task.identity.dependencyReleasedAt === null
+        ? "Dependency recorded"
+        : `Released ${formatRelative(task.identity.dependencyReleasedAt)}`;
   // One edge renders as one row. The prerequisite identity, its state, and its policy used to be
   // split between a labeled row and a raw "success: release, failure: fail" line that repeated
   // the same id, which read as two different facts about two different tasks.
@@ -112,8 +114,13 @@ export function DependencyLine({
           <span>
             <RelatedTaskLinks ids={explicitPrerequisiteIds} {...navigation} />
           </span>
-          <Badge size="xs" variant="light" color={blocked ? "yellow" : "teal"} tt="none">
-            {blocked ? "blocked" : "released"}
+          <Badge
+            size="xs"
+            variant="light"
+            color={uncertain ? "gray" : blocked ? "yellow" : "teal"}
+            tt="none"
+          >
+            {uncertain ? "unknown" : blocked ? "blocked" : "released"}
           </Badge>
           <Text c="dimmed" size="xs">
             {summary}
@@ -147,50 +154,6 @@ export function DependencyLine({
       {task.dependencyLineage.truncated ? (
         <Text c="dimmed" size="xs">
           Additional dependency edges are omitted.
-        </Text>
-      ) : null}
-    </Stack>
-  );
-}
-/** The immutable parent-child edge and whether the parent has consumed the child result. */
-export function ChildLine({
-  task,
-  ...navigation
-}: { task: DashboardTaskDetail } & LineageNavigationProps) {
-  if (task.childLineage.records.length === 0) return null;
-  const children = task.childLineage.records.filter(
-    (edge) => edge.parentTaskId === task.identity.id,
-  );
-  const joinedChildren = children.filter((edge) => edge.joinedAt !== null).length;
-  return (
-    <Stack gap={6}>
-      {children.length > 0 ? (
-        <Text c="dimmed" size="xs" fw={600}>
-          {formatCount(joinedChildren)} of {formatCount(children.length)}{" "}
-          {children.length === 1 ? "child" : "children"} joined
-        </Text>
-      ) : null}
-      {task.childLineage.records.map((edge) => {
-        const isParent = edge.parentTaskId === task.identity.id;
-        const state =
-          edge.joinedAt !== null
-            ? "joined"
-            : edge.outcomeState === "succeeded"
-              ? "result ready"
-              : (edge.outcomeState ?? "waiting");
-        return (
-          <MetaRow key={`${edge.parentTaskId}:${edge.name}`} label={isParent ? "Child" : "Parent"}>
-            <RelatedTaskLink id={isParent ? edge.childTaskId : edge.parentTaskId} {...navigation} />
-            <Text c="dimmed" size="xs">
-              {edge.name} · {edge.type} · {state}
-            </Text>
-            {edge.error === null ? null : <Code fz="xs">{JSON.stringify(edge.error)}</Code>}
-          </MetaRow>
-        );
-      })}
-      {task.childLineage.truncated ? (
-        <Text c="dimmed" size="xs">
-          Additional child edges are omitted.
         </Text>
       ) : null}
     </Stack>

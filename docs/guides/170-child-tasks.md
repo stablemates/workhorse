@@ -9,7 +9,7 @@ While the parent waits, it gives up its [lease](020-leases-and-fences.md). A lea
 one worker to run a task. Thus, the parent does not use a worker slot while its child runs.
 
 Open a [parent task in the demo](https://demo.workhorse.run/production/tasks?type=demo.child-workflow&filter=completed).
-Each **Child** row shows the name of the child and whether the parent joined it.
+In **Execution tree**, check each child name and whether the parent joined that child.
 
 ## Run one child task from a handler
 
@@ -344,9 +344,9 @@ Thus, `Admin.getTask` and `Admin.listTasks` give the `parentTaskId` of a task an
 `childTaskIds` of a parent. `Admin.getChildLineage(taskId)` gives the stored links in the two
 directions.
 
-The task detail of the dashboard shows the same parent, children, names, types, and join state. A
-related task ID opens that task in the drawer. For a parent, the detail also shows how many stored
-child results the parent has joined.
+In the dashboard, open the parent task. **Execution tree** shows the child names, types and
+how many children the parent joined. Select **Expand** next to a child to check its state and
+see its children. If the tree reaches a limit, open a task ID to continue from that task.
 
 <details>
 <summary>Reference: lineage reads</summary>
@@ -364,7 +364,7 @@ direct lineage.
 `Queue.health().children` reports `waitingParents`, `pendingChildren`, `unjoinedResults`,
 `failedParents`, `canceledParents`, and `capped`.
 
-More detail: [Data model: Lineage reads](../architecture/data-model.md#lineage-reads) and [Data model: Child health](../architecture/data-model.md#child-health).
+More detail: [Data model: Lineage reads](../architecture/data-model.md#lineage-reads), [Data model: Child health](../architecture/data-model.md#child-health) and [Dashboard: Execution tree](../architecture/dashboard.md#follow-a-task-in-the-execution-tree).
 
 </details>
 

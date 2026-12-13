@@ -1968,6 +1968,62 @@ checkpoint with its value, whatever its size.
 
 The three bounds are 200 rows, 1,000 rows, and 65,536 bytes.
 
+#### Follow a task in the execution tree
+
+The task drawer and the task page show the execution tree when the task has child or parent links.
+The selected task is the root. A parent link goes up one level. Each child link opens that task.
+
+1. Check the child name, type, outcome and join status. **Not finished** does not identify a live state.
+2. Select **Expand** to read one child's status and its children. Each level shows one open branch.
+   For a signal or a human decision, check the name and deadline. A timer or a permit suspension
+   shows its wake time. A permit suspension identifies the checkpoint, not a timer.
+3. Check the load time. Select **Reload** for a new reading. If the read fails, select **Retry**.
+4. At a limit, open a task link to start a tree at that task.
+
+A child can succeed before its parent is canceled. **Not joined** means the parent did not join
+the child at the time of the read. The child link shows the terminal state of the parent when
+the tree has it. From the child, open the parent link to check the state of the parent.
+
+The shared application uses `dashboard.taskDetail({ id })` on all seven hosts. It does not use
+the optional durability projection. The tree keeps only task IDs, names, types, states, join and
+dependency evidence, suspension times, truncation flags and load times. It does not display error
+objects. Open the failed task to inspect its error under the access rules of the host.
+
+The tree omits `claimBudget` and events. For a `ready` child, open the task link to check its
+[claim budget](#claim-budget).
+The tree does not treat a budget limit as a dependency gate.
+
+- The root needs no extra read. Each expansion reads at most one task. Only one read can run in a
+  tree at a time. The limit is 12 reads, including retries and reloads.
+- Reopening a loaded branch uses its last reading. A refresh of the same root does not read the
+  branches again. Selecting another task starts a separate tree.
+- Level 0 is the root. Level 6 shows links instead of expansion controls. A repeated ID on the path
+  stops expansion. Each level shows 10 children per page from at most 100 direct children.
+  A parent link does not count as a child. The page controls cannot retrieve omitted records.
+- For a blocked task, the application checks unreleased `dependencyLineage` records where the task
+  is the dependent. A prerequisite in its outgoing `childLineage` identifies a child join.
+  The task overview excludes these child links from the list of explicit prerequisites.
+  Other prerequisites identify a dependency gate. The tree links the first three such prerequisites.
+
+  If either list is incomplete or no pending record exists, the tree does not infer the cause
+  from `blockedReason` alone. See [ADR 0030](../decisions/0030-distinguish-suspensions-gates-and-child-joins.md).
+  For example, the parent link and 100 child links fit in the child list. The corresponding
+  dependency links exceed the limit of 100, so the reason for the block remains uncertain.
+
+This view combines existing [task lookup and timeline reads](../parity.md#product-operator-capability).
+In the CLI, use `workhorse admin task <task-id> --json`. Check `state`, `parentTaskId`,
+`childTaskIds`, `prerequisiteTaskIds` and `blockedReason`. Repeat the command for a child ID.
+
+The CLI does not draw a tree or show the join and release fields of each link.
+Run `workhorse admin timeline <task-id> --json` with the parent ID to check the retained events.
+For a single child, look for `child_created` and `child_joined`. For a child set, look for
+`children_created` and `children_joined`. Each set event lists the child names.
+
+The CLI task snapshot has no permit field. For a permit suspension, check the task timeline
+for `checkpoint_permit_scheduled` and `checkpoint_permit_elapsed`. The command
+`workhorse admin waits <task-id>` lists timers, not permit suspensions. For a pending signal or
+human decision, find the ID in `workhorse admin external-waits --json`.
+
 #### Planner hint and JIT
 
 The final select cross joins every section with the task row. The `task` CTE therefore carries a
