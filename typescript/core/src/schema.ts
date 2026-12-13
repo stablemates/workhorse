@@ -920,6 +920,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "route tasks by handler version",
     kind: "additive",
   },
+  {
+    fromVersion: 127,
+    toVersion: 128,
+    file: "0129-dashboard-task-feature-hints.sql",
+    description: "add dashboard task feature hints",
+    kind: "additive",
+  },
 ];
 
 /**

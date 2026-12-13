@@ -429,7 +429,45 @@ export interface DashboardManagedQueueRow {
   recordClaims?: boolean;
 }
 
+export interface DashboardTaskFeatureHints {
+  deadlineAt?: string;
+  executionTimeoutMs?: number;
+  hasConcurrencyKey?: boolean;
+  queueMaxActive?: number;
+  queueMaxActivePerKey?: number;
+  queueRateLimit?: number;
+  queueRateIntervalMs?: number;
+  queueBurst?: number;
+  keyRateLimit?: number;
+  keyRateIntervalMs?: number;
+  keyBurst?: number;
+  budgetName?: string;
+  budgetCost?: number;
+  budgetMaxActive?: number;
+  budgetRateLimit?: number;
+  budgetRateIntervalMs?: number;
+  budgetBurst?: number;
+  cooldownUntil?: string;
+  permitName?: string;
+  permitBudget?: string;
+  permitCost?: number;
+  permitWakeAt?: string;
+  groupId?: string;
+  scheduleName?: string;
+  scheduleNamespace?: string;
+  hasChildren?: boolean;
+  isChild?: boolean;
+  hasCheckpoints?: boolean;
+  hasDependencies?: boolean;
+  hasBatch?: boolean;
+  enqueueMode?: "debounce" | "throttle" | "idempotency";
+  enqueueWindowMs?: number;
+  debounceSchedule?: "reset" | "preserve";
+  queuePaused?: boolean;
+}
+
 export interface DashboardTaskRow extends Record<string, unknown> {
+  featureHints?: DashboardTaskFeatureHints;
   id: string;
   queue: string;
   type: string;
@@ -1194,6 +1232,7 @@ export interface DashboardMetricBucket {
 }
 
 export interface DashboardTaskDetail {
+  featureHints?: DashboardTaskFeatureHints;
   tags: string[];
   humanWait: DashboardHumanWaitSummary | null;
   canCompleteHumanWait: boolean;

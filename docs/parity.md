@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 127. It owns one question: which language can use which capability today. What each
+version 128. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1327,6 +1327,16 @@ cost in `claimBudget`. Only a `ready` task includes `claimBudget.current`. Schem
 `DashboardTaskDetailWithPermit` keep their fields so that existing positional literals still compile.
 The Rust, Ruby, JVM and .NET hosts return the raw JSON document from PostgreSQL without mapping
 the fields to a task detail type.
+
+**Task indicators.** All hosts can return optional `featureHints` on rows of `tasks` and `tasksCursor`
+and on `taskDetail`. TypeScript and Python use `DashboardTaskFeatureHints`. Rust, Ruby, JVM and
+.NET return the raw JSON. On the fast tier, the retained enqueue record distinguishes throttle
+from idempotency. See [Task indicators](architecture/dashboard.md#task-indicators).
+
+In Go, `DashboardTasksPageWithFeatureHints` and `DashboardTasksCursorPageWithFeatureHints` use
+`DashboardTaskRowWithFeatureHints` for each row. Use `DashboardTaskDetailWithFeatureHints` for
+task detail. `TasksOutput`, `TasksCursorOutput` and `TaskDetailOutput` stay unchanged and omit
+the optional hints.
 
 ## Integral float text
 

@@ -1,12 +1,12 @@
 import { memo } from "react";
-import { Badge, Group, Table, Text } from "@mantine/core";
+import { Table, Text } from "@mantine/core";
 import type { DashboardTaskRow } from "@stablemates/workhorse-dashboard-server/wire";
 import type { TaskActionTarget, TaskRowActionId } from "../presentation.js";
 import { TaskOpenButton } from "../task-table-ui.js";
 import { TaskTableId } from "./task-table-id.js";
+import { TaskFeatureStrip } from "./task-feature-list.js";
 import {
   DurableProgressBadge,
-  TaskEnqueueBadge,
   TaskName,
   TaskRowActions,
   TaskStatusIndicators,
@@ -19,6 +19,7 @@ import { warningTextColor } from "../status-colors.js";
 
 export interface TaskListRowProps {
   task: DashboardTaskRow;
+  compact: boolean;
   /** Mounted Events URL for this task, passed as a value so the row can compare it. */
   eventsHref: string;
   onOpen: (id: string) => void;
@@ -49,6 +50,7 @@ export function sameTaskRow(previous: TaskListRowProps, next: TaskListRowProps):
     previous.onOpen === next.onOpen &&
     previous.onAction === next.onAction &&
     previous.eventsHref === next.eventsHref &&
+    previous.compact === next.compact &&
     previous.canRunNow === next.canRunNow &&
     previous.canCompleteHumanWait === next.canCompleteHumanWait &&
     previous.pendingAction === next.pendingAction &&
@@ -62,6 +64,7 @@ export function sameTaskRow(previous: TaskListRowProps, next: TaskListRowProps):
 /** One task in the listing. Memoised, so an unchanged poll re-renders no row. */
 export const TaskListRow = memo(function TaskListRow({
   task,
+  compact,
   eventsHref,
   onOpen,
   onAction,
@@ -70,6 +73,7 @@ export const TaskListRow = memo(function TaskListRow({
   pendingAction,
   shownAt,
 }: TaskListRowProps) {
+  const strip = <TaskFeatureStrip task={task} />;
   return (
     <Table.Tr onClick={() => onOpen(task.id)} style={{ cursor: "pointer" }}>
       <Table.Td className="task-table__col--actions">
@@ -94,23 +98,11 @@ export const TaskListRow = memo(function TaskListRow({
       </Table.Td>
       <Table.Td className="task-table__col--task">
         <TaskOpenButton taskId={task.id} taskType={task.type} onOpen={() => onOpen(task.id)}>
-          <Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
-            <TaskName type={task.type} queue={task.queue} />
-            <TaskEnqueueBadge task={task} />
-            {task.priority > 0 ? (
-              <Badge
-                size="xs"
-                variant="light"
-                color="orange"
-                tt="none"
-                title={`Priority ${task.priority}; higher-priority ready tasks are claimed first.`}
-              >
-                P{task.priority}
-              </Badge>
-            ) : null}
-          </Group>
+          <TaskName type={task.type} queue={task.queue} />
         </TaskOpenButton>
+        {compact ? strip : null}
       </Table.Td>
+      {compact ? null : <Table.Td className="task-table__col--features">{strip}</Table.Td>}
       <Table.Td className="task-table__col--tags">
         <TaskTags tags={task.tags} />
       </Table.Td>

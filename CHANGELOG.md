@@ -68,11 +68,27 @@ Old callers can still use `register_worker_v1`, which writes a null name.
 See [how to check the plan](docs/architecture/operations.md#planner-statistics-of-an-empty-task-table).
 No migration or upgrade step is necessary for this check.
 
+### Inspect task indicators in the dashboard
+
+On **Tasks**, inspect **Indicators** after **Task**, or under the task name on a phone.
+The drawer and the separate task page list all known indicators. A current limit does not prove
+that the task waits for it. See [Task indicators](docs/architecture/dashboard.md#task-indicators).
+
+Before you migrate, check the [function grants for restricted callers](docs/upgrading.md#function-grants-for-restricted-callers).
+Existing dashboard hosts also need `EXECUTE` on `dashboard_initial_enqueue_v1`,
+`dashboard_task_feature_hints_v1` and `dashboard_task_live_hints_v1`.
+
+Run `workhorse schema migrate` to apply migration 0129. Schema 128 adds optional `featureHints`
+to task rows in `tasks` and `tasksCursor` and to `taskDetail`. It also corrects the existing
+`enqueueMode` field in both lists. While the fast tier retains the enqueue record, a throttle
+request now shows `throttle` instead of `idempotency`.
+The SDK still accepts schema 127 and SQL protocol 5.
+
 ### Explain named budget waits
 
 For a full-tier task that names a budget, the dashboard shows the cost and the current limits
 while the task is ready. New `claimed` events record the budget details at claim.
-Migration 0125 adds these details. Run `workhorse schema migrate` to apply all steps through 0128.
+Migration 0125 adds these details. Run `workhorse schema migrate` to apply all steps through 0129.
 If you revoke `EXECUTE` from `PUBLIC`, follow the [upgrade steps](docs/upgrading.md#upgrade-order)
 for `dashboard_budget_at_capacity_v1`.
 The SDK requires schema 127 and SQL protocol 5 for handler versions.

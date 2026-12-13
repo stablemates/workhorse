@@ -137,6 +137,10 @@ export const dashboardRefreshBlockers = {
     description: "Auto refresh paused while a task action menu is open",
     priority: 20,
   },
+  taskFeatures: {
+    description: "Auto refresh paused while task indicators are open",
+    priority: 20,
+  },
 } as const satisfies Record<string, RefreshBlocker>;
 
 const dashboardWindowIsActiveOnServer = () => false;

@@ -24794,6 +24794,132 @@ AS $$
     ) label;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.dashboard_initial_enqueue_v1(
+  p_task_id uuid, p_created_at timestamptz
+) RETURNS jsonb
+LANGUAGE sql
+STABLE
+SET enable_sort = off
+AS $$
+  SELECT early.details FROM (
+    SELECT event.event_type, event.details FROM workhorse.task_event event
+     WHERE event.task_id = p_task_id AND event.occurred_at >= p_created_at
+       AND event.occurred_at <= statement_timestamp()
+     ORDER BY event.occurred_at, event.event_id LIMIT 10
+  ) early WHERE early.event_type = 'enqueued' LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.dashboard_task_live_hints_v1(
+  p_task_id uuid, p_batch_since timestamptz, p_live_queue text, p_has_key boolean, p_budget_name text
+) RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SET plan_cache_mode = force_generic_plan
+SET enable_sort = off
+AS $$
+DECLARE
+  v_has_batch boolean;
+BEGIN
+  IF p_batch_since IS NOT NULL THEN
+    SELECT true INTO v_has_batch FROM (
+      SELECT event.event_type FROM workhorse.task_event event
+       WHERE event.task_id = p_task_id AND event.occurred_at >= p_batch_since
+         AND event.occurred_at <= statement_timestamp()
+       ORDER BY event.occurred_at DESC, event.event_id DESC LIMIT 10
+    ) recent WHERE recent.event_type = 'batch_dispatched' LIMIT 1;
+  END IF;
+  RETURN (
+    SELECT jsonb_build_object(
+      'hasBatch', v_has_batch,
+      'queuePaused', NULLIF(control.paused, false),
+      'queueMaxActive', concurrency.max_active,
+      'queueMaxActivePerKey', CASE WHEN p_has_key THEN concurrency.max_active_per_key END,
+      'queueRateLimit', rate.rate_limit, 'queueRateIntervalMs', rate.rate_interval_ms,
+      'queueBurst', rate.rate_burst,
+      'keyRateLimit', CASE WHEN p_has_key THEN rate.per_key_limit END,
+      'keyRateIntervalMs', CASE WHEN p_has_key THEN rate.per_key_interval_ms END,
+      'keyBurst', CASE WHEN p_has_key THEN rate.per_key_burst END,
+      'budgetMaxActive', budget.max_active, 'budgetRateLimit', budget.rate_limit,
+      'budgetRateIntervalMs', budget.rate_interval_ms, 'budgetBurst', budget.rate_burst,
+      'cooldownUntil', CASE WHEN bucket.tokens = 0 AND bucket.refilled_at > statement_timestamp()
+        THEN workhorse.dashboard_iso_v1(bucket.refilled_at) END,
+      'permitName', permit.checkpoint_name, 'permitBudget', permit.budget_name,
+      'permitCost', permit.cost, 'permitWakeAt', workhorse.dashboard_iso_v1(permit.wake_at)
+    )
+      FROM (SELECT p_live_queue AS queue_name) live
+      LEFT JOIN workhorse.dashboard_concurrency_policy_v1 concurrency USING (queue_name)
+      LEFT JOIN workhorse.rate_limit_policy rate USING (queue_name)
+      LEFT JOIN workhorse.dashboard_queue_control_v1 control USING (queue_name)
+      LEFT JOIN workhorse.budget budget ON budget.budget_name = p_budget_name
+      LEFT JOIN workhorse.budget_bucket bucket
+        ON budget.rate_limit IS NOT NULL AND bucket.budget_name = budget.budget_name
+      LEFT JOIN workhorse.dashboard_checkpoint_permit_v1 permit ON permit.task_id = p_task_id
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.dashboard_task_feature_hints_v1(
+  p_task_id uuid, p_batch_since timestamptz, p_deadline_at timestamptz,
+  p_execution_timeout_ms bigint, p_has_key boolean, p_budget_name text,
+  p_budget_cost integer, p_live_queue text, p_enqueued_details jsonb
+) RETURNS TABLE (feature_hints jsonb)
+LANGUAGE sql
+STABLE
+AS $$
+  WITH accepted_mode AS MATERIALIZED (
+    SELECT CASE
+      WHEN (p_enqueued_details->>'tier' = 'fast'
+            AND jsonb_typeof(p_enqueued_details->'idempotency') = 'object')
+        OR (p_enqueued_details IS NULL AND (
+          EXISTS (SELECT 1 FROM workhorse.fast_task_runtime WHERE task_id = p_task_id)
+          OR EXISTS (SELECT 1 FROM workhorse.fast_task_outcome WHERE task_id = p_task_id)
+        )) THEN (
+          SELECT retained.coalescing_mode FROM workhorse.enqueue_idempotency retained
+           WHERE retained.task_id = p_task_id LIMIT 1
+        )
+      WHEN jsonb_typeof(p_enqueued_details->'debounce') = 'object' THEN 'debounce'
+      WHEN jsonb_typeof(p_enqueued_details->'throttle') = 'object' THEN 'throttle'
+      WHEN jsonb_typeof(p_enqueued_details->'idempotency') = 'object' THEN 'idempotency'
+    END AS mode
+  )
+  SELECT jsonb_strip_nulls(jsonb_build_object(
+    'deadlineAt', workhorse.dashboard_iso_v1(p_deadline_at),
+    'executionTimeoutMs', p_execution_timeout_ms,
+    'hasConcurrencyKey', NULLIF(p_has_key, false),
+    'budgetName', p_budget_name,
+    'budgetCost', CASE WHEN p_budget_name IS NOT NULL THEN COALESCE(p_budget_cost, 1) END,
+    'groupId', (SELECT member.group_id FROM workhorse.task_group_member member
+                 WHERE member.task_id = p_task_id),
+    'hasChildren', (SELECT true FROM workhorse.dashboard_task_child_v1 child
+                     WHERE child.parent_task_id = p_task_id LIMIT 1),
+    'isChild', (SELECT true FROM workhorse.dashboard_task_child_v1 child
+                 WHERE child.child_task_id = p_task_id),
+    'hasCheckpoints', (SELECT true FROM workhorse.dashboard_task_checkpoint_v1 checkpoint
+                        WHERE checkpoint.task_id = p_task_id LIMIT 1),
+    'hasDependencies', (SELECT true FROM workhorse.dashboard_task_dependency_v1 dependency
+                         WHERE dependency.dependent_task_id = p_task_id LIMIT 1),
+    'enqueueMode', accepted.mode,
+    'enqueueWindowMs', CASE WHEN jsonb_typeof(accepted.window_ms) = 'number' THEN accepted.window_ms END,
+    'debounceSchedule', CASE WHEN accepted.mode = 'debounce'
+      AND p_enqueued_details #>> '{debounce,schedule}' IN ('reset', 'preserve')
+      THEN p_enqueued_details #>> '{debounce,schedule}' END
+  ) || COALESCE((
+    SELECT jsonb_build_object('scheduleName', occurrence.schedule_name,
+                              'scheduleNamespace', occurrence.namespace)
+      FROM workhorse.schedule_occurrence occurrence WHERE occurrence.task_id = p_task_id
+  ), '{}'::jsonb) || CASE WHEN p_live_queue IS NULL THEN '{}'::jsonb ELSE
+    workhorse.dashboard_task_live_hints_v1(p_task_id, p_batch_since, p_live_queue, p_has_key, p_budget_name)
+  END)
+    FROM (
+      SELECT mode, CASE mode
+        WHEN 'debounce' THEN p_enqueued_details #> '{debounce,window_ms}'
+        WHEN 'throttle' THEN p_enqueued_details #> '{throttle,window_ms}'
+        WHEN 'idempotency' THEN p_enqueued_details #> '{idempotency,ttl_ms}'
+      END AS window_ms
+        FROM accepted_mode
+    ) accepted;
+$$;
+
 -- Which tasks a request can reach, named before the runtime and outcome joins read a row. A tag
 -- filter seeks `task_tags_gin_idx`, and a queue or task-type filter seeks the routing projection's
 -- index. A request that names none of the three reaches every task, and composing the scope here
@@ -24925,7 +25051,7 @@ BEGIN
               updated_at DESC, id DESC
      LIMIT (SELECT page_size FROM parameters)
      OFFSET (SELECT (page - 1) * page_size FROM parameters)
-  ), page AS (
+  ), page AS MATERIALIZED (
     SELECT j.id, j.queue_name AS queue, j.task_type AS type, page_ids.priority,
            COALESCE(r.state, o.state) AS state,
            CASE WHEN r.state = 'blocked' THEN 'prerequisite_pending' END AS blocked_reason,
@@ -24948,7 +25074,8 @@ BEGIN
            human_wait.token_name AS human_wait_name,
            human_wait.context AS human_wait_context,
            human_wait.deadline_at AS human_wait_deadline_at,
-           enqueued_event.details AS enqueued_details
+           COALESCE(jsonb_typeof(enqueued_event.details->'idempotency') = 'object', false) AS keyed,
+           hints.feature_hints
       FROM page_ids
       JOIN workhorse.dashboard_task_v1 j ON j.id = page_ids.id
       LEFT JOIN workhorse.dashboard_task_runtime_v1 r ON r.task_id = j.id
@@ -24967,6 +25094,10 @@ BEGIN
            AND event.occurred_at <= statement_timestamp()
          ORDER BY event.occurred_at, event.event_id LIMIT 1
       ) enqueued_event ON true
+      CROSS JOIN LATERAL workhorse.dashboard_task_feature_hints_v1(
+        j.id, CASE WHEN r.state = 'active' THEN j.created_at END,
+        j.deadline_at, j.execution_timeout_ms, j.concurrency_key IS NOT NULL,
+        j.budget_name, j.budget_cost, r.queue_name, enqueued_event.details) hints
       LEFT JOIN LATERAL (
         SELECT history.worker_id FROM workhorse.dashboard_attempt_history_v1 history
          WHERE history.task_id = j.id ORDER BY history.attempt DESC LIMIT 1
@@ -24994,12 +25125,8 @@ BEGIN
         'id', id::text, 'queue', queue, 'type', type, 'priority', priority, 'state', state,
         'blockedReason', blocked_reason, 'prerequisiteTaskIds', prerequisite_task_ids,
         'attempt', attempt, 'maxAttempts', max_attempts, 'retryPolicy', retry_policy, 'tags', tags,
-        'keyed', COALESCE(jsonb_typeof(enqueued_details->'idempotency') = 'object', false),
-        'enqueueMode', CASE
-          WHEN jsonb_typeof(enqueued_details->'debounce') = 'object' THEN 'debounce'
-          WHEN jsonb_typeof(enqueued_details->'throttle') = 'object' THEN 'throttle'
-          WHEN jsonb_typeof(enqueued_details->'idempotency') = 'object' THEN 'idempotency'
-          ELSE NULL END,
+        'keyed', keyed, 'enqueueMode', feature_hints->>'enqueueMode',
+        'featureHints', feature_hints,
         'cancellation', CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE jsonb_build_object(
           'requestedAt', workhorse.dashboard_iso_v1(cancel_requested_at),
           'requestedBy', NULLIF(cancel_requested_by, ''),
@@ -26609,7 +26736,9 @@ AS $$
       'occurredAt', workhorse.dashboard_iso_v1(occurred_at)
     ) ORDER BY occurred_at, event_id)
       FILTER (WHERE ordinal <= workhorse.dashboard_task_event_limit_v1()), '[]'::jsonb) AS value,
-      count(*) > workhorse.dashboard_task_event_limit_v1() AS truncated
+      count(*) > workhorse.dashboard_task_event_limit_v1() AS truncated,
+      (array_agg(details ORDER BY occurred_at, event_id)
+        FILTER (WHERE event_type = 'enqueued'))[1] AS enqueued_details
       FROM (
         SELECT recent.*,
                row_number() OVER (ORDER BY recent.occurred_at DESC, recent.event_id DESC) AS ordinal
@@ -26623,6 +26752,12 @@ AS $$
       ) bounded
   )
   SELECT jsonb_build_object(
+    'featureHints', (SELECT feature_hints FROM workhorse.dashboard_task_feature_hints_v1(
+      task.id, NULL, task.deadline_at, task.execution_timeout_ms,
+      task.concurrency_key IS NOT NULL, task.budget_name, task.budget_cost,
+      CASE WHEN task.runtime_state IS NOT NULL THEN task.queue END,
+      COALESCE(events.enqueued_details, CASE WHEN events.truncated THEN
+        workhorse.dashboard_initial_enqueue_v1(task.id, task.created_at) END))),
     'tags', task.tags,
     'canCompleteHumanWait', COALESCE((p_input->>'canCompleteHumanWait')::boolean, false),
     'humanWait', (SELECT jsonb_build_object(
@@ -29555,7 +29690,7 @@ __outcome_scope__
     SELECT candidates.* FROM candidates CROSS JOIN parameters
      ORDER BY __order__
      LIMIT (SELECT page_size FROM parameters)
-  ), page AS (
+  ), page AS MATERIALIZED (
     SELECT j.id, j.queue_name AS queue, j.task_type AS type, page_ids.priority,
            COALESCE(r.state, o.state) AS state,
            CASE WHEN r.state = 'blocked' THEN 'prerequisite_pending' END AS blocked_reason,
@@ -29578,7 +29713,8 @@ __outcome_scope__
            human_wait.token_name AS human_wait_name,
            human_wait.context AS human_wait_context,
            human_wait.deadline_at AS human_wait_deadline_at,
-           enqueued_event.details AS enqueued_details
+           COALESCE(jsonb_typeof(enqueued_event.details->'idempotency') = 'object', false) AS keyed,
+           hints.feature_hints
       FROM page_ids
       JOIN workhorse.dashboard_task_v1 j ON j.id = page_ids.id
       LEFT JOIN workhorse.dashboard_task_runtime_v1 r ON r.task_id = j.id
@@ -29597,6 +29733,10 @@ __outcome_scope__
            AND event.occurred_at <= statement_timestamp()
          ORDER BY event.occurred_at, event.event_id LIMIT 1
       ) enqueued_event ON true
+      CROSS JOIN LATERAL workhorse.dashboard_task_feature_hints_v1(
+        j.id, CASE WHEN r.state = 'active' THEN j.created_at END,
+        j.deadline_at, j.execution_timeout_ms, j.concurrency_key IS NOT NULL,
+        j.budget_name, j.budget_cost, r.queue_name, enqueued_event.details) hints
       LEFT JOIN LATERAL (
         SELECT history.worker_id FROM workhorse.dashboard_attempt_history_v1 history
          WHERE history.task_id = j.id ORDER BY history.attempt DESC LIMIT 1
@@ -29632,12 +29772,8 @@ __outcome_scope__
         'id', id::text, 'queue', queue, 'type', type, 'priority', priority, 'state', state,
         'blockedReason', blocked_reason, 'prerequisiteTaskIds', prerequisite_task_ids,
         'attempt', attempt, 'maxAttempts', max_attempts, 'retryPolicy', retry_policy, 'tags', tags,
-        'keyed', COALESCE(jsonb_typeof(enqueued_details->'idempotency') = 'object', false),
-        'enqueueMode', CASE
-          WHEN jsonb_typeof(enqueued_details->'debounce') = 'object' THEN 'debounce'
-          WHEN jsonb_typeof(enqueued_details->'throttle') = 'object' THEN 'throttle'
-          WHEN jsonb_typeof(enqueued_details->'idempotency') = 'object' THEN 'idempotency'
-          ELSE NULL END,
+        'keyed', keyed, 'enqueueMode', feature_hints->>'enqueueMode',
+        'featureHints', feature_hints,
         'cancellation', CASE WHEN cancel_requested_at IS NULL THEN NULL ELSE jsonb_build_object(
           'requestedAt', workhorse.dashboard_iso_v1(cancel_requested_at),
           'requestedBy', NULLIF(cancel_requested_by, ''),
@@ -30269,10 +30405,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (124, 'explain named budget waits'),
   (125, 'add handler routes to tasks'),
   (126, 'index ready handler routes'),
-  (127, 'route tasks by handler version')
+  (127, 'route tasks by handler version'),
+  (128, 'add dashboard task feature hints')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (127) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (128) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

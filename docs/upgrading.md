@@ -83,18 +83,16 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
 5. If new functions do not give `EXECUTE` to `PUBLIC`, first
-   [prepare the function grants](#function-grants-for-restricted-callers). This also applies to callers that do not set a handler version.
+   [prepare the function grants](#function-grants-for-restricted-callers). This also applies to
+   existing dashboard hosts and callers that do not set a handler version.
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0128 and leaves the schema at
-   version 127. The SDK schema floor rises from 112 to 127. SQL protocol 5 does not change.
+   release starts. The command applies migrations 0114 through 0129 and leaves the schema at
+   version 128. The SDK schema floor rises from 112 to 127. SQL protocol 5 does not change.
    The new SDKs need `enqueue_many_v2` and the versioned claims. They refuse every mutation on a schema below version 127.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
    If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
-   Migration 0125 adds a function that `dashboard_task_detail_v1` calls with the privileges of the caller.
-   If you revoke the default `EXECUTE` privilege from `PUBLIC`, grant each dashboard role `EXECUTE` on
-   `workhorse.dashboard_budget_at_capacity_v1(text, integer, timestamptz)`.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 127 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 128 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -102,7 +100,7 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 127. This also applies when a task resumes after a suspension.
+   a charge, even on schema 128. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
@@ -128,6 +126,10 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0126-route-tasks-by-handler-version.sql`                       | 125            | Adds nullable handler version, route and claim proof columns                                                                                                                                 |
 | `0127-index-ready-handler-routes.sql`                           | 126            | Validates the checks and builds six partial indexes concurrently                                                                                                                             |
 | `0128-activate-handler-version-routing.sql`                     | 127            | Checks the indexes and enables versioned enqueue and claim calls together                                                                                                                    |
+| `0129-dashboard-task-feature-hints.sql`                         | 128            | Adds optional `featureHints` to task rows and task detail in the dashboard                                                                                                                   |
+
+On schema 127, the dashboard shows only the [task indicators](architecture/dashboard.md#task-indicators)
+that it can identify without `featureHints`. Migration 0129 does not change stored tasks or events.
 
 Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
 Upgrade the database before you start a dashboard host from the new release.
@@ -174,15 +176,17 @@ The TypeScript and .NET hosts previously answered 500.
 ### Function grants for restricted callers
 
 Migration 0128 creates the routing functions and changes the old entry points in the same transaction.
+Migrations 0125 and 0129 change existing dashboard functions to call new functions.
 The functions run with the privileges of the caller. A grant on a wrapper does not give `EXECUTE`
 on the functions it calls. Table and sequence grants do not give it either. A missing grant can
 stop a 1.3.x caller with SQLSTATE `42501` as soon as the migration commits.
 
 Replacing an existing function keeps its grants. A previous `REVOKE` on existing functions does not
 change the defaults for new functions. Check the default privileges of the role that runs the migration.
-If they already give each caller the necessary access, the grants take effect when 0128 creates the functions.
-Otherwise, pause affected callers before migration. Have the owner grant the privileges below and
-verify them before you resume traffic. Do not wait for the SDK rollout.
+If the defaults grant each caller the necessary access, the grants take effect when each migration creates the functions.
+Otherwise, set the default privileges in advance or pause affected callers before migration, including existing dashboard hosts.
+Keep them paused until the owner grants and verifies the required privileges after migration.
+Do not wait for the SDK or dashboard rollout.
 Keep the [worker sessions that assume the owner role](architecture/operations.md#worker-role)
 as they are. They already have these privileges.
 
@@ -211,6 +215,11 @@ schema for each path the role uses:
 - **Optional backlog check.** Only roles that run the check need
   `handler_version_backlog_v1(text, jsonb, uuid)` and read access to `task_runtime` and
   `fast_task_runtime`. Enqueue and claim do not call this function.
+- **Dashboard reads.** Grant each read-only and writable dashboard role `EXECUTE` on these functions:
+  - `workhorse.dashboard_budget_at_capacity_v1(text, integer, timestamptz)` (0125)
+  - `workhorse.dashboard_initial_enqueue_v1(uuid, timestamptz)` (0129)
+  - `workhorse.dashboard_task_live_hints_v1(uuid, timestamptz, text, boolean, text)` (0129)
+  - `workhorse.dashboard_task_feature_hints_v1(uuid, timestamptz, timestamptz, bigint, boolean, text, integer, text, jsonb)` (0129)
 
 ## Upgrade from 1.2.x to 1.3.0
 

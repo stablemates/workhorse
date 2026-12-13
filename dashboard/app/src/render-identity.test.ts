@@ -58,6 +58,7 @@ const runAction = () => undefined;
 function rowProps(overrides: Partial<TaskListRowProps> = {}): TaskListRowProps {
   return {
     task: taskRow(),
+    compact: false,
     eventsHref: "/dashboard/events?task=3f1c0c8e-0000-4000-8000-000000000001",
     onOpen: openTask,
     onAction: runAction,
@@ -144,6 +145,15 @@ describe("what a poll writes to the shell", () => {
 describe("what a poll makes a task row redraw", () => {
   it("commits nothing when the poll re-decoded the same row", () => {
     expect(sameTaskRow(rowProps(), rowProps())).toBe(true);
+  });
+
+  it("moves indicators under the task name when the listing narrows", () => {
+    expect(sameTaskRow(rowProps(), rowProps({ compact: true }))).toBe(false);
+  });
+
+  it("redraws a row when only its feature hints changed", () => {
+    const task = taskRow({ featureHints: { queuePaused: true } });
+    expect(sameTaskRow(rowProps(), rowProps({ task }))).toBe(false);
   });
 
   it("redraws a row whose task changed", () => {

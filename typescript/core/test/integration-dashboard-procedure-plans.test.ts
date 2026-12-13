@@ -77,7 +77,9 @@ describe("dashboard procedure plans", () => {
             'dashboard_activity_v1',
             'dashboard_budget_at_capacity_v1',
             'dashboard_events_v1',
+            'dashboard_initial_enqueue_v1',
             'dashboard_task_detail_v1',
+            'dashboard_task_live_hints_v1',
             'dashboard_tasks_cursor_v1',
             'dashboard_tasks_v1'
           )
@@ -91,7 +93,12 @@ describe("dashboard procedure plans", () => {
       },
       { proname: "dashboard_budget_at_capacity_v1", proconfig: ["enable_sort=off"] },
       { proname: "dashboard_events_v1", proconfig: ["jit=off"] },
+      { proname: "dashboard_initial_enqueue_v1", proconfig: ["enable_sort=off"] },
       { proname: "dashboard_task_detail_v1", proconfig: ["jit=off"] },
+      {
+        proname: "dashboard_task_live_hints_v1",
+        proconfig: ["plan_cache_mode=force_generic_plan", "enable_sort=off"],
+      },
       { proname: "dashboard_tasks_cursor_v1", proconfig: ["jit=off"] },
       { proname: "dashboard_tasks_v1", proconfig: ["jit=off"] },
     ]);

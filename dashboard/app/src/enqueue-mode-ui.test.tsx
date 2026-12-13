@@ -2,7 +2,7 @@ import { MantineProvider } from "@mantine/core";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { DashboardTaskDetail } from "./wire.js";
+import type { DashboardTaskDetail, DashboardTaskRow } from "./wire.js";
 
 Object.defineProperty(globalThis, "localStorage", {
   value: { getItem: () => null, setItem: () => undefined },
@@ -130,31 +130,29 @@ describe("task enqueue mode", () => {
   });
 });
 
+async function renderStrip(task: Pick<DashboardTaskRow, "keyed" | "enqueueMode">) {
+  const { TaskFeatureStrip } = await import("./components/task-feature-list.js");
+  return renderToStaticMarkup(
+    createElement(
+      MantineProvider,
+      null,
+      createElement(TaskFeatureStrip, { task: task as DashboardTaskRow }),
+    ),
+  );
+}
+
 describe("task listing enqueue labels", () => {
   it.each([
     ["idempotency", "Idempotency"],
     ["debounce", "Debounce"],
     ["throttle", "Throttle"],
   ] as const)("labels %s explicitly", async (enqueueMode, label) => {
-    const { TaskEnqueueBadge } = await import("./components/task-list.js");
-    const html = renderToStaticMarkup(
-      createElement(
-        MantineProvider,
-        null,
-        createElement(TaskEnqueueBadge, { task: { keyed: true, enqueueMode } }),
-      ),
-    );
-    expect(html).toContain(`>${label}<`);
-    expect(html).not.toContain(">Keyed<");
-    expect(html).toContain("title=");
+    const html = await renderStrip({ keyed: true, enqueueMode });
+    expect(html).toContain(`aria-label="Indicators: Configured: ${label}"`);
+    expect(html).not.toContain("Keyed");
   });
   it("keeps the legacy keyed fallback and omits unkeyed labels", async () => {
-    const { TaskEnqueueBadge } = await import("./components/task-list.js");
-    const renderBadge = (keyed: boolean) =>
-      renderToStaticMarkup(
-        createElement(MantineProvider, null, createElement(TaskEnqueueBadge, { task: { keyed } })),
-      );
-    expect(renderBadge(true)).toContain(">Keyed<");
-    expect(renderBadge(false)).not.toContain("mantine-Badge-root");
+    expect(await renderStrip({ keyed: true })).toContain("Configured: Keyed");
+    expect(await renderStrip({ keyed: false })).not.toContain("task-feature-strip");
   });
 });

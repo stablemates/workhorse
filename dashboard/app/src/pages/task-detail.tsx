@@ -1,5 +1,7 @@
 import { useTaskActions } from "../task-actions.js";
 import { TaskRowActions, TaskTags } from "../components/task-list.js";
+import { TaskFeatureList } from "../components/task-feature-list.js";
+import { taskFeatures } from "../task-features.js";
 import { taskHref } from "../core.js";
 import { humanWaitQuickAction, type TaskActionTarget } from "../presentation.js";
 import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
@@ -198,6 +200,7 @@ function TaskDetailContent({
   headingComponent?: "h1" | "h3";
 }) {
   const { taskLinkHref, openTask: onOpenTask } = host;
+  const features = taskFeatures(task);
   return (
     <Stack gap="xl">
       {/* The overview answers "what task is this, and under which rules does it run?" as one
@@ -265,6 +268,11 @@ function TaskDetailContent({
           <RedriveLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
         </Stack>
       </Box>
+      {features.length > 0 ? (
+        <DrawerSection id="task-features-heading" title="Indicators">
+          <TaskFeatureList features={features} />
+        </DrawerSection>
+      ) : null}
       <ClaimBudgetSection task={task} />
       <ExecutionTree
         key={task.identity.id}

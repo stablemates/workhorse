@@ -75,6 +75,59 @@ it("accepts a task detail without the group key that schema 90 adds", async () =
   ]);
 });
 
+it("shares optional feature hints between both task lists and task detail", async () => {
+  const committed = await readFile(join(artifactDirectory, "procedures.json"), "utf8");
+  const { $defs } = JSON.parse(committed);
+  for (const page of [$defs.DashboardTasksPage, $defs.DashboardTasksCursorPage]) {
+    expect(page.properties.tasks.items).toEqual({ $ref: "#/$defs/DashboardTaskRow" });
+  }
+  for (const task of [$defs.DashboardTaskRow, $defs.DashboardTaskDetail]) {
+    expect(task.required).not.toContain("featureHints");
+    expect(task.properties.featureHints).toEqual({ $ref: "#/$defs/DashboardTaskFeatureHints" });
+  }
+  const hints = $defs.DashboardTaskFeatureHints;
+  expect(hints.required ?? []).toEqual([]);
+  const text = { type: "string" };
+  const number = { type: "number" };
+  const flag = { type: "boolean" };
+  expect(hints.properties).toEqual({
+    deadlineAt: text,
+    executionTimeoutMs: number,
+    hasConcurrencyKey: flag,
+    queueMaxActive: number,
+    queueMaxActivePerKey: number,
+    queueRateLimit: number,
+    queueRateIntervalMs: number,
+    queueBurst: number,
+    keyRateLimit: number,
+    keyRateIntervalMs: number,
+    keyBurst: number,
+    budgetName: text,
+    budgetCost: number,
+    budgetMaxActive: number,
+    budgetRateLimit: number,
+    budgetRateIntervalMs: number,
+    budgetBurst: number,
+    cooldownUntil: text,
+    permitName: text,
+    permitBudget: text,
+    permitCost: number,
+    permitWakeAt: text,
+    groupId: text,
+    scheduleName: text,
+    scheduleNamespace: text,
+    hasChildren: flag,
+    isChild: flag,
+    hasCheckpoints: flag,
+    hasDependencies: flag,
+    hasBatch: flag,
+    enqueueMode: { enum: ["debounce", "idempotency", "throttle"] },
+    enqueueWindowMs: number,
+    debounceSchedule: { enum: ["preserve", "reset"] },
+    queuePaused: flag,
+  });
+});
+
 it("allows task detail without a claim budget or without current budget data", async () => {
   const committed = await readFile(join(artifactDirectory, "procedures.json"), "utf8");
   const { $defs } = JSON.parse(committed);

@@ -856,6 +856,69 @@ Before the backend calls the function, the wire validator applies these limits:
 | `priority`                   | null, or 0 through 100            |
 | `sort`                       | `updated` (default) or `priority` |
 
+#### Task indicators
+
+On `/tasks`, the **Indicators** column follows **Task**. On a narrow screen, the Phosphor icons
+appear under the task name. The icons form one button. Hover over it, focus it with the keyboard,
+or tap it to see all indicators with labels. For more than four indicators, the button shows three
+icons and `+N` for the others. The drawer and the standalone task page also show the full list.
+
+If the priority is not zero, **Indicators** shows a flag with the priority number.
+The flag and number count as one icon and stay visible even when the row shows `+N`.
+The listing omits zero priority and shows no priority badge beside the task name.
+
+**Waiting now** requires evidence of a current wait. **Configured** shows settings, not a prediction
+of what prevents a claim. **Recorded** shows evidence of past use, not a current wait.
+The indicators do not show when no worker has a matching handler version.
+
+**Configured** shows the execution timeout. On the full tier, it counts active execution time
+across lease releases in the same attempt. On the fast tier, the timeout restarts on each claim.
+
+In the [claim spacing demo](https://demo.workhorse.run/production/tasks?tags=claim-spacing), inspect a
+catalog task. Its claim budget is `catalog-pages`. Check **Task history** for the time before a claim.
+
+Schema 128 adds optional `featureHints` to each row of `tasks` and `tasksCursor` and to the root
+of `taskDetail`. All fields are optional. If a host omits the object, the dashboard uses only the
+other fields in the response. The hints contain no raw keys, payloads, checkpoint values, or wait context.
+
+`dashboard_tasks_v1` and `dashboard_tasks_cursor_v1` select the page before they use `CROSS JOIN LATERAL`
+with `dashboard_task_feature_hints_v1`. This function uses indexed lookups by task ID and returns
+one row per task with one column, `feature_hints jsonb`. `dashboard_task_detail_v1` selects that
+column for one task. Only for a live task does the function call
+`dashboard_task_live_hints_v1(uuid, timestamptz, text, boolean, text)` for current limits, queue
+state, permit suspension and batch evidence.
+
+- Task settings: `deadlineAt`, `executionTimeoutMs`, `hasConcurrencyKey`, `budgetName` and
+  `budgetCost`. For a named budget, the default cost is one token per start.
+- Live tasks only: `queuePaused`, `queueMaxActive`, `queueRateLimit`, `queueRateIntervalMs`,
+  `queueBurst`, `budgetMaxActive`, `budgetRateLimit`, `budgetRateIntervalMs`, `budgetBurst` and
+  `cooldownUntil`. Only tasks with a concurrency key can also have `queueMaxActivePerKey`,
+  `keyRateLimit`, `keyRateIntervalMs` and `keyBurst`. These are current settings and state, not
+  values at claim.
+- Active permit suspension only: `permitName`, `permitBudget`, `permitCost` and `permitWakeAt`
+  come from `dashboard_checkpoint_permit_v1`. An earlier denial does not set them.
+- Retained records: `groupId`, `scheduleName`, `scheduleNamespace`, `hasChildren`, `isChild`,
+  `hasCheckpoints` and `hasDependencies`.
+- For `hasBatch`, the lists check only tasks in state `active`. They look for `batch_dispatched`
+  among the 10 newest events for each such task. Detail uses the `batchExecutions` and events it
+  already reads. A missing **Batch** icon does not rule out a batch execution.
+- [Enqueue mode](#listing-enqueue-mode): `enqueueMode`, `enqueueWindowMs` and `debounceSchedule`.
+  `enqueueWindowMs` gives the initial debounce or throttle window or the initial idempotency retention
+  time. `debounceSchedule` is `reset` or `preserve`.
+
+Only `dashboard_task_detail_v1` calls `dashboard_initial_enqueue_v1(uuid, timestamptz)`.
+If the truncated event list lacks the initial `enqueued` event, the helper checks the 10 oldest
+stored events for that task. The lists use their [page lookup](#enqueued-event-lookup) instead.
+
+If the initial enqueue details are absent, `dashboard_task_feature_hints_v1` checks
+`fast_task_runtime` and `fast_task_outcome` by task ID, not the current queue tier.
+If either table contains the task, the function can recover `enqueueMode` only while the
+`enqueue_idempotency` record remains. It does not infer `enqueueWindowMs`.
+
+A sort can read the entire task history before `LIMIT 10` applies. To favor an ordered scan of
+`task_event_task_time_idx`, `dashboard_initial_enqueue_v1` and `dashboard_task_live_hints_v1` must
+set `enable_sort` to `off` locally. The setting must not apply to the enclosing list or detail query.
+
 #### Human decisions in rows
 
 `dashboard_tasks_v1` and `dashboard_tasks_cursor_v1` return a pending human decision as
@@ -1696,6 +1759,7 @@ Auto refresh pauses while one or more of these conditions is true:
 | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | -------- |
 | The window is not active: the document is hidden, or the document does not have focus. A visible window without focus also pauses.                        | `dashboardWindowIsActive`, `inactiveWindow`       | 30       |
 | A task action menu is open. It can be in the task listing or in the task drawer.                                                                          | `Menu` with `blocksRefresh`, `taskContextMenu`    | 20       |
+| The **Indicators** popover is open.                                                                                                                       | `taskFeatures`                                    | 20       |
 | A queue tier menu is open on the Queues page.                                                                                                             | `Menu` with `blocksRefresh`, `taskContextMenu`    | 20       |
 | A confirmation dialog for one of these actions is open: cancel a task, cancel a task group, or pause or resume a schedule. Other dialogs do not pause.    | `useConfirmationActivity`, `taskContextMenu`      | 20       |
 | The task drawer is open.                                                                                                                                  | `taskDrawerOpened`, `taskDrawer`                  | 10       |
@@ -1844,7 +1908,8 @@ the floor of the dashboard reads is 112. `scripts/sql-schema-floor.test.ts` hold
 
 During a [permit suspension](lifecycle.md#permit-suspension), only task detail adds
 `current.runtime.checkpointPermit` with `name`, `budget`, `cost`, `denialCount` and `wakeAt`.
-Lists keep `runAt` and `waitName`. The marker disables **Run now**. It is not a timer.
+Lists keep `runAt` and `waitName`. Since schema 128, they also include the permit fields in
+[task indicators](#task-indicators). The marker disables **Run now**. It is not a timer.
 `wait`, `signalWait` and `humanWait` are null. The task counts as `scheduled`, not as sleeping,
 an overdue timer or an external `waiting` task. Statistics export still counts a marked
 suspension as `waiting`.
@@ -1911,8 +1976,8 @@ one `clock_timestamp()` value. It does not reserve tokens or capacity.
 
 `dashboard_budget_at_capacity_v1(text, integer, timestamptz)` reads the sample in one scan of
 `task_runtime_active_budget_expiry_idx` on `(budget_name, task_id)`. It checks expiry after the
-limit. Only this helper sets `enable_sort` to `off`. A sort could read all matches before the limit
-applies. PostgreSQL can still use bitmap scans for both directions of dependency and child lineage.
+limit. The helper sets `enable_sort` to `off` for this sample. A sort could read all matches before
+the limit applies. PostgreSQL can still use bitmap scans for both directions of dependency and child lineage.
 The helper uses the privileges of the caller. The [dashboard roles](operations.md#database-roles)
 already have access to `task_runtime` and the default `EXECUTE` privilege on functions.
 
@@ -2222,9 +2287,12 @@ second Idempotency section for them.
 
 #### Listing enqueue mode
 
-The listing's optional `enqueueMode` is `idempotency`, `debounce`, `throttle`, or null. Workhorse
-derives it from the initial `enqueued` event. `dashboard_tasks_v1` and `dashboard_tasks_cursor_v1`
-expose this field through the existing page-scoped event lookup.
+The listing's optional `enqueueMode` is `idempotency`, `debounce`, `throttle`, or null.
+`dashboard_tasks_v1` and `dashboard_tasks_cursor_v1` use the same mode as the task indicators.
+On the full tier, a `CASE` expression in `dashboard_task_feature_hints_v1` reads the mode from
+the initial `enqueued` event. On the fast tier, the derived event can show idempotency for a
+throttle request. The same expression checks `enqueue_idempotency.coalescing_mode` while the
+record remains.
 
 The UI labels each accepted mode explicitly. For older hosts that supply only `keyed`, it shows
 Keyed. The enqueue menu groups Idempotency, Debounce, and Throttle under Enqueue behavior.

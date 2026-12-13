@@ -229,6 +229,11 @@ A workspace is one named database that a dashboard serves. If the TypeScript hos
 one workspace, `authorize` also receives the name of the workspace. Thus, your application can give
 an operator access to one workspace and not to the others.
 
+Check what an operator can see before you grant access. In the
+[claim spacing demo](https://demo.workhorse.run/production/tasks?tags=claim-spacing), inspect
+**Indicators** for a catalog task. **Configured** shows the `catalog-pages` claim budget.
+The operator can see the budget name without opening the task.
+
 Do not configure the built-in login together with `authorize`. If you configure both,
 `createDashboardHost` rejects the configuration. It does not guess which login owns the request.
 

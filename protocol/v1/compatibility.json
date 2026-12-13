@@ -1,10 +1,18 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 127,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
+  },
+  {
+    "id": "schema-before-dashboard-task-feature-hints",
+    "installedSchemaVersion": 127,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": true,
+    "note": "The dashboard can read task lists and task details without featureHints."
   },
   {
     "id": "schema-before-claim-budget-details",
@@ -17,7 +25,7 @@
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 128,
+    "installedSchemaVersion": 129,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -25,7 +33,7 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 127,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
@@ -283,7 +291,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 127,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -302,7 +310,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 127,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -311,7 +319,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 127,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -321,7 +329,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 127,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

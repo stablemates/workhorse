@@ -1532,11 +1532,53 @@ type DashboardTaskDetailWithClaimBudget struct {
 	} `json:"truncated"`
 }
 
+type DashboardTaskDetailWithFeatureHints struct {
+	DashboardTaskDetailWithClaimBudget
+	FeatureHints *DashboardTaskFeatureHints `json:"featureHints,omitempty"`
+}
+
 type DashboardTaskFacets struct {
 	Queues    []string `json:"queues"`
 	Workers   []string `json:"workers"`
 	TaskTypes []string `json:"taskTypes"`
 	Tags      []string `json:"tags"`
+}
+
+type DashboardTaskFeatureHints struct {
+	DeadlineAt           *string  `json:"deadlineAt,omitempty"`
+	ExecutionTimeoutMs   *float64 `json:"executionTimeoutMs,omitempty"`
+	HasConcurrencyKey    *bool    `json:"hasConcurrencyKey,omitempty"`
+	QueueMaxActive       *float64 `json:"queueMaxActive,omitempty"`
+	QueueMaxActivePerKey *float64 `json:"queueMaxActivePerKey,omitempty"`
+	QueueRateLimit       *float64 `json:"queueRateLimit,omitempty"`
+	QueueRateIntervalMs  *float64 `json:"queueRateIntervalMs,omitempty"`
+	QueueBurst           *float64 `json:"queueBurst,omitempty"`
+	KeyRateLimit         *float64 `json:"keyRateLimit,omitempty"`
+	KeyRateIntervalMs    *float64 `json:"keyRateIntervalMs,omitempty"`
+	KeyBurst             *float64 `json:"keyBurst,omitempty"`
+	BudgetName           *string  `json:"budgetName,omitempty"`
+	BudgetCost           *float64 `json:"budgetCost,omitempty"`
+	BudgetMaxActive      *float64 `json:"budgetMaxActive,omitempty"`
+	BudgetRateLimit      *float64 `json:"budgetRateLimit,omitempty"`
+	BudgetRateIntervalMs *float64 `json:"budgetRateIntervalMs,omitempty"`
+	BudgetBurst          *float64 `json:"budgetBurst,omitempty"`
+	CooldownUntil        *string  `json:"cooldownUntil,omitempty"`
+	PermitName           *string  `json:"permitName,omitempty"`
+	PermitBudget         *string  `json:"permitBudget,omitempty"`
+	PermitCost           *float64 `json:"permitCost,omitempty"`
+	PermitWakeAt         *string  `json:"permitWakeAt,omitempty"`
+	GroupID              *string  `json:"groupId,omitempty"`
+	ScheduleName         *string  `json:"scheduleName,omitempty"`
+	ScheduleNamespace    *string  `json:"scheduleNamespace,omitempty"`
+	HasChildren          *bool    `json:"hasChildren,omitempty"`
+	IsChild              *bool    `json:"isChild,omitempty"`
+	HasCheckpoints       *bool    `json:"hasCheckpoints,omitempty"`
+	HasDependencies      *bool    `json:"hasDependencies,omitempty"`
+	HasBatch             *bool    `json:"hasBatch,omitempty"`
+	EnqueueMode          *string  `json:"enqueueMode,omitempty"`
+	EnqueueWindowMs      *float64 `json:"enqueueWindowMs,omitempty"`
+	DebounceSchedule     *string  `json:"debounceSchedule,omitempty"`
+	QueuePaused          *bool    `json:"queuePaused,omitempty"`
 }
 
 type DashboardTaskGroup struct {
@@ -1653,6 +1695,11 @@ type DashboardTaskRow struct {
 	HumanWait  *DashboardTaskRowHumanWait  `json:"humanWait"`
 }
 
+type DashboardTaskRowWithFeatureHints struct {
+	DashboardTaskRow
+	FeatureHints *DashboardTaskFeatureHints `json:"featureHints,omitempty"`
+}
+
 type DashboardTaskRowHumanWait struct {
 	Name        string                                `json:"name"`
 	DeadlineAt  string                                `json:"deadlineAt"`
@@ -1686,6 +1733,26 @@ type DashboardTasksCursorPage struct {
 	PreviousCursor       *DashboardTaskCursor `json:"previousCursor"`
 }
 
+type DashboardTasksCursorPageWithFeatureHints struct {
+	CapturedAt           string                             `json:"capturedAt"`
+	CanCompleteHumanWait bool                               `json:"canCompleteHumanWait"`
+	Filter               string                             `json:"filter"`
+	Queue                *string                            `json:"queue"`
+	Worker               *string                            `json:"worker"`
+	TaskType             *string                            `json:"taskType"`
+	Priority             *float64                           `json:"priority"`
+	Sort                 string                             `json:"sort"`
+	Tags                 []string                           `json:"tags"`
+	Search               *string                            `json:"search"`
+	Page                 float64                            `json:"page"`
+	PageSize             float64                            `json:"pageSize"`
+	Count                string                             `json:"count"`
+	Tasks                []DashboardTaskRowWithFeatureHints `json:"tasks"`
+	Total                *float64                           `json:"total"`
+	NextCursor           *DashboardTaskCursor               `json:"nextCursor"`
+	PreviousCursor       *DashboardTaskCursor               `json:"previousCursor"`
+}
+
 type DashboardTasksPage struct {
 	CapturedAt           string             `json:"capturedAt"`
 	CanCompleteHumanWait bool               `json:"canCompleteHumanWait"`
@@ -1703,6 +1770,25 @@ type DashboardTasksPage struct {
 	HasMore              bool               `json:"hasMore"`
 	Total                float64            `json:"total"`
 	Tasks                []DashboardTaskRow `json:"tasks"`
+}
+
+type DashboardTasksPageWithFeatureHints struct {
+	CapturedAt           string                             `json:"capturedAt"`
+	CanCompleteHumanWait bool                               `json:"canCompleteHumanWait"`
+	Filter               string                             `json:"filter"`
+	Queue                *string                            `json:"queue"`
+	Worker               *string                            `json:"worker"`
+	TaskType             *string                            `json:"taskType"`
+	Priority             *float64                           `json:"priority"`
+	Sort                 string                             `json:"sort"`
+	Tags                 []string                           `json:"tags"`
+	Search               *string                            `json:"search"`
+	Page                 float64                            `json:"page"`
+	PageSize             float64                            `json:"pageSize"`
+	Count                string                             `json:"count"`
+	HasMore              bool                               `json:"hasMore"`
+	Total                float64                            `json:"total"`
+	Tasks                []DashboardTaskRowWithFeatureHints `json:"tasks"`
 }
 
 type DashboardWorkerRow struct {

@@ -7268,6 +7268,9 @@
     "DashboardTaskDetail": {
       "type": "object",
       "properties": {
+        "featureHints": {
+          "$ref": "#/$defs/DashboardTaskFeatureHints"
+        },
         "tags": {
           "type": "array",
           "items": {
@@ -8459,6 +8462,120 @@
         "tags"
       ]
     },
+    "DashboardTaskFeatureHints": {
+      "type": "object",
+      "properties": {
+        "deadlineAt": {
+          "type": "string"
+        },
+        "executionTimeoutMs": {
+          "type": "number"
+        },
+        "hasConcurrencyKey": {
+          "type": "boolean"
+        },
+        "queueMaxActive": {
+          "type": "number"
+        },
+        "queueMaxActivePerKey": {
+          "type": "number"
+        },
+        "queueRateLimit": {
+          "type": "number"
+        },
+        "queueRateIntervalMs": {
+          "type": "number"
+        },
+        "queueBurst": {
+          "type": "number"
+        },
+        "keyRateLimit": {
+          "type": "number"
+        },
+        "keyRateIntervalMs": {
+          "type": "number"
+        },
+        "keyBurst": {
+          "type": "number"
+        },
+        "budgetName": {
+          "type": "string"
+        },
+        "budgetCost": {
+          "type": "number"
+        },
+        "budgetMaxActive": {
+          "type": "number"
+        },
+        "budgetRateLimit": {
+          "type": "number"
+        },
+        "budgetRateIntervalMs": {
+          "type": "number"
+        },
+        "budgetBurst": {
+          "type": "number"
+        },
+        "cooldownUntil": {
+          "type": "string"
+        },
+        "permitName": {
+          "type": "string"
+        },
+        "permitBudget": {
+          "type": "string"
+        },
+        "permitCost": {
+          "type": "number"
+        },
+        "permitWakeAt": {
+          "type": "string"
+        },
+        "groupId": {
+          "type": "string"
+        },
+        "scheduleName": {
+          "type": "string"
+        },
+        "scheduleNamespace": {
+          "type": "string"
+        },
+        "hasChildren": {
+          "type": "boolean"
+        },
+        "isChild": {
+          "type": "boolean"
+        },
+        "hasCheckpoints": {
+          "type": "boolean"
+        },
+        "hasDependencies": {
+          "type": "boolean"
+        },
+        "hasBatch": {
+          "type": "boolean"
+        },
+        "enqueueMode": {
+          "enum": [
+            "debounce",
+            "idempotency",
+            "throttle"
+          ]
+        },
+        "enqueueWindowMs": {
+          "type": "number"
+        },
+        "debounceSchedule": {
+          "enum": [
+            "preserve",
+            "reset"
+          ]
+        },
+        "queuePaused": {
+          "type": "boolean"
+        }
+      }
+    },
     "DashboardTaskGroup": {
       "type": "object",
       "properties": {
@@ -8881,6 +8998,9 @@
     "DashboardTaskRow": {
       "type": "object",
       "properties": {
+        "featureHints": {
+          "$ref": "#/$defs/DashboardTaskFeatureHints"
+        },
         "id": {
           "type": "string"
         },

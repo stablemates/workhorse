@@ -662,9 +662,12 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-cursor-default.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: completed-tasks-cursor.",
                   "value": {
-                    "json": {}
+                    "json": {
+                      "queue": "claims",
+                      "filter": "completed"
+                    }
                   }
                 }
               }
@@ -690,55 +693,22 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-cursor-default.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: completed-tasks-cursor.",
                     "value": {
                       "json": {
                         "page": 1,
                         "sort": "updated",
                         "tags": [],
                         "count": "none",
-                        "queue": null,
+                        "queue": "claims",
                         "tasks": [
                           {
                             "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.group-member",
+                            "tags": [],
+                            "type": "send",
                             "wait": null,
                             "keyed": false,
-                            "queue": "conformance-groups",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "ready",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.group-member",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-groups",
+                            "queue": "claims",
                             "runAt": "2026-01-01T00:00:00.000Z",
                             "state": "succeeded",
                             "wakeAt": null,
@@ -757,436 +727,17 @@
                             "retryPolicy": null,
                             "cancellation": null,
                             "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.group-member",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-groups",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "ready",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.group-member",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-groups",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "ready",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.redrive.batch",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-redrive",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "failed",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 1,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": "conformance.redrive.batch failed",
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.redrive.one",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-redrive",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "failed",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 1,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": "conformance.redrive.one failed",
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.purge",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-purge",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "ready",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.cancel-target",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "ready",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.scheduled",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "2031-01-01T00:00:00.000Z",
-                            "state": "scheduled",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.ready",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "ready",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 5,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.human",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "9999-12-31T00:00:00.000Z",
-                            "state": "scheduled",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": "review",
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": {
-                              "name": "review",
-                              "deadlineAt": "2026-01-01T00:00:00.000Z",
-                              "quickAction": null
+                            "featureHints": {
+                              "budgetCost": 1,
+                              "budgetName": "vendor"
                             },
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.signal",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "9999-12-31T00:00:00.000Z",
-                            "state": "scheduled",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": "approval",
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": null,
-                            "signalWait": {
-                              "name": "approval",
-                              "deadlineAt": "2026-01-01T00:00:00.000Z"
-                            },
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.fail",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "failed",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 1,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": "conformance.fail failed",
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.preserve",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-preserved",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "succeeded",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [
-                              "conformance"
-                            ],
-                            "type": "conformance.succeed",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "succeeded",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "conformance.fast",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "conformance-fast",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "succeeded",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
                             "lastWorkerId": null,
                             "blockedReason": null,
                             "prerequisiteTaskIds": []
                           }
                         ],
                         "total": null,
-                        "filter": "all",
+                        "filter": "completed",
                         "search": null,
                         "worker": null,
                         "pageSize": 50,
@@ -3932,7 +3483,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 127
+                        "schemaVersion": 128
                       }
                     }
                   }
@@ -4586,6 +4137,13 @@
                         "childLineage": {
                           "records": [],
                           "truncated": false
+                        },
+                        "featureHints": {
+                          "budgetCost": 1,
+                          "budgetName": "vendor",
+                          "budgetBurst": 1,
+                          "budgetRateLimit": 1,
+                          "budgetRateIntervalMs": 3600000
                         },
                         "payloadBytes": 2,
                         "payloadOmitted": false,
@@ -13060,6 +12618,9 @@
       "DashboardTaskDetail": {
         "type": "object",
         "properties": {
+          "featureHints": {
+            "$ref": "#/components/schemas/DashboardTaskFeatureHints"
+          },
           "tags": {
             "type": "array",
             "items": {
@@ -14251,6 +13812,120 @@
           "tags"
         ]
       },
+      "DashboardTaskFeatureHints": {
+        "type": "object",
+        "properties": {
+          "deadlineAt": {
+            "type": "string"
+          },
+          "executionTimeoutMs": {
+            "type": "number"
+          },
+          "hasConcurrencyKey": {
+            "type": "boolean"
+          },
+          "queueMaxActive": {
+            "type": "number"
+          },
+          "queueMaxActivePerKey": {
+            "type": "number"
+          },
+          "queueRateLimit": {
+            "type": "number"
+          },
+          "queueRateIntervalMs": {
+            "type": "number"
+          },
+          "queueBurst": {
+            "type": "number"
+          },
+          "keyRateLimit": {
+            "type": "number"
+          },
+          "keyRateIntervalMs": {
+            "type": "number"
+          },
+          "keyBurst": {
+            "type": "number"
+          },
+          "budgetName": {
+            "type": "string"
+          },
+          "budgetCost": {
+            "type": "number"
+          },
+          "budgetMaxActive": {
+            "type": "number"
+          },
+          "budgetRateLimit": {
+            "type": "number"
+          },
+          "budgetRateIntervalMs": {
+            "type": "number"
+          },
+          "budgetBurst": {
+            "type": "number"
+          },
+          "cooldownUntil": {
+            "type": "string"
+          },
+          "permitName": {
+            "type": "string"
+          },
+          "permitBudget": {
+            "type": "string"
+          },
+          "permitCost": {
+            "type": "number"
+          },
+          "permitWakeAt": {
+            "type": "string"
+          },
+          "groupId": {
+            "type": "string"
+          },
+          "scheduleName": {
+            "type": "string"
+          },
+          "scheduleNamespace": {
+            "type": "string"
+          },
+          "hasChildren": {
+            "type": "boolean"
+          },
+          "isChild": {
+            "type": "boolean"
+          },
+          "hasCheckpoints": {
+            "type": "boolean"
+          },
+          "hasDependencies": {
+            "type": "boolean"
+          },
+          "hasBatch": {
+            "type": "boolean"
+          },
+          "enqueueMode": {
+            "enum": [
+              "debounce",
+              "idempotency",
+              "throttle"
+            ]
+          },
+          "enqueueWindowMs": {
+            "type": "number"
+          },
+          "debounceSchedule": {
+            "enum": [
+              "preserve",
+              "reset"
+            ]
+          },
+          "queuePaused": {
+            "type": "boolean"
+          }
+        }
+      },
       "DashboardTaskGroup": {
         "type": "object",
         "properties": {
@@ -14673,6 +14348,9 @@
       "DashboardTaskRow": {
         "type": "object",
         "properties": {
+          "featureHints": {
+            "$ref": "#/components/schemas/DashboardTaskFeatureHints"
+          },
           "id": {
             "type": "string"
           },

@@ -894,6 +894,7 @@ describe("schema installation", () => {
         version: 127,
         description: "route tasks by handler version",
       },
+      { version: 128, description: "add dashboard task feature hints" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(
