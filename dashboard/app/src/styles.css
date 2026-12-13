@@ -566,18 +566,287 @@ body {
   }
 }
 
-/*
- * A history row shows its summary on one line, and the hover title holds the full text. A narrow
- * screen usually has no hover, so the summary wraps there and shows the full text, for example the
- * explanation of a retry after an execution timeout.
- */
-@media (max-width: 48em) {
-  .mantine-Text-root.boundary-timeline__summary[data-line-clamp] {
-    display: block;
-    -webkit-line-clamp: unset;
-    line-clamp: unset;
-    overflow: visible;
-    overflow-wrap: anywhere;
+.boundary-timeline {
+  --gutter: 5.875rem;
+  --gap: 0.8125rem;
+  --muted: color-mix(in srgb, var(--mantine-color-text) 68%, var(--mantine-color-body));
+  --line: color-mix(in srgb, var(--mantine-color-text) 22%, var(--mantine-color-body));
+  --blue: var(--mantine-color-blue-8);
+  --green: var(--mantine-color-teal-9);
+  margin-top: var(--mantine-spacing-md);
+  font-size: 0.84375rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+
+[data-mantine-color-scheme="dark"] .boundary-timeline {
+  --blue: var(--mantine-color-blue-3);
+  --green: var(--mantine-color-teal-3);
+}
+
+.boundary-timeline header,
+.boundary-timeline__stamp,
+.boundary-timeline__title,
+.boundary-timeline__tag,
+.boundary-timeline__details summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 9px;
+}
+
+.boundary-timeline header {
+  justify-content: space-between;
+  font-size: 1rem;
+  margin-bottom: 1rem;
+}
+
+.boundary-timeline small,
+.boundary-timeline > p,
+.boundary-timeline__collapsed,
+.boundary-timeline__details {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.boundary-timeline summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.boundary-timeline summary::-webkit-details-marker {
+  display: none;
+}
+
+.boundary-timeline summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.boundary-timeline summary:hover strong,
+.boundary-timeline__details summary:hover,
+.boundary-timeline__event[data-event="claimed"] .boundary-timeline__mark {
+  color: var(--blue);
+}
+
+.boundary-timeline__row {
+  display: grid;
+  grid-template-columns: var(--gutter) 22px minmax(0, 1fr);
+  column-gap: var(--gap);
+  position: relative;
+  align-items: start;
+  min-height: 24px;
+}
+
+.boundary-timeline__row::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 calc(var(--gutter) + var(--gap) + 10px);
+  border-left: 1px solid var(--line);
+}
+
+.boundary-timeline__rows > :first-child::before,
+.boundary-timeline__attempt:first-child > summary::before {
+  top: 12px;
+}
+
+.boundary-timeline__rows > .boundary-timeline__event:last-child::before,
+.boundary-timeline__attempt:last-child > .boundary-timeline__event:last-child::before {
+  bottom: auto;
+  height: 12px;
+}
+
+.boundary-timeline__rows > :first-child:last-child::before,
+.boundary-timeline__attempt:last-child:not([open]) > summary::before {
+  display: none;
+}
+
+.boundary-timeline time,
+.boundary-timeline__elapsed {
+  text-align: right;
+  font-size: 0.78125rem;
+  line-height: 24px;
+  color: var(--muted);
+}
+
+.boundary-timeline__mark,
+.boundary-timeline__arrow {
+  display: grid;
+  place-items: center;
+  position: relative;
+  color: var(--muted);
+  height: 24px;
+}
+
+.boundary-timeline__mark:empty::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: var(--mantine-color-body);
+  box-shadow: 0 0 0 3px var(--mantine-color-body);
+}
+
+.boundary-timeline [data-outcome] {
+  --accent: var(--workhorse-color-danger-text);
+}
+
+.boundary-timeline [data-outcome="succeeded"] {
+  --accent: var(--green);
+}
+
+.boundary-timeline [data-outcome="canceled"] {
+  --accent: var(--muted);
+}
+
+.boundary-timeline__mark svg {
+  width: 18px;
+  height: 18px;
+  padding: 3px;
+  color: var(--mantine-color-body);
+  background: var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--mantine-color-body);
+}
+
+.boundary-timeline__stamp,
+.boundary-timeline__title {
+  min-height: 24px;
+}
+
+.boundary-timeline__stamp strong {
+  color: var(--accent, inherit);
+}
+
+.boundary-timeline__interval {
+  padding: 11px 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 24px;
+}
+
+.boundary-timeline__interval::before {
+  border-left: 2px dotted var(--line);
+}
+
+.boundary-timeline__elapsed {
+  color: var(--accent, var(--blue));
+  font-size: inherit;
+  font-weight: 650;
+}
+
+.boundary-timeline__interval > div,
+.boundary-timeline__reason,
+.boundary-timeline__collapsed {
+  grid-column: 3;
+}
+
+.boundary-timeline__interval p {
+  margin: 2px 0 4px;
+  font-size: 0.78125rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.boundary-timeline__interval strong,
+.boundary-timeline__interval code,
+.boundary-timeline__details dd {
+  color: var(--mantine-color-text);
+}
+
+.boundary-timeline__interval code {
+  padding: 1px 4px;
+  background: var(--mantine-color-default-hover);
+  border-radius: 4px;
+}
+
+.boundary-timeline__attempt > summary {
+  padding-top: 13px;
+}
+
+.boundary-timeline__arrow {
+  grid-column: 2;
+  background: var(--mantine-color-default-hover);
+  border-radius: 6px;
+  box-shadow: 0 0 0 3px var(--mantine-color-body);
+}
+
+.boundary-timeline details[open] > summary .boundary-timeline__arrow svg,
+.boundary-timeline__details[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.boundary-timeline__attempt[open] .boundary-timeline__title::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+
+.boundary-timeline__attempt[open] .boundary-timeline__collapsed {
+  display: none;
+}
+
+.boundary-timeline__tag {
+  gap: 4px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 20px;
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.boundary-timeline__stamp .boundary-timeline__details {
+  margin-left: auto;
+}
+
+.boundary-timeline__stamp .boundary-timeline__details[open] {
+  flex-basis: 100%;
+}
+
+.boundary-timeline__details summary {
+  gap: 3px;
+  width: fit-content;
+  min-height: 24px;
+}
+
+.boundary-timeline__details dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px 24px;
+  margin: 7px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--mantine-color-default-border);
+  line-height: 1.5;
+}
+
+.boundary-timeline__details dd {
+  margin: 2px 0 0;
+  font-weight: 550;
+  user-select: text;
+}
+
+@container (max-width: 31.25rem) {
+  .boundary-timeline__row {
+    --gutter: 4.75rem;
+    --gap: 7px;
+    font-size: 0.8125rem;
+  }
+
+  .boundary-timeline time {
+    font-size: 0.6875rem;
+  }
+
+  .boundary-timeline__stamp .boundary-timeline__details {
+    flex-basis: 100%;
+  }
+
+  .boundary-timeline__elapsed,
+  .boundary-timeline__interval p {
+    font-size: 0.75rem;
   }
 }
 

@@ -493,9 +493,7 @@ describe("dashboard event history", () => {
 
     expect(html).toContain("operator@example.com");
     expect(html).toContain("stuck deployment");
-    expect(html).toContain(
-      'title="attempt 2 · by operator@example.com · reason stuck deployment · awaiting handler',
-    );
+    expect(html).toContain("by operator@example.com · stuck deployment · awaiting handler</small>");
   });
 
   it("describes the retry of an execution timeout that schedules a next attempt", async () => {
@@ -505,11 +503,8 @@ describe("dashboard event history", () => {
     );
     expect(immediate).toContain("Immediate retry after timeout");
     expect(immediate).toContain("Immediate execution-timeout compatibility default");
-    // The summary text holds the retry explanation, not only the hover title, and its class lets
-    // it wrap on a narrow screen.
-    expect(immediate).toMatch(
-      /class="[^"]*boundary-timeline__summary[^"]*"[^>]*>[^<]*fence 7[^<]*Immediate retry after timeout/,
-    );
+    expect(immediate).toMatch(/<small>Immediate retry after timeout[^<]*<\/small>/);
+    expect(immediate).toContain("<dt>Fence token</dt><dd>7</dd>");
 
     const exponential = {
       ...taskWithEvents([timedOut("timeout-policy", 20_000, "policy:exponential")]),

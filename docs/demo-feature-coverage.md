@@ -43,10 +43,11 @@ runs the handlers in `typescript/demo/src/budget-examples.ts` without external r
 | `shared-cooldown`   | `provider-429`    | A simulated 429 in `demo.provider-429` holds `demo.provider-follow-up` tasks on `demo` and `report-exports`. |
 | `checkpoint-permit` | `inventory-calls` | `demo.permitted-sync` suspends at `publish-stock` and reuses `read-stock` on the same attempt.               |
 
-For `claim-spacing`, select tasks with the same `run` in **Input**. In **Task history**, **Claimed**
-shows a burst of one token and a refill rate of one token every 15 seconds. The third task can
-spend about 30 seconds ready. The last refill can confirm that the budget lacked tokens for
-at least 15 seconds of that wait. **Succeeded** shows execution time separately.
+For `claim-spacing`, select tasks with the same `run` in **Input**. In **Task history**, expand
+**Budget details** to see a burst of one token and a refill rate of one token every 15 seconds.
+The third task can spend about 30 seconds ready. The last refill can confirm that the budget
+lacked tokens for at least 15 seconds of that wait. The timeline shows the wait before **Claimed**
+and execution time before **Succeeded**.
 
 In **All tasks**, select `budget-demo` in **Any tag**. See the
 [demo instructions](../typescript/demo/README.md#inspect-the-four-budget-examples) for the results

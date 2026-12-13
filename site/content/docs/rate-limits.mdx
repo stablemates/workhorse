@@ -577,11 +577,11 @@ It holds one token and refills one token every 15 seconds. Each claim costs one 
 2. At 15 s, a worker claims the second task and uses the new token.
 3. At 30 s, a worker claims the third task. Its handler finishes in 20 ms.
 
-In **Tasks**, open the third task. In **Task history**, **Claimed** shows the burst of one token
-at claim time and 30 seconds in `ready`. The last refill can confirm that the budget lacked
-tokens for at least 15 of those seconds.
+In **Tasks**, open the third task. In **Task history**, the wait before **Claimed** shows
+30 seconds in `ready`. Expand **Budget details** to see the burst of one token at claim time.
+The last refill can confirm that the budget lacked tokens for at least 15 of those seconds.
 It does not explain the full wait or show how often a worker tried to claim the task.
-**Succeeded** shows the 20 ms of execution separately.
+The interval from **Claimed** to **Succeeded** shows the 20 ms of execution separately.
 
 If older events lack budget data, compare the **Claimed** timestamps for the three tasks.
 The gaps show the spacing between claims, not the cause.

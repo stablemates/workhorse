@@ -1,7 +1,7 @@
 export { Dashboard, type DashboardProps } from "./dashboard-root.js";
 export { BatchExecutionLine, CoalescingSection } from "./components/task-detail-relations.js";
+export { BoundaryTimeline } from "./components/boundary-timeline.js";
 export {
-  BoundaryTimeline,
   ConcurrencyPolicyLine,
   DependencyLine,
   RedriveLine,
