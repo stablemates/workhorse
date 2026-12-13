@@ -26,10 +26,19 @@ describe("task drawer control alignment", () => {
 });
 
 describe("task history rows", () => {
-  it("wraps long identifiers and reserves a full line for narrow disclosures", () => {
+  it("keeps the event disclosure at the end of the first line in both states", () => {
+    expect(styles).toMatch(/\.boundary-timeline__stamp \{[^}]*position: relative;/);
+    expect(styles).toMatch(/\.boundary-timeline__label \{[^}]*padding-inline-end:/);
+    expect(styles).toMatch(
+      /\.boundary-timeline__label \+ \.boundary-timeline__details > summary \{[^}]*position: absolute;[^}]*inset-block-start: 0;[^}]*inset-inline-end: 0;/,
+    );
+  });
+
+  it("aligns each field with its value and wraps long identifiers", () => {
     expect(styles).toMatch(/\.boundary-timeline \{[^}]*overflow-wrap: anywhere;/);
     expect(styles).toMatch(
-      /@container [^{]+\{[^@]*\.boundary-timeline__stamp \.boundary-timeline__details \{[^}]*flex-basis: 100%;/,
+      /\.boundary-timeline__details dl > div \{[^}]*grid-template-columns: [^;]+ minmax\(0, 1fr\);/,
     );
+    expect(styles).toMatch(/\.boundary-timeline__details dt \{[^}]*text-align: right;/);
   });
 });
