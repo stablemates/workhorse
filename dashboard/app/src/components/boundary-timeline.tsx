@@ -185,14 +185,16 @@ type Row = Group["rows"][number];
 
 function Details({
   label = "Details",
+  eventLabel,
   fields,
 }: {
   label?: string;
+  eventLabel?: string;
   fields: Record<string, string | null | undefined>;
 }) {
   return (
     <details className="boundary-timeline__details">
-      <summary>
+      <summary aria-label={eventLabel && `${eventLabel} details`}>
         <CaretRight aria-hidden />
         {label}
       </summary>
@@ -323,10 +325,12 @@ function EventRow({ task, row }: { task: DashboardTaskDetail; row: Row }) {
           <OutcomeIcon outcome={outcome} />
         </span>
         <div className="boundary-timeline__stamp">
-          <strong>{label}</strong>
-          {summary && <small>{summary}</small>}
-          {budget && !budget.wait && <BudgetDetails budget={budget} />}
+          <div className="boundary-timeline__label">
+            <strong>{label}</strong>
+            {summary && <small>{summary}</small>}
+          </div>
           <Details
+            eventLabel={label}
             fields={{
               Timestamp: event.occurredAt,
               Worker: eventDetail(event, "worker_id"),
@@ -337,6 +341,7 @@ function EventRow({ task, row }: { task: DashboardTaskDetail; row: Row }) {
               Evidence: diagnostics(event),
             }}
           />
+          {budget && !budget.wait && <BudgetDetails budget={budget} />}
         </div>
       </div>
     </>

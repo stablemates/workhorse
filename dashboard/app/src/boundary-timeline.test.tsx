@@ -108,7 +108,7 @@ describe("Task history", () => {
     expect(host.textContent).toContain("1 attempt · 1 claim");
     expect(host.textContent).not.toMatch(/no attempt|private/);
     const row = host.querySelector('[data-event="claimed"]')!;
-    const details = row.querySelector("details")!;
+    const details = row.querySelector('summary[aria-label="Claimed details"]')!.closest("details")!;
     expect(details.open).toBe(false);
     expect(details.textContent).toContain(worker);
     expect(details.textContent).toContain("Fence token12");
@@ -122,6 +122,24 @@ describe("Task history", () => {
     ).toBe("enqueued");
     expect(host.querySelector(".boundary-timeline__interval")?.nextElementSibling).toBe(row);
     expect(host.textContent).not.toContain("Executing");
+  });
+
+  it("keeps event and budget disclosures independent when a claim has no recorded wait", async () => {
+    const { host, render } = mount();
+    await render([
+      { ...claim, details: { worker_id: worker, claim_budget: { name: "imports", cost: 4 } } },
+    ]);
+    const row = host.querySelector('[data-event="claimed"]')!;
+    const [details, budget] = row.querySelectorAll("details");
+    expect(details!.querySelector("summary")?.textContent).toBe("Details");
+    expect(budget!.querySelector("summary")?.textContent).toBe("Budget details");
+    expect(details!.querySelector("dl")?.textContent).toContain(worker);
+    expect(budget!.querySelector("dl")?.textContent).toContain("imports");
+    await act(() => details!.querySelector("summary")!.click());
+    expect(details!.open).toBe(true);
+    expect(budget!.open).toBe(false);
+    await act(() => budget!.querySelector("summary")!.click());
+    expect([details!.open, budget!.open]).toEqual([true, true]);
   });
 
   it("moves the default to the latest attempt without resetting operator choices on refresh", async () => {

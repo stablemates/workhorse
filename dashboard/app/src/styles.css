@@ -586,7 +586,7 @@ body {
 }
 
 .boundary-timeline header,
-.boundary-timeline__stamp,
+.boundary-timeline__label,
 .boundary-timeline__title,
 .boundary-timeline__tag,
 .boundary-timeline__details summary {
@@ -712,9 +712,18 @@ body {
   box-shadow: 0 0 0 3px var(--mantine-color-body);
 }
 
-.boundary-timeline__stamp,
+.boundary-timeline__label,
 .boundary-timeline__title {
   min-height: 24px;
+}
+
+.boundary-timeline__stamp {
+  position: relative;
+  min-width: 0;
+}
+
+.boundary-timeline__label {
+  padding-inline-end: 4.5rem;
 }
 
 .boundary-timeline__stamp strong {
@@ -799,12 +808,14 @@ body {
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
-.boundary-timeline__stamp .boundary-timeline__details {
-  margin-left: auto;
+.boundary-timeline__label + .boundary-timeline__details > summary {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
 }
 
-.boundary-timeline__stamp .boundary-timeline__details[open] {
-  flex-basis: 100%;
+.boundary-timeline__details[open] > summary {
+  color: var(--blue);
 }
 
 .boundary-timeline__details summary {
@@ -814,17 +825,32 @@ body {
 }
 
 .boundary-timeline__details dl {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 9px 24px;
-  margin: 7px 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--mantine-color-default-border);
+  display: grid;
+  row-gap: 4px;
+  margin: 4px 0 9px;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--mantine-color-text) 4.5%, transparent);
   line-height: 1.5;
 }
 
+.boundary-timeline__details dl > div {
+  display: grid;
+  grid-template-columns: min(12ch, 45%) minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: baseline;
+}
+
+.boundary-timeline__details dt {
+  text-align: right;
+}
+
+.boundary-timeline__details dt::after {
+  content: ":";
+}
+
 .boundary-timeline__details dd {
-  margin: 2px 0 0;
+  margin: 0;
   font-weight: 550;
   user-select: text;
 }
@@ -840,8 +866,13 @@ body {
     font-size: 0.6875rem;
   }
 
-  .boundary-timeline__stamp .boundary-timeline__details {
-    flex-basis: 100%;
+  .boundary-timeline__details dl {
+    padding: 8px 9px;
+    font-size: 0.6875rem;
+  }
+
+  .boundary-timeline__details dl > div {
+    column-gap: 7px;
   }
 
   .boundary-timeline__elapsed,

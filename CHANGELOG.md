@@ -29,7 +29,8 @@ adds. Breaking changes are always listed with upgrade steps.
 The task drawer and the task page show event times, recorded waits and execution times on one timeline.
 For a scheduled retry, the timeline shows the observed time until promotion.
 The latest attempt opens by default. Earlier attempts show the failure reason, if recorded, even
-when collapsed. Expand the details to inspect technical data without a mouse.
+when collapsed. **Details** stays at the right of the event when you expand it with the keyboard
+or pointer. Each field has its own line, with the label next to the value.
 
 ### Handler versions
 
