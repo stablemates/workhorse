@@ -455,8 +455,10 @@ and the Ruby gem on RubyGems. The Go module, the Rust crate, the three JVM artif
 The ten TypeScript packages are versioned in lockstep and released from a single `vX.Y.Z` tag. An
 optional TypeScript package always declares the core version it was released with as a peer range.
 The Python package, the Go module, the Rust crate, the Ruby gem, the JVM SDK, and the .NET SDK declare no
-TypeScript peer range. SQL protocol 5 and schema version 123 are their compatibility boundary instead. Their version numbers
-still match the npm packages, because every line releases from one commit.
+TypeScript peer range. SQL protocol 5 and schema version 123 are their compatibility boundary instead.
+This release installs schema version 124. The SDKs also accept schema 123 without the optional
+budget details. Their version numbers still match the npm packages, because every line releases
+from one commit.
 
 Every release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
 Central, and nuget.org from one source commit. The current release is `1.3.0`. 1.0.0 was the first

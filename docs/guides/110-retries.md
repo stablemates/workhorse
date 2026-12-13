@@ -9,6 +9,9 @@ left, Workhorse writes a failed outcome.
 
 This guide tells when the next attempt starts, who selects the delay, and what a retry keeps.
 
+Open a [retried task in the demo](https://demo.workhorse.run/production/tasks?type=demo.retry-policy&filter=retried).
+**Retry scheduled** shows the delay. **Attempt history** shows the result of each attempt.
+
 ## Set the attempt budget
 
 **Example.** A `provider.sync` task copies the data of an account from a provider. The provider has

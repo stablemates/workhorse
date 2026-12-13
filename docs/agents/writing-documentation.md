@@ -49,6 +49,12 @@ The published site in `site/content/docs/` consumes those source layers. `site/g
 maps each guide to its site page or a tracked exclusion. If you add a guide, add its mapping. If you
 change behavior described by a mapped guide, update its site page in the same commit.
 
+If the public demo shows a feature, link directly to that view from the guide and its site page.
+Put the link next to the explanation. Tell the reader what to inspect and what result to expect.
+For tasks, use a stable filter such as [tasks with checkpoint permits](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit).
+Check the filter against the tasks that the demo creates. Do not link to a temporary task ID or
+the demo home page. If the demo does not show the behavior, do not link to a different example.
+
 Every guide uses the same shape: a title phrased as the reader's question, a short statement of what
 and why, the explanation, a verified example when useful, a `## Next` block with two or three sibling
 links, and the single reference link. `000-start-here.md` is an index and keeps its own shape.

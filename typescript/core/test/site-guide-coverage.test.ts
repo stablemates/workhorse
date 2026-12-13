@@ -13,6 +13,38 @@ type GuideCoverage = {
 const readCoverage = async () =>
   JSON.parse(await readFile(path.join(root, "site/guide-coverage.json"), "utf8")) as GuideCoverage;
 
+async function demoLinks(file: string) {
+  const contents = await readFile(path.join(root, file), "utf8");
+  const links = contents.matchAll(/\]\((https?:\/\/demo\.workhorse\.run[^)\s]*)\)/g);
+  return new Set([...links].map((match) => match[1]!));
+}
+
+function demoLinkError(
+  link: string,
+  taskFilters: ReadonlyMap<string, readonly string[]>,
+  groupPrefix: string | undefined,
+): string | undefined {
+  const { origin, pathname, searchParams, hash } = new URL(link);
+  if (origin !== "https://demo.workhorse.run") return "Expected the HTTPS demo origin";
+  if (hash) return "Unexpected URL fragment";
+  if (pathname === "/production/cron") {
+    return searchParams.size === 0 ? undefined : "Unexpected schedule filters";
+  }
+  if (pathname === "/production/groups") {
+    if (searchParams.size !== 1 || searchParams.get("q") !== groupPrefix) {
+      return "Expected only the demo group prefix in q";
+    }
+    return undefined;
+  }
+  if (pathname !== "/production/tasks") return "Unknown demo page";
+  if (!searchParams.has("type") && !searchParams.has("tags")) return "Missing task type or tag";
+  if (new Set(searchParams.keys()).size !== searchParams.size) return "Repeated task filter";
+  for (const [name, value] of searchParams) {
+    if (!taskFilters.get(name)?.includes(value)) return `Unknown task filter: ${name}=${value}`;
+  }
+  return undefined;
+}
+
 /**
  * Identifiers a guide's explanation names. A collapsed `Reference:` block mirrors its architecture
  * page rather than the site page, so its identifiers are not held to site parity. Any other
@@ -106,6 +138,74 @@ describe("documentation site guide coverage", () => {
       expect(exclusion.issue).toMatch(/^WOR-\d+$/);
       expect(exclusion.reason.trim()).not.toBe("");
     }
+  });
+
+  it("links guides and their site pages to the relevant budget demo tasks", async () => {
+    const { pages } = await readCoverage();
+    const budgetTags = ["claim-spacing", "weighted-cost", "shared-cooldown", "checkpoint-permit"];
+    for (const [guide, tags] of Object.entries({
+      "130-durable-waits": ["checkpoint-permit"],
+      "235-choosing-limits": budgetTags,
+      "250-rate-limits": budgetTags,
+    })) {
+      for (const file of [`docs/guides/${guide}.md`, `site/content/docs/${pages[guide]}.mdx`]) {
+        const links = await demoLinks(file);
+        for (const tag of tags) {
+          const link = `https://demo.workhorse.run/production/tasks?tags=${tag}`;
+          expect.soft(links, file).toContain(link);
+        }
+      }
+    }
+  });
+
+  it("matches each site page's demo links to the guides that map to it", async () => {
+    const { pages } = await readCoverage();
+    const byPage = new Map<string, Set<string>>();
+    for (const [guide, page] of Object.entries(pages)) {
+      const links = byPage.get(page) ?? new Set<string>();
+      for (const link of await demoLinks(`docs/guides/${guide}.md`)) links.add(link);
+      byPage.set(page, links);
+    }
+    for (const [page, links] of byPage) {
+      const file = `site/content/docs/${page}.mdx`;
+      expect.soft(await demoLinks(file), file).toEqual(links);
+    }
+  });
+
+  it("links to demo views with known task types, tags and filters", async () => {
+    const sources = await Promise.all(
+      ["feature-showcase", "constants", "handlers", "budget-examples"].map((name) =>
+        readFile(path.join(root, `typescript/demo/src/${name}.ts`), "utf8"),
+      ),
+    );
+    const demo = sources.join("\n");
+    const types = [...demo.matchAll(/(?:taskType:|type:|_TASK_TYPE =) "(demo\.[\w-]+)"/g)].map(
+      (match) => match[1]!,
+    );
+    const tags = [...demo.matchAll(/tags:\s*\[([^\]]+)\]/g)].flatMap((match) =>
+      [...match[1]!.matchAll(/"([^"]+)"/g)].map((tag) => tag[1]!),
+    );
+    const spec = JSON.parse(
+      await readFile(path.join(root, "dashboard/v1/procedures.json"), "utf8"),
+    );
+    const taskFilters = new Map<string, string[]>([
+      ["type", types],
+      ["tags", tags],
+      ["filter", spec.procedures.tasks.input.properties.filter.enum],
+    ]);
+    const groupPrefix = /return `([^`$]+) \$\{now\.toISOString\(/.exec(demo)?.[1];
+    const { pages } = await readCoverage();
+    const errors: string[] = [];
+    for (const page of new Set([...Object.values(pages), "progress"])) {
+      const file = `site/content/docs/${page}.mdx`;
+      const links = await demoLinks(file);
+      if (page === "progress" && links.size === 0) errors.push(`${file}: Missing demo link`);
+      for (const link of links) {
+        const error = demoLinkError(link, taskFilters, groupPrefix);
+        if (error) errors.push(`${file}: ${link}: ${error}`);
+      }
+    }
+    expect(errors).toEqual([]);
   });
 
   it("holds every identifier to site parity unless the guide declares it invented", () => {

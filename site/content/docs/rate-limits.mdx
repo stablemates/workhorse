@@ -7,7 +7,7 @@ A rate limit protects an external service from too many task starts. For example
 provider can accept sixty requests each minute. A [concurrency policy](/docs/concurrency-policies)
 cannot enforce this limit, because it limits only the tasks that run at the same time. A rate-limit
 policy sets how quickly new tasks start, even when each task ends quickly. PostgreSQL stores the
-state of each limit, so all worker processes see the same state.
+state of each limit, so all worker processes see the same state. Rate limits require the full tier.
 [Compare rate limits with throttle and other controls](/docs/choosing-limits).
 
 ## Limit how quickly a queue starts tasks
@@ -136,15 +136,25 @@ The `rate` bucket adds `limit` tokens in each `intervalMs`. `burst` sets the max
 tokens after an idle period. Thus, a quiet hour gives a limited number of immediate starts.
 `perKey` is optional. It adds one bucket for each key, as the next section shows.
 
-To prevent a burst of claims after idle time, set a minimum interval between claims. For example,
-`RateLimit.every(1_000)` in TypeScript lets PostgreSQL admit one claim. The same bucket cannot
-admit another claim for at least one second. Use this setting for a queue `rate`, a `perKey`
-bucket, or the `rate` of a shared budget. A retry needs another token. For a shared budget,
-use this setting only if each start costs one token.
+### Claim spacing
+
+Use `RateLimit.every` to prevent a burst of claims after idle time. It is a preset for a rate,
+not an extra limit. In TypeScript, `RateLimit.every(1_000)` sets
+`{ limit: 1, intervalMs: 1_000, burst: 1 }`. After a claim, the same bucket needs at least
+one second to supply another token. A retry needs another token too.
+
+Set the preset on the queue `rate`, on `perKey`, or on the `rate` of a named budget.
+For a cost above one, give the named budget a burst that covers the cost instead.
+You can still use claim spacing on the queue or key. Each of those buckets charges one token.
 
 The interval separates claim admissions, not handler starts or HTTP requests. A worker can delay
 the first handler after its claim. The next handler can then start soon after the first one.
 If the provider requires a gap between requests, enforce that gap where you send them.
+
+In the [claim spacing demo](https://demo.workhorse.run/production/tasks?tags=claim-spacing)
+(`claim-spacing`), open the three catalog tasks from one completed run. Match `run` in **Input**.
+The three newest tasks can come from different runs. In **Task history**, compare the **Claimed**
+times. The demo sets a minimum gap of 15 seconds. The timestamps alone do not explain a delay.
 
 <details>
 <summary>Reference: bucket fields, refill, and consumption</summary>
@@ -458,6 +468,11 @@ never borrows or refunds tokens. The cost applies only to the named rate. The qu
 count one start. Each concurrency limit counts one active task. A budget without a rate charges
 no tokens.
 
+In the [weighted cost demo](https://demo.workhorse.run/production/tasks?tags=weighted-cost),
+open both imports from one completed run. Match `run` in **Input**. Compare `contacts` and
+`budgetCost` with the **Claimed** times in **Task history**. The smaller import needs two tokens.
+The larger import needs all four, even if three are available.
+
 If the key has room and a task waits for refill, cheaper tasks for that budget wait for the
 rest of that claim. A task whose key has no room does not hold up the budget. Workhorse does
 not guarantee fairness across keys or queues. Another queue can use each refill and leave an
@@ -492,10 +507,15 @@ More detail: [Data model: Naming a budget on a task](https://github.com/stablema
 4. Only one token remains. Workhorse suspends the task at the second checkpoint.
 5. On replay, the first checkpoint returns its saved result. Only the second still needs tokens.
 
-Choose `budgetCost` at enqueue to charge each start. Choose `permit` on a checkpoint to charge
-each new operation. Do not use the same budget for both on one task. Both use the same bucket
-across queues, including any cooldown. A permit ignores `maxActive`. Workhorse does not reserve
-tokens or guarantee that a task gets the next refill.
+Set `budgetCost` at enqueue to charge each claim. Set `permit` on a checkpoint to charge each
+new operation. A task can use both only with different budget names. A batch handler cannot use
+permits. A permit needs a rate but ignores `maxActive`. Other tasks can charge the same bucket
+at claim. Workhorse does not reserve tokens or guarantee that a task gets the next refill.
+
+In the [checkpoint permit demo](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit),
+open a successful sync. In **Task history**, compare the claims before **Permit pending** and
+after **Permit check due**. Both claims belong to the same attempt. In **Interim results**,
+compare the saved `read-stock` and `publish-stock` checkpoints. Only the new operation needs a permit.
 
 <details>
 <summary>Reference: charges for checkpoint operations</summary>
@@ -548,6 +568,32 @@ More detail: [Data model: Counting and charging](https://github.com/stablemates/
 
 </details>
 
+## Explain the wait before a claim
+
+**Example.** Three `invoices` tasks become ready together. The `provider` budget starts full.
+It holds one token and refills one token every 15 seconds. Each claim costs one token.
+
+1. At 0 s, a worker claims the first task and uses the only token.
+2. At 15 s, a worker claims the second task and uses the new token.
+3. At 30 s, a worker claims the third task. Its handler finishes in 20 ms.
+
+In **Tasks**, open the third task. In **Task history**, **Claimed** shows the burst of one token
+at claim time and 30 seconds in `ready`. The last refill can confirm that the budget lacked
+tokens for at least 15 of those seconds.
+It does not explain the full wait or show how often a worker tried to claim the task.
+**Succeeded** shows the 20 ms of execution separately.
+
+If older events lack budget data, compare the **Claimed** timestamps for the three tasks.
+The gaps show the spacing between claims, not the cause.
+
+For a ready task, **Claim budget** shows the budget name and cost. Compare the cost with the
+number of whole tokens available. The refill estimate includes any cooldown and covers the full
+cost. It is not a start time. If the cost exceeds the burst, refill cannot cover it.
+
+Even with enough tokens, the task can wait for capacity. The dashboard reports when it can
+confirm that the budget has reached its concurrency limit. If the budget has no definition, it
+adds no limit. Check [checkpoint permits](#charge-a-budget-inside-a-task) separately.
+
 ## Respond to a provider limit
 
 **Example.** The provider limits the account that `invoices` and `refunds` share.
@@ -561,6 +607,12 @@ Use the budget of the account that the provider limits. It can differ from the b
 task. A shorter delay cannot reduce the deadline. The call does not retry the request or the task.
 Handle the task result separately. A cooldown also delays new permits. It does not revoke a permit
 that the worker already received.
+
+In the [shared cooldown demo](https://demo.workhorse.run/production/tasks?tags=shared-cooldown),
+open a successful `demo.provider-429` task. In **Outcome**, find `cooldownUntil` and the two
+task IDs in `taskIds`. Open those tasks on the two queues. Compare their **Claimed** times in
+**Task history** with `cooldownUntil`. Refill starts at that time, not before. Both tasks need
+tokens from the same empty bucket.
 
 Read `Retry-After` with your HTTP client. Convert whole seconds to milliseconds. For an HTTP date,
 subtract the current UTC time and round a positive difference up to whole milliseconds. Skip a

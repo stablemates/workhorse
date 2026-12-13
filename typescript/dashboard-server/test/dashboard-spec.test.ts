@@ -75,6 +75,27 @@ it("accepts a task detail without the group key that schema 90 adds", async () =
   ]);
 });
 
+it("allows task detail without a claim budget or without current budget data", async () => {
+  const committed = await readFile(join(artifactDirectory, "procedures.json"), "utf8");
+  const { $defs } = JSON.parse(committed);
+  const detail = $defs.DashboardTaskDetail;
+  const budget = detail.properties.claimBudget;
+  expect(detail.required).not.toContain("claimBudget");
+  expect(budget.required).toEqual(["name", "cost"]);
+  expect(budget.properties.current.required).toEqual([
+    "defined",
+    "rateLimit",
+    "rateIntervalMs",
+    "burst",
+    "availableTokens",
+    "cooldownUntil",
+    "tokensReadyAt",
+    "maxActive",
+    "atCapacity",
+  ]);
+  expect($defs.DashboardTaskRow.properties).not.toHaveProperty("claimBudget");
+});
+
 it("keeps the checkpoint permit optional and only on the runtime in task detail", async () => {
   const committed = await readFile(join(artifactDirectory, "procedures.json"), "utf8");
   const { $defs } = JSON.parse(committed);

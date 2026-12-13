@@ -6,6 +6,9 @@ Some work is important only in its latest version. For example, a search index m
 text of a document. Keyed debounce keeps one pending task for each key. Each new request with that
 key replaces the payload of the task, until the task starts.
 
+Open a [debounced task in the demo](https://demo.workhorse.run/production/tasks?type=demo.keyed-debounce&tags=recurring).
+**Debounce** shows the replacement count. **Input** shows the payload from the last request.
+
 ## Replace a pending task while updates arrive
 
 **Example.** A user edits document `doc-42`. Each edit sends a request to rebuild the search index

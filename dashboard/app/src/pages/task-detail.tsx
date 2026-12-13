@@ -24,6 +24,7 @@ import {
   TaskIdChip,
 } from "../components/task-detail-relations.js";
 import { HelpButton } from "../components/help-button.js";
+import { ClaimBudgetSection } from "../components/task-detail-budget.js";
 import {
   CheckpointPermitLine,
   ChildLine,
@@ -265,6 +266,7 @@ function TaskDetailContent({
           <RedriveLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
         </Stack>
       </Box>
+      <ClaimBudgetSection task={task} />
       <BatchExecutions task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
       <DrawerSection id="task-input-heading" title="Input">
         <TaskStoredValue

@@ -167,6 +167,10 @@ Thus, a durable wait releases the worker until its time comes. Each wait has a n
 the name tells Workhorse that the wait ended and that the handler can continue. Use `ctx.sleep` to
 wait for a duration. Use `ctx.sleepUntil` to wait until a specified time.
 
+In the [durable wait demo](https://demo.workhorse.run/production/tasks?type=demo.durable-wait),
+open a task that succeeded. In **Task history**, find **Wait scheduled** and **Wait elapsed**.
+Compare the **Claimed** events on each side of the wait. Both claims use the same attempt.
+
 <Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
   <Tab value="TypeScript">
     ```ts
@@ -288,6 +292,10 @@ Thus, the code before a wait runs again after the wait. Workhorse stores no call
 that ran the first part can stop, and a new deployment can run the second part. Make each operation
 before a wait idempotent. Or put the operation in a checkpoint, as the example does with
 `welcome`.
+
+In the [checkpoint demo](https://demo.workhorse.run/production/tasks?type=demo.durable-checkpoint),
+open a task that succeeded after a retry. Compare `createdOnAttempt` in **Interim results** with
+`attempt` in **Outcome**. The handler used a result from the earlier attempt.
 
 To stop the handler, `ctx.sleep` and `ctx.sleepUntil` throw a control signal. Do not catch this
 signal. If the handler catches it and returns, the worker still applies the recorded wait. The
@@ -570,6 +578,11 @@ send the task ID, a colon and the checkpoint name as the provider idempotency ke
 3. After a new claim, the handler restarts in the same attempt and checks the budget again.
 4. When PostgreSQL commits the full charge, the worker can call the provider and save the result.
 5. A later replay returns the saved result without another charge, even if the rate or cost changed.
+
+In the [checkpoint permit demo](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit),
+open a successful sync. In **Task history**, look for **Permit pending** and **Permit check due**
+on the same attempt. In **Outcome**, compare `stock.fence` with `publication.fence`.
+If the task suspended between operations, the stored stock result keeps the earlier claim's fence.
 
 Only the input affects the fingerprint. Without a stored result, the task's own budget causes a
 terminal conflict. If the budget is missing, has no rate, or has too small a burst, the retry policy

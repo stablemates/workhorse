@@ -901,6 +901,11 @@ Task details and the Events page show what happened to a task. They also show wh
 accepted the task. A keyed mode is [enqueue idempotency](/docs/idempotency),
 [debounce](/docs/debounce), or [throttle](/docs/throttle).
 
+In **Tasks**, open a task that names a budget. **Claim budget** shows its name and cost.
+While the task is ready, this section shows the current limits and any estimate for the full cost.
+In **Task history**, **Claimed** shows the wait before that claim when the event has budget data.
+**Succeeded** shows execution time separately. See [how to read the claim times](/docs/rate-limits#explain-the-wait-before-a-claim).
+
 The task listing labels each task Idempotency, Debounce, or Throttle. A tooltip tells how each mode
 handles a repeated request. An older host shows only the general label Keyed. The enqueue menu
 shows the three modes under Enqueue behavior.

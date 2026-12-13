@@ -5715,6 +5715,45 @@
         "childLineage.truncated": {
           "type": "boolean"
         },
+        "claimBudget": {
+          "type": "object"
+        },
+        "claimBudget.cost": {
+          "type": "number"
+        },
+        "claimBudget.current": {
+          "type": "object"
+        },
+        "claimBudget.current.atCapacity": {
+          "type": "boolean|null"
+        },
+        "claimBudget.current.availableTokens": {
+          "type": "null|number"
+        },
+        "claimBudget.current.burst": {
+          "type": "null|number"
+        },
+        "claimBudget.current.cooldownUntil": {
+          "type": "null|string"
+        },
+        "claimBudget.current.defined": {
+          "type": "boolean"
+        },
+        "claimBudget.current.maxActive": {
+          "type": "null|number"
+        },
+        "claimBudget.current.rateIntervalMs": {
+          "type": "null|number"
+        },
+        "claimBudget.current.rateLimit": {
+          "type": "null|number"
+        },
+        "claimBudget.current.tokensReadyAt": {
+          "type": "null|string"
+        },
+        "claimBudget.name": {
+          "type": "string"
+        },
         "concurrencyPolicy": {
           "type": "null|object"
         },

@@ -17,43 +17,63 @@ requests in progress and how quickly new requests arrive.
 3. A worker has a free slot, but the queue has no token for a new start.
 4. When the queue has a token and capacity for another active task, the worker can claim the task.
 
-By default, each claim costs one token per bucket. A bucket adds tokens continuously up to its
-burst. An active task uses concurrency capacity while its lease is valid. The table uses TypeScript
-option names. A scoped key combines an enqueue key with its scope. It is separate from the
-`concurrencyKey` that groups tasks for claim limits. Shared limits apply within one database.
+The full tier is the default. On the [fast tier](/docs/fast-tier), use only the controls marked **Full and fast**.
+The tables use TypeScript names. Shared limits apply within one database.
 
-| Need and control                                                                                      | When and where                           | What happens to extra work                                          | Tier          | Example                                                        | Limitation                                                         |
-| ----------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------- | ------------- | -------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Retry a lost request: [idempotency](/docs/idempotency)                                                | Enqueue, retained scoped key             | An equivalent request returns the same task.                        | Full and fast | Use the order ID as the key.                                   | Changed requests conflict. Handler effects can repeat.             |
-| Keep the first request: [throttle](/docs/throttle)                                                    | Enqueue, scoped key in a fixed window    | Equivalent repeats return the first task, even after it finishes.   | Full and fast | Set `throttle` for repeated requests to refresh an order.      | A changed payload conflicts. The window does not space starts.     |
-| Keep the latest change: [debounce](/docs/debounce)                                                    | Enqueue, scoped key                      | An eligible update replaces pending work.                           | Full          | Use `debounce` with `reset` to wait until edits stop.          | Workhorse cannot replace active tasks.                             |
-| Limit local work: [worker slots](/docs/workers)                                                       | Before claim, one worker                 | A busy worker waits for a free slot.                                | Full and fast | Give the worker four slots.                                    | More workers add slots.                                            |
-| Limit active tasks: [concurrency policy](/docs/concurrency-policies)                                  | Claim, one queue across workers          | Ready tasks wait for capacity.                                      | Full          | Set `maxActive` for order imports.                             | Short tasks can still start in quick succession.                   |
-| Limit active tasks per tenant: [key concurrency](/docs/concurrency-policies)                          | Claim, each key in a queue               | Tasks with a full key wait for capacity.                            | Full          | Allow one import per tenant.                                   | Tasks without a key skip this check.                               |
-| Control starts: [rate limit](/docs/rate-limits)                                                       | Claim, one queue across workers          | Ready tasks wait for tokens.                                        | Full          | Set `rate` for the provider.                                   | A burst can permit several starts together.                        |
-| Space claims: [minimum interval](/docs/rate-limits#limit-how-quickly-a-queue-starts-tasks)            | Claim, queue, key or budget              | Only one token can accumulate.                                      | Full          | Allow one claim every two seconds.                             | This does not space HTTP requests.                                 |
-| Control starts per tenant: [key rate limit](/docs/rate-limits)                                        | Claim, each key in a queue               | Each keyed task needs both a queue token and a key token.           | Full          | Add `perKey` to the queue rate policy.                         | Tasks without a key skip the key bucket.                           |
-| Share limits across queues: [named budget](/docs/concurrency-policies#share-one-budget-across-queues) | Claim, tasks that name the same `budget` | Tasks wait for shared capacity or tokens.                           | Full          | Share `maxActive`, `rate`, or both across imports and exports. | One budget at claim. A missing definition imposes no budget limit. |
-| Count records: [weighted budget](/docs/rate-limits#charge-a-different-cost-for-each-start)            | Claim, one named rate across queues      | Each start waits for its full cost.                                 | Full          | Set `budgetCost: 4` for four records.                          | The burst must cover the cost.                                     |
-| Limit operations: [checkpoint permit](/docs/durable-execution#limit-checkpoint-operations)            | Handler, one named rate across queues    | The task can suspend until the next check.                          | Full          | Charge each order submission, not each task start.             | No batch handlers. No control of HTTP timing.                      |
-| Wait after HTTP 429: [shared cooldown](/docs/rate-limits#respond-to-a-provider-limit)                 | Handler, one named budget across queues  | Refill stops until the deadline. Then the bucket must earn a token. | Full          | Call `cooldown` for the provider account.                      | Requires a rate. Active tasks continue.                            |
-| Stop new claims: [queue pause](/docs/workers#pause-stop-and-drain-a-worker)                           | Claim, one queue                         | Ready tasks wait until resume.                                      | Full and fast | Pause imports during maintenance.                              | Enqueue continues. Active tasks can finish.                        |
-| Delay one task: [durable sleep](/docs/durable-execution)                                              | During a handler, one task               | The task waits without a worker slot.                               | Full          | Call `ctx.sleep` before checking an order again.               | The handler restarts from the top.                                 |
+### Choose which requests create tasks
 
-Choose only one keyed enqueue option per request. For a repeat request, check the result:
-`replayed` for idempotency, `coalesced` for throttle, or `replaced` for a successful debounce.
-If Workhorse cannot replace the existing task, debounce returns `non_replaceable`.
+Choose at most one keyed option per enqueue request. You can combine that option with claim limits.
+The enqueue key and its scope do not set the `concurrencyKey` that groups tasks for claim limits.
 
-You can combine an enqueue option with claim limits. A task must pass all applicable queue, key,
-and budget checks. A task that lacks capacity or tokens stays `ready`. If arrivals exceed starts,
-the backlog grows. Monitor ready depth and the age of the oldest
-ready task in [queue health](/docs/queue-health).
+| Need and option                                                      | Tier          | Result for the same key and scope                                                                 |
+| -------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------- |
+| Retry after a lost reply: [Idempotency](/docs/idempotency)           | Full and fast | An equivalent request returns the retained task with `replayed`.                                  |
+| Keep the first request in a fixed window: [Throttle](/docs/throttle) | Full and fast | An equivalent request returns the first task with `coalesced`, even after the task finishes.      |
+| Keep the latest edit: [Debounce](/docs/debounce)                     | Full only     | During the window, an eligible update returns `replaced`. An active task gives `non_replaceable`. |
+
+For both idempotency and throttle, a changed payload conflicts while Workhorse retains the key.
+Only throttle records a `throttled` event for a repeat, and only on the full tier. Neither option
+spaces claims. With debounce, use `reset` to wait until edits stop. You cannot also set `runAt`.
+
+On the full tier, [dependencies](/docs/task-dependencies) work with idempotency, but not with throttle or debounce.
+A [child task](/docs/child-tasks) request cannot use any of the three keyed options.
+
+### Limit claims and active tasks
+
+A rate adds tokens to a bucket over time. By default, each claim uses one token per applicable
+bucket. A concurrency limit counts active tasks while their leases are valid.
+
+| Need and control                                                                                      | Tier          | Combinations and restrictions                                                                             |
+| ----------------------------------------------------------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| Limit work on one worker: [Worker slots](/docs/workers)                                               | Full and fast | Each worker adds slots. A free slot does not override claim limits.                                       |
+| Stop claims for maintenance: [Queue pause](/docs/workers#pause-stop-and-drain-a-worker)               | Full and fast | Enqueue continues. Active tasks can finish.                                                               |
+| Limit active tasks across workers: [Concurrency policy](/docs/concurrency-policies)                   | Full only     | Set `maxActive` for the queue. Add a rate to limit starts too.                                            |
+| Limit active tasks per tenant: [Key concurrency](/docs/concurrency-policies)                          | Full only     | Add `maxActivePerKey` to the queue limit. Set `concurrencyKey` on each task.                              |
+| Allow short bursts of starts: [Queue rate](/docs/rate-limits)                                         | Full only     | Combine `rate` with a concurrency policy. The burst limits how many tokens can accumulate.                |
+| Give each tenant a quota: [Key rate](/docs/rate-limits)                                               | Full only     | Add `perKey` to the queue rate. A keyed task needs tokens from both buckets.                              |
+| Keep a minimum gap between claims: [Claim spacing](/docs/rate-limits#claim-spacing)                   | Full only     | `RateLimit.every` is a preset for a queue, key or budget rate. It does not space HTTP requests.           |
+| Share limits across queues: [Named budget](/docs/concurrency-policies#share-one-budget-across-queues) | Full only     | Name one `budget` per task. Set `maxActive`, `rate`, or both. A budget has no per-key limit.              |
+| Count records: [Weighted budget](/docs/rate-limits#charge-a-different-cost-for-each-start)            | Full only     | `budgetCost` needs a named budget. A cost above one needs a larger burst than `RateLimit.every` provides. |
+
+A claim must pass all applicable queue, key and budget checks. Without `concurrencyKey`,
+the task skips the key checks. If the named budget has no definition, it adds no claim limit.
+A task that lacks capacity or tokens stays `ready`. If arrivals exceed starts, the backlog grows.
+Monitor ready depth and the age of the oldest ready task in [queue health](/docs/queue-health).
+
+### Control work inside a handler
+
+On the full tier, a handler can use these controls with claim limits. A batch handler can use
+only the shared cooldown from this table.
+
+| Need and control                                                                                    | Tier      | Combinations and restrictions                                                                    |
+| --------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| Charge each new operation: [Checkpoint permit](/docs/durable-execution#limit-checkpoint-operations) | Full only | Use a named rate budget other than the task's claim budget. A permit ignores `maxActive`.        |
+| Wait after HTTP 429: [Shared cooldown](/docs/rate-limits#respond-to-a-provider-limit)               | Full only | `cooldown` stops refill for claims and permits on one named rate budget. Active tasks continue.  |
+| Delay one task: [Durable sleep](/docs/durable-execution)                                            | Full only | `ctx.sleep` releases the slot. The handler restarts after a new claim that must pass all limits. |
 
 The dashboard shows **Throttle** for the enqueue option. **Start rate limited** means that ready
 tasks wait for rate-limit tokens. Neither [login throttling](/docs/dashboard) nor
 the [limit on progress writes](/docs/progress#keep-the-update-rate-low) controls task starts.
-
-The full tier is the default. The [fast tier](/docs/fast-tier) rejects features that require the full tier.
 
 ## Combine limits for common workloads
 
@@ -121,6 +141,25 @@ Count [retries](/docs/retries) and claims after a wait when you size a rate limi
 and lease expiry do not refund tokens. After [lease expiry](/docs/workers), capacity can
 return while the old handler still runs. A concurrency limit is not a lock. Make external effects
 [safe to repeat](/docs/concepts).
+
+## Compare tasks in the demo
+
+Each link opens a filtered task list. For catalog pages and imports, choose a completed run.
+Match `run` in **Input**. The newest tasks can come from different runs.
+
+- [Throttle](https://demo.workhorse.run/production/tasks?type=demo.keyed-throttle&tags=recurring):
+  Open a task. Under **Throttle**, **Submissions** shows that two repeat requests returned the
+  same task. Compare the two **Throttled** events in **Task history**.
+- [Claim spacing](https://demo.workhorse.run/production/tasks?tags=claim-spacing) (`claim-spacing`):
+  Open the three catalog tasks. Compare the **Claimed** times in **Task history**, not the completion times.
+- [Weighted cost](https://demo.workhorse.run/production/tasks?tags=weighted-cost): Compare
+  `contacts` and `budgetCost` in **Input** for both imports. The 400 contacts cost twice as many
+  tokens as the 200 contacts.
+- [Shared cooldown](https://demo.workhorse.run/production/tasks?tags=shared-cooldown): Open a
+  successful `demo.provider-429` task. In **Outcome**, find `cooldownUntil` and both task IDs.
+  Compare that time with **Claimed** on each of those tasks. Both queues wait for refill.
+- [Checkpoint permit](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit): Open a
+  successful sync. In **Task history**, look for **Permit pending** between claims on the same attempt.
 
 ## Next
 

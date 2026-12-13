@@ -22177,7 +22177,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           },
@@ -24704,7 +24704,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           },
@@ -24793,7 +24793,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           },
@@ -24878,7 +24878,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           },
@@ -24963,7 +24963,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           },
@@ -25048,7 +25048,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           },
@@ -25146,7 +25146,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           }
@@ -25227,7 +25227,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           }
@@ -25303,7 +25303,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           }
@@ -25379,7 +25379,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 123
+                "schemaVersion": 124
               }
             }
           }
@@ -26639,6 +26639,458 @@
                   "$type": "timestamp"
                 },
                 "windowSeconds": 3600
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "claim-budget",
+      "seed": [
+        {
+          "id": "sync-budget",
+          "sql": "SELECT budget_name FROM workhorse.sync_budgets_v1($1::text, $2::jsonb, false)",
+          "parameters": [
+            "claims",
+            [
+              {
+                "name": "vendor",
+                "rate": {
+                  "limit": 1,
+                  "intervalMs": 3600000,
+                  "burst": 1
+                }
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "budget_name": "vendor"
+              }
+            ]
+          }
+        },
+        {
+          "id": "enqueue-first",
+          "sql": "SELECT task_id::text AS id FROM workhorse.enqueue_many_v1($1::jsonb)",
+          "parameters": [
+            [
+              {
+                "queue": "claims",
+                "type": "send",
+                "budget": "vendor",
+                "payload": {}
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "id": {
+                  "$type": "uuid"
+                }
+              }
+            ]
+          },
+          "capture": {
+            "completedBudgetTask": "0.id"
+          }
+        },
+        {
+          "id": "claim-first",
+          "sql": "SELECT jsonb_build_object('taskId', task_id, 'fence', fence_token) AS value FROM workhorse.claim_v1($1::text, $2::text, $3::integer)",
+          "parameters": [
+            "claims",
+            "claims-worker",
+            30000
+          ],
+          "expect": {
+            "rows": [
+              {
+                "value": {
+                  "taskId": {
+                    "$ref": "completedBudgetTask"
+                  },
+                  "fence": {
+                    "$type": "integer"
+                  }
+                }
+              }
+            ]
+          },
+          "capture": {
+            "budgetFence": "0.value.fence"
+          }
+        },
+        {
+          "id": "complete-first",
+          "sql": "SELECT workhorse.complete_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS accepted",
+          "parameters": [
+            {
+              "$ref": "completedBudgetTask"
+            },
+            "claims-worker",
+            {
+              "$ref": "budgetFence"
+            },
+            {}
+          ],
+          "expect": {
+            "rows": [
+              {
+                "accepted": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "enqueue-second",
+          "sql": "SELECT task_id::text AS id FROM workhorse.enqueue_many_v1($1::jsonb)",
+          "parameters": [
+            [
+              {
+                "queue": "claims",
+                "type": "send",
+                "budget": "vendor",
+                "payload": {}
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "id": {
+                  "$type": "uuid"
+                }
+              }
+            ]
+          },
+          "capture": {
+            "readyBudgetTask": "0.id"
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "id": "ready-detail",
+          "procedure": "taskDetail",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "readyBudgetTask"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": null,
+                  "runtime": {
+                    "error": null,
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "ready",
+                    "attempt": 1,
+                    "readyAt": {
+                      "$type": "timestamp"
+                    },
+                    "waitName": null,
+                    "workerId": null,
+                    "expiresAt": null,
+                    "acquiredAt": null,
+                    "fenceToken": "0",
+                    "heartbeatAt": null,
+                    "cancellation": null,
+                    "attemptStartedAt": null,
+                    "attemptTimeoutAt": null
+                  }
+                },
+                "payload": {},
+                "attempts": [],
+                "identity": {
+                  "id": {
+                    "$ref": "readyBudgetTask"
+                  },
+                  "type": "send",
+                  "queue": "claims",
+                  "state": "ready",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": true,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "claimBudget": {
+                  "cost": 1,
+                  "name": "vendor",
+                  "current": {
+                    "burst": 1,
+                    "defined": true,
+                    "maxActive": null,
+                    "rateLimit": 1,
+                    "atCapacity": null,
+                    "cooldownUntil": null,
+                    "tokensReadyAt": {
+                      "$type": "timestamp"
+                    },
+                    "rateIntervalMs": 3600000,
+                    "availableTokens": 0
+                  }
+                },
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "completed-detail",
+          "procedure": "taskDetail",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "completedBudgetTask"
+              }
+            }
+          },
+          "coerce": {
+            "body.json.attempts.*.durationMs": "number",
+            "body.json.attempts.*.executionMs": "number",
+            "body.json.attempts.*.elapsedMs": "number",
+            "body.json.events.*.details.claim_budget.ready_wait_ms": "integer"
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "claims-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "16",
+                      "claim_budget": {
+                        "cost": 1,
+                        "name": "vendor",
+                        "burst": 1,
+                        "rate_limit": 1,
+                        "rate_wait_ms": null,
+                        "ready_wait_ms": {
+                          "$type": "integer"
+                        },
+                        "rate_interval_ms": 3600000
+                      }
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "succeeded",
+                    "attempt": 1,
+                    "details": {
+                      "fence_token": "16"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": {
+                    "error": null,
+                    "state": "succeeded",
+                    "result": {},
+                    "attempt": 1,
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "resultBytes": 2,
+                    "resultOmitted": false
+                  },
+                  "runtime": null
+                },
+                "payload": {},
+                "attempts": [
+                  {
+                    "error": null,
+                    "attempt": 1,
+                    "outcome": "succeeded",
+                    "workerId": "claims-worker",
+                    "claimedAt": {
+                      "$type": "timestamp"
+                    },
+                    "elapsedMs": {
+                      "$type": "number"
+                    },
+                    "startedAt": {
+                      "$type": "timestamp"
+                    },
+                    "durationMs": {
+                      "$type": "number"
+                    },
+                    "finishedAt": {
+                      "$type": "timestamp"
+                    },
+                    "executionMs": {
+                      "$type": "number"
+                    }
+                  }
+                ],
+                "identity": {
+                  "id": {
+                    "$ref": "completedBudgetTask"
+                  },
+                  "type": "send",
+                  "queue": "claims",
+                  "state": "succeeded",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": null,
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [],
+                  "dependencyReleasedAt": null
+                },
+                "progress": null,
+                "canSignal": true,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "claimBudget": {
+                  "cost": 1,
+                  "name": "vendor"
+                },
+                "childLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "canCompleteHumanWait": true
               }
             }
           }

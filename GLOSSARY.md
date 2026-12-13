@@ -69,6 +69,16 @@ task returns the stored result instead of running the code again.
 _Avoid_: Durable step, checkpointed step, named step, completed step, workflow step, step result,
 sub-task, memoized call
 
+**Named budget**:
+A policy that can limit concurrency, rate, or both across queues. Tasks that name the same budget
+share its limits.
+
+**Claim budget**:
+The named budget that a task specifies at enqueue. Workhorse checks it when a worker claims the task.
+The **Claim budget** section of the dashboard shows the budget name and cost. For a ready task,
+it also shows the current limits.
+A checkpoint permit applies to one operation in the handler, not to the claim.
+
 **Permit**:
 Permission to start one checkpoint operation after PostgreSQL charges the full cost to a named
 rate budget. A checkpoint that returns a stored result needs no permit.

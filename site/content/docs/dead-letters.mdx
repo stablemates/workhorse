@@ -16,6 +16,9 @@ pool. Java builds `new Admin(ConnectionSource.of(dataSource))`, and Kotlin calls
 wrapper of each `Admin` method. C# builds `new Admin(dataSource)` on an `NpgsqlDataSource`, and each
 method is asynchronous. An operator can also redrive from the dashboard.
 
+Open a [dead letter in the demo](https://demo.workhorse.run/production/tasks?type=demo.dead-letter-redrive&filter=discarded).
+**Outcome** shows the last error. **Attempt history** shows the attempts that led to the failure.
+
 ## Find the tasks that failed
 
 **Example.** Queue `payments` charges cards through a payment provider.

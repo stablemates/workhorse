@@ -7737,6 +7737,120 @@
             }
           ]
         },
+        "claimBudget": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "current": {
+              "type": "object",
+              "properties": {
+                "defined": {
+                  "type": "boolean"
+                },
+                "rateLimit": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "rateIntervalMs": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "burst": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "availableTokens": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "cooldownUntil": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "tokensReadyAt": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "maxActive": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "atCapacity": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "defined",
+                "rateLimit",
+                "rateIntervalMs",
+                "burst",
+                "availableTokens",
+                "cooldownUntil",
+                "tokensReadyAt",
+                "maxActive",
+                "atCapacity"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "cost"
+          ]
+        },
         "signalWait": {
           "anyOf": [
             {

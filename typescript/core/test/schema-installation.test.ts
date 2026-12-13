@@ -293,6 +293,8 @@ describe("schema installation", () => {
         "execution_timeout_ms",
         "created_at",
         "priority",
+        "budget_name",
+        "budget_cost",
       ],
       dashboard_task_wait_v1: [
         "task_id",
@@ -873,6 +875,7 @@ describe("schema installation", () => {
       { version: 121, description: "add worker names to registration and dashboard reads" },
       { version: 122, description: "validate worker names" },
       { version: 123, description: "charge a named budget before a checkpoint operation" },
+      { version: 124, description: "explain named budget waits" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

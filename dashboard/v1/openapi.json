@@ -3932,7 +3932,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 123
+                        "schemaVersion": 124
                       }
                     }
                   }
@@ -4465,7 +4465,7 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-detail-group-member.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: ready-detail.",
                   "value": {
                     "json": {
                       "id": "00000000-0000-7000-8000-000000000000"
@@ -4495,17 +4495,11 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-detail-group-member.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: ready-detail.",
                     "value": {
                       "json": {
-                        "tags": [
-                          "conformance"
-                        ],
-                        "group": {
-                          "id": "00000000-0000-7000-8000-000000000000",
-                          "state": "sealed",
-                          "position": 1
-                        },
+                        "tags": [],
+                        "group": null,
                         "waits": [],
                         "events": [
                           {
@@ -4520,65 +4514,35 @@
                               "execution_timeout_ms": null
                             },
                             "occurredAt": "2026-01-01T00:00:00.000Z"
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "type": "claimed",
-                            "attempt": 1,
-                            "details": {
-                              "worker_id": "conformance-worker",
-                              "expires_at": "2026-01-01T00:00:00.000Z",
-                              "fence_token": "8"
-                            },
-                            "occurredAt": "2026-01-01T00:00:00.000Z"
-                          },
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "type": "succeeded",
-                            "attempt": 1,
-                            "details": {
-                              "fence_token": "8"
-                            },
-                            "occurredAt": "2026-01-01T00:00:00.000Z"
                           }
                         ],
                         "current": {
                           "error": null,
-                          "outcome": {
+                          "outcome": null,
+                          "runtime": {
                             "error": null,
-                            "state": "succeeded",
-                            "result": {
-                              "ok": true
-                            },
+                            "runAt": "2026-01-01T00:00:00.000Z",
+                            "state": "ready",
                             "attempt": 1,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "resultBytes": 12,
-                            "resultOmitted": false
-                          },
-                          "runtime": null
-                        },
-                        "payload": {
-                          "member": 1
-                        },
-                        "attempts": [
-                          {
-                            "error": null,
-                            "attempt": 1,
-                            "outcome": "succeeded",
-                            "workerId": "conformance-worker",
-                            "claimedAt": "2026-01-01T00:00:00.000Z",
-                            "elapsedMs": 0,
-                            "startedAt": "2026-01-01T00:00:00.000Z",
-                            "durationMs": 0,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "executionMs": 0
+                            "readyAt": "2026-01-01T00:00:00.000Z",
+                            "waitName": null,
+                            "workerId": null,
+                            "expiresAt": null,
+                            "acquiredAt": null,
+                            "fenceToken": "0",
+                            "heartbeatAt": null,
+                            "cancellation": null,
+                            "attemptStartedAt": null,
+                            "attemptTimeoutAt": null
                           }
-                        ],
+                        },
+                        "payload": {},
+                        "attempts": [],
                         "identity": {
                           "id": "00000000-0000-7000-8000-000000000000",
-                          "type": "conformance.group-member",
-                          "queue": "conformance-groups",
-                          "state": "succeeded",
+                          "type": "send",
+                          "queue": "claims",
+                          "state": "ready",
                           "priority": 0,
                           "createdAt": "2026-01-01T00:00:00.000Z",
                           "deadlineAt": null,
@@ -4604,11 +4568,26 @@
                         "durability": null,
                         "signalWait": null,
                         "checkpoints": [],
+                        "claimBudget": {
+                          "cost": 1,
+                          "name": "vendor",
+                          "current": {
+                            "burst": 1,
+                            "defined": true,
+                            "maxActive": null,
+                            "rateLimit": 1,
+                            "atCapacity": null,
+                            "cooldownUntil": null,
+                            "tokensReadyAt": "2026-01-01T00:00:00.000Z",
+                            "rateIntervalMs": 3600000,
+                            "availableTokens": 0
+                          }
+                        },
                         "childLineage": {
                           "records": [],
                           "truncated": false
                         },
-                        "payloadBytes": 13,
+                        "payloadBytes": 2,
                         "payloadOmitted": false,
                         "redriveLineage": {
                           "records": [],
@@ -13548,6 +13527,120 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "claimBudget": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "cost": {
+                "type": "number"
+              },
+              "current": {
+                "type": "object",
+                "properties": {
+                  "defined": {
+                    "type": "boolean"
+                  },
+                  "rateLimit": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "rateIntervalMs": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "burst": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "availableTokens": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "cooldownUntil": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "tokensReadyAt": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "maxActive": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "atCapacity": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "defined",
+                  "rateLimit",
+                  "rateIntervalMs",
+                  "burst",
+                  "availableTokens",
+                  "cooldownUntil",
+                  "tokensReadyAt",
+                  "maxActive",
+                  "atCapacity"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "cost"
             ]
           },
           "signalWait": {

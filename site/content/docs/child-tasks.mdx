@@ -9,6 +9,9 @@ parent. Use a child task when a handler must give durable work to another task a
 While the parent waits, it gives up its [lease](/docs/workers). A lease is the right of
 one worker to run a task. Thus, the parent does not use a worker slot while its child runs.
 
+Open a [parent task in the demo](https://demo.workhorse.run/production/tasks?type=demo.child-workflow&filter=completed).
+Each **Child** row shows the name of the child and whether the parent joined it.
+
 ## Run one child task from a handler
 
 **Example.** A checkout handler for order `ord-9` must charge a card before it can finish. The

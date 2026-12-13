@@ -329,9 +329,18 @@ This task enqueues another set. After a gap, the schedule keeps only the latest 
 
 The rates limit when work can start. They do not guarantee exact start times.
 
-- **Claim spacing** (`claim-spacing`). Compare the **Claimed** events for three
-  `demo.spaced-catalog-page` tasks with the same `run` in **Input**. `catalog-pages` holds one
-  token and refills one token every 15 seconds. Each claim uses one token.
+- **Claim spacing** (`claim-spacing`). In **Tasks**, open the three `demo.spaced-catalog-page`
+  tasks with the same `run` in **Input**. **Claim budget** shows `catalog-pages` and a cost of
+  one token. In **Task history**, **Claimed** shows a burst of one token and a refill rate of
+  one token every 15 seconds.
+
+  Compare the **Claimed** times. With a full bucket and a worker available, expect claims at
+  about 0, 15 and 30 seconds. The third task can spend about 30 seconds ready. The last refill
+  can confirm that the budget lacked tokens for at least 15 seconds of that wait. **Claimed**
+  does not list earlier requests that found no tokens. **Succeeded** shows execution after the
+  claim. If older events lack budget data, compare the timestamps alone. The gaps do not prove
+  why a task waited.
+
 - **Weighted claims** (`weighted-cost`). `contact-imports` holds four tokens and refills four per
   minute. The two `demo.weighted-import` tasks import 200 and 400 contacts. Their `budgetCost`
   values are 2 and 4. After the first claim spends two tokens, the larger import must wait for

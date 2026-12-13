@@ -61,6 +61,15 @@ Old callers can still use `register_worker_v1`, which writes a null name.
 See [how to check the plan](docs/architecture/operations.md#planner-statistics-of-an-empty-task-table).
 No migration or upgrade step is necessary for this check.
 
+### Explain named budget waits
+
+For a full-tier task that names a budget, the dashboard shows the cost and the current limits
+while the task is ready. New `claimed` events record the budget details at claim.
+Run `workhorse schema migrate` to apply migration 0125 for these details. It installs schema 124.
+If you revoke `EXECUTE` from `PUBLIC`, follow the [upgrade steps](docs/upgrading.md#upgrade-order)
+for `dashboard_budget_at_capacity_v1`.
+The SDK still accepts schema 123 and SQL protocol 5.
+
 ### Charge a named budget before a checkpoint operation
 
 A full-tier handler outside a batch can set `permit: { budget, cost }` in `context.checkpoint`.

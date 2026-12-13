@@ -489,10 +489,16 @@ function goStatements(): string {
 function goWireDeclarations([name, schema]: [string, Schema]): string[] {
   if (name !== "DashboardTaskDetail") return [goDeclaration(name, schema)];
   const legacy = structuredClone(schema);
+  delete (legacy.properties as Record<string, Schema>).claimBudget;
+  const withPermit = goDeclaration("DashboardTaskDetailWithPermit", legacy);
   const current = (legacy.properties as Record<string, Schema>).current!;
   const runtime = nullableBranch((current.properties as Record<string, Schema>).runtime!)!;
   delete (runtime.properties as Record<string, Schema>).checkpointPermit;
-  return [goDeclaration(name, legacy), goDeclaration("DashboardTaskDetailWithPermit", schema)];
+  return [
+    goDeclaration(name, legacy),
+    withPermit,
+    goDeclaration("DashboardTaskDetailWithClaimBudget", schema),
+  ];
 }
 
 function generateGo(contract: DashboardContract): string {
