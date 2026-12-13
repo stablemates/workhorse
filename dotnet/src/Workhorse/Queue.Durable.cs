@@ -86,9 +86,10 @@ public sealed partial class Queue
         EnqueueOptions options,
         Dictionary<string, PayloadContract?> contracts,
         ChildVersion? stored,
+        string? joinName,
         CancellationToken cancellationToken)
     {
-        var input = ChildInput(parent, taskType, payload, options, stored);
+        var input = ChildInput(parent, taskType, payload, options, stored, joinName);
         var key = stored is null ? $"current:{taskType}" : $"stored:{taskType}:{stored.Version}";
         if (!contracts.TryGetValue(key, out var contract))
         {
@@ -116,11 +117,11 @@ public sealed partial class Queue
     /// also calls it to check the options before any statement.
     /// </summary>
     /// <exception cref="ArgumentException">An option is invalid for a child task.</exception>
-    internal JsonObject ChildInput(ClaimedTask parent, string taskType, string payload, EnqueueOptions options, ChildVersion? stored)
+    internal JsonObject ChildInput(ClaimedTask parent, string taskType, string payload, EnqueueOptions options, ChildVersion? stored, string? joinName = null)
     {
-        if (options.HandlerVersion is not null)
+        if (joinName is null && options.HandlerVersion is not null)
         {
-            throw new ArgumentException("Child tasks cannot use handlerVersion", nameof(options));
+            throw new ArgumentException("Unnamed joins cannot use handlerVersion", nameof(options));
         }
 
         if (options.Idempotency is not null || options.Debounce is not null || options.Throttle is not null || options.Dependencies is not null)
@@ -132,6 +133,11 @@ public sealed partial class Queue
         // earlier release started must get its stored child, and PostgreSQL refuses a new child with
         // a longer type (ADR 0133).
         var input = TaskInput(taskType, payload, options.Queue, options.Priority ?? 0, options.ConcurrencyKey, options.MaxAttempts, options.RetryPolicy, checkTaskType: false);
+        if (options.HandlerVersion is { } version)
+        {
+            input["handlerVersion"] = RequireHandlerVersion(version);
+        }
+
         if (string.IsNullOrEmpty(options.Queue))
         {
             input["queue"] = stored?.Queue ?? parent.Queue;

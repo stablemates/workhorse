@@ -736,6 +736,7 @@ def _catalogue_statement(name: str) -> _DriverStatement:
 
 
 _TASK_CHILD = _catalogue_statement("task_child")
+_TASK_CHILD_IN = _catalogue_statement("task_child_in")
 _GET_TASK = _catalogue_statement("get_task")
 
 # How long a worker claims a full-tier queue through claim_many before it reads the tier again. A
@@ -797,8 +798,7 @@ class _HandlerDurability:
         self._wait_calls: dict[str, tuple[tuple[str, object], Future[None]]] = {}
         self._signal_calls: dict[str, Future[Json]] = {}
         self._human_calls: dict[str, tuple[str, Future[Json]]] = {}
-        self._child_calls: dict[str, tuple[str, Future[Json]]] = {}
-        self._children_call: tuple[str, Future[dict[str, Json]]] | None = None
+        self._child_calls: dict[tuple[str, str | None], tuple[str, Future[Json]]] = {}
 
     def _suspension(self, *, cancel: bool) -> _DurableWaitSuspension:
         # Every wait raises its own instance. Re-raising one shared instance would append each
@@ -829,6 +829,9 @@ class _HandlerDurability:
             self.get_task_group,
             self.add_to_task_group,
             self.cooldown,
+            self.run_child_in,
+            self.run_children_in,
+            self.run_children_all_in,
         )
 
     def _fast_tier_context(self) -> HandlerContext:
@@ -865,6 +868,9 @@ class _HandlerDurability:
             self.get_task_group,
             self.add_to_task_group,
             reject("cooldown"),
+            reject("child tasks"),
+            reject("child tasks"),
+            reject("child tasks"),
         )
 
     def _load_checkpoints(self) -> dict[str, TaskCheckpoint]:
@@ -1398,8 +1404,12 @@ class _HandlerDurability:
                 if current is not None and current[1] is pending:
                     del self._human_calls[name]
 
-    def run_child(
+    def run_child(self, name: str, type: str, payload: Json, options: EnqueueOptions) -> Json:
+        return self.run_child_in(None, name, type, payload, options)
+
+    def run_child_in(
         self,
+        join_name: str | None,
         name: str,
         type: str,
         payload: Json,
@@ -1409,35 +1419,22 @@ class _HandlerDurability:
             raise ValueError("Child name must contain between 1 and 200 characters")
 
         def build(versions: _ChildVersions | None) -> str:
-            request = self._child_request(name, type, payload, options, versions, {})
+            request = self._child_request(join_name, name, type, payload, options, versions, {})
             return json.dumps(request, separators=(",", ":"), allow_nan=False, sort_keys=True)
 
         def write(encoded: str) -> _Row:
             self._cancellation.raise_if_cancelled()
+            parameters = (self._task.id, self._worker_id, self._task.fence_token, name, encoded)
             return _require_lifecycle_row(
                 _fenced_write_rows(
                     self._executor,
-                    _STATEMENTS.create_child,
-                    (self._task.id, self._worker_id, self._task.fence_token, name, encoded),
+                    _STATEMENTS.create_child if join_name is None else _STATEMENTS.create_child_in,
+                    parameters if join_name is None else (*parameters, join_name),
                 )
             )
 
-        encoded = self._initial_child_request(build)
-        with self._lock:
-            current = self._child_calls.get(name)
-            if current is None:
-                pending: Future[Json] = Future()
-                self._child_calls[name] = (encoded, pending)
-                owns_call = True
-            else:
-                pending_request, pending = current
-                if pending_request != encoded:
-                    raise ChildConflictError(self._task.id, name)
-                owns_call = False
-        if not owns_call:
-            return pending.result()
-        try:
-            row = self._replayed_child_row(write(encoded), encoded, build, write)
+        def run(encoded: str) -> Json:
+            row = self._replayed_child_row(join_name, write(encoded), encoded, build, write)
             status = row["status"]
             if status == "stale":
                 raise ChildLeaseLostError(self._task.id)
@@ -1447,6 +1444,8 @@ class _HandlerDurability:
                 )
             if status == "limit_exceeded":
                 raise ChildLimitExceededError(self._task.id)
+            if status == "result_too_large":
+                raise self._child_result_limit_error(row)
             if status in {"created", "completed"}:
                 self._log_sink.emit(
                     "INFO",
@@ -1464,29 +1463,41 @@ class _HandlerDurability:
                 raise self._suspension(cancel=self._arbiter.submit("suspended_for_child"))
             if status != "completed":
                 raise RuntimeError(f"Unexpected child status: {status}")
-            result = cast(Json, row["result"])
-            pending.set_result(result)
-            return result
-        except BaseException as error:
-            pending.set_exception(error)
-            raise
-        finally:
-            with self._lock:
-                current = self._child_calls.get(name)
-                if current is not None and current[1] is pending:
-                    del self._child_calls[name]
+            return cast(Json, row["result"])
+
+        request = (
+            _serialize_child_request(self._task, type, payload, options, join_name=join_name)
+            if join_name is not None
+            else None
+        )
+        return self._child_once(join_name, name, "single", request, build, run)
 
     def run_children(self, children: Sequence[ChildTaskRequest]) -> dict[str, ChildOutcome]:
-        return cast(dict[str, ChildOutcome], self._run_child_set(children, "settled"))
+        return self.run_children_in(None, children)
+
+    def run_children_in(
+        self, join_name: str | None, children: Sequence[ChildTaskRequest]
+    ) -> dict[str, ChildOutcome]:
+        return cast(dict[str, ChildOutcome], self._run_child_set(join_name, children, "settled"))
 
     def run_children_all(self, children: Sequence[ChildTaskRequest]) -> dict[str, Json]:
-        return self._run_child_set(children, "all_success")
+        return self.run_children_all_in(None, children)
+
+    def run_children_all_in(
+        self, join_name: str | None, children: Sequence[ChildTaskRequest]
+    ) -> dict[str, Json]:
+        return self._run_child_set(join_name, children, "all_success")
 
     def _run_child_set(
-        self, children: Sequence[ChildTaskRequest], mode: Literal["settled", "all_success"]
+        self,
+        join_name: str | None,
+        children: Sequence[ChildTaskRequest],
+        mode: Literal["settled", "all_success"],
     ) -> dict[str, Json]:
         if isinstance(children, (str, bytes)) or not isinstance(children, Sequence):
             raise TypeError("Children must be a sequence")
+        if join_name is not None and not children:
+            raise ValueError("A named join must contain at least one child")
         if len(children) > _MAX_CHILD_TASKS:
             raise ChildLimitExceededError(self._task.id)
         names: set[str] = set()
@@ -1499,8 +1510,15 @@ class _HandlerDurability:
                 raise ValueError("Child names must be unique")
             names.add(child.name)
         # Every child is checked before the first contract read of the set.
-        for child in children:
-            _serialize_child_request(self._task, child.type, child.payload, child.options)
+        inputs = [
+            (
+                child.name,
+                _serialize_child_request(
+                    self._task, child.type, child.payload, child.options, join_name=join_name
+                ),
+            )
+            for child in children
+        ]
 
         def build(versions: _ChildVersions | None) -> str:
             contracts: _ChildContracts = {}
@@ -1508,7 +1526,13 @@ class _HandlerDurability:
                 {
                     "name": child.name,
                     "request": self._child_request(
-                        child.name, child.type, child.payload, child.options, versions, contracts
+                        join_name,
+                        child.name,
+                        child.type,
+                        child.payload,
+                        child.options,
+                        versions,
+                        contracts,
                     ),
                 }
                 for child in children
@@ -1517,48 +1541,28 @@ class _HandlerDurability:
 
         def write(encoded: str) -> _Row:
             self._cancellation.raise_if_cancelled()
+            parameters = (self._task.id, self._worker_id, self._task.fence_token, encoded, mode)
             return _require_lifecycle_row(
                 _fenced_write_rows(
                     self._executor,
-                    _STATEMENTS.create_children,
-                    (self._task.id, self._worker_id, self._task.fence_token, encoded, mode),
+                    _STATEMENTS.create_children
+                    if join_name is None
+                    else _STATEMENTS.create_children_in,
+                    parameters if join_name is None else (*parameters, join_name),
                 )
             )
 
-        encoded = self._initial_child_request(build)
-        call_key = f"{mode}:{encoded}"
-        with self._lock:
-            current = self._children_call
-            if current is None:
-                pending: Future[dict[str, Json]] = Future()
-                self._children_call = (call_key, pending)
-                owns_call = True
-            else:
-                pending_request, pending = current
-                if pending_request != call_key:
-                    # A task holds one child set, so a second set in the same activation is a
-                    # limit.
-                    raise ChildLimitExceededError(self._task.id)
-                owns_call = False
-        if not owns_call:
-            return pending.result()
-        try:
-            row = self._replayed_child_row(write(encoded), encoded, build, write)
+        def run(encoded: str) -> dict[str, Json]:
+            row = self._replayed_child_row(join_name, write(encoded), encoded, build, write)
             status = row["status"]
             if status == "stale":
                 raise ChildLeaseLostError(self._task.id)
             if status == "conflict":
                 raise ChildConflictError(self._task.id, "child set")
             if status == "limit_exceeded":
-                # The set has at most 100 children, which the check above proves, so the limit is
-                # the second child set of this activation.
                 raise ChildLimitExceededError(self._task.id)
             if status == "result_too_large":
-                raise ChildResultLimitExceededError(
-                    self._task.id,
-                    int(cast(int, row["result_bytes"] or 0)),
-                    int(cast(int, row["result_limit_bytes"] or 0)),
-                )
+                raise self._child_result_limit_error(row)
             if status in {"created", "completed"}:
                 self._log_sink.emit(
                     "INFO",
@@ -1578,7 +1582,49 @@ class _HandlerDurability:
                 raise RuntimeError(f"Unexpected child-set status: {status}")
             joined = cast(list[dict[str, Json]], row["children"] or [])
             field = "outcome" if mode == "settled" else "result"
-            result = {str(child["name"]): child[field] for child in joined}
+            return {str(child["name"]): child[field] for child in joined}
+
+        return self._child_once(join_name, None, mode, inputs, build, run)
+
+    def _child_once[T: Json](
+        self,
+        join_name: str | None,
+        name: str | None,
+        mode: str,
+        inputs: object,
+        build: Callable[[_ChildVersions | None], str],
+        run: Callable[[str], T],
+    ) -> T:
+        if join_name is None:
+            key = ("legacy", name)
+            encoded = self._initial_child_request(None, build)
+            identity = f"{mode}:{encoded}"
+        else:
+            key = ("named", None)
+            encoded = None
+            identity = json.dumps(
+                (join_name, name, mode, inputs),
+                separators=(",", ":"),
+                allow_nan=False,
+                sort_keys=True,
+            )
+        with self._lock:
+            current = self._child_calls.get(key)
+            if current is None:
+                pending: Future[Json] = Future()
+                self._child_calls[key] = (identity, pending)
+            else:
+                pending_request, pending = current
+                if pending_request != identity:
+                    if join_name is None and name is None:
+                        raise ChildLimitExceededError(self._task.id)
+                    raise ChildConflictError(self._task.id, name or "child set")
+        if current is not None:
+            return cast(T, pending.result())
+        try:
+            if encoded is None:
+                encoded = self._initial_child_request(join_name, build)
+            result = run(encoded)
             pending.set_result(result)
             return result
         except BaseException as error:
@@ -1586,12 +1632,18 @@ class _HandlerDurability:
             raise
         finally:
             with self._lock:
-                current = self._children_call
-                if current is not None and current[1] is pending:
-                    self._children_call = None
+                del self._child_calls[key]
+
+    def _child_result_limit_error(self, row: _Row) -> ChildResultLimitExceededError:
+        return ChildResultLimitExceededError(
+            self._task.id,
+            int(cast(int, row["result_bytes"] or 0)),
+            int(cast(int, row["result_limit_bytes"] or 0)),
+        )
 
     def _child_request(
         self,
+        join_name: str | None,
         name: str,
         type: str,
         payload: Json,
@@ -1611,7 +1663,7 @@ class _HandlerDurability:
         version = stored[0] if stored is not None else None
         if stored is not None and stored[1] is not None and not options.queue:
             options = replace(options, queue=stored[1])
-        request = _serialize_child_request(self._task, type, payload, options)
+        request = _serialize_child_request(self._task, type, payload, options, join_name=join_name)
         if pinned and version is None:
             return request
         key = (type, pinned, version)
@@ -1635,7 +1687,9 @@ class _HandlerDurability:
             self._cancellation.raise_if_cancelled()
             raise
 
-    def _initial_child_request(self, build: Callable[[_ChildVersions | None], str]) -> str:
+    def _initial_child_request(
+        self, join_name: str | None, build: Callable[[_ChildVersions | None], str]
+    ) -> str:
         """Build a child request, falling back to the versions existing children were created under.
 
         A replayed attempt may carry a payload the current contract rejects but the contract its
@@ -1644,7 +1698,7 @@ class _HandlerDurability:
         try:
             return self._child_lookup(lambda: build(None))
         except TaskContractValidationError as error:
-            versions = self._child_lookup(self._accepted_child_versions)
+            versions = self._child_lookup(lambda: self._accepted_child_versions(join_name))
             if not versions:
                 raise
             try:
@@ -1654,6 +1708,7 @@ class _HandlerDurability:
 
     def _replayed_child_row(
         self,
+        join_name: str | None,
         row: _Row,
         encoded: str,
         build: Callable[[_ChildVersions | None], str],
@@ -1666,7 +1721,7 @@ class _HandlerDurability:
         """
         if row["status"] != "conflict":
             return row
-        versions = self._child_lookup(self._accepted_child_versions)
+        versions = self._child_lookup(lambda: self._accepted_child_versions(join_name))
         if not versions:
             return row
         try:
@@ -1677,18 +1732,22 @@ class _HandlerDurability:
             return row
         return write(accepted)
 
-    def _accepted_child_versions(self) -> _ChildVersions:
-        """Return the contract version and the queue of each child this task created, by name."""
+    def _accepted_child_versions(self, join_name: str | None) -> _ChildVersions:
+        """Return the contract version and queue of each child in this join, by name."""
         task_id = self._task.id
-        # The psycopg text names the task twice; the asyncpg text reuses $1. One extra row covers
-        # the edge where this task is itself a child.
-        parameters: tuple[object, ...] = (
-            (task_id, _MAX_CHILD_TASKS + 1)
-            if getattr(self._executor, "dialect", "psycopg") == "asyncpg"
-            else (task_id, task_id, _MAX_CHILD_TASKS + 1)
-        )
+        parameters: tuple[object, ...]
+        if join_name is not None:
+            statement = _TASK_CHILD_IN
+            parameters = (task_id, join_name)
+        else:
+            statement = _TASK_CHILD
+            parameters = (
+                (task_id, _MAX_CHILD_TASKS + 1)
+                if getattr(self._executor, "dialect", "psycopg") == "asyncpg"
+                else (task_id, task_id, _MAX_CHILD_TASKS + 1)
+            )
         versions: _ChildVersions = {}
-        for edge in self._executor.rows(_TASK_CHILD, parameters):
+        for edge in self._executor.rows(statement, parameters):
             if str(edge["parent_task_id"]).lower() != task_id.lower():
                 continue
             rows = self._executor.rows(_GET_TASK, (str(edge["child_task_id"]),))

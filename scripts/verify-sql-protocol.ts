@@ -749,6 +749,11 @@ export type DurableScriptOperation =
   | { op: "waitForHuman"; key: string; name: string; context: JsonValue }
   | {
       op: "runChild";
+      joinName?: string;
+      handlerVersion?: string;
+      budget?: string;
+      budgetCost?: number;
+      cancelWithParent?: boolean;
       key: string;
       name: string;
       payload: JsonValue;
@@ -757,9 +762,19 @@ export type DurableScriptOperation =
     }
   | {
       op: "runChildren";
+      joinName?: string;
+      allSuccess?: boolean;
       key: string;
       /** A child with `secondQueue` goes to `secondChildQueue`, and each other child to `childQueue`. */
-      children: { name: string; payload: JsonValue; secondQueue?: boolean }[];
+      children: {
+        name: string;
+        payload: JsonValue;
+        secondQueue?: boolean;
+        handlerVersion?: string;
+        budget?: string;
+        budgetCost?: number;
+        cancelWithParent?: boolean;
+      }[];
     }
   | { op: "catchSuspension"; key: string; step: DurableScriptOperation }
   | { op: "overlappingCheckpoints"; key: string; name: string; overlapWindowMs: number };
@@ -793,6 +808,8 @@ export type DurableScriptStep =
  */
 export interface DurableScriptRuntimeFixture extends RuntimeFixtureBase {
   kind: "durable-script";
+  handlerVersion?: string;
+  childHandlerVersion?: string;
   childTaskType?: string;
   /** The queue of each child request. A second worker claims it, so a parent run ends. */
   childQueue?: string;

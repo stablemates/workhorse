@@ -124,6 +124,12 @@ public sealed class NameSizeLimitTests : IAsyncDisposable
             FenceToken = 1,
         };
         Assert.Throws<ArgumentException>(() => queue.ChildInput(parent, "work", "null", options, null));
+        var named = queue.ChildInput(parent, "work", "null", options, null, "join");
+        Assert.Equal(AtTheLimit, named["handlerVersion"]!.GetValue<string>());
+        foreach (var invalid in new[] { "", "a\0b", "\ud800", PastTheLimit })
+        {
+            Assert.Throws<ArgumentException>(() => queue.ChildInput(parent, "work", "null", options with { HandlerVersion = invalid }, null, "join"));
+        }
     }
 
     [Fact]

@@ -73,6 +73,8 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
   /** A durable call in flight: its request, and the result that every caller shares. */
   private record Running(@Nullable Object request, CompletableFuture<@Nullable Object> result) {}
 
+  private record NamedJoin(String joinName, String mode, @Nullable String child, String encoded) {}
+
   private record CheckpointRequest(@Nullable String fingerprint, boolean permitted) {}
 
   private static final class CheckpointGroup {
@@ -734,14 +736,40 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
       @Nullable Object payload,
       EnqueueOptions options,
       Type resultType) {
+    return child(null, name, taskType, payload, options, resultType);
+  }
+
+  @Override
+  @SuppressWarnings("TypeParameterUnusedInFormals")
+  public <T extends @Nullable Object> T runChildIn(
+      String joinName,
+      String name,
+      String taskType,
+      @Nullable Object payload,
+      EnqueueOptions options,
+      Type resultType) {
+    checkJoinName(joinName);
+    return child(joinName, name, taskType, payload, options, resultType);
+  }
+
+  @SuppressWarnings("TypeParameterUnusedInFormals")
+  private <T extends @Nullable Object> T child(
+      @Nullable String joinName,
+      String name,
+      String taskType,
+      @Nullable Object payload,
+      EnqueueOptions options,
+      Type resultType) {
     durableName(name, "child");
     Objects.requireNonNull(taskType, "taskType");
     Objects.requireNonNull(options, "options");
     Objects.requireNonNull(resultType, "resultType");
     // The tier read of durable can send a statement, so the options of the child, its queue name
     // too, are checked first, as the child set does.
-    worker.queue().checkChildRequest(task, taskType, options);
+    worker.queue().checkChildRequest(task, taskType, options, joinName);
     durable("child tasks");
+    Map<String, @Nullable Object> input =
+        worker.queue().childInput(task, taskType, payload, options, joinName);
     Function<Map<String, Queue.ChildVersion>, String> build =
         versions ->
             sortedJson(
@@ -751,30 +779,28 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
                             .queue()
                             .serializeChildRequest(
                                 connection,
-                                task,
+                                input,
                                 taskType,
-                                payload,
                                 options,
                                 new HashMap<>(),
                                 versions.get(name))));
-    String encoded = initial(build);
+    String identity = joinName == null ? initial(null, build) : sortedJson(input);
+    Function<String, Row> send =
+        request ->
+            joinName == null
+                ? worker.fencedRow(SqlCatalogue.CREATE_CHILD_V2, task, name, request)
+                : worker.fencedRow(SqlCatalogue.CREATE_CHILD_V3, task, name, request, joinName);
     String text =
         (String)
             once(
                 "runChild",
                 name,
-                encoded,
+                joinName == null ? identity : new NamedJoin(joinName, "single", name, identity),
                 name,
                 () -> {
+                  String encoded = joinName == null ? identity : initial(joinName, build);
                   live("runChild");
-                  Row row = worker.fencedRow(SqlCatalogue.CREATE_CHILD_V2, task, name, encoded);
-                  row =
-                      replayed(
-                          row,
-                          encoded,
-                          build,
-                          accepted ->
-                              worker.fencedRow(SqlCatalogue.CREATE_CHILD_V2, task, name, accepted));
+                  Row row = replayed(joinName, send.apply(encoded), encoded, build, send);
                   String status = row.text("status");
                   switch (status == null ? "" : status) {
                     case "stale" -> throw new LeaseLostException(task.id(), "runChild");
@@ -782,6 +808,10 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
                         throw new ConflictException(
                             "runChild", name, row.text("stored_child_name"));
                     case "limit_exceeded" -> throw new LimitExceededException("runChild", name);
+                    case "result_too_large" ->
+                        throw new ChildResultLimitExceededException(
+                            row.requiredLong("result_bytes"),
+                            row.requiredLong("result_limit_bytes"));
                     case "created", "completed" ->
                         processed(
                             "created".equals(status) ? Worker.Outcome.SUSPENDED_FOR_CHILD : null,
@@ -803,18 +833,37 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
   @Override
   @SuppressWarnings("unchecked")
   public Map<String, ChildOutcome> runChildren(List<ChildRequest> children) {
-    return (Map<String, ChildOutcome>) runChildSet(children, "settled");
+    return (Map<String, ChildOutcome>) runChildSet(null, children, "settled");
   }
 
   @Override
   @SuppressWarnings("unchecked")
   public Map<String, @Nullable Object> runChildrenAll(List<ChildRequest> children) {
-    return (Map<String, @Nullable Object>) runChildSet(children, "all_success");
+    return (Map<String, @Nullable Object>) runChildSet(null, children, "all_success");
+  }
+
+  @Override
+  @SuppressWarnings("unchecked")
+  public Map<String, ChildOutcome> runChildrenIn(String joinName, List<ChildRequest> children) {
+    checkJoinName(joinName);
+    return (Map<String, ChildOutcome>) runChildSet(joinName, children, "settled");
+  }
+
+  @Override
+  @SuppressWarnings("unchecked")
+  public Map<String, @Nullable Object> runChildrenAllIn(
+      String joinName, List<ChildRequest> children) {
+    checkJoinName(joinName);
+    return (Map<String, @Nullable Object>) runChildSet(joinName, children, "all_success");
   }
 
   @SuppressWarnings("unchecked")
-  private Map<String, ?> runChildSet(List<ChildRequest> children, String mode) {
+  private Map<String, ?> runChildSet(
+      @Nullable String joinName, List<ChildRequest> children, String mode) {
     List<ChildRequest> requests = List.copyOf(children);
+    if (joinName != null && requests.isEmpty()) {
+      throw new IllegalArgumentException("a named join must have at least one child");
+    }
     if (requests.size() > MAX_CHILDREN) {
       throw new LimitExceededException("runChildren", "child set");
     }
@@ -828,9 +877,17 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
     }
     // Every child is checked before the deferred tier read and the first contract read.
     for (ChildRequest child : requests) {
-      worker.queue().checkChildRequest(task, child.taskType(), child.options());
+      worker.queue().checkChildRequest(task, child.taskType(), child.options(), joinName);
     }
     durable("child tasks");
+    Map<String, Map<String, @Nullable Object>> inputs = new LinkedHashMap<>();
+    for (ChildRequest child : requests) {
+      inputs.put(
+          child.name(),
+          worker
+              .queue()
+              .childInput(task, child.taskType(), child.payload(), child.options(), joinName));
+    }
     Function<Map<String, Queue.ChildVersion>, String> build =
         versions ->
             worker.withCallerConnection(
@@ -846,9 +903,8 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
                             .queue()
                             .serializeChildRequest(
                                 connection,
-                                task,
+                                Objects.requireNonNull(inputs.get(child.name())),
                                 child.taskType(),
-                                child.payload(),
                                 child.options(),
                                 contracts,
                                 versions.get(child.name())));
@@ -856,29 +912,34 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
                   }
                   return sortedJson(document);
                 });
-    String encoded = initial(build);
+    String identity =
+        joinName == null
+            ? initial(null, build)
+            : sortedJson(
+                inputs.entrySet().stream()
+                    .map(entry -> Map.of("name", entry.getKey(), "request", entry.getValue()))
+                    .toList());
+    Function<String, Row> send =
+        request ->
+            joinName == null
+                ? worker.fencedRow(SqlCatalogue.CREATE_CHILDREN_V2, task, request, mode)
+                : worker.fencedRow(SqlCatalogue.CREATE_CHILDREN_V3, task, request, mode, joinName);
     Object joined =
         once(
             "runChildren",
             "set",
-            mode + ":" + encoded,
+            joinName == null
+                ? mode + ":" + identity
+                : new NamedJoin(joinName, mode, null, identity),
             "child set",
             () -> {
+              String encoded = joinName == null ? identity : initial(joinName, build);
               live("runChildren");
-              Row row = worker.fencedRow(SqlCatalogue.CREATE_CHILDREN_V2, task, encoded, mode);
-              row =
-                  replayed(
-                      row,
-                      encoded,
-                      build,
-                      accepted ->
-                          worker.fencedRow(SqlCatalogue.CREATE_CHILDREN_V2, task, accepted, mode));
+              Row row = replayed(joinName, send.apply(encoded), encoded, build, send);
               String status = row.text("status");
               switch (status == null ? "" : status) {
                 case "stale" -> throw new LeaseLostException(task.id(), "runChildren");
                 case "conflict" -> throw new ConflictException("runChildren", "child set");
-                // The set has at most 100 children, which the check above proves, so the limit is
-                // the second child set of this activation.
                 case "limit_exceeded" ->
                     throw new LimitExceededException("runChildren", "child set");
                 case "result_too_large" ->
@@ -909,11 +970,12 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
    * contracts reject builds again with each existing child at the version it was created under.
    * PostgreSQL still rejects a request that differs from the accepted one.
    */
-  private String initial(Function<Map<String, Queue.ChildVersion>, String> build) {
+  private String initial(
+      @Nullable String joinName, Function<Map<String, Queue.ChildVersion>, String> build) {
     try {
       return build.apply(Map.of());
     } catch (ContractValidationException error) {
-      Map<String, Queue.ChildVersion> versions = acceptedContractVersions();
+      Map<String, Queue.ChildVersion> versions = acceptedContractVersions(joinName);
       if (versions.isEmpty()) {
         throw error;
       }
@@ -931,6 +993,7 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
    * the contract version it was created under.
    */
   private Row replayed(
+      @Nullable String joinName,
       Row row,
       String encoded,
       Function<Map<String, Queue.ChildVersion>, String> build,
@@ -938,7 +1001,7 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
     if (!"conflict".equals(row.text("status"))) {
       return row;
     }
-    Map<String, Queue.ChildVersion> versions = acceptedContractVersions();
+    Map<String, Queue.ChildVersion> versions = acceptedContractVersions(joinName);
     if (versions.isEmpty()) {
       return row;
     }
@@ -951,11 +1014,15 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
     return accepted.equals(encoded) ? row : resend.apply(accepted);
   }
 
-  /** The contract version and the queue of each child that this task created, by child name. */
-  private Map<String, Queue.ChildVersion> acceptedContractVersions() {
+  /** The contract version and the queue of each child in the join, by child name. */
+  private Map<String, Queue.ChildVersion> acceptedContractVersions(@Nullable String joinName) {
     String id = task.id().toString();
     Map<String, Queue.ChildVersion> versions = new HashMap<>();
-    for (Row edge : worker.rows(SqlCatalogue.TASK_CHILD, id, Integer.toString(MAX_CHILDREN + 1))) {
+    List<Row> edges =
+        joinName == null
+            ? worker.rows(SqlCatalogue.TASK_CHILD, id, Integer.toString(MAX_CHILDREN + 1))
+            : worker.rows(SqlCatalogue.TASK_CHILD_IN, id, joinName);
+    for (Row edge : edges) {
       if (!id.equals(edge.text("parent_task_id"))) {
         continue;
       }
@@ -1084,7 +1151,7 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
    */
   private @Nullable Object once(
       String kind, String name, @Nullable Object request, String conflictName, Body body) {
-    String key = kind + "\0" + name;
+    String key = request instanceof NamedJoin ? "namedJoin" : kind + "\0" + name;
     CompletableFuture<@Nullable Object> result;
     Running running;
     Running mine = null;
@@ -1097,8 +1164,7 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
       } else {
         result = running.result;
         if (!Objects.equals(running.request, request)) {
-          // A task holds one child set, so a second set in the same activation is a limit.
-          if ("runChildren".equals(kind)) {
+          if ("runChildren".equals(kind) && !(request instanceof NamedJoin)) {
             throw new LimitExceededException("runChildren", "child set");
           }
           throw new ConflictException(kind, conflictName);
@@ -1269,6 +1335,13 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
     if (name == null || !lengthFits(name)) {
       throw new IllegalArgumentException(
           label + " name must contain between 1 and " + MAX_NAME_LENGTH + " characters");
+    }
+  }
+
+  private static void checkJoinName(String joinName) {
+    durableName(joinName, "join");
+    if (joinName.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(joinName)) {
+      throw new IllegalArgumentException("join name must contain valid Unicode without NUL");
     }
   }
 

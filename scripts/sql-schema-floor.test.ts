@@ -56,8 +56,8 @@ describe("schema floor", () => {
     const floor = await floorFor(catalogues);
 
     expect({ required: floor.version, introducedBy: floor.introducedBy }).toEqual({
-      required: 127,
-      introducedBy: ["claim_many_v3", "complete_many_and_claim_v3", "enqueue_many_v2"],
+      required: 130,
+      introducedBy: ["create_child_v3", "create_children_v3"],
     });
     expect(manifest.schema.minimumVersion).toBeGreaterThanOrEqual(floor.version);
   });

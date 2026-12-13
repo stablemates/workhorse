@@ -1258,6 +1258,31 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "child_tasks_test.go", pattern: "hild" },
   },
   {
+    capability: "Sequential named child joins",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTests.cs",
+      test: "NamedJoinsReplayTheContractAndCostOfEachChildWithTheSameName",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "namedJoinsReplayTheContractAndCostOfEachChildWithTheSameName",
+    },
+    ruby: {
+      file: "integration/worker_spec.rb",
+      example: "replays children with the same name under the contract of each named join",
+    },
+    rust: {
+      file: "durable_postgres.rs",
+      test: "named_child_joins_keep_separate_contracts_on_replay",
+    },
+    typescript: { file: "integration-named-child-joins.test.ts", pattern: "named child joins" },
+    python: { file: "test_worker_child_contracts.py", pattern: "test_named_joins_replay_children" },
+    go: {
+      file: "child_contracts_test.go",
+      pattern: "TestNamedChildJoinsKeepSeparateContractsOnReplay",
+    },
+  },
+  {
     capability: "Task group reads and adds from a handler",
     dotnet: {
       file: "Workhorse.Tests/Durable/DurableContextTests.cs",
@@ -1954,6 +1979,7 @@ export const ACTIVE_JOB_PARITY_ROWS: readonly ActiveJobParityRow[] = [
     "Durable timers (`sleep` / `sleepUntil`)",
     "Signal and human-decision waits",
     "Linked child fan-out and result join",
+    "Sequential named child joins",
     "Shared cooldown for a named budget",
     "Latest-value progress reporting",
     "Batch handler delivery",
@@ -2683,7 +2709,7 @@ export const PARITY_DEFAULT_ROWS: readonly ParityDefaultRow[] = [
     jvm: {
       value: "The queue of the parent task",
       file: "jvm/workhorse/src/main/java/run/workhorse/Queue.java",
-      pattern: 'input.put("queue", storedQueue == null ? parent.queue() : storedQueue);',
+      pattern: 'input.put("queue", parent.queue());',
     },
     rust: {
       value: "The queue of the parent task",

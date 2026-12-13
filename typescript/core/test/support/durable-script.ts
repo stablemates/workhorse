@@ -34,6 +34,8 @@ const SDK = "typescript";
 /** A bound on the claims of one `run` step, so a defect cannot loop for ever. */
 const MAXIMUM_DRAIN_PASSES = 20;
 
+const echo = (payload: Json) => ({ echo: payload });
+
 /**
  * Runs the steps of `phase` against the database of `pool`. The queue name depends only on the
  * fixture, so a phase in another SDK finds the same task.
@@ -53,6 +55,7 @@ export async function runDurableScriptPhase(options: {
       ? await findRootTask(pool, fixture)
       : await queue.enqueue(fixture.taskType, await readPayload(pool, fixture), {
           queue: queueName,
+          handlerVersion: fixture.handlerVersion,
         });
   const counters: Counters = {
     handlerRuns: 0,
@@ -66,21 +69,27 @@ export async function runDurableScriptPhase(options: {
     queue: queueName,
     concurrency: 1,
     registryIntervalMs: 0,
-  }).handle(fixture.taskType, (payload, context) =>
-    runScript({ fixture, payload, context, counters }),
-  );
+  });
+  const parentHandler = (payload: Json, context: HandlerContext) =>
+    runScript({ fixture, payload, context, counters });
+  if (fixture.handlerVersion === undefined) worker.handle(fixture.taskType, parentHandler);
+  else worker.handleVersioned(fixture.taskType, fixture.handlerVersion, parentHandler);
   const workers: Record<"task" | "child" | "secondChild", Worker | undefined> = {
     task: worker,
     child: undefined,
     secondChild: undefined,
   };
-  const childWorker = (childQueueName: string, suffix: string, childTaskType: string) =>
-    new Worker(new Queue(pool, childQueueName), {
+  const childWorker = (childQueueName: string, suffix: string, childTaskType: string) => {
+    const child = new Worker(new Queue(pool, childQueueName), {
       workerName: `${SDK}-${fixture.id}-${suffix}`,
       queue: childQueueName,
       concurrency: 1,
       registryIntervalMs: 0,
-    }).handle(childTaskType, (payload) => ({ echo: payload }));
+    });
+    return fixture.childHandlerVersion === undefined
+      ? child.handle(childTaskType, echo)
+      : child.handleVersioned(childTaskType, fixture.childHandlerVersion, echo);
+  };
   if (fixture.childTaskType !== undefined && fixture.childQueue !== undefined) {
     workers.child = childWorker(fixture.childQueue, "children", fixture.childTaskType);
   }
@@ -273,27 +282,52 @@ async function runOperationOnce(options: {
       return context.waitForSignal(operation.name);
     case "waitForHuman":
       return context.waitForHuman(operation.name, operation.context);
-    case "runChild":
-      return context.runChild(operation.name, childType(fixture), operation.payload, {
+    case "runChild": {
+      const childOptions = {
         queue: childQueue(fixture),
+        handlerVersion: operation.handlerVersion,
+        cancelWithParent: operation.cancelWithParent,
+        budget: operation.budget,
+        budgetCost: operation.budgetCost,
         ...(operation.deadlineField === undefined
           ? {}
           : { deadline: new Date(payloadText(payload, operation.deadlineField)) }),
         ...(operation.runAtField === undefined
           ? {}
           : { runAt: new Date(payloadText(payload, operation.runAtField)) }),
-      });
+      };
+      const request = [
+        operation.name,
+        childType(fixture),
+        operation.payload,
+        childOptions,
+      ] as const;
+      return operation.joinName === undefined
+        ? context.runChild(...request)
+        : context.runChildIn(operation.joinName, ...request);
+    }
     case "runChildren": {
-      const outcomes = await context.runChildren(
-        operation.children.map((child) => ({
-          name: child.name,
-          type: childType(fixture),
-          payload: child.payload,
-          options: {
-            queue: child.secondQueue === true ? secondChildQueue(fixture) : childQueue(fixture),
-          },
-        })),
-      );
+      const children = operation.children.map((child) => ({
+        name: child.name,
+        type: childType(fixture),
+        payload: child.payload,
+        options: {
+          queue: child.secondQueue === true ? secondChildQueue(fixture) : childQueue(fixture),
+          handlerVersion: child.handlerVersion,
+          cancelWithParent: child.cancelWithParent,
+          budget: child.budget,
+          budgetCost: child.budgetCost,
+        },
+      }));
+      if (operation.joinName !== undefined && operation.allSuccess) {
+        const results = await context.runChildrenAllIn(operation.joinName, children);
+        counters.returnedSuspendingCalls += 1;
+        return results;
+      }
+      const outcomes =
+        operation.joinName === undefined
+          ? await context.runChildren(children)
+          : await context.runChildrenIn(operation.joinName, children);
       // The set join counts as returned before the runner reads its outcomes, so a wrong value
       // still counts.
       counters.returnedSuspendingCalls += 1;

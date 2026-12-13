@@ -619,6 +619,9 @@ run.workhorse.HandlerContext: public abstract run.workhorse.TaskProgress setProg
 run.workhorse.HandlerContext: public abstract void sleep(java.lang.String, java.time.Duration)
 run.workhorse.HandlerContext: public abstract void sleepUntil(java.lang.String, java.time.Instant)
 run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T checkpoint(java.lang.String, java.lang.reflect.Type, @Nullable run.workhorse.CheckpointOptions, run.workhorse.CheckpointPermit, java.util.concurrent.Callable<T>)
+run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T runChildIn(java.lang.String, java.lang.String, java.lang.String, @Nullable java.lang.Object, run.workhorse.EnqueueOptions, java.lang.reflect.Type)
+run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, @Nullable java.lang.Object> runChildrenAllIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
+run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, run.workhorse.ChildOutcome> runChildrenIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
 run.workhorse.HandlerContext: public default java.util.Optional<java.time.Instant> cooldown(java.lang.String, java.time.Duration)
 
 @NullMarked public record run.workhorse.HumanWait(java.util.UUID taskId, java.lang.String queue, java.lang.String taskType, java.lang.String name, int attempt, java.time.Instant createdAt, java.time.Instant deadlineAt, @Nullable java.lang.Object context)

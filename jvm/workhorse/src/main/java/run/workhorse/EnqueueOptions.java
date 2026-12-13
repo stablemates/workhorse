@@ -14,8 +14,8 @@ import run.workhorse.internal.Values;
  *
  * <p>Set at most one of {@code idempotency}, {@code debounce}, and {@code throttle}. A debounce
  * uses its PostgreSQL-owned window instead of {@code runAt}. Debounce and throttle cannot combine
- * with {@code dependencies} or {@code handlerVersion}. Child tasks and task groups cannot use
- * {@code handlerVersion}.
+ * with {@code dependencies} or {@code handlerVersion}. Only a direct enqueue or a child in a named
+ * join can use {@code handlerVersion}. A child does not inherit the version of its parent.
  *
  * @param queue the queue, or {@code null} for the queue's default queue
  * @param priority the priority, 0 to 100, or {@code null} for 0

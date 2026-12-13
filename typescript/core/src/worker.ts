@@ -64,6 +64,8 @@ import type {
   EnqueueRequest,
   EnqueueResult,
   ChildTaskRequest,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   BatchExecutionRecord,
   ClaimedTask,
   ClaimOptions,
@@ -284,6 +286,21 @@ export interface HandlerContext<TPayload extends Json = Json> {
   runChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(
     children: readonly ChildTaskRequest[],
   ): Promise<TResult>;
+  runChildIn<TChildPayload extends Json, TResult extends Json = Json>(
+    joinName: string,
+    name: string,
+    type: string,
+    payload: TChildPayload,
+    options?: NamedChildTaskOptions,
+  ): Promise<TResult>;
+  runChildrenIn<TResult extends Record<string, Json> = Record<string, Json>>(
+    joinName: string,
+    children: readonly NamedChildTaskRequest[],
+  ): Promise<ChildOutcomes<TResult>>;
+  runChildrenAllIn<TResult extends Record<string, Json> = Record<string, Json>>(
+    joinName: string,
+    children: readonly NamedChildTaskRequest[],
+  ): Promise<TResult>;
   /** The task group of this task, as a member task or as a callback task (ADR 0095). */
   taskGroup: TaskGroupContext;
 }
@@ -331,6 +348,9 @@ export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   | "runChild"
   | "runChildren"
   | "runChildrenAll"
+  | "runChildIn"
+  | "runChildrenIn"
+  | "runChildrenAllIn"
 > & {
   checkpoint<TValue extends Json>(
     name: string,
@@ -488,6 +508,9 @@ export interface WorkerQueueApi {
     workerId: string,
     children: readonly ChildTaskRequest[],
   ): Promise<CreateChildrenResult<TResult>>;
+  createChildIn?: Queue["createChildIn"];
+  createChildrenIn?: Queue["createChildrenIn"];
+  createChildrenAllIn?: Queue["createChildrenAllIn"];
   /** Reads the task group of a task. Without it, `ctx.taskGroup` rejects. */
   findTaskGroup?(taskId: string): Promise<TaskGroupLink | null>;
   /** Adds tasks to the group of a running member task. Without it, `ctx.taskGroup.add` rejects. */

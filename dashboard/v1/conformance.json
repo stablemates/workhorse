@@ -22334,7 +22334,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           },
@@ -24861,7 +24861,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           },
@@ -24950,7 +24950,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           },
@@ -25035,7 +25035,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           },
@@ -25120,7 +25120,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           },
@@ -25205,7 +25205,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           },
@@ -25303,7 +25303,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           }
@@ -25384,7 +25384,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           }
@@ -25460,7 +25460,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           }
@@ -25536,7 +25536,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 129
+                "schemaVersion": 131
               }
             }
           }
@@ -27434,6 +27434,526 @@
                 },
                 "nextCursor": null,
                 "previousCursor": null,
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "named-child-lineage",
+      "seed": [
+        {
+          "id": "enqueue-named-parent",
+          "sql": "SELECT jsonb_build_object('taskId', task_id, 'outcome', outcome) AS value FROM workhorse.enqueue_many_v2($1::jsonb)",
+          "parameters": [
+            [
+              {
+                "queue": "protocol-named-parent",
+                "type": "protocol.named-parent",
+                "payload": {},
+                "handlerVersion": "parent-blue"
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "value": {
+                  "taskId": {
+                    "$type": "uuid"
+                  },
+                  "outcome": "accepted"
+                }
+              }
+            ]
+          },
+          "capture": {
+            "namedParent": "0.value.taskId"
+          }
+        },
+        {
+          "id": "claim-named-parent",
+          "sql": "SELECT jsonb_build_object('taskId', task_id, 'fence', fence_token) AS value FROM workhorse.claim_many_v3($1, $2, 1, 30000, NULL, '{\"protocol.named-parent\":\"parent-blue\"}'::jsonb)",
+          "parameters": [
+            "protocol-named-parent",
+            "named-worker"
+          ],
+          "expect": {
+            "rows": [
+              {
+                "value": {
+                  "taskId": {
+                    "$ref": "namedParent"
+                  },
+                  "fence": {
+                    "$type": "integer"
+                  }
+                }
+              }
+            ]
+          },
+          "capture": {
+            "namedFence": "0.value.fence"
+          }
+        },
+        {
+          "id": "create-named-single",
+          "sql": "SELECT status FROM workhorse.create_child_v3($1::uuid, 'named-worker', $2::bigint, 'calculate', $3::jsonb, 'estimate')",
+          "parameters": [
+            {
+              "$ref": "namedParent"
+            },
+            {
+              "$ref": "namedFence"
+            },
+            {
+              "queue": "protocol-named-child",
+              "type": "protocol.calculate",
+              "payload": {}
+            }
+          ],
+          "expect": {
+            "rows": [
+              {
+                "status": "created"
+              }
+            ]
+          }
+        },
+        {
+          "id": "complete-named-single",
+          "sql": "WITH claimed AS (SELECT * FROM workhorse.claim_v1($1, $2, 30000)) SELECT workhorse.complete_v1(task_id, $2, fence_token, '1'::jsonb) AS accepted FROM claimed",
+          "parameters": [
+            "protocol-named-child",
+            "named-child-worker"
+          ],
+          "expect": {
+            "rows": [
+              {
+                "accepted": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "reclaim-named-parent",
+          "sql": "SELECT jsonb_build_object('fence', fence_token) AS value FROM workhorse.claim_many_v3($1, $2, 1, 30000, NULL, '{\"protocol.named-parent\":\"parent-blue\"}'::jsonb)",
+          "parameters": [
+            "protocol-named-parent",
+            "named-worker"
+          ],
+          "expect": {
+            "rows": [
+              {
+                "value": {
+                  "fence": {
+                    "$type": "integer"
+                  }
+                }
+              }
+            ]
+          },
+          "capture": {
+            "namedReplayFence": "0.value.fence"
+          }
+        },
+        {
+          "id": "replay-named-single",
+          "sql": "SELECT status FROM workhorse.create_child_v3($1::uuid, 'named-worker', $2::bigint, 'calculate', $3::jsonb, 'estimate')",
+          "parameters": [
+            {
+              "$ref": "namedParent"
+            },
+            {
+              "$ref": "namedReplayFence"
+            },
+            {
+              "queue": "protocol-named-child",
+              "type": "protocol.calculate",
+              "payload": {}
+            }
+          ],
+          "expect": {
+            "rows": [
+              {
+                "status": "completed"
+              }
+            ]
+          }
+        },
+        {
+          "id": "append-named-set-with-same-child-name",
+          "sql": "SELECT status FROM workhorse.create_children_v3($1::uuid, 'named-worker', $2::bigint, $3::jsonb, 'all_success', 'confirm')",
+          "parameters": [
+            {
+              "$ref": "namedParent"
+            },
+            {
+              "$ref": "namedReplayFence"
+            },
+            [
+              {
+                "name": "calculate",
+                "request": {
+                  "queue": "protocol-named-child",
+                  "type": "protocol.calculate",
+                  "payload": {}
+                }
+              }
+            ]
+          ],
+          "expect": {
+            "rows": [
+              {
+                "status": "created"
+              }
+            ]
+          }
+        },
+        {
+          "id": "complete-named-set",
+          "sql": "WITH claimed AS (SELECT * FROM workhorse.claim_v1($1, $2, 30000)) SELECT workhorse.complete_v1(task_id, $2, fence_token, '1'::jsonb) AS accepted FROM claimed",
+          "parameters": [
+            "protocol-named-child",
+            "named-child-worker"
+          ],
+          "expect": {
+            "rows": [
+              {
+                "accepted": true
+              }
+            ]
+          }
+        }
+      ],
+      "exchanges": [
+        {
+          "id": "task-detail",
+          "procedure": "taskDetail",
+          "request": {
+            "json": {
+              "id": {
+                "$ref": "namedParent"
+              }
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "group": null,
+                "waits": [],
+                "events": [
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "enqueued",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "run_at": {
+                        "$type": "timestamp"
+                      },
+                      "priority": 0,
+                      "deadline_at": null,
+                      "execution_timeout_ms": null
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "named-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "17"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "child_created",
+                    "attempt": 1,
+                    "details": {
+                      "name": "calculate",
+                      "join_name": "estimate",
+                      "fence_token": "17",
+                      "child_task_id": {
+                        "$type": "uuid"
+                      }
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "dependency_released",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "reason": "prerequisite_succeeded",
+                      "prerequisite_task_id": {
+                        "$type": "uuid"
+                      }
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "claimed",
+                    "attempt": 1,
+                    "details": {
+                      "worker_id": "named-worker",
+                      "expires_at": {
+                        "$type": "timestamp"
+                      },
+                      "fence_token": "19"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "child_joined",
+                    "attempt": 1,
+                    "details": {
+                      "name": "calculate",
+                      "join_name": "estimate",
+                      "fence_token": "19",
+                      "child_task_id": {
+                        "$type": "uuid"
+                      }
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "children_created",
+                    "attempt": 1,
+                    "details": {
+                      "names": [
+                        "calculate"
+                      ],
+                      "join_name": "confirm",
+                      "child_count": 1,
+                      "fence_token": "19"
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "id": {
+                      "$type": "uuid"
+                    },
+                    "type": "dependency_released",
+                    "attempt": null,
+                    "details": {
+                      "state": "ready",
+                      "reason": "prerequisite_succeeded",
+                      "prerequisite_task_id": {
+                        "$type": "uuid"
+                      }
+                    },
+                    "occurredAt": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "current": {
+                  "error": null,
+                  "outcome": null,
+                  "runtime": {
+                    "error": null,
+                    "runAt": {
+                      "$type": "timestamp"
+                    },
+                    "state": "ready",
+                    "attempt": 1,
+                    "readyAt": {
+                      "$type": "timestamp"
+                    },
+                    "waitName": null,
+                    "workerId": null,
+                    "expiresAt": null,
+                    "acquiredAt": null,
+                    "fenceToken": "0",
+                    "heartbeatAt": null,
+                    "cancellation": null,
+                    "attemptStartedAt": null,
+                    "attemptTimeoutAt": null
+                  }
+                },
+                "payload": {},
+                "attempts": [],
+                "identity": {
+                  "id": {
+                    "$ref": "namedParent"
+                  },
+                  "type": "protocol.named-parent",
+                  "queue": "protocol-named-parent",
+                  "state": "ready",
+                  "priority": 0,
+                  "createdAt": {
+                    "$type": "timestamp"
+                  },
+                  "deadlineAt": null,
+                  "maxAttempts": 25,
+                  "retryPolicy": null,
+                  "blockedReason": null,
+                  "concurrencyKey": null,
+                  "dependencyPolicy": {
+                    "onFailure": "fail",
+                    "onSuccess": "release",
+                    "onCancellation": "cancel"
+                  },
+                  "executionTimeoutMs": null,
+                  "prerequisiteTaskId": null,
+                  "prerequisiteTaskIds": [
+                    {
+                      "$type": "uuid"
+                    },
+                    {
+                      "$type": "uuid"
+                    }
+                  ],
+                  "dependencyReleasedAt": {
+                    "$type": "timestamp"
+                  }
+                },
+                "progress": null,
+                "canSignal": true,
+                "humanWait": null,
+                "truncated": {
+                  "waits": false,
+                  "events": false,
+                  "attempts": false,
+                  "checkpoints": false
+                },
+                "durability": null,
+                "signalWait": null,
+                "checkpoints": [],
+                "childLineage": {
+                  "records": [
+                    {
+                      "name": "[\"estimate\", \"calculate\"]",
+                      "type": "protocol.calculate",
+                      "error": null,
+                      "joinedAt": {
+                        "$type": "timestamp"
+                      },
+                      "createdAt": {
+                        "$type": "timestamp"
+                      },
+                      "childTaskId": {
+                        "$type": "uuid"
+                      },
+                      "outcomeState": "succeeded",
+                      "parentTaskId": {
+                        "$ref": "namedParent"
+                      }
+                    },
+                    {
+                      "name": "[\"confirm\", \"calculate\"]",
+                      "type": "protocol.calculate",
+                      "error": null,
+                      "joinedAt": null,
+                      "createdAt": {
+                        "$type": "timestamp"
+                      },
+                      "childTaskId": {
+                        "$type": "uuid"
+                      },
+                      "outcomeState": "succeeded",
+                      "parentTaskId": {
+                        "$ref": "namedParent"
+                      }
+                    }
+                  ],
+                  "truncated": false
+                },
+                "featureHints": {
+                  "hasChildren": true,
+                  "hasDependencies": true
+                },
+                "payloadBytes": 2,
+                "payloadOmitted": false,
+                "redriveLineage": {
+                  "records": [],
+                  "truncated": false
+                },
+                "batchExecutions": [],
+                "concurrencyPolicy": null,
+                "dependencyLineage": {
+                  "records": [
+                    {
+                      "createdAt": {
+                        "$type": "timestamp"
+                      },
+                      "onFailure": "fail",
+                      "onSuccess": "release",
+                      "releasedAt": {
+                        "$type": "timestamp"
+                      },
+                      "resolution": "release",
+                      "onCancellation": "cancel",
+                      "dependentTaskId": {
+                        "$ref": "namedParent"
+                      },
+                      "prerequisiteTaskId": {
+                        "$type": "uuid"
+                      }
+                    },
+                    {
+                      "createdAt": {
+                        "$type": "timestamp"
+                      },
+                      "onFailure": "fail",
+                      "onSuccess": "release",
+                      "releasedAt": {
+                        "$type": "timestamp"
+                      },
+                      "resolution": "release",
+                      "onCancellation": "cancel",
+                      "dependentTaskId": {
+                        "$ref": "namedParent"
+                      },
+                      "prerequisiteTaskId": {
+                        "$type": "uuid"
+                      }
+                    }
+                  ],
+                  "truncated": false
+                },
                 "canCompleteHumanWait": true
               }
             }

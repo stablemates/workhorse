@@ -200,6 +200,8 @@ interface MigrateSchemaOptions
 interface MigrateSchemaResult
 class MissingRowError
 class NameSizeLimitError
+interface NamedChildTaskOptions
+interface NamedChildTaskRequest
 const PROTOCOL_VERSION
 interface PolicyChangeAudit
 interface PolicyChangeOptions
@@ -1097,7 +1099,7 @@ interface BatchExecutionRecord {
 
 type BatchHandler<TPayload extends Json = Json, TResult extends Json = Json> = (items: readonly BatchHandlerItem<TPayload>[]) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
-type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll"> & {
+type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
   checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
   checkpoint(name: string, operation: () => Promise<void> | void, options?: Pick<CheckpointOptions, "input">): Promise<null>;
 };
@@ -3707,6 +3709,7 @@ type DurableKind = "checkpoint" | "wait" | "signal" | "humanWait" | "child";
 interface DurableName {
   kind: DurableKind;
   name: string;
+  joinName?: string;
 }
 
 interface DurableState {
@@ -3715,6 +3718,10 @@ interface DurableState {
   signals?: Record<string, DurableStateSignal>;
   humanWaits?: Record<string, DurableStateHumanWait>;
   children?: Record<string, DurableStateChild>;
+  childJoins?: readonly {
+    joinName: string;
+    children: Record<string, DurableStateChild>;
+  }[];
 }
 
 interface DurableStateCheckpoint {
@@ -3973,6 +3980,9 @@ interface HandlerContext<TPayload extends Json = Json> {
   runChildren<TResult extends Record<string, Json> = Record<string, Json>>(children: readonly ChildTaskRequest[]): Promise<ChildOutcomes<TResult>>;
   /** Join a bounded child set only when every child succeeds. */
   runChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(children: readonly ChildTaskRequest[]): Promise<TResult>;
+  runChildIn<TChildPayload extends Json, TResult extends Json = Json>(joinName: string, name: string, type: string, payload: TChildPayload, options?: NamedChildTaskOptions): Promise<TResult>;
+  runChildrenIn<TResult extends Record<string, Json> = Record<string, Json>>(joinName: string, children: readonly NamedChildTaskRequest[]): Promise<ChildOutcomes<TResult>>;
+  runChildrenAllIn<TResult extends Record<string, Json> = Record<string, Json>>(joinName: string, children: readonly NamedChildTaskRequest[]): Promise<TResult>;
   /** The task group of this task, as a member task or as a callback task (ADR 0095). */
   taskGroup: TaskGroupContext;
 }
@@ -4129,7 +4139,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 129;
+const MAXIMUM_SCHEMA_VERSION = 131;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4211,7 +4221,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 129;
+const MINIMUM_SCHEMA_VERSION = 130;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4293,6 +4303,14 @@ class NameSizeLimitError extends WorkhorseError {
   readonly maxBytes: number;
   readonly sourceTaskId?: string | undefined;
   constructor(kind: "task type" | "queue name" | "worker name", actualBytes: number, maxBytes: number, sourceTaskId?: string | undefined);
+}
+
+interface NamedChildTaskOptions extends ChildTaskOptions {
+  handlerVersion?: string;
+}
+
+interface NamedChildTaskRequest<TPayload extends Json = Json> extends ChildTaskRequest<TPayload> {
+  options?: NamedChildTaskOptions;
 }
 
 type OptionalDashboardProcedure = "statsExport" | "runTaskNow" | "setQueueTier" | "setQueueHistory" | "enqueueTest" | "redriveTask" | "redriveDeadLetters" | "previewRedriveDeadLetters";
@@ -4621,8 +4639,11 @@ class Queue {
   waitForHuman<TContext extends Json, TResult extends Json = Json>(task: ClaimedTask, workerId: string, name: string, context: TContext, options?: ExternalWaitOptions): Promise<WaitForHumanResult<TResult>>;
   completeHumanWait<TResult extends Json>(taskId: string, name: string, result: TResult, request: CompleteHumanWaitRequest): Promise<HumanWaitCompletionResult<TResult>>;
   createChild<TPayload extends Json, TResult extends Json = Json>(parent: ClaimedTask, workerId: string, name: string, type: string, payload: TPayload, options?: ChildTaskOptions): Promise<CreateChildResult<TResult>>;
+  createChildIn<TPayload extends Json, TResult extends Json = Json>(parent: ClaimedTask, workerId: string, joinName: string, name: string, type: string, payload: TPayload, options?: NamedChildTaskOptions): Promise<CreateChildResult<TResult>>;
   createChildren<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, children: readonly ChildTaskRequest[]): Promise<CreateChildrenResult<ChildOutcomes<TResult>>>;
+  createChildrenIn<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, joinName: string, children: readonly NamedChildTaskRequest[]): Promise<CreateChildrenResult<ChildOutcomes<TResult>>>;
   createChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, children: readonly ChildTaskRequest[]): Promise<CreateChildrenResult<TResult>>;
+  createChildrenAllIn<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, joinName: string, children: readonly NamedChildTaskRequest[]): Promise<CreateChildrenResult<TResult>>;
   complete<TResult extends Json>(task: ClaimedTask, workerId: string, result: TResult): Promise<boolean>;
   /**
   * Completes a fast-tier attempt and claims up to `claim.limit` replacements from `claim.queue` in
@@ -6146,7 +6167,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 129;
+const WORKHORSE_SCHEMA_VERSION = 131;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6478,6 +6499,9 @@ interface WorkerQueueApi {
   createChild<TPayload extends Json, TResult extends Json = Json>(parent: ClaimedTask, workerId: string, name: string, type: string, payload: TPayload, options?: ChildTaskOptions): Promise<CreateChildResult<TResult>>;
   createChildren<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, children: readonly ChildTaskRequest[]): Promise<CreateChildrenResult<ChildOutcomes<TResult>>>;
   createChildrenAll<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, children: readonly ChildTaskRequest[]): Promise<CreateChildrenResult<TResult>>;
+  createChildIn?: Queue["createChildIn"];
+  createChildrenIn?: Queue["createChildrenIn"];
+  createChildrenAllIn?: Queue["createChildrenAllIn"];
   /** Reads the task group of a task. Without it, `ctx.taskGroup` rejects. */
   findTaskGroup?(taskId: string): Promise<TaskGroupLink | null>;
   /** Adds tasks to the group of a running member task. Without it, `ctx.taskGroup.add` rejects. */

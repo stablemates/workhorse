@@ -70,6 +70,110 @@ func assertChildContractVersions(t *testing.T, pool *pgxpool.Pool, parentID stri
 	}
 }
 
+type singleUseChildPayload struct{ json string }
+
+func (payload *singleUseChildPayload) MarshalJSON() ([]byte, error) {
+	if payload.json == "" {
+		return nil, errors.New("encoded the child payload twice")
+	}
+	encoded := []byte(payload.json)
+	payload.json = ""
+	return encoded, nil
+}
+
+func TestNamedChildJoinsKeepSeparateContractsOnReplay(t *testing.T) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "go-named-joins")
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "go-named-joins")
+	versions := map[string]workhorse.TaskContractVersion{"v1": {PayloadSchema: requiredFieldSchema("old")}}
+	syncChildContract(t, queue, "tool", "v1", versions)
+	parentID, err := queue.Enqueue(ctx, "parent", nil, workhorse.EnqueueOptions{HandlerVersion: new("parent-blue")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-named-joins", WorkerName: new("go-named-joins")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.HandleVersioned("tool", "calculate-green", func(_ context.Context, payload any, _ *workhorse.HandlerContext) (any, error) {
+		return payload, nil
+	})
+	worker.HandleVersioned("parent", "parent-blue", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		options := func(cost int, version *string, cancelWithParent bool) workhorse.EnqueueOptions {
+			return workhorse.EnqueueOptions{
+				Budget: "named-join-budget", BudgetCost: &cost, HandlerVersion: version, CancelWithParent: cancelWithParent,
+			}
+		}
+		single := func(cancelWithParent bool) (any, error) {
+			return handler.RunChildIn("first", "calculate", "tool", &singleUseChildPayload{`{"old":1}`},
+				options(2, new("calculate-green"), cancelWithParent))
+		}
+		first, err := single(true)
+		if err != nil {
+			return nil, err
+		}
+		var conflict *workhorse.ChildConflictError
+		if _, err := single(false); !errors.As(err, &conflict) {
+			return nil, errors.New("changing the single child's cancellation policy must conflict")
+		}
+		members := func(cancelWithParent bool) []workhorse.ChildTaskRequest {
+			return []workhorse.ChildTaskRequest{
+				{Name: "calculate", Type: "tool", Payload: &singleUseChildPayload{`{"new":2}`}, Options: options(3, nil, false)},
+				{Name: "confirm", Type: "tool", Payload: &singleUseChildPayload{`{"new":4}`}, Options: options(5, new("calculate-green"), cancelWithParent)},
+			}
+		}
+		second, err := handler.RunChildrenIn("second", members(true))
+		if err != nil {
+			return nil, err
+		}
+		if _, err := handler.RunChildrenIn("second", members(false)); !errors.As(err, &conflict) {
+			return nil, errors.New("changing a set member's cancellation policy must conflict")
+		}
+		third, err := handler.RunChildrenAllIn("third", []workhorse.ChildTaskRequest{
+			{Name: "calculate", Type: "tool", Payload: &singleUseChildPayload{`{"new":3}`}, Options: options(4, new("calculate-green"), true)},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return []any{first, second[0].Outcome.(workhorse.ChildSucceeded).Result, third[0].Result}, nil
+	})
+	for step := range 8 {
+		if processed, err := worker.RunOnce(ctx); err != nil || !processed {
+			t.Fatalf("step %d: processed=%t err=%v", step, processed, err)
+		}
+		switch step {
+		case 0:
+			versions["v2"] = workhorse.TaskContractVersion{PayloadSchema: requiredFieldSchema("new")}
+			syncChildContract(t, queue, "tool", "v2", versions)
+		case 2:
+			versions["v3"] = workhorse.TaskContractVersion{PayloadSchema: true}
+			syncChildContract(t, queue, "tool", "v3", versions)
+		}
+	}
+	var correct bool
+	if err := pool.QueryRow(ctx, `SELECT jsonb_agg(jsonb_build_array(
+		task.contract_version, task.handler_version, task.budget_name, task.budget_cost,
+		child.cancel_with_parent, child.request_fingerprint ? 'cancelWithParent', child.request_fingerprint->'cancelWithParent')
+		ORDER BY child.join_position, child.member_name) = '[
+			["v1","calculate-green","named-join-budget",2,true,true,true],
+			["v2",null,"named-join-budget",3,false,false,null],
+			["v2","calculate-green","named-join-budget",5,true,true,true],
+			["v3","calculate-green","named-join-budget",4,true,true,true]]'::jsonb
+		FROM workhorse.task_child child JOIN workhorse.task task ON task.id = child.child_task_id
+		WHERE child.parent_task_id = $1`, parentID).Scan(&correct); err != nil || !correct {
+		t.Fatalf("unexpected child contracts, handler versions, costs or cancellation policies: correct=%t err=%v", correct, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT result = '[{"old":1},{"new":2},{"new":3}]'::jsonb
+		FROM workhorse.task_outcome WHERE task_id = $1`, parentID).Scan(&correct); err != nil || !correct {
+		t.Fatalf("unexpected parent result: correct=%t err=%v", correct, err)
+	}
+}
+
 func TestGoParentCreatesContractedChildren(t *testing.T) {
 	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "go-contracted-children")
 	ctx := context.Background()

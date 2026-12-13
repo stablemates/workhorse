@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 129. It owns one question: which language can use which capability today. What each
+version 131. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -142,6 +142,7 @@ telemetry, and graceful shutdown.
 | Durable timers (`sleep` / `sleepUntil`)                     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Signal and human-decision waits                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Linked child fan-out and result join                        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Sequential named child joins                                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task group reads and adds from a handler                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Shared cooldown for a named budget                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Latest-value progress reporting                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -154,6 +155,55 @@ telemetry, and graceful shutdown.
 | Shared runtime fixtures executed                            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 
 <!-- END GENERATED PARITY WORKER -->
+
+All seven SDKs support [named child joins](architecture/data-model.md#named-child-joins) on a
+single-task handler. This includes async Python and suspend Kotlin handlers. Each SDK uses its
+own argument errors and child errors. The error text can differ. All keep the same fields in
+`workhorse.task.child_processed`. Only TypeScript offers `replayHandler` and `Admin.getChildLineage`.
+Only TypeScript exposes the lower-level `Queue.createChildIn`, `Queue.createChildrenIn` and
+`Queue.createChildrenAllIn` methods.
+
+If a TypeScript handler catches a suspension and repeats the same named join, `replayHandler`
+reports the original suspension only once. A live worker stops at the suspension. Offline replay
+still reports a conflict if the handler changes the request or returns to an earlier join.
+
+Go encodes each named child payload once per call. It uses the same JSON for calls that overlap,
+contract checks and the database write, even if the child needs its original contract on replay.
+
+All seven require a handler version on the parent. A missing version gives the same terminal
+child conflict as a changed request. The join writes no event. The worker reports the conflict
+as it does for a replay mismatch. No SDK adds the handler version to log records.
+Only named members can set an independent version. The [enqueue errors](#handler-versions),
+including the Ruby encoding rule and the JVM construction check, also apply to these options.
+If several arguments are invalid, an SDK can check the version before or after the other arguments.
+Calls that overlap must agree on the presence and value of the version. TypeScript also checks
+this option in `replayHandler` and accepts it in the named `Queue` methods. Lineage shows the
+names, not the versions. Use a core worker with a versioned registration. A framework adapter
+that does not register a version cannot claim a pinned parent.
+
+Go returns results in request order. Rust returns a sorted map. The other SDKs return objects
+or maps by child name. Do not use key order to identify a join. Java takes an explicit result
+type. Kotlin also has a reified suspend method. TypeScript excludes child calls from the batch
+context type. A context without support can instead reject a call at run time.
+In TypeScript a custom worker queue without the named methods raises `TypeError`.
+This is a handler error, not a terminal child conflict.
+
+An invalid join name or an empty named set gives `TypeError` in TypeScript, `ValueError` in Python,
+an error in Go, `Error::InvalidArgument` in Rust, `ArgumentError` in Ruby, `IllegalArgumentException`
+on the JVM and `ArgumentException` in .NET. Each SDK uses its existing child errors for a replay
+conflict, a child limit or a result limit.
+
+For different named calls that overlap, Rust reports `child join` in the `name` field of
+`Error::Conflict`. The other SDKs identify the child or the child set. The earlier unnamed
+set calls keep their behavior: a different overlapping set gives a child conflict in TypeScript
+and a child limit error in the other SDKs. SDKs can reuse a contract lookup for children of the
+same type. The number of reads is not part of the replay contract.
+
+Use the same options for calls that overlap. TypeScript compares the options after it normalizes
+the budget cost and the cancellation policy. An explicit parent queue and an omitted queue can conflict in TypeScript even
+when another SDK fills in the queue before it compares requests. This does not change the stored
+request that PostgreSQL compares on replay. If both the tier and the join name are invalid, the
+first error can differ. Go checks the tier first. Python checks the join name first.
 
 The `workhorse-kotlin` module reaches every cell of the JVM column through the core. Its suspend
 handlers, its worker DSL, and its suspend wrappers call the `workhorse` artifact and add no protocol
@@ -934,6 +984,7 @@ and carries one JSON `Hash`, so any SDK can enqueue or handle it.
 | Durable timers (`sleep` / `sleepUntil`)      | Native only | Native only             |
 | Signal and human-decision waits              | Native only | Native only             |
 | Linked child fan-out and result join         | Native only | Native only             |
+| Sequential named child joins                 | Native only | Native only             |
 | Shared cooldown for a named budget           | Native only | Native only             |
 | Latest-value progress reporting              | Native only | Native only             |
 | Batch handler delivery                       | Native only | Native only             |
@@ -1079,8 +1130,11 @@ agrees for the same reason. If a child task request names no queue, all seven SD
 the queue of the parent task. [ADR
 0097](decisions/0097-put-work-that-a-handler-creates-on-the-queue-of-its-task.md) records the rule.
 
-Every SDK accepts a cancellation policy on one child or each member of either child set.
-TypeScript uses `cancelWithParent` in `ChildTaskOptions`. Ruby uses the `cancel_with_parent`
+Every SDK accepts a cancellation policy on one child or each member of either child set,
+including named joins. A missing options object, empty options and an explicit false policy
+are equivalent on overlap and replay. This includes TypeScript `replayHandler`. A change to or
+from true conflicts. TypeScript uses `cancelWithParent` in `ChildTaskOptions` and
+`NamedChildTaskOptions`. Ruby uses the `cancel_with_parent`
 keyword. The other SDKs use shared enqueue options: `CancelWithParent` in Go and .NET,
 `cancel_with_parent` in Python and Rust, and `cancelWithParent` on the Java builder for Java
 and Kotlin. TypeScript and Python reject a non-boolean child option with `TypeError`. Ruby

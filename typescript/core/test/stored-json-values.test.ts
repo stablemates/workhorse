@@ -566,24 +566,42 @@ function workerQueue(queue: Queue): WorkerQueueApi {
   return queue as unknown as WorkerQueueApi;
 }
 
-describe.each(["runChildren", "runChildrenAll"] as const)("overlapping %s calls", (method) => {
+const childSetMethods = [
+  "runChildren",
+  "runChildrenAll",
+  "runChildrenIn",
+  "runChildrenAllIn",
+] as const;
+describe.each(childSetMethods)("overlapping %s calls", (method) => {
   it.each([false, true])("joins default child options (false first: %s)", async (falseFirst) => {
     let calls = 0;
     const results = {
-      label: method === "runChildren" ? { status: "succeeded", result: "ok" } : "ok",
+      label:
+        method === "runChildren" || method === "runChildrenIn"
+          ? { status: "succeeded", result: "ok" }
+          : "ok",
     };
     const join = async () => {
       calls += 1;
       return { status: "completed", results };
     };
-    const queue = { createChildren: join, createChildrenAll: join } as unknown as WorkerQueueApi;
+    const queue = {
+      createChildren: join,
+      createChildrenAll: join,
+      createChildrenIn: join,
+      createChildrenAllIn: join,
+    } as unknown as WorkerQueueApi;
     const context = createHandlerContext(queue, "worker", parent, attempt);
     const child = Object.freeze({ name: "label", type: "label.print", payload: null });
     const explicit = { ...child, options: Object.freeze({ cancelWithParent: false }) };
-    const first = context[method]([falseFirst ? explicit : child]);
-    const second = context[method]([falseFirst ? child : explicit]);
-    const empty = context[method]([{ ...child, options: {} }]);
-    const changed = context[method]([{ ...child, options: { cancelWithParent: true } }]);
+    const run = (member: typeof child & { options?: ChildTaskOptions }) =>
+      method === "runChildrenIn" || method === "runChildrenAllIn"
+        ? context[method]("print", [member])
+        : context[method]([member]);
+    const first = run(falseFirst ? explicit : child);
+    const second = run(falseFirst ? child : explicit);
+    const empty = run({ ...child, options: {} });
+    const changed = run({ ...child, options: { cancelWithParent: true } });
     await expect(changed).rejects.toMatchObject({ name: "ChildConflictError" });
     await expect(Promise.all([first, second, empty])).resolves.toEqual([results, results, results]);
     expect(calls).toBe(1);
@@ -597,6 +615,19 @@ describe("the value check of a handler context before its tier read", () => {
   const operations: Array<[string, (context: HandlerContext) => Promise<unknown>]> = [
     ["setProgress", (context) => context.setProgress(nan)],
     ["runChild", (context) => context.runChild("receipt", "receipt.render", nan)],
+    ["runChildIn", (context) => context.runChildIn("step", "receipt", "receipt.render", nan)],
+    [
+      "runChildrenIn",
+      (context) =>
+        context.runChildrenIn("step", [{ name: "receipt", type: "receipt.render", payload: nan }]),
+    ],
+    [
+      "runChildrenAllIn",
+      (context) =>
+        context.runChildrenAllIn("step", [
+          { name: "receipt", type: "receipt.render", payload: nan },
+        ]),
+    ],
     [
       "runChildren",
       (context) => context.runChildren([{ name: "receipt", type: "receipt.render", payload: nan }]),

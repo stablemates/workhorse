@@ -774,6 +774,16 @@ export interface ChildTaskRequest<TPayload extends Json = Json> {
   options?: ChildTaskOptions;
 }
 
+export interface NamedChildTaskOptions extends ChildTaskOptions {
+  handlerVersion?: string;
+}
+
+export interface NamedChildTaskRequest<
+  TPayload extends Json = Json,
+> extends ChildTaskRequest<TPayload> {
+  options?: NamedChildTaskOptions;
+}
+
 /** One terminal child outcome returned by the default settled join. */
 export type ChildOutcome<TResult extends Json = Json> =
   | { status: "succeeded"; result: TResult }

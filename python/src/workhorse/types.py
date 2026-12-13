@@ -685,6 +685,19 @@ def _cooldown_unsupported(*_arguments: object) -> Never:
     raise TypeError("This handler context does not support cooldown")
 
 
+def _named_joins_unsupported(*_arguments: object) -> Never:
+    raise TypeError("This handler context does not support named child joins")
+
+
+def _validate_join_name(join_name: str) -> None:
+    if not isinstance(join_name, str) or not 1 <= len(join_name) <= 200 or "\0" in join_name:
+        raise ValueError("Join name must contain between 1 and 200 characters without NUL")
+    try:
+        join_name.encode()
+    except UnicodeEncodeError:
+        raise ValueError("Join name must be valid Unicode") from None
+
+
 @dataclass(frozen=True)
 class HandlerContext:
     task: ClaimedTask
@@ -711,6 +724,15 @@ class HandlerContext:
     )
     _cooldown: Callable[[str, int], datetime | None] = field(
         default=_cooldown_unsupported, repr=False
+    )
+    _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Json] = field(
+        default=_named_joins_unsupported, repr=False
+    )
+    _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, ChildOutcome]] = field(
+        default=_named_joins_unsupported, repr=False
+    )
+    _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, Json]] = field(
+        default=_named_joins_unsupported, repr=False
     )
 
     @property
@@ -785,6 +807,29 @@ class HandlerContext:
     def run_children_all(self, children: Sequence[ChildTaskRequest]) -> dict[str, Json]:
         return self._run_children_all(children)
 
+    def run_child_in(
+        self,
+        join_name: str,
+        name: str,
+        type: str,
+        payload: Json,
+        options: EnqueueOptions | None = None,
+    ) -> Json:
+        _validate_join_name(join_name)
+        return self._run_child_in(join_name, name, type, payload, options or EnqueueOptions())
+
+    def run_children_in(
+        self, join_name: str, children: Sequence[ChildTaskRequest]
+    ) -> dict[str, ChildOutcome]:
+        _validate_join_name(join_name)
+        return self._run_children_in(join_name, children)
+
+    def run_children_all_in(
+        self, join_name: str, children: Sequence[ChildTaskRequest]
+    ) -> dict[str, Json]:
+        _validate_join_name(join_name)
+        return self._run_children_all_in(join_name, children)
+
     def _as_batch_context(self) -> BatchHandlerContext:
         return BatchHandlerContext(
             self.task,
@@ -832,6 +877,15 @@ class AsyncHandlerContext:
     _cooldown: Callable[[str, int], Awaitable[datetime | None]] = field(
         default=_cooldown_unsupported, repr=False
     )
+    _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Awaitable[Json]] = field(
+        default=_named_joins_unsupported, repr=False
+    )
+    _run_children_in: Callable[
+        [str, Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]
+    ] = field(default=_named_joins_unsupported, repr=False)
+    _run_children_all_in: Callable[
+        [str, Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]
+    ] = field(default=_named_joins_unsupported, repr=False)
 
     @property
     def task_group(self) -> AsyncTaskGroupContext:
@@ -906,6 +960,26 @@ class AsyncHandlerContext:
 
     async def run_children_all(self, children: Sequence[ChildTaskRequest]) -> dict[str, Json]:
         return await self._run_children_all(children)
+
+    async def run_child_in(
+        self,
+        join_name: str,
+        name: str,
+        type: str,
+        payload: Json,
+        options: EnqueueOptions | None = None,
+    ) -> Json:
+        return await self._run_child_in(join_name, name, type, payload, options or EnqueueOptions())
+
+    async def run_children_in(
+        self, join_name: str, children: Sequence[ChildTaskRequest]
+    ) -> dict[str, ChildOutcome]:
+        return await self._run_children_in(join_name, children)
+
+    async def run_children_all_in(
+        self, join_name: str, children: Sequence[ChildTaskRequest]
+    ) -> dict[str, Json]:
+        return await self._run_children_all_in(join_name, children)
 
 
 @dataclass(frozen=True)

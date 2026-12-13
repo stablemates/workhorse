@@ -503,6 +503,21 @@ A `durable-script` fixture runs a handler through its handler context to a termi
 checks the stored rows after each part. The handler runs the operations of `script` in order. Each
 operation that has a `key` puts its value under that key in the result of the handler.
 
+An optional `joinName` on `runChild` or `runChildren` selects an ordered named join. Without it,
+the runner uses the earlier method. A `runChild` operation or a member of `runChildren` can set
+`budget` and `budgetCost`. `durable-named-child-joins` uses `calculate` in three joins with costs
+2, 3 and 4. The fixture checks the cost on each task and in its stored request fingerprint.
+`handlerVersion` selects the parent route. `childHandlerVersion` registers the child worker.
+Only an explicit `handlerVersion` on a named member selects its route. The first and third
+members use that route. The second has no version on the task or in the fingerprint.
+The first and third members set `cancelWithParent` to true. The second sets it to false.
+The fixture checks the policy on each edge and verifies that only true appears in the request.
+SDK A accepts an integer under `v1`, changes the contract and starts a set under `v2`.
+SDK B replays both joins and runs a third set with `allSuccess: true`. This option selects
+`runChildrenAllIn` and returns results by name. Each lookup uses the join name and the child
+name together. Three more scripts check that a return to an earlier join and a mix of named
+and unnamed calls in either order each fail without a retry.
+
 | Operation                | What the handler does                                                          |
 | ------------------------ | ------------------------------------------------------------------------------ |
 | `checkpoint`             | Saves `value` under `name`, with `input` if the operation has one.             |

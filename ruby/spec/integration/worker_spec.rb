@@ -659,6 +659,93 @@ RSpec.describe "Worker against PostgreSQL" do
     expect(versions.column_values(0)).to eq(%w[v1] * 3)
   end
 
+  %i[single set].each do |kind|
+    it "fails an unpinned parent on a named #{kind} join without creating children" do
+      parent_id = queue.enqueue("parent", {}, max_attempts: 5).task_id
+      child_type = "named.child.#{@queue_name}"
+      parent = worker.handle_versioned("parent", "parent-blue") do |_payload, context|
+        if kind == :single
+          context.run_child_in("estimate", "calculate", child_type, {}, handler_version: "calculate-green")
+        else
+          child = W::ChildTaskRequest.new(name: "calculate", task_type: child_type, payload: {})
+          context.run_children_in("estimate", [child])
+        end
+      end
+      expect(parent.run_once).to be(true)
+      row = status(parent_id)
+      expect([row["state"], row["attempt"].to_i]).to eq(["failed", 1])
+      expect(JSON.parse(row["error"])["name"]).to eq("Stablemates::Workhorse::ConflictError")
+      counts = @connection.exec_params(<<~SQL, [parent_id, child_type])
+        SELECT (SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = $1),
+               (SELECT count(*) FROM workhorse.task_dependency WHERE dependent_task_id = $1),
+               (SELECT count(*) FROM workhorse.task WHERE task_type = $2)
+      SQL
+      expect(counts.values.first).to eq(%w[0 0 0])
+    end
+  end
+
+  it "rejects a change to cancel_with_parent when it replays a named child" do
+    parent_id = queue.enqueue("parent", {}, handler_version: "parent-blue").task_id
+    selected = false
+    child = worker.handle_versioned("child", "calculate-green") { "done" }
+    parent = worker.handle_versioned("parent", "parent-blue") do |_payload, context|
+      context.run_child_in("estimate", "calculate", "child", {},
+        handler_version: "calculate-green", cancel_with_parent: selected)
+    end
+    expect(parent.run_once).to be(true)
+    expect(status(parent_id)["state"]).to eq("blocked")
+    expect(child.run_once).to be(true)
+    expect(status(parent_id)["state"]).to eq("ready")
+    selected = true
+    expect(parent.run_once).to be(true)
+    row = status(parent_id)
+    expect(row["state"]).to eq("failed")
+    expect(JSON.parse(row["error"])["name"]).to eq("Stablemates::Workhorse::ConflictError")
+  end
+
+  it "replays children with the same name under the contract of each named join" do
+    child_type = "named.child.#{@queue_name}"
+    child_queue = "#{@queue_name}-children"
+    budget = "named-join-budget"
+    version = W::TaskContractVersion.new(payload_schema: {"type" => "object", "required" => ["value"]})
+    queue.sync_contracts(child_type => W::TaskTypeContracts.new(current_version: "v1", versions: {"v1" => version}))
+    parent_id = queue.enqueue("parent", {}, max_attempts: 1, handler_version: "parent-blue").task_id
+    parent = worker.handle_versioned("parent", "parent-blue") do |_payload, context|
+      options = {
+        queue: child_queue, budget: budget, budget_cost: 2,
+        handler_version: "calculate-green", cancel_with_parent: true
+      }
+      request = W::ChildTaskRequest.new(name: "calculate", task_type: child_type, payload: {"value" => 1},
+        options: options)
+      first = context.run_children_all_in("estimate", [request])
+      second = context.run_child_in("confirm", "calculate", child_type, {"value" => 2},
+        queue: child_queue, budget: budget, budget_cost: 3, cancel_with_parent: false)
+      [first.fetch("calculate"), second]
+    end
+    child = W::Worker.new(@pool, queues: [child_queue], polling_only: true, disable_registry: true)
+      .handle_versioned(child_type, "calculate-green") { |payload| payload }
+    expect(parent.run_once).to be(true)
+    queue.sync_contracts(child_type => W::TaskTypeContracts.new(current_version: "v2", versions: {"v1" => version, "v2" => version}))
+    [child, parent, child, parent].each { |subject| expect(subject.run_once).to be(true) }
+    expect(status(parent_id)["state"]).to eq("succeeded")
+    expect(JSON.parse(status(parent_id)["result"])).to eq([{"value" => 1}, {"value" => 2}])
+    children = @connection.exec_params(<<~SQL, [parent_id])
+      SELECT task.contract_version, task.budget_name, task.budget_cost, task.handler_version,
+             child.cancel_with_parent, child.request_fingerprint
+      FROM workhorse.task_child child
+      JOIN workhorse.task task ON task.id = child.child_task_id
+      WHERE child.parent_task_id = $1
+      ORDER BY child.join_position
+    SQL
+    expect(children.values.map { |row| row.take(5) }).to eq([["v1", budget, "2", "calculate-green", "t"],
+      ["v2", budget, "3", nil, "f"]])
+    first_request, second_request = children.map { |row| JSON.parse(row.fetch("request_fingerprint")) }
+    expect(first_request).to include("handlerVersion" => "calculate-green", "cancelWithParent" => true, "budgetCost" => 2)
+    expect(second_request).to include("budgetCost" => 3)
+    expect(second_request).not_to have_key("handlerVersion")
+    expect(second_request).not_to have_key("cancelWithParent")
+  end
+
   it "replays children accepted under a contract version the task type no longer uses" do
     child_type = "upgraded.child.#{@queue_name}"
     version = W::TaskContractVersion.new(payload_schema: {"type" => "object", "required" => ["n"]})

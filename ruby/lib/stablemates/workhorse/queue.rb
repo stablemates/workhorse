@@ -389,8 +389,8 @@ module Stablemates
       # those loads across one child set. A request with no queue takes +stored_queue+ before the
       # queue of +parent+. Internal to the SDK.
       def serialize_child_request(parent, task_type, payload, options, contracts = {}, version: :current, # :nodoc:
-        stored_queue: nil)
-        request, input = child_input(parent, task_type, payload, stored_queue, **options)
+        stored_queue: nil, join_name: nil)
+        request, input = child_input(parent, task_type, payload, stored_queue, join_name, **options)
         key = (version == :current) ? request.task_type : [request.task_type, version]
         contract = contracts.fetch(key) do
           contracts[key] = if version != :current
@@ -407,17 +407,18 @@ module Stablemates
 
       # Checks a child request with no round trip. A child set checks every child with this before
       # its first contract read. Internal to the SDK.
-      def check_child_request(parent, task_type, payload, options) # :nodoc:
-        child_input(parent, task_type, payload, nil, **options)
-        nil
+      def check_child_request(parent, task_type, payload, options, join_name: nil) # :nodoc:
+        child_input(parent, task_type, payload, nil, join_name, **options).last
       end
 
       private
 
       # The request and the input of a child, without its contract stamp.
-      def child_input(parent, task_type, payload, stored_queue, cancel_with_parent: false, **options)
+      def child_input(parent, task_type, payload, stored_queue, join_name, cancel_with_parent: false, **options)
         request = PositionalRequest.build(task_type, payload, **options)
-        raise ArgumentError, "child tasks cannot specify a handler version" unless request.handler_version.nil?
+        if join_name.nil? && !request.handler_version.nil?
+          raise ArgumentError, "child tasks cannot specify a handler version"
+        end
         if request.idempotency || request.debounce || request.throttle || request.dependencies
           raise ArgumentError, "Child tasks cannot use coalescing or dependency enqueue options"
         end
@@ -428,6 +429,7 @@ module Stablemates
         # a longer type (ADR 0133).
         input = task_input(request, check_type: false)
         input["cancelWithParent"] = true if boolean(cancel_with_parent, "cancel_with_parent")
+        input["handlerVersion"] = Values.handler_version(request.handler_version) unless request.handler_version.nil?
         input["queue"] = stored_queue || parent.queue if request.queue.nil? || request.queue.empty?
         input["deadline"] = request.deadline && Values.timestamp(request.deadline, "deadline")
         apply_budget(input, request)

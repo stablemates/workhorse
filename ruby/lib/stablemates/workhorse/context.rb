@@ -282,34 +282,13 @@ module Stablemates
       # dependency options. Set +cancel_with_parent+ to request cancellation of this child when
       # the parent is explicitly canceled.
       def run_child(name, task_type, payload, cancel_with_parent: false, **enqueue_options)
-        child_name(name)
         enqueue_options[:cancel_with_parent] = cancel_with_parent
-        # The request is checked before the deferred tier read, as each child of a child set is.
-        @queue.check_child_request(@task, task_type, payload, enqueue_options)
-        durable!("child tasks")
-        build = lambda do |versions = {}|
-          canonical_json(@queue.serialize_child_request(@task, task_type, payload, enqueue_options, {},
-            **stored_child(versions, name)))
-        end
-        encoded = initial(build)
-        once(:run_child, name, encoded) do
-          live!(:run_child)
-          row = write(SqlCatalogue::CREATE_CHILD_V2, name, encoded)
-          row = replayed(row, encoded, build) { |accepted| write(SqlCatalogue::CREATE_CHILD_V2, name, accepted) }
-          status = row.fetch("status")
-          case status
-          when "stale" then raise LeaseLostError.new(@task.id, :run_child)
-          when "conflict" then raise ConflictError.new(:run_child, name, stored_name: row["stored_child_name"])
-          when "limit_exceeded" then raise LimitExceededError.new(:run_child, name)
-          when "created", "completed"
-            processed(status == "created" && :suspended_for_child) do
-              log(:info, "workhorse.task.child_processed", "Child task processed",
-                "workhorse.child.name" => name, "workhorse.child.status" => status)
-            end
-            Values.parse_json(row["result"])
-          else raise UnexpectedStatusError.new(:run_child, status)
-          end
-        end
+        run_single_child(nil, name, task_type, payload, enqueue_options)
+      end
+
+      def run_child_in(join_name, name, task_type, payload, cancel_with_parent: false, **enqueue_options)
+        enqueue_options[:cancel_with_parent] = cancel_with_parent
+        run_single_child(checked_join_name(join_name), name, task_type, payload, enqueue_options)
       end
 
       # Creates the ChildTaskRequest +children+ together and returns each one's ChildOutcome by
@@ -319,6 +298,14 @@ module Stablemates
       # Creates the ChildTaskRequest +children+ together and returns each one's result by name once
       # all of them succeed.
       def run_children_all(children) = run_child_set(children, "all_success")
+
+      def run_children_in(join_name, children)
+        run_child_set(children, "settled", checked_join_name(join_name))
+      end
+
+      def run_children_all_in(join_name, children)
+        run_child_set(children, "all_success", checked_join_name(join_name))
+      end
 
       # The progress this task reported last, as TaskProgress, or nil.
       def get_progress
@@ -521,41 +508,76 @@ module Stablemates
         end
       end
 
-      def run_child_set(children, mode)
+      def run_single_child(join_name, name, task_type, payload, enqueue_options)
+        child_name(name)
+        input = @queue.check_child_request(@task, task_type, payload, enqueue_options, join_name: join_name)
+        build = lambda do |versions = {}|
+          canonical_json(@queue.serialize_child_request(@task, task_type, payload, enqueue_options, {},
+            join_name: join_name, **stored_child(versions, name)))
+        end
+        child_once(join_name, name, :single, input, build) do |encoded|
+          live!(:run_child)
+          row = replayed(join_name, encoded, build) do |request|
+            if join_name
+              write(SqlCatalogue::CREATE_CHILD_V3, name, request, join_name)
+            else
+              write(SqlCatalogue::CREATE_CHILD_V2, name, request)
+            end
+          end
+          status = row.fetch("status")
+          case status
+          when "stale" then raise LeaseLostError.new(@task.id, :run_child)
+          when "conflict" then raise ConflictError.new(:run_child, name, stored_name: row["stored_child_name"])
+          when "limit_exceeded" then raise LimitExceededError.new(:run_child, name)
+          when "result_too_large" then raise child_result_limit_error(row)
+          when "created", "completed"
+            processed(status == "created" && :suspended_for_child) do
+              log(:info, "workhorse.task.child_processed", "Child task processed",
+                "workhorse.child.name" => name, "workhorse.child.status" => status)
+            end
+            Values.parse_json(row["result"])
+          else raise UnexpectedStatusError.new(:run_child, status)
+          end
+        end
+      end
+
+      def run_child_set(children, mode, join_name = nil)
         raise ArgumentError, "children must be an Array of ChildTaskRequest" unless
           children.is_a?(Array) && children.all?(ChildTaskRequest)
+        raise ArgumentError, "a named join must contain at least one child" if join_name && children.empty?
         raise LimitExceededError.new(:run_children, "child set") if children.length > MAX_CHILDREN
 
         children.each { |child| child_name(child.name) }
         raise ArgumentError, "child names must be unique" unless children.map(&:name).uniq.length == children.length
 
         # Every child is checked before the deferred tier read and the first contract read.
-        children.each { |child| @queue.check_child_request(@task, child.task_type, child.payload, child.options) }
-        durable!("child tasks")
+        inputs = children.map do |child|
+          [child.name, @queue.check_child_request(@task, child.task_type, child.payload, child.options, join_name: join_name)]
+        end
 
         build = lambda do |versions = {}|
           contracts = {}
           canonical_json(children.map do |child|
             {"name" => child.name,
              "request" => @queue.serialize_child_request(@task, child.task_type, child.payload, child.options,
-               contracts, **stored_child(versions, child.name))}
+               contracts, join_name: join_name, **stored_child(versions, child.name))}
           end)
         end
-        encoded = initial(build)
-        once(:run_children, :set, "#{mode}:#{encoded}", "child set") do
+        child_once(join_name, nil, mode, inputs, build) do |encoded|
           live!(:run_children)
-          row = write(SqlCatalogue::CREATE_CHILDREN_V2, encoded, mode)
-          row = replayed(row, encoded, build) { |accepted| write(SqlCatalogue::CREATE_CHILDREN_V2, accepted, mode) }
+          row = replayed(join_name, encoded, build) do |request|
+            if join_name
+              write(SqlCatalogue::CREATE_CHILDREN_V3, request, mode, join_name)
+            else
+              write(SqlCatalogue::CREATE_CHILDREN_V2, request, mode)
+            end
+          end
           status = row.fetch("status")
           case status
           when "stale" then raise LeaseLostError.new(@task.id, :run_children)
           when "conflict" then raise ConflictError.new(:run_children, "child set")
-          # The set has at most MAX_CHILDREN children, which the check above proves, so the limit
-          # is the second child set of this activation.
           when "limit_exceeded" then raise LimitExceededError.new(:run_children, "child set")
-          when "result_too_large"
-            raise ChildResultLimitExceededError.new(Values.parse_integer(row["result_bytes"]).to_i,
-              Values.parse_integer(row["result_limit_bytes"]).to_i)
+          when "result_too_large" then raise child_result_limit_error(row)
           when "created", "completed"
             processed(status == "created" && :suspended_for_child) do
               log(:info, "workhorse.task.child_processed", "Child set processed",
@@ -567,13 +589,33 @@ module Stablemates
         end
       end
 
+      def child_once(join_name, name, mode, inputs, build)
+        kind = name ? :run_child : :run_children
+        if join_name
+          identity = canonical_json([join_name, name, mode, inputs])
+          once(kind, :named, identity, name || "child set", scope: :named_join) do
+            durable!("child tasks")
+            yield(initial(join_name, build))
+          end
+        else
+          durable!("child tasks")
+          encoded = initial(nil, build)
+          once(kind, name || :set, [mode, encoded], name || "child set") { yield(encoded) }
+        end
+      end
+
+      def child_result_limit_error(row)
+        ChildResultLimitExceededError.new(Values.parse_integer(row["result_bytes"]).to_i,
+          Values.parse_integer(row["result_limit_bytes"]).to_i)
+      end
+
       # Builds the child request under the current contracts. A replayed request that the current
       # contracts reject builds again with each existing child at the version it was created under;
       # PostgreSQL still rejects a request that differs from the accepted one.
-      def initial(build)
+      def initial(join_name, build)
         build.call
       rescue ContractValidationError => e
-        versions = accepted_contract_versions
+        versions = accepted_contract_versions(join_name)
         raise if versions.empty?
 
         begin
@@ -587,10 +629,11 @@ module Stablemates
       # included. After a contract change, a +conflict+ retries once with each existing child
       # stamped with the contract version it was created under. +build+ renders the request from a
       # map of child name to version and queue.
-      def replayed(row, encoded, build)
+      def replayed(join_name, encoded, build)
+        row = yield(encoded)
         return row unless row.fetch("status") == "conflict"
 
-        versions = accepted_contract_versions
+        versions = accepted_contract_versions(join_name)
         return row if versions.empty?
 
         accepted = begin
@@ -602,8 +645,12 @@ module Stablemates
       end
 
       # The contract version and the queue of each child this task created, by child name.
-      def accepted_contract_versions
-        edges = @executor.rows(SqlCatalogue::TASK_CHILD, [@task.id, MAX_CHILDREN + 1])
+      def accepted_contract_versions(join_name)
+        edges = if join_name
+          @executor.rows(SqlCatalogue::TASK_CHILD_IN, [@task.id, join_name])
+        else
+          @executor.rows(SqlCatalogue::TASK_CHILD, [@task.id, MAX_CHILDREN + 1])
+        end
         edges.select { |edge| edge.fetch("parent_task_id") == @task.id }.to_h do |edge|
           task = @executor.rows(SqlCatalogue::GET_TASK, [edge.fetch("child_task_id")]).first
           [edge.fetch("child_name"), [task&.fetch("contract_version"), task&.fetch("queue_name")]]
@@ -634,20 +681,19 @@ module Stablemates
       # +request+ receives the running call's result or error; a different request conflicts.
       # +overlap+, when given, receives the running call's request and raises in place of that
       # comparison.
-      def once(kind, name, request = nil, conflict_name = name, overlap: nil, permitted: false)
+      def once(kind, name, request = nil, conflict_name = name, overlap: nil, permitted: false, scope: kind)
         future = nil
         running = @calls_lock.synchronize do
-          current = @calls[kind][name]
+          current = @calls[scope][name]
           if current.nil?
             future = Concurrent::Promises.resolvable_future
-            @calls[kind][name] = [request, permitted, future]
+            @calls[scope][name] = [request, permitted, future]
             nil
           else
             if overlap
               overlap.call(current[0])
             elsif current[0] != request
-              # A task holds one child set, so a second set in the same activation is a limit.
-              raise LimitExceededError.new(:run_children, "child set") if kind == :run_children
+              raise LimitExceededError.new(:run_children, "child set") if kind == :run_children && name == :set
 
               raise ConflictError.new(kind, conflict_name)
             end
@@ -671,7 +717,7 @@ module Stablemates
           raise
         ensure
           future.reject(CancelledError.new(:requested)) unless future.resolved?
-          @calls_lock.synchronize { @calls[kind].delete(name) if @calls[kind][name]&.last.equal?(future) }
+          @calls_lock.synchronize { @calls[scope].delete(name) if @calls[scope][name]&.last.equal?(future) }
           @gate.notify if kind == :checkpoint
         end
       end
@@ -811,6 +857,15 @@ module Stablemates
       end
 
       def child_name(name) = durable_name(name, "child")
+
+      def checked_join_name(value)
+        name = value.encode(Encoding::UTF_8) if value.is_a?(String)
+        return name if name&.valid_encoding? && name.length.between?(1, 200) && !name.include?("\0")
+
+        raise ArgumentError, "join name must contain between 1 and 200 characters without NUL"
+      rescue EncodingError
+        raise ArgumentError, "join name must be valid Unicode"
+      end
 
       # PostgreSQL accepts a checkpoint, wait, or child name of 1 to 200 characters. Checking it before
       # the tier check keeps an invalid name from running a block or any statement.

@@ -82,24 +82,33 @@ final class DurableScript {
       Map<String, Worker> workers = new LinkedHashMap<>();
       workers.put(
           "task",
-          worker(taskPool, "runtime-" + id, "jvm-" + id)
-              .handle(taskType, Object.class, handler)
-              .build());
+          worker(
+              taskPool,
+              "runtime-" + id,
+              "jvm-" + id,
+              taskType,
+              (String) fixture.get("handlerVersion"),
+              handler));
       Handler<Object> child = (context, payload) -> Map.of("echo", payload);
+      String childType = String.valueOf(fixture.get("childTaskType"));
+      String childVersion = (String) fixture.get("childHandlerVersion");
       if (fixture.get("childQueue") instanceof String childQueue) {
         workers.put(
             "child",
-            worker(childPool, childQueue, "jvm-" + id + "-children")
-                .handle(String.valueOf(fixture.get("childTaskType")), Object.class, child)
-                .build());
+            worker(
+                childPool, childQueue, "jvm-" + id + "-children", childType, childVersion, child));
       }
       // A child with secondQueue goes to secondChildQueue, so one child of a set can end first.
       if (fixture.get("secondChildQueue") instanceof String secondChildQueue) {
         workers.put(
             "secondChild",
-            worker(secondChildPool, secondChildQueue, "jvm-" + id + "-second-children")
-                .handle(String.valueOf(fixture.get("childTaskType")), Object.class, child)
-                .build());
+            worker(
+                secondChildPool,
+                secondChildQueue,
+                "jvm-" + id + "-second-children",
+                childType,
+                childVersion,
+                child));
       }
       for (int index = 0; index < steps.size(); index++) {
         Map<String, @Nullable Object> step = steps.get(index);
@@ -135,14 +144,24 @@ final class DurableScript {
     }
   }
 
-  private static Worker.Builder worker(Intercept pool, String queue, String workerId) {
-    return Worker.builder(pool)
-        .queues(queue)
-        .workerName(workerId)
-        .concurrency(1)
-        .pollingOnly(true)
-        .disableRegistry(true)
-        .pollInterval(Duration.ofMillis(5));
+  private static Worker worker(
+      Intercept pool,
+      String queue,
+      String workerName,
+      String taskType,
+      @Nullable String version,
+      Handler<Object> handler) {
+    Worker.Builder builder =
+        Worker.builder(pool)
+            .queues(queue)
+            .workerName(workerName)
+            .concurrency(1)
+            .pollingOnly(true)
+            .disableRegistry(true)
+            .pollInterval(Duration.ofMillis(5));
+    return version == null
+        ? builder.handle(taskType, Object.class, handler).build()
+        : builder.handleVersioned(taskType, version, Object.class, handler).build();
   }
 
   @SuppressWarnings("unchecked")
@@ -200,7 +219,10 @@ final class DurableScript {
           .enqueue(
               taskType,
               payload,
-              EnqueueOptions.builder().queue("runtime-" + fixture.get("id")).build())
+              EnqueueOptions.builder()
+                  .queue("runtime-" + fixture.get("id"))
+                  .handlerVersion((String) fixture.get("handlerVersion"))
+                  .build())
           .taskId();
     }
   }
@@ -367,15 +389,18 @@ final class DurableScript {
       case "waitForHuman" ->
           context.waitForHuman(name, operation.get("context"), Object.class, null);
       case "runChild" -> {
-        EnqueueOptions.Builder options = EnqueueOptions.builder().queue(childQueue);
+        EnqueueOptions.Builder options = childOptions(operation).queue(childQueue);
         if (operation.get("deadlineField") != null) {
           options.deadline(payloadTime(payload, operation.get("deadlineField")));
         }
         if (operation.get("runAtField") != null) {
           options.runAt(payloadTime(payload, operation.get("runAtField")));
         }
-        yield context.runChild(
-            name, childType, operation.get("payload"), options.build(), Object.class);
+        yield operation.get("joinName") instanceof String joinName
+            ? context.runChildIn(
+                joinName, name, childType, operation.get("payload"), options.build(), Object.class)
+            : context.runChild(
+                name, childType, operation.get("payload"), options.build(), Object.class);
       }
       case "runChildren" -> {
         List<ChildRequest> requests = new ArrayList<>();
@@ -386,15 +411,24 @@ final class DurableScript {
                   String.valueOf(request.get("name")),
                   childType,
                   request.get("payload"),
-                  EnqueueOptions.builder()
+                  childOptions(request)
                       .queue(
                           Boolean.TRUE.equals(request.get("secondQueue"))
                               ? secondChildQueue
                               : childQueue)
                       .build()));
         }
+        if (operation.get("joinName") instanceof String joinName
+            && Boolean.TRUE.equals(operation.get("allSuccess"))) {
+          var results = context.runChildrenAllIn(joinName, requests);
+          returnedSuspendingCalls.incrementAndGet();
+          yield results;
+        }
         Map<String, @Nullable Object> outcomes = new LinkedHashMap<>();
-        Map<String, ChildOutcome> joined = context.runChildren(requests);
+        Map<String, ChildOutcome> joined =
+            operation.get("joinName") instanceof String joinName
+                ? context.runChildrenIn(joinName, requests)
+                : context.runChildren(requests);
         // The set join counts as returned before the runner reads its outcomes, so a wrong value
         // still counts.
         returnedSuspendingCalls.incrementAndGet();
@@ -416,6 +450,14 @@ final class DurableScript {
               context);
       default -> throw new Failure("unknown durable-script operation " + operation.get("op"));
     };
+  }
+
+  private static EnqueueOptions.Builder childOptions(Map<String, @Nullable Object> request) {
+    return EnqueueOptions.builder()
+        .handlerVersion((String) request.get("handlerVersion"))
+        .cancelWithParent(Boolean.TRUE.equals(request.get("cancelWithParent")))
+        .budget((String) request.get("budget"))
+        .budgetCost(Runner.intValue(request.get("budgetCost")));
   }
 
   /**

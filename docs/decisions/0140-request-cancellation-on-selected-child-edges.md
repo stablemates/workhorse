@@ -35,7 +35,8 @@ of other children. A group does not gain members. A child retry keeps its edge.
 The policy does not change the [budget cost](0136-charge-the-full-cost-of-a-named-budget-at-claim.md)
 of a child. Replay checks both the normalized cost and the policy.
 The [handler version](0139-route-tasks-by-handler-version.md) of a parent stays on the parent.
-A child cannot set or inherit it. A worker needs no matching version to deliver a cancellation.
+A child cannot inherit it. As amended by [ADR 0142](0142-replay-named-child-joins-in-order.md),
+only a named join member can set its own version. Delivery needs no matching version.
 Delivery does not claim a task or charge its budget.
 
 Selection uses the policy and `joined_at` of each edge, not the number of joins on the parent.

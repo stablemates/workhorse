@@ -173,7 +173,7 @@ public abstract class HandlerContext
     public Task<T> RunChildAsync<TPayload, T>(string name, string taskType, TPayload payload, EnqueueOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return RunChildCoreAsync<TPayload, T>(name, taskType, payload, options);
+        return RunChildCoreAsync<TPayload, T>(null, name, taskType, payload, options);
     }
 
     /// <summary>
@@ -181,14 +181,40 @@ public abstract class HandlerContext
     /// all of them settle.
     /// </summary>
     public Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenAsync(IReadOnlyList<ChildRequest> children) =>
-        RunChildrenCoreAsync(children);
+        RunChildrenCoreAsync(null, children);
 
     /// <summary>
     /// Creates at most 100 children together, and returns the result of each one by child name once
     /// all of them succeed.
     /// </summary>
     public Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllAsync(IReadOnlyList<ChildRequest> children) =>
-        RunChildrenAllCoreAsync(children);
+        RunChildrenAllCoreAsync(null, children);
+
+    /// <summary>
+    /// Like <see cref="RunChildAsync{TPayload, T}"/>, in a named join. Use 1 to 200 characters for
+    /// each join name. Replay named joins in order. Do not mix them with unnamed joins. A task can
+    /// create at most 100 children across all joins. Child names must be unique within each join.
+    /// </summary>
+    public Task<T> RunChildInAsync<TPayload, T>(string joinName, string name, string taskType, TPayload payload, EnqueueOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(joinName);
+        ArgumentNullException.ThrowIfNull(options);
+        return RunChildCoreAsync<TPayload, T>(joinName, name, taskType, payload, options);
+    }
+
+    /// <summary>Like <see cref="RunChildrenAsync"/>, for a nonempty set in a named join.</summary>
+    public Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenInAsync(string joinName, IReadOnlyList<ChildRequest> children)
+    {
+        ArgumentNullException.ThrowIfNull(joinName);
+        return RunChildrenCoreAsync(joinName, children);
+    }
+
+    /// <summary>Like <see cref="RunChildrenAllAsync"/>, for a nonempty set in a named join.</summary>
+    public Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllInAsync(string joinName, IReadOnlyList<ChildRequest> children)
+    {
+        ArgumentNullException.ThrowIfNull(joinName);
+        return RunChildrenAllCoreAsync(joinName, children);
+    }
 
     /// <summary>The progress that this task reported last, or <c>null</c>.</summary>
     public Task<TaskProgress?> GetProgressAsync() => GetProgressCoreAsync();
@@ -222,11 +248,11 @@ public abstract class HandlerContext
 
     private protected abstract Task<T> WaitForHumanCoreAsync<TContext, T>(string name, TContext context, TimeSpan? timeout);
 
-    private protected abstract Task<T> RunChildCoreAsync<TPayload, T>(string name, string taskType, TPayload payload, EnqueueOptions options);
+    private protected abstract Task<T> RunChildCoreAsync<TPayload, T>(string? joinName, string name, string taskType, TPayload payload, EnqueueOptions options);
 
-    private protected abstract Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenCoreAsync(IReadOnlyList<ChildRequest> children);
+    private protected abstract Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenCoreAsync(string? joinName, IReadOnlyList<ChildRequest> children);
 
-    private protected abstract Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllCoreAsync(IReadOnlyList<ChildRequest> children);
+    private protected abstract Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllCoreAsync(string? joinName, IReadOnlyList<ChildRequest> children);
 
     private protected abstract Task<TaskProgress?> GetProgressCoreAsync();
 

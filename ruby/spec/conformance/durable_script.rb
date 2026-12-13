@@ -89,7 +89,8 @@ module Conformance
         return rows.first.first
       end
       payload = @fixture.key?("payloadSql") ? JSON.parse(connection.exec(@fixture["payloadSql"]).getvalue(0, 0)) : {}
-      W::Queue.new(connection).enqueue(@fixture["taskType"], payload, queue: queue_name).task_id
+      W::Queue.new(connection).enqueue(@fixture["taskType"], payload, queue: queue_name,
+        handler_version: @fixture["handlerVersion"]).task_id
     end
 
     def with_pool
@@ -99,18 +100,25 @@ module Conformance
       pool&.shutdown(&:close)
     end
 
+    def register_handler(worker, task_type, version, &handler)
+      return worker.handle(task_type, &handler) if version.nil?
+
+      worker.handle_versioned(task_type, version, &handler)
+    end
+
     def task_worker(pool)
-      W::Worker.new(pool, queues: [queue_name], worker_name: "ruby-#{@fixture["id"]}", concurrency: 1,
-        polling_only: true, disable_registry: true, poll_interval: 0.005).handle(@fixture["taskType"]) do |payload, context|
+      worker = W::Worker.new(pool, queues: [queue_name], worker_name: "ruby-#{@fixture["id"]}", concurrency: 1,
+        polling_only: true, disable_registry: true, poll_interval: 0.005)
+      register_handler(worker, @fixture["taskType"], @fixture["handlerVersion"]) do |payload, context|
         run_script(payload, context)
       end
     end
 
     # A child with secondQueue goes to secondChildQueue, so one child of a set can end before the other.
     def child_worker(pool, field, suffix)
-      W::Worker.new(pool, queues: [@fixture[field]], worker_name: "ruby-#{@fixture["id"]}-#{suffix}",
+      worker = W::Worker.new(pool, queues: [@fixture[field]], worker_name: "ruby-#{@fixture["id"]}-#{suffix}",
         concurrency: 1, polling_only: true, disable_registry: true, poll_interval: 0.005)
-        .handle(@fixture["childTaskType"]) { |payload| {"echo" => payload} }
+      register_handler(worker, @fixture["childTaskType"], @fixture["childHandlerVersion"]) { |payload| {"echo" => payload} }
     end
 
     def run_step(connection, workers, task_id, step, where)
@@ -178,7 +186,11 @@ module Conformance
     end
 
     def child_options(operation, payload)
-      options = {queue: @fixture["childQueue"]}
+      options = {queue: @fixture[operation["secondQueue"] ? "secondChildQueue" : "childQueue"]}
+      options[:handler_version] = operation["handlerVersion"] if operation.key?("handlerVersion")
+      options[:cancel_with_parent] = operation["cancelWithParent"] if operation.key?("cancelWithParent")
+      options[:budget] = operation["budget"] if operation.key?("budget")
+      options[:budget_cost] = operation["budgetCost"] if operation.key?("budgetCost")
       options[:deadline] = payload_time(payload, operation["deadlineField"]) if operation.key?("deadlineField")
       options[:run_at] = payload_time(payload, operation["runAtField"]) if operation.key?("runAtField")
       options
@@ -214,15 +226,28 @@ module Conformance
       when "waitForSignal" then context.wait_for_signal(operation["name"])
       when "waitForHuman" then context.wait_for_human(operation["name"], operation["context"])
       when "runChild"
-        context.run_child(operation["name"], @fixture["childTaskType"], operation["payload"],
-          **child_options(operation, payload))
+        arguments = [operation["name"], @fixture["childTaskType"], operation["payload"]]
+        options = child_options(operation, payload)
+        if operation.key?("joinName")
+          context.run_child_in(operation["joinName"], *arguments, **options)
+        else
+          context.run_child(*arguments, **options)
+        end
       when "runChildren"
         requests = operation["children"].map do |child|
           W::ChildTaskRequest.new(name: child["name"], task_type: @fixture["childTaskType"],
-            payload: child["payload"],
-            options: {queue: @fixture[child["secondQueue"] ? "secondChildQueue" : "childQueue"]})
+            payload: child["payload"], options: child_options(child, payload))
         end
-        joined = context.run_children(requests)
+        if operation["allSuccess"]
+          results = context.run_children_all_in(operation.fetch("joinName"), requests)
+          @counters.add(:returned_suspending_calls)
+          return results
+        end
+        joined = if operation.key?("joinName")
+          context.run_children_in(operation["joinName"], requests)
+        else
+          context.run_children(requests)
+        end
         # The set join counts as returned before the runner reads its outcomes, so a wrong value still counts.
         @counters.add(:returned_suspending_calls)
         joined.to_h do |name, outcome|

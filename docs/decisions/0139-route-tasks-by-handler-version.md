@@ -38,7 +38,9 @@ null for a task without a version. A retry, recovery after worker death, a depen
 a wait and a resume keep the row's route. Redrive copies the version to the new task, even if
 the queue changed tier. A redrive cannot select a replacement version.
 
-There is no inheritance. A child, group member, group callback or scheduled task has its own
+As amended by [ADR 0142](0142-replay-named-child-joins-in-order.md), a named child join can
+set each member's version independently. There is no inheritance.
+An unnamed child, group member, group callback or scheduled task has its own
 handler. These enqueue paths do not accept a handler version. Neither debounce nor throttle
 accepts a version. Do not replace or suppress one version with another under the same key. A
 direct enqueue with dependencies can set a version. Its prerequisites keep their own routes.
@@ -72,7 +74,7 @@ Migration 0126 adds nullable columns. Migration 0127 validates the checks and bu
 indexes concurrently. Each ready row now has one extra ready index entry. Each live task with a
 version also has a backlog index entry. Migration 0128 checks that all four ready indexes and
 both backlog indexes are valid and ready. It activates the enqueue and claim changes together.
-The migration number is one more than the schema version. The SDK floor is schema 127.
+The migration number is one more than the schema version. Handler routing requires schema 127.
 SQL protocol 5 does not change. Do not enable producers before
 the migration finishes. Do not roll the schema back under a live producer.
 

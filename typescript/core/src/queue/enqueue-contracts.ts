@@ -929,7 +929,7 @@ interface TaskAcceptance {
   sensitiveResultKeys: readonly string[];
 }
 
-interface SerializedTaskAcceptance {
+export interface SerializedTaskAcceptance {
   acceptance: TaskAcceptance;
   serializedPayload: string;
 }

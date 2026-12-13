@@ -737,6 +737,40 @@
         "stored_child_name": "text"
       }
     },
+    "create_child_v3": {
+      "arguments": ["uuid", "text", "bigint", "text", "jsonb", "text"],
+      "argumentNames": [
+        "p_parent_task_id",
+        "p_worker_id",
+        "p_fence_token",
+        "p_child_name",
+        "p_request",
+        "p_join_name"
+      ],
+      "returnsColumnOrder": [
+        "status",
+        "child_task_id",
+        "child_type",
+        "created_at",
+        "joined_at",
+        "result",
+        "stored_child_name",
+        "result_bytes",
+        "result_limit_bytes"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "child_task_id": "uuid",
+        "child_type": "text",
+        "created_at": "timestamptz",
+        "joined_at": "timestamptz",
+        "result": "jsonb",
+        "result_bytes": "integer",
+        "result_limit_bytes": "integer",
+        "status": "text",
+        "stored_child_name": "text"
+      }
+    },
     "create_children_v1": {
       "arguments": ["uuid", "text", "bigint", "jsonb", "text"],
       "argumentNames": ["p_parent_task_id", "p_worker_id", "p_fence_token", "p_children", "p_mode"],
@@ -753,6 +787,26 @@
     "create_children_v2": {
       "arguments": ["uuid", "text", "bigint", "jsonb", "text"],
       "argumentNames": ["p_parent_task_id", "p_worker_id", "p_fence_token", "p_children", "p_mode"],
+      "returnsColumnOrder": ["status", "children", "results", "result_bytes", "result_limit_bytes"],
+      "returns": "table",
+      "returnsColumns": {
+        "children": "jsonb",
+        "result_bytes": "integer",
+        "result_limit_bytes": "integer",
+        "results": "jsonb",
+        "status": "text"
+      }
+    },
+    "create_children_v3": {
+      "arguments": ["uuid", "text", "bigint", "jsonb", "text", "text"],
+      "argumentNames": [
+        "p_parent_task_id",
+        "p_worker_id",
+        "p_fence_token",
+        "p_children",
+        "p_mode",
+        "p_join_name"
+      ],
       "returnsColumnOrder": ["status", "children", "results", "result_bytes", "result_limit_bytes"],
       "returns": "table",
       "returnsColumns": {
@@ -3864,7 +3918,9 @@
         "child_name": "text",
         "child_task_id": "uuid",
         "created_at": "timestamptz",
+        "join_name": "text",
         "joined_at": "timestamptz",
+        "member_name": "text",
         "parent_task_id": "uuid"
       }
     },
@@ -4081,6 +4137,7 @@
       "check_budget_burst_internal_v1",
       "check_handler_versions_internal_v1",
       "child_budget_identity_internal_v1",
+      "child_lineage_name_internal_v1",
       "claim_one_v1",
       "claim_policy_batch_v1",
       "claim_policy_batch_v2",
@@ -4150,6 +4207,7 @@
       "history_retention_complete_v1",
       "idempotency_instant_v1",
       "idempotency_key_hash_v1",
+      "join_children_internal_v1",
       "keep_terminal_hold_ends_internal_v1",
       "listed_task_group_outcomes_internal_v1",
       "lock_enqueue_prerequisites_internal_v1",

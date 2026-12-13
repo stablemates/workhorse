@@ -934,6 +934,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "cancel children that opt in when the parent is canceled",
     kind: "additive",
   },
+  {
+    fromVersion: 129,
+    toVersion: 130,
+    file: "0131-join-named-children-in-sequence.sql",
+    description: "join named children in sequence",
+    kind: "additive",
+  },
+  {
+    fromVersion: 130,
+    toVersion: 131,
+    file: "0132-validate-named-child-joins.sql",
+    description: "validate named child joins",
+    kind: "additive",
+  },
 ];
 
 /**

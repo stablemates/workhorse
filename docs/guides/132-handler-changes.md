@@ -101,11 +101,12 @@ not change the version of a stored task. A child does not inherit its parent's v
 <details>
 <summary>Reference: handler versions</summary>
 
-| Setting                                                  | Rule                                                                                                             |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `handlerVersion`                                         | An exact string of 1 through 256 UTF-8 bytes without NUL. Use it on a direct enqueue or on a request in a batch. |
-| `handleVersioned` or `handleBatch` with `handlerVersion` | One version per type and at most 100 versioned types per worker.                                                 |
-| Other enqueue paths                                      | Children, groups, callbacks, schedules, debounce and throttle do not accept a version.                           |
+| Setting                                                             | Rule                                                                                                             |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `handlerVersion`                                                    | An exact string of 1 through 256 UTF-8 bytes without NUL. Use it on a direct enqueue or on a request in a batch. |
+| `handleVersioned` or `handleBatch` with `handlerVersion`            | One version per type and at most 100 versioned types per worker.                                                 |
+| [Named child joins](170-child-tasks.md#run-child-joins-in-sequence) | The parent needs a version. Each member can set its own version.                                                 |
+| Other enqueue paths                                                 | Unnamed children, groups, callbacks, schedules, debounce and throttle do not accept a version.                   |
 
 More detail: [Handler versions](../decisions/0139-route-tasks-by-handler-version.md#decision).
 

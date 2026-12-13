@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 129;
-  public static final int MAXIMUM_SCHEMA_VERSION = 129;
+  public static final int MINIMUM_SCHEMA_VERSION = 130;
+  public static final int MAXIMUM_SCHEMA_VERSION = 131;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -165,6 +165,14 @@ public final class SqlCatalogue {
           5,
           new int[] {1, 2, 3, 4, 5});
 
+  /** {@code create_child_v3} (protocol). */
+  public static final Statement CREATE_CHILD_V3 =
+      new Statement(
+          "create_child_v3",
+          "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3(?::uuid, ?::text, ?::bigint, ?::text, ?::jsonb, ?::text)",
+          6,
+          new int[] {1, 2, 3, 4, 5, 6});
+
   /** {@code create_children_v1} (protocol). */
   public static final Statement CREATE_CHILDREN_V1 =
       new Statement(
@@ -180,6 +188,14 @@ public final class SqlCatalogue {
           "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2(?::uuid, ?::text, ?::bigint, ?::jsonb, ?::text)",
           5,
           new int[] {1, 2, 3, 4, 5});
+
+  /** {@code create_children_v3} (protocol). */
+  public static final Statement CREATE_CHILDREN_V3 =
+      new Statement(
+          "create_children_v3",
+          "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3(?::uuid, ?::text, ?::bigint, ?::jsonb, ?::text, ?::text)",
+          6,
+          new int[] {1, 2, 3, 4, 5, 6});
 
   /** {@code dashboard_human_wait_v1} (protocol). */
   public static final Statement DASHBOARD_HUMAN_WAIT_V1 =
@@ -921,9 +937,17 @@ public final class SqlCatalogue {
   public static final Statement TASK_CHILD =
       new Statement(
           "task_child",
-          "SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.task_child edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = ?::uuid OR edge.child_task_id = ?::uuid\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT ?::integer",
+          "SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.dashboard_task_child_v1 edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = ?::uuid OR edge.child_task_id = ?::uuid\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT ?::integer",
           2,
           new int[] {1, 1, 2});
+
+  /** {@code task_child_in} (internal). */
+  public static final Statement TASK_CHILD_IN =
+      new Statement(
+          "task_child_in",
+          "SELECT edge.parent_task_id, edge.child_task_id, edge.member_name AS child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.task_child edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = ?::uuid AND edge.join_name = ?::text\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT 100",
+          2,
+          new int[] {1, 2});
 
   /** {@code redact_top_level_keys_v1} (internal). */
   public static final Statement REDACT_TOP_LEVEL_KEYS_V1 =
@@ -1571,8 +1595,10 @@ public final class SqlCatalogue {
           COMPLETE_V1,
           CREATE_CHILD_V1,
           CREATE_CHILD_V2,
+          CREATE_CHILD_V3,
           CREATE_CHILDREN_V1,
           CREATE_CHILDREN_V2,
+          CREATE_CHILDREN_V3,
           DASHBOARD_HUMAN_WAIT_V1,
           DASHBOARD_SIGNAL_WAIT_V1,
           DEREGISTER_WORKER_V1,
@@ -1666,6 +1692,7 @@ public final class SqlCatalogue {
           REDRIVE_LINEAGE_V1,
           TASK_DEPENDENCY,
           TASK_CHILD,
+          TASK_CHILD_IN,
           REDACT_TOP_LEVEL_KEYS_V1,
           PROMOTE_V1__QUEUE_ADMINISTRATION,
           SET_QUEUE_PAUSED_V1,

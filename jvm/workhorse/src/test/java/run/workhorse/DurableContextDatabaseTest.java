@@ -72,10 +72,10 @@ class DurableContextDatabaseTest {
     return worker("jvm-durable-worker");
   }
 
-  private Worker.Builder worker(String workerId) {
+  private Worker.Builder worker(String workerName) {
     return Worker.builder(dataSource)
         .queues(queueName)
-        .workerName(workerId)
+        .workerName(workerName)
         .pollingOnly(true)
         .pollInterval(Duration.ofMillis(10))
         .disableRegistry(true);
@@ -948,6 +948,25 @@ class DurableContextDatabaseTest {
                               ctx.runChild(
                                   "", "child", null, EnqueueOptions.defaults(), Object.class),
                           () ->
+                              ctx.runChildIn(
+                                  "",
+                                  "one",
+                                  "child",
+                                  null,
+                                  EnqueueOptions.defaults(),
+                                  Object.class),
+                          () ->
+                              ctx.runChildrenIn(
+                                  tooLong, List.of(ChildRequest.of("one", "child", null))),
+                          () -> ctx.runChildrenIn("empty", List.of()),
+                          () -> ctx.runChildrenAllIn("empty", List.of()),
+                          () ->
+                              ctx.runChildrenIn(
+                                  "\0", List.of(ChildRequest.of("one", "child", null))),
+                          () ->
+                              ctx.runChildrenAllIn(
+                                  "\ud800", List.of(ChildRequest.of("one", "child", null))),
+                          () ->
                               ctx.runChildren(
                                   List.of(
                                       ChildRequest.of("same", "child", null),
@@ -963,7 +982,7 @@ class DurableContextDatabaseTest {
                 })
             .build();
     assertTrue(worker.runOnce());
-    assertEquals(10, thrown.size());
+    assertEquals(16, thrown.size());
     assertEquals("succeeded", state(taskId).state);
     assertEquals(
         0,
@@ -1182,6 +1201,184 @@ class DurableContextDatabaseTest {
     assertNotNull(after.error);
     assertEquals("ConflictException", after.error.get("name"));
     assertEquals(1, after.attempt);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aNamedJoinWithoutAParentVersionFailsBeforeCreatingChildren(boolean set) throws SQLException {
+    UUID parentId = enqueue("parent", null, EnqueueOptions.builder().maxAttempts(5));
+    EnqueueOptions options = EnqueueOptions.builder().handlerVersion("calculate-green").build();
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "parent",
+                "parent-blue",
+                Object.class,
+                (ctx, payload) -> {
+                  if (set) {
+                    return ctx.runChildrenIn(
+                        "first", List.of(ChildRequest.of("calculate", "tool", 1L, options)));
+                  }
+                  return ctx.runChildIn("first", "calculate", "tool", 1L, options, Object.class);
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    State failed = state(parentId);
+    assertEquals("failed", failed.state);
+    assertEquals(1, failed.attempt);
+    assertNotNull(failed.error);
+    assertEquals("ConflictException", failed.error.get("name"));
+    assertEquals(
+        0,
+        count(
+            "SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = ?::uuid",
+            parentId.toString()));
+    assertEquals(1, count("SELECT count(*) FROM workhorse.task WHERE queue_name = ?", queueName));
+  }
+
+  private static EnqueueOptions namedJoinOptions(
+      int cost, @Nullable String version, boolean cancelWithParent) {
+    return EnqueueOptions.builder()
+        .budget("named-join-budget")
+        .budgetCost(cost)
+        .handlerVersion(version)
+        .cancelWithParent(cancelWithParent)
+        .build();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void changingOnlyCancelWithParentConflictsOnNamedReplay(boolean set) throws SQLException {
+    UUID parentId = enqueue("parent", null, EnqueueOptions.builder().handlerVersion("parent-blue"));
+    AtomicInteger runs = new AtomicInteger();
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "parent",
+                "parent-blue",
+                Object.class,
+                (ctx, payload) -> {
+                  EnqueueOptions options =
+                      namedJoinOptions(2, "calculate-green", runs.incrementAndGet() > 1);
+                  if (set) {
+                    return ctx.runChildrenIn(
+                        "first", List.of(ChildRequest.of("calculate", "tool", 1L, options)));
+                  }
+                  return ctx.runChildIn("first", "calculate", "tool", 1L, options, Object.class);
+                })
+            .handleVersioned("tool", "calculate-green", Long.class, (ctx, payload) -> payload)
+            .build();
+    State failed = drive(worker, parentId, "failed");
+    assertEquals(2, runs.get());
+    assertNotNull(failed.error);
+    assertEquals("ConflictException", failed.error.get("name"));
+    assertEquals(1, failed.attempt);
+  }
+
+  @Test
+  void namedJoinsReplayTheContractAndCostOfEachChildWithTheSameName() throws SQLException {
+    UUID parentId = enqueue("parent", null, EnqueueOptions.builder().handlerVersion("parent-blue"));
+    Map<String, TaskContractVersion> versions =
+        Map.of(
+            "v1", new TaskContractVersion(),
+            "v2", new TaskContractVersion(Map.of("type", "integer"), true),
+            "v3", new TaskContractVersion(Map.of("type", "integer", "minimum", 2), true),
+            "v4", new TaskContractVersion(Map.of("type", "integer", "minimum", 4), true));
+    queue.syncContracts(Map.of("tool", new TaskTypeContracts("v1", versions)));
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "parent",
+                "parent-blue",
+                Object.class,
+                (ctx, payload) -> {
+                  String first =
+                      ctx.runChildIn(
+                          "\ud83d\udc0e".repeat(200),
+                          "calculate",
+                          "tool",
+                          1L,
+                          namedJoinOptions(2, "calculate-green", true),
+                          String.class);
+                  var second =
+                      ctx.runChildrenIn(
+                          " ",
+                          List.of(
+                              ChildRequest.of(
+                                  "calculate", "tool", 2L, namedJoinOptions(3, null, false))));
+                  var third =
+                      ctx.runChildrenAllIn(
+                          "third",
+                          List.of(
+                              ChildRequest.of(
+                                  "calculate",
+                                  "tool",
+                                  3L,
+                                  namedJoinOptions(4, "calculate-green", true))));
+                  return List.of(first, second.get("calculate").result(), third.get("calculate"));
+                })
+            .handleVersioned(
+                "tool",
+                "calculate-green",
+                Long.class,
+                (ctx, payload) -> {
+                  String next = "v" + (payload + 1);
+                  queue.syncContracts(Map.of("tool", new TaskTypeContracts(next, versions)));
+                  return ctx.task().contractVersion();
+                })
+            .build();
+    State done = drive(worker, parentId, "succeeded");
+    assertEquals(List.of("v1", "v2", "v3"), done.result);
+    assertEquals(1, done.attempt);
+    assertEquals(
+        3,
+        count(
+            "SELECT count(*) FROM workhorse.task_child edge JOIN workhorse.task child"
+                + " ON child.id = edge.child_task_id WHERE edge.parent_task_id = ?::uuid"
+                + " AND child.budget_name = 'named-join-budget'"
+                + " AND edge.member_name = 'calculate'"
+                + " AND edge.request_fingerprint->'budgetCost' = to_jsonb(child.budget_cost)"
+                + " AND CASE WHEN child.contract_version = 'v2' THEN child.handler_version IS NULL"
+                + " AND NOT jsonb_exists(edge.request_fingerprint, 'handlerVersion')"
+                + " AND NOT edge.cancel_with_parent"
+                + " AND NOT jsonb_exists(edge.request_fingerprint, 'cancelWithParent')"
+                + " ELSE child.handler_version = 'calculate-green'"
+                + " AND edge.cancel_with_parent"
+                + " AND edge.request_fingerprint->'cancelWithParent' = 'true'::jsonb"
+                + " AND edge.request_fingerprint->>'handlerVersion' = 'calculate-green' END"
+                + " AND (child.contract_version, child.budget_cost)"
+                + " IN (('v1', 2), ('v2', 3), ('v3', 4))",
+            parentId.toString()));
+  }
+
+  @Test
+  void aNamedSingleUsesTheParentResultLimit() throws SQLException {
+    TaskContractVersion version =
+        new TaskContractVersion(true, true, null, 8L, List.of(), List.of());
+    queue.syncContracts(Map.of("parent", new TaskTypeContracts("v1", Map.of("v1", version))));
+    UUID parentId =
+        enqueue(
+            "parent", null, EnqueueOptions.builder().handlerVersion("parent-blue").maxAttempts(5));
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "parent",
+                "parent-blue",
+                Object.class,
+                (ctx, payload) ->
+                    ctx.runChildIn(
+                        "first",
+                        "calculate",
+                        "tool",
+                        null,
+                        EnqueueOptions.defaults(),
+                        String.class))
+            .handle("tool", Object.class, (ctx, payload) -> "1234567")
+            .build();
+    State failed = drive(worker, parentId, "failed");
+    assertEquals(1, failed.attempt);
+    assertNotNull(failed.error);
+    assertEquals("ChildResultLimitExceededException", failed.error.get("name"));
   }
 
   @Test

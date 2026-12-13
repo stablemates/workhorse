@@ -49,7 +49,7 @@ fn queue_name(fixture: &Value) -> Checked<String> {
     Ok(format!("runtime-{}", text(fixture, "id")?))
 }
 
-fn worker(url: &str, queue: &str, worker_id: String) -> Checked<Worker> {
+fn worker(url: &str, queue: &str, worker_name: String) -> Checked<Worker> {
     let config = url.parse().map_err(|error: tokio_postgres::Error| error.to_string())?;
     let manager = deadpool_postgres::Manager::new(config, NoTls);
     let pool = deadpool_postgres::Pool::builder(manager)
@@ -58,7 +58,7 @@ fn worker(url: &str, queue: &str, worker_id: String) -> Checked<Worker> {
         .map_err(|error| error.to_string())?;
     let mut options = WorkerOptions::default();
     options.queues = vec![queue.to_owned()];
-    options.worker_name = Some(worker_id);
+    options.worker_name = Some(worker_name);
     options.concurrency = 1;
     options.polling_only = true;
     options.disable_registry = true;
@@ -81,6 +81,7 @@ pub async fn run_phase(url: &str, fixture: &Value, phase: &str) -> Checked {
         tokio_postgres::connect(url, NoTls).await.map_err(|error| error.to_string())?;
     tokio::spawn(connection);
     let task_type = text(fixture, "taskType")?.to_owned();
+    let handler_version = fixture["handlerVersion"].as_str();
     let task_id: Uuid = if phase == "replay" {
         let rows = client
             .query("SELECT id FROM workhorse.task WHERE task_type = $1", &[&task_type])
@@ -101,8 +102,10 @@ pub async fn run_phase(url: &str, fixture: &Value, phase: &str) -> Checked {
             None => json!({}),
         };
         let queue = Queue::connect(url, &queue_name(fixture)?).await.map_err(|e| e.to_string())?;
+        let mut options = EnqueueOptions::default();
+        options.handler_version = handler_version.map(str::to_owned);
         queue
-            .enqueue(&task_type, &payload, EnqueueOptions::default())
+            .enqueue(&task_type, &payload, options)
             .await
             .map_err(|error| error.to_string())?
             .task_id
@@ -111,18 +114,26 @@ pub async fn run_phase(url: &str, fixture: &Value, phase: &str) -> Checked {
     let counters = Arc::new(Counters::default());
     let task_worker = worker(url, &queue_name(fixture)?, format!("rust-{id}"))?;
     let (script, handled) = (Arc::new(fixture.clone()), Arc::clone(&counters));
-    task_worker.handle(&task_type, move |payload: Value, context: HandlerContext| {
+    let handler = move |payload: Value, context: HandlerContext| {
         let (script, counters) = (Arc::clone(&script), Arc::clone(&handled));
         async move { run_script(&script, payload, &context, &counters).await }
-    });
+    };
+    match handler_version {
+        Some(version) => task_worker.handle_versioned(&task_type, version, handler),
+        None => task_worker.handle(&task_type, handler),
+    };
     // A child with `secondQueue` goes to `secondChildQueue`, so one child of a set can end first.
     let child_worker = |field: &str, suffix: &str| -> Checked<Option<Worker>> {
         match (fixture["childTaskType"].as_str(), fixture[field].as_str()) {
             (Some(child_type), Some(queue)) => {
                 let children = worker(url, queue, format!("rust-{id}-{suffix}"))?;
-                children.handle(child_type, |payload: Value, _: HandlerContext| async move {
+                let echo = |payload: Value, _: HandlerContext| async move {
                     Ok::<_, HandlerError>(json!({ "echo": payload }))
-                });
+                };
+                match fixture["childHandlerVersion"].as_str() {
+                    Some(version) => children.handle_versioned(child_type, version, echo),
+                    None => children.handle(child_type, echo),
+                };
                 Ok(Some(children))
             }
             _ => Ok(None),
@@ -275,6 +286,18 @@ fn child_type(fixture: &Value) -> Result<&str, HandlerError> {
     fixture["childTaskType"].as_str().ok_or_else(|| HandlerError::new("no childTaskType"))
 }
 
+fn child_options(queue: Option<String>, request: &Value) -> Result<EnqueueOptions, HandlerError> {
+    let mut options = EnqueueOptions::default();
+    options.queue = queue;
+    options.handler_version = serde_json::from_value(request["handlerVersion"].clone())?;
+    options.cancel_with_parent =
+        serde_json::from_value::<Option<bool>>(request["cancelWithParent"].clone())?
+            .unwrap_or_default();
+    options.budget = serde_json::from_value(request["budget"].clone())?;
+    options.budget_cost = serde_json::from_value(request["budgetCost"].clone())?;
+    Ok(options)
+}
+
 async fn run_operation(
     fixture: &Value,
     operation: &Value,
@@ -338,11 +361,7 @@ async fn run_operation_once(
             .await?
             .result),
         "runChild" => {
-            let mut options = {
-                let mut enqueue_options = EnqueueOptions::default();
-                enqueue_options.queue = child_queue(fixture);
-                enqueue_options
-            };
+            let mut options = child_options(child_queue(fixture), operation)?;
             if let Some(field) = operation["deadlineField"].as_str() {
                 options.deadline = Some(payload_time(payload, field)?);
             }
@@ -350,9 +369,13 @@ async fn run_operation_once(
                 options.run_at = Some(payload_time(payload, field)?);
             }
             let child = child_type(fixture)?;
-            Ok(context
-                .run_child::<Value, Value>(name, child, &operation["payload"], options)
-                .await?)
+            let result = match operation["joinName"].as_str() {
+                Some(join) => {
+                    context.run_child_in(join, name, child, &operation["payload"], options).await?
+                }
+                None => context.run_child(name, child, &operation["payload"], options).await?,
+            };
+            Ok(result)
         }
         "runChildren" => {
             let child = child_type(fixture)?;
@@ -366,11 +389,22 @@ async fn run_operation_once(
                         child,
                         &request["payload"],
                     )?;
-                    child_request.options.queue = set_child_queue(fixture, request);
+                    child_request.options =
+                        child_options(set_child_queue(fixture, request), request)?;
                     Ok(child_request)
                 })
-                .collect::<Result<Vec<_>, workhorse::Error>>()?;
-            let outcomes = context.run_children(requests).await?;
+                .collect::<Result<Vec<_>, HandlerError>>()?;
+            if let (Some(join), Some(true)) =
+                (operation["joinName"].as_str(), operation["allSuccess"].as_bool())
+            {
+                let results = context.run_children_all_in(join, requests).await?;
+                counters.returned_suspending_calls.fetch_add(1, Ordering::SeqCst);
+                return Ok(json!(results));
+            }
+            let outcomes = match operation["joinName"].as_str() {
+                Some(join) => context.run_children_in(join, requests).await?,
+                None => context.run_children(requests).await?,
+            };
             // The set join counts as returned before the runner reads its outcomes, so a wrong
             // value still counts.
             counters.returned_suspending_calls.fetch_add(1, Ordering::SeqCst);

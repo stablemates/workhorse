@@ -49,13 +49,13 @@ public sealed class BatchCoordinatorTests
         private protected override Task<T> WaitForHumanCoreAsync<TContext, T>(string name, TContext context, TimeSpan? timeout) =>
             throw new NotSupportedException();
 
-        private protected override Task<T> RunChildCoreAsync<TPayload, T>(string name, string taskType, TPayload payload, EnqueueOptions options) =>
+        private protected override Task<T> RunChildCoreAsync<TPayload, T>(string? joinName, string name, string taskType, TPayload payload, EnqueueOptions options) =>
             throw new NotSupportedException();
 
-        private protected override Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenCoreAsync(IReadOnlyList<ChildRequest> children) =>
+        private protected override Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenCoreAsync(string? joinName, IReadOnlyList<ChildRequest> children) =>
             throw new NotSupportedException();
 
-        private protected override Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllCoreAsync(IReadOnlyList<ChildRequest> children) =>
+        private protected override Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllCoreAsync(string? joinName, IReadOnlyList<ChildRequest> children) =>
             throw new NotSupportedException();
 
         private protected override Task<TaskProgress?> GetProgressCoreAsync() => throw new NotSupportedException();

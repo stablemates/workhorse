@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
+import run.workhorse.ChildRequest
 import run.workhorse.ConnectionSource
 import run.workhorse.EnqueueOptions
 import run.workhorse.Queue
@@ -46,10 +47,12 @@ class NonNullTypeDatabaseTest {
       configure()
     }
 
-  private fun enqueue(taskType: String, payload: Any?): UUID = runBlocking {
-    val options = EnqueueOptions.builder().queue(queueName).maxAttempts(1).build()
-    queue.enqueueSuspend(taskType, payload, options).taskId
-  }
+  private fun enqueue(taskType: String, payload: Any?, version: String? = null): UUID =
+    runBlocking {
+      val options =
+        EnqueueOptions.builder().queue(queueName).maxAttempts(1).handlerVersion(version).build()
+      queue.enqueueSuspend(taskType, payload, options).taskId
+    }
 
   @Test
   fun rejectsANullPayloadForAPayloadTypeThatIsNotNullable() {
@@ -175,6 +178,29 @@ class NonNullTypeDatabaseTest {
     drive(worker, taskId)
 
     assertEquals("rejected", outcome["strict"])
+  }
+
+  @Test
+  fun namedChildJoinsKeepNullResultsAndCheckTheReifiedType() {
+    val taskId = enqueue("parent", null, "parent-blue")
+    val worker = worker {
+      handleVersioned<Any?>("child", "calculate-green") { _, _ -> null }
+      handleVersioned<Any?>("parent", "parent-blue") { ctx, _ ->
+        val options = EnqueueOptions.builder().handlerVersion("calculate-green").build()
+        val children = listOf(ChildRequest.of("one", "child", null, options))
+        check(ctx.runChildrenIn("settled", children).getValue("one").result() == null)
+        check(ctx.runChildrenAllIn("all", children).getValue("one") == null)
+        check(ctx.runChildIn<String?>("nullable", "one", "child") == null)
+        try {
+          ctx.runChildIn<String>("strict", "one", "child")
+          error("a non-nullable result must reject null")
+        } catch (rejected: IllegalArgumentException) {
+          "rejected"
+        }
+      }
+    }
+
+    drive(worker, taskId)
   }
 
   private fun signal(taskId: UUID, name: String) {

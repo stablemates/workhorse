@@ -263,6 +263,49 @@ internal constructor(
     java.runChildrenAll(children)
   }
 
+  /**
+   * Like [runChild], in a named join. Use 1 to 200 characters for each join name. Replay named
+   * joins in order. Do not mix them with unnamed joins. A task can create at most 100 children
+   * across all joins. Child names must be unique within each join.
+   */
+  public suspend inline fun <reified T> runChildIn(
+    joinName: String,
+    name: String,
+    taskType: String,
+    payload: Any? = null,
+    options: EnqueueOptions = EnqueueOptions.defaults(),
+  ): T {
+    val value: T = runChildIn(joinName, name, taskType, payload, options, javaTypeOf<T>())
+    if (value == null && null !is T) {
+      throw IllegalArgumentException(
+        "The child $name has a null result, and its type is not nullable",
+      )
+    }
+    return value
+  }
+
+  @PublishedApi
+  internal suspend fun <T> runChildIn(
+    joinName: String,
+    name: String,
+    taskType: String,
+    payload: Any?,
+    options: EnqueueOptions,
+    resultType: Type,
+  ): T = durable { java.runChildIn(joinName, name, taskType, payload, options, resultType) }
+
+  /** Like [runChildren], for a nonempty set in a named join. See [runChildIn]. */
+  public suspend fun runChildrenIn(
+    joinName: String,
+    children: List<ChildRequest>,
+  ): Map<String, ChildOutcome> = durable { java.runChildrenIn(joinName, children) }
+
+  /** Like [runChildrenAll], for a nonempty set in a named join. See [runChildIn]. */
+  public suspend fun runChildrenAllIn(
+    joinName: String,
+    children: List<ChildRequest>,
+  ): Map<String, Any?> = durable { java.runChildrenAllIn(joinName, children) }
+
   /** The progress that this task reported last, or `null`. */
   public suspend fun getProgress(): TaskProgress? = durable { java.progress.orElse(null) }
 

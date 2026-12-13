@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,11 +27,13 @@ func newPanickingDurableExecutor() *panickingDurableExecutor {
 // durableWriteStatements are the statements that run inside the in-flight entry of a durable call.
 // Other statements, such as a contract lookup, find no row.
 var durableWriteStatements = map[string]bool{
-	protocolStatementRegistry[scheduleWaitStatementName]:   true,
-	protocolStatementRegistry[waitForSignalStatementName]:  true,
-	protocolStatementRegistry[waitForHumanStatementName]:   true,
-	protocolStatementRegistry[createChildStatementName]:    true,
-	protocolStatementRegistry[createChildrenStatementName]: true,
+	protocolStatementRegistry[scheduleWaitStatementName]:     true,
+	protocolStatementRegistry[waitForSignalStatementName]:    true,
+	protocolStatementRegistry[waitForHumanStatementName]:     true,
+	protocolStatementRegistry[createChildStatementName]:      true,
+	protocolStatementRegistry[createChildrenStatementName]:   true,
+	protocolStatementRegistry[createChildInStatementName]:    true,
+	protocolStatementRegistry[createChildrenInStatementName]: true,
 }
 
 func (executor *panickingDurableExecutor) Query(_ context.Context, statement string, _ ...any) ([]Row, error) {
@@ -114,7 +117,7 @@ var durableCallCases = []durableCallCase{
 	}, func(handler *HandlerContext) int {
 		handler.child.Lock()
 		defer handler.child.Unlock()
-		if pending := handler.children["child"]; pending != nil {
+		if pending := handler.children[childCallKey{legacyChildName: "child"}]; pending != nil {
 			return pending.joiners
 		}
 		return 0
@@ -123,13 +126,130 @@ var durableCallCases = []durableCallCase{
 		_, err := handler.RunChildren([]ChildTaskRequest{{Name: "child", Type: "child-type", Payload: 1}})
 		return err
 	}, func(handler *HandlerContext) int {
-		handler.childSet.Lock()
-		defer handler.childSet.Unlock()
-		if pending := handler.childSetCall; pending != nil {
+		handler.child.Lock()
+		defer handler.child.Unlock()
+		if pending := handler.children[childCallKey{}]; pending != nil {
 			return pending.joiners
 		}
 		return 0
 	}},
+	{"RunChildIn", func(handler *HandlerContext) error {
+		_, err := handler.RunChildIn("first", "calculate", "tool", 1)
+		return err
+	}, namedChildJoiners},
+	{"RunChildrenIn", func(handler *HandlerContext) error {
+		_, err := handler.RunChildrenIn("first", []ChildTaskRequest{{Name: "calculate", Type: "tool", Payload: 1}})
+		return err
+	}, namedChildJoiners},
+}
+
+func namedChildJoiners(handler *HandlerContext) int {
+	handler.child.Lock()
+	defer handler.child.Unlock()
+	if pending := handler.children[childCallKey{named: true}]; pending != nil {
+		return pending.joiners
+	}
+	return 0
+}
+
+func TestOverlappingNamedChildJoinsConflictBeforeAnotherWrite(t *testing.T) {
+	t.Run("single", func(t *testing.T) { checkNamedChildOverlap(t, false) })
+	t.Run("set", func(t *testing.T) { checkNamedChildOverlap(t, true) })
+}
+
+func TestOverlappingNamedChildJoinsCompareCancellationPolicy(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		set     bool
+		options EnqueueOptions
+	}{
+		{"single/empty", false, EnqueueOptions{}},
+		{"single/false", false, EnqueueOptions{CancelWithParent: false}},
+		{"set/empty", true, EnqueueOptions{}},
+		{"set/false", true, EnqueueOptions{CancelWithParent: false}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			executor := newPanickingDurableExecutor()
+			release := sync.OnceFunc(func() { close(executor.release) })
+			defer release()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			handler := newDurableCallHandler(ctx, executor)
+			call := func(options ...EnqueueOptions) error {
+				if !testCase.set {
+					_, err := handler.RunChildIn("first", "calculate", "tool", 1, options...)
+					return err
+				}
+				member := ChildTaskRequest{Name: "calculate", Type: "tool", Payload: 1}
+				if len(options) != 0 {
+					member.Options = options[0]
+				}
+				_, err := handler.RunChildrenIn("first", []ChildTaskRequest{member})
+				return err
+			}
+			first := make(chan any, 1)
+			go func() {
+				defer func() { first <- recover() }()
+				_ = call()
+			}()
+			awaitSignal(t, executor.entered, "the first join to reach PostgreSQL")
+			duplicate := make(chan error, 1)
+			go func() { duplicate <- call(testCase.options) }()
+			awaitDurableJoiner(t, handler, durableCallCase{joiners: namedChildJoiners})
+			changed := call(EnqueueOptions{CancelWithParent: true})
+			release()
+			awaitSignal(t, first, "the first join to end")
+			var conflict *ChildConflictError
+			if !errors.As(changed, &conflict) || executor.calls.Load() != 1 {
+				t.Fatalf("changed policy: err=%v writes=%d", changed, executor.calls.Load())
+			}
+			err := awaitSignal(t, duplicate, "the duplicate join to end")
+			if err == nil || !strings.HasSuffix(err.Error(), "call panicked") {
+				t.Fatalf("duplicate join did not share the first call: %v", err)
+			}
+		})
+	}
+}
+
+func checkNamedChildOverlap(t *testing.T, set bool) {
+	executor := newPanickingDurableExecutor()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	handler := newDurableCallHandler(ctx, executor)
+	call := func(join string, cost int, version *string, asSet bool) error {
+		options := EnqueueOptions{Budget: "named-join-budget", BudgetCost: &cost, HandlerVersion: version}
+		if asSet {
+			_, err := handler.RunChildrenIn(join, []ChildTaskRequest{
+				{Name: "calculate", Type: "tool", Payload: 1, Options: options},
+			})
+			return err
+		}
+		_, err := handler.RunChildIn(join, "calculate", "tool", 1, options)
+		return err
+	}
+	first := make(chan any, 1)
+	version := new("calculate-green")
+	go func() {
+		defer func() { first <- recover() }()
+		_ = call("first", 2, version, set)
+	}()
+	awaitSignal(t, executor.entered, "the first join to reach PostgreSQL", func() { close(executor.release) })
+	another := call("second", 2, version, set)
+	changedShape := call("first", 2, version, !set)
+	changedCost := call("first", 3, version, set)
+	changedVersion := call("first", 2, new("calculate-blue"), set)
+	removedVersion := call("first", 2, nil, set)
+	close(executor.release)
+	awaitSignal(t, first, "the first join to end")
+	for _, err := range []error{another, changedShape, changedCost, changedVersion, removedVersion} {
+		var conflict *ChildConflictError
+		if !errors.As(err, &conflict) {
+			t.Fatalf("overlapping join: %v", err)
+		}
+	}
+	if executor.calls.Load() != 1 {
+		t.Fatalf("expected only the first join to write, got %d calls", executor.calls.Load())
+	}
 }
 
 // If the first call of a durable operation panics, each concurrent duplicate gets an error. The

@@ -309,7 +309,7 @@ Thus, a failed or canceled child stays in the returned set, and the parent decid
 Workhorse releases the parent only after every child in the set ends. A set blocks the parent one
 time. If the set is empty, `runChildren` returns at once and does not block the parent.
 
-A parent holds one child set. If the handler asks for a second set after it joined the first set,
+With `runChildren`, a parent holds one set. If the handler asks for another set after the first,
 Workhorse fails the parent with the child limit error of the SDK. Workhorse does not retry the
 parent, because each attempt asks for the same second set. For more than one round of children,
 see [How do I build a durable agent loop?](/docs/agentic-flow).
@@ -349,7 +349,9 @@ Every set method keeps the declared names.
 **`create_children_v2(parent_task_id, worker_id, fence_token, children, mode)`**
 
 - Accepts 0 to 100 requests with unique names. Each name holds 1 to 200 characters.
-- Zero children return `{}` without suspension, in either mode.
+- If the parent has no stored children, an empty set returns `{}` in either mode and writes
+  nothing. If you need a fallback child, call `runChild` instead of the empty set. If you call
+  both, the empty set conflicts with the stored child when the parent runs again.
 - A non-empty first call creates every child and edge, then blocks the parent.
 - Replay requires the exact names, normalized requests, and mode. It returns only after every child
   reaches a terminal state.
@@ -429,6 +431,54 @@ the result of each child under its name.
   rejected.
 
 More detail: [Data model: Join modes](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#join-modes) and [Data model: Settlement](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#settlement).
+
+</details>
+
+## Run child joins in sequence
+
+**Example.** The checkout handler must check for fraud before it can charge the card.
+
+1. The handler calls `runChildrenAllIn` with the join name `checks`. The parent waits for the checks.
+2. On replay, the handler reads the results. If it can charge the card, it calls `runChildIn`.
+3. When the payment succeeds, the handler reads both joins in order. It does not charge the card again.
+
+For example, `runChildrenAllIn("checks", [fraud])` returns the fraud result. If the check passes,
+call `runChildIn` with the join name `payment` and the child name `charge` on the `payments` queue.
+
+Give each join a stable name. Use `runChildrenIn` if the handler needs each outcome, including a
+failure. A later join can reuse a child name. Wait for each join before you start the next one.
+To run children together, put them in the same set.
+
+Set a handler version when you enqueue the new parent. Register that version on a core worker.
+A named join on a parent without a version fails the parent without a retry. Keep the earlier
+calls for existing parents. Do not use the same version for incompatible handlers.
+
+Each named child can set its own `handlerVersion`, for example `{ queue: "payments", handlerVersion: "charge-v2" }`.
+Use 1 through 256 UTF-8 bytes without NUL. If you omit it, the child has no version. It does not
+inherit the parent version. The earlier unnamed child methods do not accept this option.
+
+Set `cancelWithParent` to true on each member that must get a cancellation request. A tick
+can deliver the request after the child starts. Omit the option or set it to false for other
+members. Keep each policy on replay. A later join with the same child name has its own policy.
+
+A rename, a change of order, a change of child version or a mix of named and unnamed joins
+causes a replay conflict. Workhorse does not create a new child for a conflicting call.
+
+<details>
+<summary>Reference: named joins</summary>
+
+Pass the join name first. Each name has 1 through 200 characters. A named set cannot be empty.
+The parent can have at most 100 children across at most 100 joins. Each join must fit the result
+limit of the parent.
+
+| SDK                      | Single child      | Every outcome        | All must succeed        |
+| ------------------------ | ----------------- | -------------------- | ----------------------- |
+| TypeScript, Java, Kotlin | `runChildIn`      | `runChildrenIn`      | `runChildrenAllIn`      |
+| Python, Ruby, Rust       | `run_child_in`    | `run_children_in`    | `run_children_all_in`   |
+| Go                       | `RunChildIn`      | `RunChildrenIn`      | `RunChildrenAllIn`      |
+| C#                       | `RunChildInAsync` | `RunChildrenInAsync` | `RunChildrenAllInAsync` |
+
+More detail: [Data model: Named child joins](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#named-child-joins).
 
 </details>
 
@@ -669,8 +719,9 @@ changed payload or child set still causes a conflict error. Python applies this 
 <details>
 <summary>Reference: replay under accepted versions</summary>
 
-- On `conflict`, the module reads each existing child's `contract_version` through `task_child`
-  and `get_task`. It retries once if the rebuilt request differs.
+- On `conflict`, the module finds children through `task_child_in` for a named join or `task_child`
+  for an unnamed call. It reads each child's `contract_version` through `get_task` and retries
+  once if the rebuilt request differs. It does not change the requested handler version.
 - A stored null version keeps the child uncontracted.
 - The rebuild restores both size limits and both sensitive-key lists.
 - If the rebuild also rejects the payload, the original validation error remains.

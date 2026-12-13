@@ -153,6 +153,33 @@ public interface HandlerContext {
    */
   Map<String, @Nullable Object> runChildrenAll(List<ChildRequest> children);
 
+  /**
+   * Like {@link #runChild}, in a named join. Use 1 to 200 characters for each join name. Replay
+   * named joins in order. Do not mix them with unnamed joins. A task can create at most 100
+   * children across all joins. Child names must be unique within each join.
+   */
+  @SuppressWarnings("TypeParameterUnusedInFormals")
+  default <T extends @Nullable Object> T runChildIn(
+      String joinName,
+      String name,
+      String taskType,
+      @Nullable Object payload,
+      EnqueueOptions options,
+      Type resultType) {
+    throw new UnsupportedOperationException("This handler context does not support named joins");
+  }
+
+  /** Like {@link #runChildren}, for a nonempty set in a named join. See {@link #runChildIn}. */
+  default Map<String, ChildOutcome> runChildrenIn(String joinName, List<ChildRequest> children) {
+    throw new UnsupportedOperationException("This handler context does not support named joins");
+  }
+
+  /** Like {@link #runChildrenAll}, for a nonempty set in a named join. See {@link #runChildIn}. */
+  default Map<String, @Nullable Object> runChildrenAllIn(
+      String joinName, List<ChildRequest> children) {
+    throw new UnsupportedOperationException("This handler context does not support named joins");
+  }
+
   /** The progress that this task reported last, or empty. */
   Optional<TaskProgress> getProgress();
 

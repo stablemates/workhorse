@@ -173,6 +173,30 @@ describe("child tasks", () => {
     });
   });
 
+  it.each(["runChildren", "runChildrenAll"] as const)(
+    "allows a fallback after empty %s only before the child is stored",
+    async (method) => {
+      const parentId = await queue.enqueue("parent", null, { queue: "parents", maxAttempts: 3 });
+      const worker = new Worker(queue, { queue: "parents", workerName: "parent-worker" });
+      worker.handle("parent", async (_, context) => {
+        await context[method]([]);
+        return context.runChild("fallback", "work", null, { queue: "children" });
+      });
+      expect(await worker.runOnce()).toBe(true);
+      expect(await admin.getTask(parentId)).toMatchObject({ state: "blocked" });
+      const child = await queue.claim("child-worker", { queue: "children" });
+      expect(await queue.complete(child!, "child-worker", 1)).toBe(true);
+      expect(await worker.runOnce()).toBe(true);
+      expect(await admin.getTask(parentId)).toMatchObject({
+        state: "failed",
+        error: { name: "ChildConflictError" },
+      });
+      expect(await admin.getChildLineage(parentId)).toMatchObject({
+        records: [{ name: "fallback" }],
+      });
+    },
+  );
+
   it("returns mixed settled outcomes in request order and lets the parent decide", async () => {
     const parentId = await queue.enqueue("settled-parent", null, { queue: "settled-parents" });
     const worker = new Worker(queue, {

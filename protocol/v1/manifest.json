@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 129,
-    "minimumVersion": 129,
-    "maximumVersion": 129,
+    "installedVersion": 131,
+    "minimumVersion": 130,
+    "maximumVersion": 131,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -113,6 +113,7 @@
     "human-wait-replay",
     "child-join-replay",
     "child-set-join-replay",
+    "named-child-join-replay",
     "caught-suspension",
     "overlapping-durable-calls",
     "cross-sdk-replay"
@@ -289,6 +290,11 @@
       "contract": "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)"
     },
     {
+      "name": "create_children_v3",
+      "arity": 6,
+      "contract": "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text, $6::text)"
+    },
+    {
       "name": "create_child_v1",
       "arity": 5,
       "contract": "SELECT status, child_task_id, child_type, created_at, joined_at, result FROM workhorse.create_child_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)"
@@ -297,6 +303,11 @@
       "name": "create_child_v2",
       "arity": 5,
       "contract": "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name FROM workhorse.create_child_v2($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb)"
+    },
+    {
+      "name": "create_child_v3",
+      "arity": 6,
+      "contract": "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)"
     },
     {
       "name": "wait_for_signal_v1",
@@ -412,6 +423,13 @@
       "catalogues": ["protocol"]
     },
     {
+      "name": "create_child_v3",
+      "pythonBinding": "create_child_in",
+      "arity": 6,
+      "contract": "SELECT status, child_task_id, child_type, created_at, joined_at, result, stored_child_name, result_bytes, result_limit_bytes FROM workhorse.create_child_v3($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::text)",
+      "catalogues": ["protocol"]
+    },
+    {
       "name": "create_children_v1",
       "arity": 5,
       "contract": "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v1($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)",
@@ -422,6 +440,13 @@
       "pythonBinding": "create_children",
       "arity": 5,
       "contract": "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v2($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "create_children_v3",
+      "pythonBinding": "create_children_in",
+      "arity": 6,
+      "contract": "SELECT status, children, results, result_bytes, result_limit_bytes FROM workhorse.create_children_v3($1::uuid, $2::text, $3::bigint, $4::jsonb, $5::text, $6::text)",
       "catalogues": ["protocol"]
     },
     {
@@ -1014,7 +1039,13 @@
     {
       "name": "task_child",
       "arity": 2,
-      "contract": "SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.task_child edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT $2::integer",
+      "contract": "SELECT edge.parent_task_id, edge.child_task_id, edge.child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.dashboard_task_child_v1 edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = $1::uuid OR edge.child_task_id = $1::uuid\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT $2::integer",
+      "catalogues": ["internal"]
+    },
+    {
+      "name": "task_child_in",
+      "arity": 2,
+      "contract": "SELECT edge.parent_task_id, edge.child_task_id, edge.member_name AS child_name,\n              child.task_type AS child_type, edge.created_at, edge.joined_at,\n              outcome.state AS outcome_state, outcome.error AS outcome_error\n         FROM workhorse.task_child edge\n         JOIN workhorse.task child ON child.id = edge.child_task_id\n         LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id\n        WHERE edge.parent_task_id = $1::uuid AND edge.join_name = $2::text\n        ORDER BY edge.created_at, edge.parent_task_id, edge.child_task_id\n        LIMIT 100",
       "catalogues": ["internal"]
     },
     {

@@ -2,6 +2,7 @@ package run.workhorse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -10,15 +11,22 @@ import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * SM-1883: a child set, a task group create, and a task group add check the options of every
@@ -31,6 +39,7 @@ class BatchOptionOrderTest {
   private static final UUID TASK_ID = UUID.fromString("00000000-0000-4000-8000-000000000001");
 
   private final AtomicInteger statements = new AtomicInteger();
+  private Executable firstStatement = () -> {};
   private final Worker worker = Worker.builder(refusingDataSource()).queues("default").build();
   private final Queue queue = worker.queue();
   private final EnqueueRequest valid = EnqueueRequest.of("valid", null);
@@ -54,8 +63,13 @@ class BatchOptionOrderTest {
             new Class<?>[] {Connection.class},
             (proxy, method, arguments) -> {
               String name = method.getName();
+              if (name.equals("hashCode")) {
+                return System.identityHashCode(proxy);
+              }
               if (name.startsWith("prepare") || name.equals("createStatement")) {
-                statements.incrementAndGet();
+                if (statements.incrementAndGet() == 1) {
+                  firstStatement.execute();
+                }
                 throw new SQLException("the case sent a statement");
               }
               Class<?> type = method.getReturnType();
@@ -185,7 +199,7 @@ class BatchOptionOrderTest {
           IllegalArgumentException.class, () -> queue.enqueueMany(List.of(valid, request)));
       assertThrows(
           IllegalArgumentException.class,
-          () -> queue.checkChildRequest(sampleTask(), "invalid", options));
+          () -> queue.checkChildRequest(sampleTask(), "invalid", options, null));
     }
     assertEquals(0, statements.get());
   }
@@ -193,9 +207,8 @@ class BatchOptionOrderTest {
   private Map<String, @Nullable Object> replayInput(EnqueueOptions options) {
     return queue.serializeChildRequest(
         refusingConnection(),
-        sampleTask(),
+        queue.childInput(sampleTask(), "child", null, options, null),
         "child",
-        null,
         options,
         new HashMap<>(),
         new Queue.ChildVersion(null, "stored"));
@@ -228,6 +241,7 @@ class BatchOptionOrderTest {
             null, null, null, "vendor", null, null, null, null, null, List.of(), null, null, null,
             null);
     var expected = replayInput(original);
+    assertEquals("stored", expected.get("queue"));
     assertEquals("vendor", expected.get("budget"));
     assertFalse(expected.containsKey("budgetCost"));
     assertEquals(expected, replayInput(original.toBuilder().budgetCost(1).build()));
@@ -248,6 +262,90 @@ class BatchOptionOrderTest {
                 "invalid", "invalid", null, EnqueueOptions.builder().maxAttempts(101).build()));
     refused("", () -> context().runChildren(children));
     refused("", () -> context().runChildrenAll(children));
+    refused("", () -> context().runChildrenIn("join", children));
+    refused("", () -> context().runChildrenAllIn("join", children));
+  }
+
+  @Test
+  void overlappingNamedJoinsConflictBeforeAnotherContractRead() {
+    HandlerContext ctx =
+        new TaskContext(
+            worker, sampleTask(), new TaskCancellation(), new Worker.Arbiter(), permitted -> false);
+    EnqueueOptions options =
+        EnqueueOptions.builder().budget("named-join-budget").budgetCost(2).build();
+    EnqueueOptions changed = options.toBuilder().budgetCost(3).build();
+    EnqueueOptions versioned = options.toBuilder().handlerVersion("calculate-green").build();
+    var children = List.of(ChildRequest.of("one", "tool", null, options));
+    firstStatement =
+        () -> {
+          assertThrows(
+              ConflictException.class,
+              () -> ctx.runChildIn("join", "one", "tool", null, changed, Object.class));
+          assertThrows(
+              ConflictException.class,
+              () -> ctx.runChildIn("join", "one", "tool", null, versioned, Object.class));
+          assertThrows(
+              ConflictException.class,
+              () -> ctx.runChildIn("other", "one", "tool", null, options, Object.class));
+          assertThrows(ConflictException.class, () -> ctx.runChildrenIn("join", children));
+        };
+    assertThrows(
+        DatabaseException.class,
+        () -> ctx.runChildIn("join", "one", "tool", null, options, Object.class));
+    assertEquals(1, statements.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  @Timeout(10)
+  void overlappingNamedJoinsWithoutABudgetShareOnlyTheDefaultPolicy(boolean set) throws Exception {
+    HandlerContext ctx =
+        new TaskContext(
+            worker, sampleTask(), new TaskCancellation(), new Worker.Arbiter(), permitted -> false);
+    Consumer<@Nullable EnqueueOptions> join =
+        options -> {
+          if (set) {
+            ChildRequest child =
+                options == null
+                    ? ChildRequest.of("one", "tool", null)
+                    : ChildRequest.of("one", "tool", null, options);
+            ctx.runChildrenIn("join", List.of(child));
+          } else {
+            ctx.runChildIn(
+                "join",
+                "one",
+                "tool",
+                null,
+                options == null ? EnqueueOptions.defaults() : options,
+                Object.class);
+          }
+        };
+    var duplicates = new ArrayList<FutureTask<DatabaseException>>();
+    firstStatement =
+        () -> {
+          assertThrows(
+              ConflictException.class,
+              () -> join.accept(EnqueueOptions.builder().cancelWithParent(true).build()));
+          for (EnqueueOptions options :
+              List.of(
+                  EnqueueOptions.builder().build(),
+                  EnqueueOptions.builder().budget("").cancelWithParent(false).build())) {
+            var same =
+                new FutureTask<>(
+                    () -> assertThrows(DatabaseException.class, () -> join.accept(options)));
+            duplicates.add(same);
+            Thread joiner = Thread.startVirtualThread(same);
+            while (joiner.isAlive() && joiner.getState() != Thread.State.WAITING) {
+              Thread.sleep(1);
+            }
+            assertEquals(Thread.State.WAITING, joiner.getState());
+          }
+        };
+    var first = assertThrows(DatabaseException.class, () -> join.accept(null));
+    for (var duplicate : duplicates) {
+      assertSame(first, duplicate.get(5, TimeUnit.SECONDS));
+    }
+    assertEquals(1, statements.get());
   }
 
   @Test

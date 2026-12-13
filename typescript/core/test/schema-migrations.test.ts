@@ -1083,6 +1083,153 @@ describe("schema migrations", () => {
     ]);
   });
 
+  it("keeps pending cancellation and replay from schema 129 when it adds named joins", async () => {
+    const database = releaseDatabase.pool;
+    await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    await database.query(
+      await readFile(path.join(repository, "sql", "releases", "0112.sql"), "utf8"),
+    );
+    await applySchemaMigrationPlan(database, {
+      baselineVersion: WORKHORSE_SCHEMA_BASELINE_VERSION,
+      currentVersion: 129,
+      steps: SCHEMA_MIGRATIONS.filter((step) => step.toVersion <= 129),
+      readStep: (file) => readFile(path.join(repository, "sql", "migrations", file), "utf8"),
+    });
+    const queues = childReplayQueues("selected");
+    const replay: ChildReplayCase = {
+      ...queues,
+      shape: "set",
+      request: { queue: queues.childQueue, type: "calculate", payload: {}, cancelWithParent: true },
+    };
+    const completed = await createAndCompleteChild(database, replay);
+    await database.query("SELECT workhorse.enqueue_v1('parent', 'invoice', '{}')");
+    const parent = (
+      await database.query(
+        "SELECT task_id, fence_token FROM workhorse.claim_v1('parent', 'worker', 60000)",
+      )
+    ).rows[0];
+    const created = await database.query(
+      "SELECT child_task_id FROM workhorse.create_child_v2($1, 'worker', $2, 'calculate', $3::jsonb)",
+      [parent.task_id, parent.fence_token, JSON.stringify(replay.request)],
+    );
+    const childId = created.rows[0].child_task_id;
+    await database.query("SELECT * FROM workhorse.cancel_v1($1, 'operator', 'stop')", [
+      parent.task_id,
+    ]);
+    const pending = async () =>
+      (
+        await database.query(
+          "SELECT child_task_id, requested_by, reason FROM workhorse.pending_child_cancellation",
+        )
+      ).rows;
+    const expected = [{ child_task_id: childId, requested_by: "operator", reason: "stop" }];
+    expect(await pending()).toEqual(expected);
+    await migrateThroughContracts(database);
+    expect(await pending()).toEqual(expected);
+    expect(
+      (
+        await database.query(
+          "SELECT convalidated FROM pg_constraint WHERE conrelid = 'workhorse.task_child'::regclass AND conname = 'task_child_join_shape'",
+        )
+      ).rows,
+    ).toEqual([{ convalidated: true }]);
+    expect(
+      (
+        await database.query(
+          "SELECT join_name, cancel_with_parent, request_fingerprint FROM workhorse.task_child WHERE child_task_id = $1",
+          [childId],
+        )
+      ).rows,
+    ).toEqual([{ join_name: null, cancel_with_parent: true, request_fingerprint: replay.request }]);
+    expect(await replayChild(database, replay, completed)).toMatchObject({ status: "completed" });
+    await database.query("SELECT * FROM workhorse.tick_v1(10, 10)");
+    expect(await pending()).toEqual([]);
+    expect(
+      (
+        await database.query("SELECT state FROM workhorse.task_outcome WHERE task_id = $1", [
+          childId,
+        ])
+      ).rows,
+    ).toEqual([{ state: "canceled" }]);
+    await database.query(
+      `SELECT * FROM workhorse.enqueue_many_v2('[{"queue":"parent","type":"invoice","payload":{},"handlerVersion":"blue"}]')`,
+    );
+    const pinned = (
+      await database.query(
+        `SELECT task_id, fence_token FROM workhorse.claim_many_v3('parent', 'worker', 1, 60000, '{invoice}', '{"invoice":"blue"}')`,
+      )
+    ).rows[0];
+    const named = await database.query(
+      "SELECT child_task_id FROM workhorse.create_child_v3($1, 'worker', $2, 'calculate', $3::jsonb, 'estimate')",
+      [
+        pinned.task_id,
+        pinned.fence_token,
+        JSON.stringify({ ...replay.request, handlerVersion: "green" }),
+      ],
+    );
+    expect(
+      (
+        await database.query(
+          `SELECT join_name, cancel_with_parent, handler_version FROM workhorse.task_child JOIN workhorse.task ON id = child_task_id WHERE child_task_id = $1`,
+          [named.rows[0].child_task_id],
+        )
+      ).rows,
+    ).toEqual([{ join_name: "estimate", cancel_with_parent: true, handler_version: "green" }]);
+  });
+
+  it("keeps a released single child or set separate from named joins after upgrade", async () => {
+    const database = releaseDatabase.pool;
+    await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    await database.query(
+      await readFile(path.join(repository, "sql", "releases", "0112.sql"), "utf8"),
+    );
+    const cases = [];
+    for (const shape of ["single", "set"] as const) {
+      const queues = childReplayQueues(shape);
+      const replay = {
+        shape,
+        ...queues,
+        request: { queue: queues.childQueue, type: "calculate", payload: {} },
+      };
+      cases.push({ replay, created: await createAndCompleteChild(database, replay) });
+    }
+    await migrateThroughContracts(database);
+    for (const { replay, created } of cases) {
+      const claim = await database.query(
+        "SELECT fence_token FROM workhorse.claim_v1($1, 'parent-worker', 60000)",
+        [replay.parentQueue],
+      );
+      const args = [created.parentId, claim.rows[0].fence_token];
+      const single = JSON.stringify(replay.request);
+      const set = JSON.stringify([{ name: "preferred", request: replay.request }]);
+      const named = await database.query(
+        `SELECT status FROM workhorse.create_child_v3($1, 'parent-worker', $2, 'preferred', $3::jsonb, 'new')
+         UNION ALL SELECT status FROM workhorse.create_children_v3($1, 'parent-worker', $2, $4::jsonb, 'settled', 'new')`,
+        [...args, single, set],
+      );
+      expect(named.rows).toEqual([{ status: "conflict" }, { status: "conflict" }]);
+      const old =
+        replay.shape === "single"
+          ? await database.query(
+              "SELECT status FROM workhorse.create_child_v2($1, 'parent-worker', $2, $3, $4::jsonb)",
+              [...args, "preferred", single],
+            )
+          : await database.query(
+              "SELECT status FROM workhorse.create_children_v2($1, 'parent-worker', $2, $3::jsonb, 'settled')",
+              [...args, set],
+            );
+      expect(old.rows).toEqual([{ status: "completed" }]);
+      expect(
+        (
+          await database.query(
+            "SELECT child_task_id, join_name FROM workhorse.task_child WHERE parent_task_id = $1",
+            [created.parentId],
+          )
+        ).rows,
+      ).toEqual([{ child_task_id: created.childId, join_name: null }]);
+    }
+  });
+
   // A durable child stores the request as the caller sent it, and a replay compares the same
   // request with it. A child that schema 109 (1.1.0) created must replay to its result after
   // migrations 0111 and 0112, also when its queue gets a default retry policy (ADR 0130). The

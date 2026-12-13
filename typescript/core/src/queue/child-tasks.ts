@@ -5,8 +5,8 @@ import { WorkhorseError } from "../errors.js";
 import { writeLog, type WorkerLogSink } from "../stdout-log.js";
 import type {
   ChildTask,
-  ChildTaskOptions,
-  ChildTaskRequest,
+  NamedChildTaskOptions,
+  NamedChildTaskRequest,
   ChildOutcomes,
   ClaimedTask,
   CreateChildResult,
@@ -16,7 +16,7 @@ import type {
 } from "../types.js";
 import { expectOneRow } from "../errors.js";
 import { QueueModule, type QueueModuleContext } from "./module-context.js";
-import type { EnqueueContractsModule } from "./enqueue-contracts.js";
+import type { EnqueueContractsModule, SerializedTaskAcceptance } from "./enqueue-contracts.js";
 import {
   encodePayload,
   enqueueQueueName,
@@ -26,6 +26,7 @@ import {
   TaskContractValidationError,
   TaskValueSizeLimitError,
   validateEnqueueOptions,
+  validateHandlerVersion,
   validateTaskPriority,
   checkedOptions,
 } from "./enqueue-contracts.js";
@@ -33,7 +34,7 @@ import type { EncodedJson } from "./stored-json.js";
 
 /** A request of a child set with its payload encoded before the first statement of the call. */
 export interface EncodedChildRequest {
-  readonly request: ChildTaskRequest;
+  readonly request: NamedChildTaskRequest;
   readonly payload: EncodedJson;
 }
 
@@ -58,6 +59,8 @@ function contractRejected(error: unknown): boolean {
 
 interface CreateChildRow {
   stored_child_name: string | null;
+  result_bytes?: number | null;
+  result_limit_bytes?: number | null;
   status: string;
   child_task_id: string | null;
   child_type: string | null;
@@ -141,42 +144,90 @@ function childRecord<TResult extends Json>(
   };
 }
 
-function validateChildName(name: string): void {
+export function validateChildName(name: string): void {
   if (typeof name !== "string" || name.length < 1 || [...name].length > 200) {
     throw new TypeError("Child name must contain 1 to 200 characters");
   }
+}
+
+export function validateChildJoin(
+  joinName: string,
+  children?: readonly NamedChildTaskRequest[],
+): void {
+  if (
+    typeof joinName !== "string" ||
+    joinName.length < 1 ||
+    [...joinName].length > 200 ||
+    joinName.includes("\0") ||
+    /[\uD800-\uDFFF]/u.test(joinName)
+  ) {
+    throw new TypeError("Child join name must contain 1 to 200 Unicode characters without NUL");
+  }
+  if (children?.length === 0) throw new TypeError("A named child set must not be empty");
 }
 
 /**
  * Check the options of every child of a set. A handler context runs this before its tier read, so
  * an invalid option of a later child sends no statement. A malformed set is left to the module.
  */
-export function validateChildSetOptions(children: readonly ChildTaskRequest[]): void {
-  if (!Array.isArray(children)) return;
-  for (const child of children) validateChildOptions(child?.options ?? {});
+export function validateChildSetOptions(
+  children: readonly NamedChildTaskRequest[],
+  joinName?: string,
+): readonly NamedChildTaskRequest[] {
+  if (!Array.isArray(children)) return children;
+  const options = children.map((child) => {
+    const input = child?.options;
+    if (input === undefined) return undefined;
+    return snapshotChildOptions(input, joinName);
+  });
+  return children.map(({ name, type, payload }, index) => ({
+    name,
+    type,
+    payload,
+    options: options[index],
+  }));
 }
 
-function validateChildOptions(options: ChildTaskOptions): void {
-  const { cancelWithParent, ...unsafe } = options as ChildTaskOptions & EnqueueOptions;
+export function snapshotChildOptions(
+  options: NamedChildTaskOptions,
+  joinName?: string,
+): NamedChildTaskOptions {
+  const {
+    handlerVersion,
+    cancelWithParent,
+    retryPolicy,
+    idempotency,
+    debounce,
+    throttle,
+    prerequisiteTaskId,
+    dependencies,
+    ...rest
+  } = options as NamedChildTaskOptions & EnqueueOptions;
+  const snapshot: NamedChildTaskOptions = rest;
+  if (handlerVersion !== undefined) {
+    if (joinName === undefined) throw new TypeError("Child tasks cannot use handlerVersion");
+    validateHandlerVersion(handlerVersion);
+    snapshot.handlerVersion = handlerVersion;
+  }
   if (cancelWithParent !== undefined && typeof cancelWithParent !== "boolean") {
     throw new TypeError("cancelWithParent must be a boolean");
   }
-  if (unsafe.handlerVersion !== undefined) {
-    throw new TypeError("Child tasks cannot use handlerVersion");
-  }
   if (
-    unsafe.idempotency !== undefined ||
-    unsafe.debounce !== undefined ||
-    unsafe.throttle !== undefined ||
-    unsafe.prerequisiteTaskId !== undefined ||
-    unsafe.dependencies !== undefined
+    idempotency !== undefined ||
+    debounce !== undefined ||
+    throttle !== undefined ||
+    prerequisiteTaskId !== undefined ||
+    dependencies !== undefined
   ) {
     throw new TypeError("Child tasks cannot use coalescing or dependency enqueue options");
   }
-  validateEnqueueOptions(unsafe);
+  validateEnqueueOptions(snapshot);
   // A child request reads runAt when it is not undefined, so a JavaScript null throws here, as it
   // does when the request is built, but before the first statement.
-  if (options.runAt !== undefined) (options.runAt as Date).toISOString();
+  if (snapshot.runAt !== undefined) (snapshot.runAt as Date).toISOString();
+  if (cancelWithParent !== undefined) snapshot.cancelWithParent = cancelWithParent;
+  if (retryPolicy !== undefined) snapshot.retryPolicy = retryPolicy;
+  return snapshot;
 }
 
 function validateWorkerId(workerId: string): void {
@@ -194,20 +245,45 @@ export class ChildTasksModule extends QueueModule {
     super(context);
   }
 
-  private async childRequest(
+  private async childRequests(
+    parent: ClaimedTask,
+    children: readonly {
+      name: string;
+      type: string;
+      payload: EncodedJson;
+      options?: NamedChildTaskOptions;
+    }[],
+    joinName: string | undefined,
+    versions: ChildVersions | undefined,
+  ): Promise<string[]> {
+    const unpinned =
+      joinName === undefined
+        ? []
+        : children.filter(({ name, type }) => childVersion(versions, name, type) === undefined);
+    const current =
+      unpinned.length === 0 ? [] : await this.enqueueContracts.currentTaskAcceptances(unpinned);
+    const byName = new Map(unpinned.map(({ name }, index) => [name, current[index]!]));
+    return Promise.all(
+      children.map(async ({ name, type, payload, options = {} }) => {
+        const accepted =
+          byName.get(name) ??
+          (await this.enqueueContracts.taskAcceptance(
+            type,
+            payload,
+            childVersion(versions, name, type),
+          ));
+        return this.childRequest(parent, type, accepted, options, childQueue(versions, name, type));
+      }),
+    );
+  }
+
+  private childRequest(
     parent: ClaimedTask,
     type: string,
-    payload: EncodedJson,
-    options: ChildTaskOptions,
-    version?: string | null,
+    { acceptance, serializedPayload }: SerializedTaskAcceptance,
+    options: NamedChildTaskOptions,
     storedQueue?: string,
-  ): Promise<string> {
-    validateChildOptions(options);
-    const { acceptance, serializedPayload } = await this.enqueueContracts.taskAcceptance(
-      type,
-      payload,
-      version,
-    );
+  ): string {
     // The statement carries the payload text that passed the checks, not a second encoding.
     return serializedRequest(
       {
@@ -216,6 +292,7 @@ export class ChildTasksModule extends QueueModule {
         queue: enqueueQueueName(options.queue, storedQueue ?? parent.queue),
         ...(options.cancelWithParent ? { cancelWithParent: true } : {}),
         type,
+        handlerVersion: options.handlerVersion,
         priority: validateTaskPriority(options.priority),
         ...acceptance,
         ...(parent.traceContext === null ? {} : { traceContext: parent.traceContext }),
@@ -235,13 +312,19 @@ export class ChildTasksModule extends QueueModule {
     );
   }
 
-  private async acceptedChildVersions(parentTaskId: string): Promise<ChildVersions> {
+  private async acceptedChildVersions(
+    parentTaskId: string,
+    joinName?: string,
+  ): Promise<ChildVersions> {
     const edges = await this.context.database.query<{
       parent_task_id: string;
       child_task_id: string;
       child_name: string;
       child_type: string;
-    }>(SQL_STATEMENTS["task_child"], [parentTaskId, 101]);
+    }>(joinName === undefined ? SQL_STATEMENTS["task_child"] : SQL_STATEMENTS["task_child_in"], [
+      parentTaskId,
+      joinName ?? 101,
+    ]);
     const versions = new Map<string, { type: string; version: string | null; queue: string }>();
     for (const edge of edges.rows) {
       if (edge.parent_task_id.toLowerCase() !== parentTaskId.toLowerCase()) continue;
@@ -262,12 +345,13 @@ export class ChildTasksModule extends QueueModule {
   private async initialChildRequest(
     parentTaskId: string,
     build: BuildChildRequest,
+    joinName?: string,
   ): Promise<string> {
     try {
       return await build();
     } catch (error) {
       if (!contractRejected(error)) throw error;
-      const versions = await this.acceptedChildVersions(parentTaskId);
+      const versions = await this.acceptedChildVersions(parentTaskId, joinName);
       if (versions.size === 0) throw error;
       try {
         return await build(versions);
@@ -284,9 +368,10 @@ export class ChildTasksModule extends QueueModule {
     request: string,
     build: BuildChildRequest,
     write: (request: string) => Promise<TRow>,
+    joinName?: string,
   ): Promise<TRow> {
     if (row.status !== "conflict") return row;
-    const versions = await this.acceptedChildVersions(parentTaskId);
+    const versions = await this.acceptedChildVersions(parentTaskId, joinName);
     if (versions.size === 0) return row;
     let accepted: string;
     try {
@@ -301,10 +386,15 @@ export class ChildTasksModule extends QueueModule {
   }
 
   /** Check a child request before the first statement of its creation. */
-  validateChild(workerId: string, name: string, options: ChildTaskOptions = {}): void {
+  validateChild(
+    workerId: string,
+    name: string,
+    options: NamedChildTaskOptions = {},
+    joinName?: string,
+  ): NamedChildTaskOptions {
     validateChildName(name);
     validateWorkerId(workerId);
-    validateChildOptions(options);
+    return snapshotChildOptions(options, joinName);
   }
 
   /**
@@ -314,18 +404,19 @@ export class ChildTasksModule extends QueueModule {
   validateChildren(
     parent: ClaimedTask,
     workerId: string,
-    children: readonly ChildTaskRequest[],
-  ): void {
+    children: readonly NamedChildTaskRequest[],
+    joinName?: string,
+  ): readonly NamedChildTaskRequest[] {
     if (!Array.isArray(children)) throw new TypeError("Children must be an array");
     validateWorkerId(workerId);
     if (children.length > 100) throw new ChildLimitExceededError(parent.id);
     const names = new Set<string>();
-    for (const { name, options = {} } of children) {
+    for (const { name } of children) {
       validateChildName(name);
       if (names.has(name)) throw new TypeError("Child names must be unique");
       names.add(name);
-      validateChildOptions(options);
     }
+    return validateChildSetOptions(children, joinName);
   }
 
   /**
@@ -335,10 +426,11 @@ export class ChildTasksModule extends QueueModule {
   encodeChildren(
     parent: ClaimedTask,
     workerId: string,
-    children: readonly ChildTaskRequest[],
+    children: readonly NamedChildTaskRequest[],
+    joinName?: string,
   ): EncodedChildRequest[] {
-    this.validateChildren(parent, workerId, children);
-    return children.map((request) => ({
+    const snapshots = this.validateChildren(parent, workerId, children, joinName);
+    return snapshots.map((request) => ({
       request: {
         ...request,
         options:
@@ -360,32 +452,50 @@ export class ChildTasksModule extends QueueModule {
     name: string,
     type: string,
     payload: EncodedJson,
-    options: ChildTaskOptions = {},
+    options: NamedChildTaskOptions = {},
     sink?: WorkerLogSink,
+    joinName?: string,
   ): Promise<CreateChildResult<TResult>> {
-    const build: BuildChildRequest = async (versions) =>
-      this.childRequest(
+    const build: BuildChildRequest = async (versions) => {
+      const requests = await this.childRequests(
         parent,
-        type,
-        payload,
-        options,
-        childVersion(versions, name, type),
-        childQueue(versions, name, type),
+        [{ name, type, payload, options }],
+        joinName,
+        versions,
       );
-    const request = await this.initialChildRequest(parent.id, build);
+      return requests[0]!;
+    };
+    const request = await this.initialChildRequest(parent.id, build, joinName);
     const write = async (encoded: string): Promise<CreateChildRow> => {
+      const statement = joinName === undefined ? "create_child_v2" : "create_child_v3";
+      const values = [parent.id, workerId, parent.fenceToken.toString(), name, encoded];
+      if (joinName !== undefined) values.push(joinName);
       const result = await queryFencedWrite<CreateChildRow>(
         this.context.database,
-        SQL_STATEMENTS["create_child_v2"],
-        [parent.id, workerId, parent.fenceToken.toString(), name, encoded],
+        SQL_STATEMENTS[statement],
+        values,
       );
-      return expectOneRow(result, "workhorse.create_child_v2");
+      return expectOneRow(result, `workhorse.${statement}`);
     };
-    const row = await this.replayedChildRow(parent.id, await write(request), request, build, write);
+    const row = await this.replayedChildRow(
+      parent.id,
+      await write(request),
+      request,
+      build,
+      write,
+      joinName,
+    );
     if (row.status === "stale") throw new ChildLeaseLostError(parent.id);
     if (row.status === "conflict")
       throw new ChildConflictError(parent.id, name, row.stored_child_name ?? undefined);
     if (row.status === "limit_exceeded") throw new ChildLimitExceededError(parent.id);
+    if (row.status === "result_too_large") {
+      throw new ChildResultLimitExceededError(
+        parent.id,
+        row.result_bytes ?? 0,
+        row.result_limit_bytes ?? 0,
+      );
+    }
     if (row.status !== "created" && row.status !== "completed") {
       throw new Error(`Unexpected child status: ${row.status}`);
     }
@@ -404,6 +514,7 @@ export class ChildTasksModule extends QueueModule {
     workerId: string,
     children: readonly EncodedChildRequest[],
     sink?: WorkerLogSink,
+    joinName?: string,
   ): Promise<CreateChildrenResult<ChildOutcomes<TResult>>> {
     return this.createChildrenWithMode<ChildOutcomes<TResult>>(
       parent,
@@ -411,6 +522,7 @@ export class ChildTasksModule extends QueueModule {
       children,
       "settled",
       sink,
+      joinName,
     );
   }
 
@@ -419,8 +531,16 @@ export class ChildTasksModule extends QueueModule {
     workerId: string,
     children: readonly EncodedChildRequest[],
     sink?: WorkerLogSink,
+    joinName?: string,
   ): Promise<CreateChildrenResult<TResult>> {
-    return this.createChildrenWithMode<TResult>(parent, workerId, children, "all_success", sink);
+    return this.createChildrenWithMode<TResult>(
+      parent,
+      workerId,
+      children,
+      "all_success",
+      sink,
+      joinName,
+    );
   }
 
   private async createChildrenWithMode<TResult extends Record<string, Json>>(
@@ -429,37 +549,38 @@ export class ChildTasksModule extends QueueModule {
     children: readonly EncodedChildRequest[],
     mode: "settled" | "all_success",
     sink: WorkerLogSink | undefined,
+    joinName: string | undefined,
   ): Promise<CreateChildrenResult<TResult>> {
+    const inputs = children.map(({ request, payload }) => ({ ...request, payload }));
     const build: BuildChildRequest = async (versions) => {
-      const members = await Promise.all(
-        children.map(
-          async ({ request: { name, type, options = {} }, payload }) =>
-            `{"name":${JSON.stringify(name)},"request":${await this.childRequest(
-              parent,
-              type,
-              payload,
-              options,
-              childVersion(versions, name, type),
-              childQueue(versions, name, type),
-            )}}`,
-        ),
+      const requests = await this.childRequests(parent, inputs, joinName, versions);
+      const members = inputs.map(
+        ({ name }, index) => `{"name":${JSON.stringify(name)},"request":${requests[index]}}`,
       );
       return `[${members.join(",")}]`;
     };
-    const request = await this.initialChildRequest(parent.id, build);
+    const request = await this.initialChildRequest(parent.id, build, joinName);
     const write = async (encoded: string): Promise<CreateChildrenRow> => {
+      const statement = joinName === undefined ? "create_children_v2" : "create_children_v3";
+      const values = [parent.id, workerId, parent.fenceToken.toString(), encoded, mode];
+      if (joinName !== undefined) values.push(joinName);
       const result = await queryFencedWrite<CreateChildrenRow>(
         this.context.database,
-        SQL_STATEMENTS["create_children_v2"],
-        [parent.id, workerId, parent.fenceToken.toString(), encoded, mode],
+        SQL_STATEMENTS[statement],
+        values,
       );
-      return expectOneRow(result, "workhorse.create_children_v2");
+      return expectOneRow(result, `workhorse.${statement}`);
     };
-    const row = await this.replayedChildRow(parent.id, await write(request), request, build, write);
+    const row = await this.replayedChildRow(
+      parent.id,
+      await write(request),
+      request,
+      build,
+      write,
+      joinName,
+    );
     if (row.status === "stale") throw new ChildLeaseLostError(parent.id);
     if (row.status === "conflict") throw new ChildConflictError(parent.id, "child set");
-    // The set has at most 100 children, which the check above proves, so the limit is the second
-    // child set of this activation.
     if (row.status === "limit_exceeded") throw new ChildLimitExceededError(parent.id);
     if (row.status === "result_too_large") {
       throw new ChildResultLimitExceededError(

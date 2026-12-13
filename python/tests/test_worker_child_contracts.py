@@ -261,6 +261,102 @@ def test_sync_parent_replays_contracted_children_after_the_contract_moves(
     assert_replayed_children(database_url, parent_ids)
 
 
+def test_named_joins_replay_children_with_the_same_name_under_each_contract(
+    database_url: str, worker_pool: Any
+) -> None:
+    child_type = "python.calculate"
+    sync_child_contract(database_url, child_type, "v1", {"v1": V1})
+    parent_id = enqueue_parent(
+        database_url, "python.named-parent", max_attempts=1, handler_version="parent-blue"
+    )
+    budget = "named-join-budget"
+    estimate = EnqueueOptions(
+        queue="contract-children",
+        budget=budget,
+        budget_cost=2,
+        handler_version="calculate-green",
+        cancel_with_parent=True,
+    )
+    confirm = EnqueueOptions(
+        queue="contract-children", budget=budget, budget_cost=3, cancel_with_parent=False
+    )
+
+    def handle(_payload: object, context: HandlerContext) -> object:
+        first = context.run_child_in("estimate", "calculate", child_type, {"value": 1}, estimate)
+        request = ChildTaskRequest("calculate", child_type, {"value": 2}, confirm)
+        second = context.run_children_all_in("confirm", [request])
+        return [first, second["calculate"]]
+
+    parent = Worker(
+        worker_pool, queue="contract-parents", worker_name="python-named-parent"
+    ).handle_versioned("python.named-parent", "parent-blue", handle)
+    child = Worker(
+        worker_pool, queue="contract-children", worker_name="python-named-child"
+    ).handle_versioned(child_type, "calculate-green", echo)
+    assert parent.run_once()
+    sync_child_contract(database_url, child_type, "v2", {"v1": V1, "v2": V1})
+    for worker in (child, parent, child, parent):
+        assert worker.run_once()
+    with psycopg.connect(database_url) as connection:
+        children = connection.execute(
+            """
+            SELECT task.contract_version, task.budget_name, task.budget_cost, task.handler_version,
+                   child.cancel_with_parent, child.request_fingerprint
+            FROM workhorse.task_child child
+            JOIN workhorse.task task ON task.id = child.child_task_id
+            WHERE child.parent_task_id = %s
+            ORDER BY child.join_position
+            """,
+            (parent_id,),
+        ).fetchall()
+        assert [row[:-1] for row in children] == [
+            ("v1", budget, 2, "calculate-green", True),
+            ("v2", budget, 3, None, False),
+        ]
+        first_request, second_request = (row[-1] for row in children)
+        assert first_request["handlerVersion"] == "calculate-green"
+        assert first_request["cancelWithParent"] is True
+        assert first_request["budgetCost"] == 2
+        assert second_request["budgetCost"] == 3
+        assert "handlerVersion" not in second_request
+        assert "cancelWithParent" not in second_request
+        assert connection.execute(
+            "SELECT state, result FROM workhorse.task_outcome WHERE task_id = %s", (parent_id,)
+        ).fetchone() == ("succeeded", [{"value": 1}, {"value": 2}])
+
+
+def assert_unpinned_join_conflict(database_url: str, parent_id: str) -> None:
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(
+            """
+            SELECT state, current_attempt, error->>'name',
+                   (SELECT count(*) FROM workhorse.task_child
+                    WHERE parent_task_id = outcome.task_id),
+                   (SELECT count(*) FROM workhorse.task_dependency
+                    WHERE dependent_task_id = outcome.task_id),
+                   (SELECT count(*) FROM workhorse.task WHERE task_type = 'python.calculate')
+            FROM workhorse.task_outcome outcome WHERE task_id = %s
+            """,
+            (parent_id,),
+        ).fetchone() == ("failed", 1, "ChildConflictError", 0, 0, 0)
+
+
+def test_named_join_fails_an_unpinned_parent_without_creating_a_child(
+    database_url: str, worker_pool: Any
+) -> None:
+    parent_id = enqueue_parent(database_url, "python.named-parent", max_attempts=5)
+
+    def handle(_payload: object, context: HandlerContext) -> object:
+        options = EnqueueOptions(handler_version="calculate-green")
+        return context.run_child_in("estimate", "calculate", "python.calculate", {}, options)
+
+    parent = Worker(worker_pool, queue="contract-parents").handle_versioned(
+        "python.named-parent", "parent-blue", handle
+    )
+    assert parent.run_once()
+    assert_unpinned_join_conflict(database_url, parent_id)
+
+
 def async_worker(
     driver: str, async_psycopg_pool: Any, asyncpg_pool: Any, queue: str
 ) -> AsyncWorker:
@@ -273,6 +369,58 @@ def async_worker(
 
 async def async_echo(payload: object, _context: AsyncHandlerContext) -> object:
     return payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driver", ["psycopg", "asyncpg"])
+async def test_async_named_join_rejects_a_policy_change_after_a_contract_change(
+    database_url: str, driver: str, async_psycopg_pool: Any, asyncpg_pool: Any
+) -> None:
+    child_type = "python.calculate"
+    sync_child_contract(database_url, child_type, "v1", {"v1": V1})
+    parent_id = enqueue_parent(database_url, "python.named-parent", handler_version="parent-blue")
+    selected = True
+
+    async def handle(_payload: object, context: AsyncHandlerContext) -> object:
+        options = EnqueueOptions(
+            queue="contract-children",
+            handler_version="calculate-green",
+            cancel_with_parent=selected,
+        )
+        request = ChildTaskRequest("calculate", child_type, {"value": 1}, options)
+        return await context.run_children_in("estimate", [request])
+
+    parent = async_worker(driver, async_psycopg_pool, asyncpg_pool, "contract-parents")
+    parent.handle_versioned("python.named-parent", "parent-blue", handle)
+    child = async_worker(driver, async_psycopg_pool, asyncpg_pool, "contract-children")
+    child.handle_versioned(child_type, "calculate-green", async_echo)
+    assert await parent.run_once()
+    sync_child_contract(database_url, child_type, "v2", {"v1": V1, "v2": V1})
+    selected = False
+    assert await child.run_once()
+    assert await parent.run_once()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(
+            "SELECT state, error->>'name' FROM workhorse.task_outcome WHERE task_id = %s",
+            (parent_id,),
+        ).fetchone() == ("failed", "ChildConflictError")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driver", ["psycopg", "asyncpg"])
+async def test_async_named_join_fails_an_unpinned_parent_without_creating_children(
+    database_url: str, driver: str, async_psycopg_pool: Any, asyncpg_pool: Any
+) -> None:
+    parent_id = enqueue_parent(database_url, "python.named-parent", max_attempts=5)
+
+    async def handle(_payload: object, context: AsyncHandlerContext) -> object:
+        request = ChildTaskRequest("calculate", "python.calculate", {})
+        return await context.run_children_in("estimate", [request])
+
+    parent = async_worker(driver, async_psycopg_pool, asyncpg_pool, "contract-parents")
+    parent.handle_versioned("python.named-parent", "parent-blue", handle)
+    assert await parent.run_once()
+    assert_unpinned_join_conflict(database_url, parent_id)
 
 
 @pytest.mark.asyncio

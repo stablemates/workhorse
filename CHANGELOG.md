@@ -32,11 +32,32 @@ The latest attempt opens by default. Earlier attempts show the failure reason, i
 when collapsed. **Details** stays at the right of the event when you expand it with the keyboard
 or pointer. Each field has its own line, with the label next to the value.
 
+### Run child joins in sequence
+
+Set a handler version on the parent. A parent without one fails on a named join. Each child
+can have its own handler version. It does not inherit the version of the parent.
+
+Use `runChildIn`, `runChildrenIn`, and `runChildrenAllIn` for a sequence of named joins.
+Pass a join name of 1 to 200 characters first. Each join needs at least one child.
+Replay each join in order. The same child name can occur in different joins. A parent can have
+at most 100 children in total. Do not change unnamed calls to named calls for a live parent.
+`replayHandler` accepts an ordered `childJoins` array. See [child tasks](docs/guides/170-child-tasks.md).
+
+If your code implements `HandlerContext`, add the three methods to that implementation. This
+includes test doubles. A handler that only calls the earlier methods needs no change.
+
+Set `cancelWithParent` to true for each child that needs a cancellation request from its parent.
+A tick delivers the request. Do not change this option on replay.
+
+Migration 0131 adds the new calls at schema version 130. Migration 0132 validates the constraint
+at version 131. The SDK requires schema version 130 and SQL protocol 5. Run `workhorse schema migrate`
+before you deploy this release.
+
 ### Handler versions
 
 Set `handlerVersion` on a direct enqueue to require an exact version on either tier. Register
 `handleVersioned` or use `handleBatch` for a batch. The worker also accepts tasks without a
-version. Apply migrations 0126 through 0130 before deployment. The SDK requires schema 129 and
+version. Apply migrations 0126 through 0132 before deployment. The SDK requires schema 130 and
 SQL protocol 5. See [the rollout steps](docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
@@ -66,7 +87,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 129. Migration 0123 validates the constraint at schema 122.
+require schema 130. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Warn about an empty task table estimate (SM-2139)
@@ -90,7 +111,7 @@ Run `workhorse schema migrate` to apply migration 0129. Schema 128 adds optional
 to task rows in `tasks` and `tasksCursor` and to `taskDetail`. It also corrects the existing
 `enqueueMode` field in both lists. While the fast tier retains the enqueue record, a throttle
 request now shows `throttle` instead of `idempotency`.
-The SDK requires schema 129 and SQL protocol 5.
+The SDK requires schema 130 and SQL protocol 5.
 
 ### Explain named budget waits
 
@@ -99,7 +120,7 @@ while the task is ready. New `claimed` events record the budget details at claim
 Migration 0125 adds these details. Run `workhorse schema migrate` to apply all steps through 0130.
 If you revoke `EXECUTE` from `PUBLIC`, follow the [upgrade steps](docs/upgrading.md#upgrade-order)
 for `dashboard_budget_at_capacity_v1`.
-The SDK requires schema 129 and SQL protocol 5 for handler versions.
+The SDK requires schema 130 and SQL protocol 5 for handler versions.
 
 ### Charge a named budget before a checkpoint operation
 
@@ -119,7 +140,7 @@ then throws `TypeError` before it queries the database. Omit `permit` or use a n
 Do not call other checkpoints, waits or child methods from the operation. A crash before the save
 can cause another charge. Use the task ID and checkpoint name as the provider idempotency key.
 Run `workhorse schema migrate` to apply migration 0124 before you deploy handlers that use permits.
-The SDK requires schema version 129 and SQL protocol 5.
+The SDK requires schema version 130 and SQL protocol 5.
 
 ### Set the cost of a task for a named budget
 
@@ -159,7 +180,7 @@ Set `cancelWithParent` to true on a single child or on each child you select in 
 By default the child keeps running. A tick delivers the request. A child can finish before
 delivery. An active child keeps its lease until it stops or the lease expires.
 
-Migration 0130 adds this policy. The SDK requires schema version 129 and SQL protocol 5.
+Migration 0130 adds this policy. The SDK requires schema version 130 and SQL protocol 5.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Stop refill of a named budget across queues

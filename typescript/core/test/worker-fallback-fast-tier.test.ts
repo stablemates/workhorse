@@ -153,6 +153,23 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
     ["waitForHuman", "human waits", (context: HandlerContext) => context.waitForHuman("ok", {})],
     ["runChild", "child tasks", (context: HandlerContext) => context.runChild("c", "effect", null)],
     [
+      "runChildIn",
+      "child tasks",
+      (context: HandlerContext) => context.runChildIn("step", "c", "effect", null),
+    ],
+    [
+      "runChildrenIn",
+      "child tasks",
+      (context: HandlerContext) =>
+        context.runChildrenIn("step", [{ name: "c", type: "effect", payload: null }]),
+    ],
+    [
+      "runChildrenAllIn",
+      "child tasks",
+      (context: HandlerContext) =>
+        context.runChildrenAllIn("step", [{ name: "c", type: "effect", payload: null }]),
+    ],
+    [
       "runChildren",
       "child tasks",
       (context: HandlerContext) =>

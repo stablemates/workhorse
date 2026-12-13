@@ -19,10 +19,12 @@ import (
 // durableScriptFixture is a fixture of the kind durable-script. protocol/README.md describes the
 // operations of its script and the actions of its steps.
 type durableScriptFixture struct {
-	ID            string `json:"id"`
-	TaskType      string `json:"taskType"`
-	ChildTaskType string `json:"childTaskType"`
-	ChildQueue    string `json:"childQueue"`
+	ID                  string  `json:"id"`
+	TaskType            string  `json:"taskType"`
+	HandlerVersion      *string `json:"handlerVersion"`
+	ChildTaskType       string  `json:"childTaskType"`
+	ChildHandlerVersion *string `json:"childHandlerVersion"`
+	ChildQueue          string  `json:"childQueue"`
 	// SecondChildQueue is the queue of each child with secondQueue. A third worker claims it.
 	SecondChildQueue string                   `json:"secondChildQueue"`
 	PayloadSQL       string                   `json:"payloadSql"`
@@ -32,27 +34,37 @@ type durableScriptFixture struct {
 }
 
 type durableScriptOperation struct {
-	Op              string                      `json:"op"`
-	Key             string                      `json:"key"`
-	Name            string                      `json:"name"`
-	Value           json.RawMessage             `json:"value"`
-	Input           json.RawMessage             `json:"input"`
-	Permit          *workhorse.CheckpointPermit `json:"permit"`
-	DurationMS      int64                       `json:"durationMs"`
-	WakeAtField     string                      `json:"wakeAtField"`
-	Context         json.RawMessage             `json:"context"`
-	Payload         json.RawMessage             `json:"payload"`
-	DeadlineField   string                      `json:"deadlineField"`
-	RunAtField      string                      `json:"runAtField"`
-	Children        []durableScriptChild        `json:"children"`
-	Step            *durableScriptOperation     `json:"step"`
-	OverlapWindowMS int64                       `json:"overlapWindowMs"`
+	Op               string                      `json:"op"`
+	Key              string                      `json:"key"`
+	Name             string                      `json:"name"`
+	JoinName         *string                     `json:"joinName"`
+	HandlerVersion   *string                     `json:"handlerVersion"`
+	CancelWithParent bool                        `json:"cancelWithParent"`
+	AllSuccess       bool                        `json:"allSuccess"`
+	Budget           string                      `json:"budget"`
+	BudgetCost       *int                        `json:"budgetCost"`
+	Value            json.RawMessage             `json:"value"`
+	Input            json.RawMessage             `json:"input"`
+	Permit           *workhorse.CheckpointPermit `json:"permit"`
+	DurationMS       int64                       `json:"durationMs"`
+	WakeAtField      string                      `json:"wakeAtField"`
+	Context          json.RawMessage             `json:"context"`
+	Payload          json.RawMessage             `json:"payload"`
+	DeadlineField    string                      `json:"deadlineField"`
+	RunAtField       string                      `json:"runAtField"`
+	Children         []durableScriptChild        `json:"children"`
+	Step             *durableScriptOperation     `json:"step"`
+	OverlapWindowMS  int64                       `json:"overlapWindowMs"`
 }
 
 type durableScriptChild struct {
-	Name        string          `json:"name"`
-	Payload     json.RawMessage `json:"payload"`
-	SecondQueue bool            `json:"secondQueue"`
+	Name             string          `json:"name"`
+	Payload          json.RawMessage `json:"payload"`
+	HandlerVersion   *string         `json:"handlerVersion"`
+	CancelWithParent bool            `json:"cancelWithParent"`
+	Budget           string          `json:"budget"`
+	BudgetCost       *int            `json:"budgetCost"`
+	SecondQueue      bool            `json:"secondQueue"`
 }
 
 type durableScriptStep struct {
@@ -168,7 +180,8 @@ func runDurableScriptPhase(t *testing.T, databaseURL string, fixture durableScri
 			}
 			payload = json.RawMessage(text)
 		}
-		taskID, err = workhorse.NewQueue(executor, queueName).Enqueue(ctx, fixture.TaskType, payload)
+		options := workhorse.EnqueueOptions{HandlerVersion: fixture.HandlerVersion}
+		taskID, err = workhorse.NewQueue(executor, queueName).Enqueue(ctx, fixture.TaskType, payload, options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,7 +194,14 @@ func runDurableScriptPhase(t *testing.T, databaseURL string, fixture durableScri
 		t.Fatal(err)
 	}
 	counters := &durableScriptCounters{}
-	worker.Handle(fixture.TaskType, func(_ context.Context, payload any, handler *workhorse.HandlerContext) (any, error) {
+	register := func(worker *workhorse.Worker, taskType string, version *string, handler workhorse.Handler) {
+		if version == nil {
+			worker.Handle(taskType, handler)
+		} else {
+			worker.HandleVersioned(taskType, *version, handler)
+		}
+	}
+	register(worker, fixture.TaskType, fixture.HandlerVersion, func(_ context.Context, payload any, handler *workhorse.HandlerContext) (any, error) {
 		return runDurableScript(fixture, payload, handler, counters)
 	})
 	workers := map[string]*workhorse.Worker{"": worker, "task": worker}
@@ -199,7 +219,7 @@ func runDurableScriptPhase(t *testing.T, databaseURL string, fixture durableScri
 		if err != nil {
 			t.Fatal(err)
 		}
-		childWorker.Handle(fixture.ChildTaskType, func(_ context.Context, payload any, _ *workhorse.HandlerContext) (any, error) {
+		register(childWorker, fixture.ChildTaskType, fixture.ChildHandlerVersion, func(_ context.Context, payload any, _ *workhorse.HandlerContext) (any, error) {
 			return map[string]any{"echo": payload}, nil
 		})
 		workers[children.name] = childWorker
@@ -388,7 +408,10 @@ func runDurableScriptOperationOnce(
 	case "waitForHuman":
 		return handler.WaitForHuman(operation.Name, decodeScriptJSON(operation.Context))
 	case "runChild":
-		options := workhorse.EnqueueOptions{Queue: fixture.ChildQueue}
+		options := workhorse.EnqueueOptions{
+			Queue: fixture.ChildQueue, Budget: operation.Budget, BudgetCost: operation.BudgetCost,
+			HandlerVersion: operation.HandlerVersion, CancelWithParent: operation.CancelWithParent,
+		}
 		if operation.DeadlineField != "" {
 			deadline, err := payloadTime(payload, operation.DeadlineField)
 			if err != nil {
@@ -403,7 +426,11 @@ func runDurableScriptOperationOnce(
 			}
 			options.RunAt = &runAt
 		}
-		return handler.RunChild(operation.Name, fixture.ChildTaskType, decodeScriptJSON(operation.Payload), options)
+		payload := decodeScriptJSON(operation.Payload)
+		if operation.JoinName != nil {
+			return handler.RunChildIn(*operation.JoinName, operation.Name, fixture.ChildTaskType, payload, options)
+		}
+		return handler.RunChild(operation.Name, fixture.ChildTaskType, payload, options)
 	case "runChildren":
 		requests := make([]workhorse.ChildTaskRequest, 0, len(operation.Children))
 		for _, child := range operation.Children {
@@ -413,10 +440,31 @@ func runDurableScriptOperationOnce(
 			}
 			requests = append(requests, workhorse.ChildTaskRequest{
 				Name: child.Name, Type: fixture.ChildTaskType, Payload: decodeScriptJSON(child.Payload),
-				Options: workhorse.EnqueueOptions{Queue: queue},
+				Options: workhorse.EnqueueOptions{
+					Queue: queue, Budget: child.Budget, BudgetCost: child.BudgetCost,
+					HandlerVersion: child.HandlerVersion, CancelWithParent: child.CancelWithParent,
+				},
 			})
 		}
-		results, err := handler.RunChildren(requests)
+		if operation.AllSuccess && operation.JoinName != nil {
+			results, err := handler.RunChildrenAllIn(*operation.JoinName, requests)
+			if err != nil {
+				return nil, err
+			}
+			counters.returnedSuspending.Add(1)
+			joined := map[string]any{}
+			for _, child := range results {
+				joined[child.Name] = child.Result
+			}
+			return joined, nil
+		}
+		var results []workhorse.ChildResult
+		var err error
+		if operation.JoinName != nil {
+			results, err = handler.RunChildrenIn(*operation.JoinName, requests)
+		} else {
+			results, err = handler.RunChildren(requests)
+		}
 		if err != nil {
 			return nil, err
 		}

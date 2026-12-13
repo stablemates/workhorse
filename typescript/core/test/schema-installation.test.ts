@@ -462,7 +462,9 @@ describe("schema installation", () => {
       { name: "complete_many_and_claim_v2" },
       { name: "complete_many_and_claim_v3" },
       { name: "create_child_v2" },
+      { name: "create_child_v3" },
       { name: "create_children_v2" },
+      { name: "create_children_v3" },
       { name: "create_single_child_v2" },
       { name: "create_task_group_v2" },
       { name: "deregister_worker_v2" },
@@ -896,6 +898,14 @@ describe("schema installation", () => {
       },
       { version: 128, description: "add dashboard task feature hints" },
       { version: 129, description: "cancel children that opt in when the parent is canceled" },
+      {
+        version: 130,
+        description: "join named children in sequence",
+      },
+      {
+        version: 131,
+        description: "validate named child joins",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

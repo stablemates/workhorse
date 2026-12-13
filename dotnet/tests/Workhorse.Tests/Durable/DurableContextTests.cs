@@ -535,6 +535,12 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
                 () => context.WaitForSignalAsync<object?>("approved", TimeSpan.FromDays(8)),
                 () => context.WaitForHumanAsync<object?, object?>("review ", null, null),
                 () => context.RunChildAsync<object?, object?>(string.Empty, "child", null, new EnqueueOptions()),
+                () => context.RunChildInAsync<object?, object?>(string.Empty, "one", "child", null, new EnqueueOptions()),
+                () => context.RunChildrenInAsync(tooLong, [new ChildRequest { Name = "one", TaskType = "child" }]),
+                () => context.RunChildrenInAsync("empty", []),
+                () => context.RunChildrenAllInAsync("empty", []),
+                () => context.RunChildrenInAsync("\0", [new ChildRequest { Name = "one", TaskType = "child" }]),
+                () => context.RunChildrenAllInAsync("\ud800", [new ChildRequest { Name = "one", TaskType = "child" }]),
                 () => context.RunChildrenAsync(
                 [
                     new ChildRequest { Name = "same", TaskType = "child" },
@@ -555,7 +561,7 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
 
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(10, thrown);
+        Assert.Equal(16, thrown);
         Assert.Equal("succeeded", (await TaskAsync(DataSource, taskId)).Text("state"));
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_wait WHERE task_id = $1", taskId));
     }
@@ -760,6 +766,216 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         var after = await DriveAsync(worker, parentId, "failed");
         Assert.Equal("ConflictException", after.Json("error")!.Value.GetProperty("name").GetString());
         Assert.Equal(1, after.RequiredInteger("current_attempt"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANamedJoinWithoutAParentVersionFailsBeforeCreatingChildren(bool set)
+    {
+        var parentId = await EnqueueAsync("parent", null, new EnqueueOptions { MaxAttempts = 5 });
+        var options = new EnqueueOptions { HandlerVersion = "calculate-green" };
+        await using var worker = Worker();
+        worker.HandleVersioned<object?>("parent", "parent-blue", async (context, _) =>
+        {
+            if (set)
+            {
+                await context.RunChildrenInAsync("first", [new ChildRequest { Name = "calculate", TaskType = "tool", Payload = 1, Options = options }]);
+            }
+            else
+            {
+                await context.RunChildInAsync<int, object?>("first", "calculate", "tool", 1, options);
+            }
+        });
+
+        Assert.True(await worker.RunOnceAsync(Token));
+        var failed = await TaskAsync(DataSource, parentId);
+        Assert.Equal("failed", failed.Text("state"));
+        Assert.Equal(1, failed.RequiredInteger("current_attempt"));
+        Assert.Equal("ConflictException", failed.Json("error")!.Value.GetProperty("name").GetString());
+        Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_child WHERE parent_task_id = $1", parentId));
+        Assert.Equal(1L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task WHERE queue_name = $1", _queue));
+    }
+
+    private static EnqueueOptions NamedJoinOptions(int cost, string? version = null, bool cancelWithParent = false) =>
+        new() { Budget = "named-join-budget", BudgetCost = cost, HandlerVersion = version, CancelWithParent = cancelWithParent };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangingOnlyCancelWithParentConflictsOnNamedReplay(bool set)
+    {
+        var parentId = await EnqueueAsync("parent", null, new EnqueueOptions { HandlerVersion = "parent-blue" });
+        var runs = 0;
+        await using var worker = Worker();
+        worker.HandleVersioned<object?>("parent", "parent-blue", async (context, _) =>
+        {
+            var options = NamedJoinOptions(2, "calculate-green", Interlocked.Increment(ref runs) > 1);
+            if (set)
+            {
+                await context.RunChildrenInAsync("first", [new ChildRequest { Name = "calculate", TaskType = "tool", Payload = 1, Options = options }]);
+            }
+            else
+            {
+                await context.RunChildInAsync<int, int>("first", "calculate", "tool", 1, options);
+            }
+        });
+        worker.HandleVersioned<int, int>("tool", "calculate-green", (_, payload) => Task.FromResult(payload));
+
+        var failed = await DriveAsync(worker, parentId, "failed");
+        Assert.Equal(2, runs);
+        Assert.Equal("ConflictException", failed.Json("error")!.Value.GetProperty("name").GetString());
+        Assert.Equal(1, failed.RequiredInteger("current_attempt"));
+    }
+
+    [Fact]
+    public async Task NamedJoinsReplayTheContractAndCostOfEachChildWithTheSameName()
+    {
+        var parentId = await EnqueueAsync("parent", null, new EnqueueOptions { HandlerVersion = "parent-blue" });
+        var queue = new Queue(DataSource);
+        var versions = new Dictionary<string, TaskContractVersion>
+        {
+            ["v1"] = new(),
+            ["v2"] = new() { PayloadSchema = Json("""{"type":"integer"}""") },
+            ["v3"] = new() { PayloadSchema = Json("""{"type":"integer","minimum":2}""") },
+            ["v4"] = new() { PayloadSchema = Json("""{"type":"integer","minimum":4}""") },
+        };
+        Task SetVersionAsync(string version) => queue.SyncContractsAsync(new Dictionary<string, TaskTypeContracts>
+        {
+            ["tool"] = new() { CurrentVersion = version, Versions = versions },
+        }, Token);
+        await SetVersionAsync("v1");
+        await using var worker = Worker();
+        worker.HandleVersioned<object?, object?>("parent", "parent-blue", async (context, _) =>
+        {
+            var first = await context.RunChildInAsync<int, string>(string.Concat(Enumerable.Repeat("\U0001f40e", 200)), "calculate", "tool", 1, NamedJoinOptions(2, "calculate-green", cancelWithParent: true));
+            var second = await context.RunChildrenInAsync(" ", [new ChildRequest { Name = "calculate", TaskType = "tool", Payload = 2, Options = NamedJoinOptions(3) }]);
+            var third = await context.RunChildrenAllInAsync("third", [new ChildRequest { Name = "calculate", TaskType = "tool", Payload = 3, Options = NamedJoinOptions(4, "calculate-green", cancelWithParent: true) }]);
+            return new object?[] { first, second["calculate"].Result, third["calculate"] };
+        });
+        worker.HandleVersioned<int, string?>("tool", "calculate-green", async (context, payload) =>
+        {
+            await SetVersionAsync($"v{payload + 1}");
+            return context.Task.ContractVersion;
+        });
+
+        var done = await DriveAsync(worker, parentId, "succeeded");
+        Assert.Equal("""["v1","v2","v3"]""", Canonical(done.Json("result")));
+        Assert.Equal(1, done.RequiredInteger("current_attempt"));
+        Assert.Equal(
+            3L,
+            await ScalarAsync(
+                DataSource,
+                """
+                SELECT count(*) FROM workhorse.task_child edge JOIN workhorse.task child
+                ON child.id = edge.child_task_id WHERE edge.parent_task_id = $1
+                AND child.budget_name = 'named-join-budget'
+                AND edge.member_name = 'calculate'
+                AND edge.request_fingerprint->'budgetCost' = to_jsonb(child.budget_cost)
+                AND CASE WHEN child.contract_version = 'v2' THEN child.handler_version IS NULL
+                    AND NOT jsonb_exists(edge.request_fingerprint, 'handlerVersion')
+                    AND NOT edge.cancel_with_parent
+                    AND NOT jsonb_exists(edge.request_fingerprint, 'cancelWithParent')
+                    ELSE child.handler_version = 'calculate-green'
+                    AND edge.cancel_with_parent
+                    AND edge.request_fingerprint->'cancelWithParent' = 'true'::jsonb
+                    AND edge.request_fingerprint->>'handlerVersion' = 'calculate-green' END
+                AND (child.contract_version, child.budget_cost) IN (('v1', 2), ('v2', 3), ('v3', 4))
+                """,
+                parentId));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingNamedJoinsWithoutABudgetShareOnlyTheDefaultPolicy(bool set)
+    {
+        var parentId = await EnqueueAsync("parent", null, new EnqueueOptions { HandlerVersion = "parent-blue" });
+        var calls = new List<Task>();
+        Exception? conflict = null;
+        await using var worker = Worker();
+        worker.HandleVersioned<object?>("parent", "parent-blue", async (context, _) =>
+        {
+            Task Run(EnqueueOptions? options = null)
+            {
+                if (!set)
+                {
+                    return context.RunChildInAsync<object?, int>("first", "calculate", "tool", null, options ?? new());
+                }
+
+                var child = new ChildRequest { Name = "calculate", TaskType = "tool" };
+                return context.RunChildrenInAsync("first", [options is null ? child : child with { Options = options }]);
+            }
+
+            await using var holder = await DataSource.OpenConnectionAsync(Token);
+            await using var transaction = await holder.BeginTransactionAsync(Token);
+            await using var lockRow = new NpgsqlCommand("SELECT 1 FROM workhorse.task_runtime WHERE task_id = $1 FOR UPDATE", holder, transaction);
+            lockRow.Parameters.Add(new NpgsqlParameter { Value = parentId });
+            await lockRow.ExecuteScalarAsync(Token);
+            calls.Add(Run());
+            calls.Add(Run(new()));
+            calls.Add(Run(new() { Budget = "", CancelWithParent = false }));
+            conflict = await Record.ExceptionAsync(() => Run(new() { CancelWithParent = true }).WaitAsync(Patience, Token));
+            await transaction.RollbackAsync(Token);
+            await calls[0];
+        });
+
+        Assert.True(await worker.RunOnceAsync(Token));
+        Assert.IsType<ConflictException>(conflict);
+        var first = await Assert.ThrowsAsync<SuspensionException>(() => calls[0]);
+        Assert.Same(first, await Record.ExceptionAsync(() => calls[1]));
+        Assert.Same(first, await Record.ExceptionAsync(() => calls[2]));
+    }
+
+    [Fact]
+    public async Task OverlappingNamedJoinsShareOnlyTheSameRequestAndReportTheParentResultLimit()
+    {
+        await new Queue(DataSource).SyncContractsAsync(new Dictionary<string, TaskTypeContracts>
+        {
+            ["parent"] = new()
+            {
+                CurrentVersion = "v1",
+                Versions = new Dictionary<string, TaskContractVersion> { ["v1"] = new() { MaxResultBytes = 8 } },
+            },
+        }, Token);
+        var parentId = await EnqueueAsync("parent", null, new EnqueueOptions { MaxAttempts = 5, HandlerVersion = "parent-blue" });
+        await using var worker = Worker();
+        worker.HandleVersioned<object?, string>("parent", "parent-blue", async (context, _) =>
+        {
+            Task<string> Run(string join, int cost = 2, string? version = null) => context.RunChildInAsync<object?, string>(join, "calculate", "tool", null, NamedJoinOptions(cost, version));
+            await using var holder = await DataSource.OpenConnectionAsync(Token);
+            await using var transaction = await holder.BeginTransactionAsync(Token);
+            await using var lockRow = new NpgsqlCommand("SELECT 1 FROM workhorse.task_runtime WHERE task_id = $1 FOR UPDATE", holder, transaction);
+            lockRow.Parameters.Add(new NpgsqlParameter { Value = parentId });
+            await lockRow.ExecuteScalarAsync(Token);
+            var first = Run("first");
+            var same = Run("first");
+            await Assert.ThrowsAsync<ConflictException>(() => Run("first", 3).WaitAsync(Patience, Token));
+            await Assert.ThrowsAsync<ConflictException>(() => Run("first", version: "calculate-green").WaitAsync(Patience, Token));
+            await Assert.ThrowsAsync<ConflictException>(() => Run("other").WaitAsync(Patience, Token));
+            await Assert.ThrowsAsync<ConflictException>(() => context.RunChildrenInAsync("first",
+                [new ChildRequest { Name = "calculate", TaskType = "tool", Options = NamedJoinOptions(2) }]).WaitAsync(Patience, Token));
+            await transaction.RollbackAsync(Token);
+            try
+            {
+                return await first;
+            }
+            catch (Exception error)
+            {
+                Assert.Same(error, await Record.ExceptionAsync(() => same));
+                if (error is ChildResultLimitExceededException limit)
+                {
+                    Assert.Equal(9, limit.ResultBytes);
+                    Assert.Equal(8, limit.LimitBytes);
+                }
+
+                throw;
+            }
+        });
+        worker.Handle<object?, string>("tool", (_, _) => Task.FromResult("1234567"));
+        var failed = await DriveAsync(worker, parentId, "failed");
+        Assert.Equal(1, failed.RequiredInteger("current_attempt"));
+        Assert.Equal("ChildResultLimitExceededException", failed.Json("error")!.Value.GetProperty("name").GetString());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1157,10 +1373,10 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
 
     private sealed record Approval(string By);
 
-    private Worker Worker(string workerId = "dotnet-durable-worker", Action<WorkerOptions>? configure = null) =>
+    private Worker Worker(string workerName = "dotnet-durable-worker", Action<WorkerOptions>? configure = null) =>
         new(DataSource, Options(_queue, options =>
         {
-            options.WorkerName = workerId;
+            options.WorkerName = workerName;
             options.PollingOnly = true;
             options.PollInterval = TimeSpan.FromMilliseconds(10);
             options.DisableRegistry = true;

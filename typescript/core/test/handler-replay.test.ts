@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ChildLimitExceededError,
   checkpointInputFingerprint,
   HandlerReplayError,
   replayHandler,
@@ -426,7 +427,7 @@ describe("replayHandler", () => {
     expect(report.outcome).toEqual({ status: "suspended", at: { kind: "child", name: "label" } });
   });
 
-  const storedUnitCosts: Json[] = [
+  const storedUnitCosts: Record<string, Json>[] = [
     { budget: "vendor" },
     { budget: "vendor", budgetCost: null },
     { budget: "vendor", budgetCost: 1 },
@@ -456,8 +457,114 @@ describe("replayHandler", () => {
     },
   );
 
+  describe.each(["runChildren", "runChildrenAll"] as const)("empty %s calls", (method) => {
+    it("suspends at the fallback child when no join is stored", async () => {
+      const report = await replayHandler(
+        async (_, context) => {
+          expect(await context[method]([])).toEqual({});
+          return context.runChild("fallback", "work", null);
+        },
+        null,
+        {},
+      );
+      const at = { kind: "child", name: "fallback" };
+      expect(report).toEqual({
+        new: [at],
+        replayed: [],
+        unused: [],
+        outcome: { status: "suspended", at },
+      });
+    });
+
+    it("keeps the conflict with a stored child even if the handler catches it", async () => {
+      const error = await replayError(
+        replayHandler(
+          async (_, context) => {
+            await context[method]([]).catch(() => null);
+            return context.runChild("fallback", "work", null);
+          },
+          null,
+          {
+            children: {
+              fallback: {
+                type: "work",
+                payload: null,
+                outcome: { status: "succeeded", result: 1 },
+              },
+            },
+          },
+        ),
+      );
+      expect(error.problem).toEqual({
+        reason: "conflict",
+        at: { kind: "child", name: "fallback" },
+      });
+    });
+
+    it("cannot replace a named join with an empty unnamed set", async () => {
+      const error = await replayError(
+        replayHandler(async (_, context) => context[method]([]), null, {
+          childJoins: [{ joinName: "print", children: storedLabel(undefined).children! }],
+        }),
+      );
+      expect(error.problem.reason).toBe("conflict");
+    });
+  });
+
+  it("allows the first named join after both empty sets finish", async () => {
+    const report = await replayHandler(
+      async (_, context) => {
+        await context.runChildren([]);
+        await context.runChildrenAll([]);
+        return context.runChildIn("print", "label", "label.print", null);
+      },
+      null,
+      {},
+    );
+    const at = { kind: "child", joinName: "print", name: "label" };
+    expect(report.new).toEqual([at]);
+    expect(report.outcome).toEqual({ status: "suspended", at });
+  });
+
+  it("rejects two empty sets with different modes while they overlap", async () => {
+    const error = await replayError(
+      replayHandler(
+        async (_, context) => Promise.all([context.runChildren([]), context.runChildrenAll([])]),
+        null,
+        {},
+      ),
+    );
+    expect(error.problem.reason).toBe("conflict");
+  });
+
+  it.each(["runChildrenIn", "runChildrenAllIn"] as const)("rejects an empty %s", async (method) => {
+    await expect(
+      replayHandler(async (_, context) => context[method]("print", []), null, {}),
+    ).rejects.toThrow("A named child set must not be empty");
+  });
+
   describe.each(["runChildren", "runChildrenAll"] as const)("overlapping %s calls", (method) => {
     const child = { name: "label", type: "label.print", payload: null };
+    it("accepts identical empty sets", async () => {
+      const report = await replayHandler(
+        async (_, context) => Promise.all([context[method]([]), context[method]([])]),
+        null,
+        {},
+      );
+      expect(report.outcome).toEqual({ status: "completed", result: [{}, {}] });
+    });
+
+    it("rejects a non-empty set while an empty set is in flight", async () => {
+      const error = await replayError(
+        replayHandler(
+          async (_, context) => Promise.all([context[method]([]), context[method]([child])]),
+          null,
+          {},
+        ),
+      );
+      expect(error.problem).toEqual({ reason: "conflict", at: { kind: "child", name: "label" } });
+    });
+
     it.each([false, true])("joins default child options (false first: %s)", async (falseFirst) => {
       const explicit = { ...child, options: { cancelWithParent: false } };
       const report = await replayHandler(
@@ -522,6 +629,39 @@ describe("replayHandler", () => {
       result: [{ label: "ok" }, { label: "ok" }],
     });
   });
+
+  it.each(["settled", "all_success"] as const)(
+    "compares default cancellation policies for a named %s set without a budget",
+    async (set) => {
+      const child = { name: "label", type: "label.print", payload: null };
+      const stored = { ...child, set, outcome: { status: "succeeded", result: "ok" } } as const;
+      const replay = (state: DurableState, cancelWithParent: boolean) =>
+        replayHandler(
+          async (_, context) => {
+            const join = set === "settled" ? context.runChildrenIn : context.runChildrenAllIn;
+            return Promise.all([
+              join("print", [child]),
+              join("print", [{ ...child, options: {} }]),
+              join("print", [{ ...child, options: { cancelWithParent } }]),
+            ]);
+          },
+          null,
+          state,
+        );
+      for (const label of [stored, { ...stored, options: { cancelWithParent: false } }]) {
+        const state = { childJoins: [{ joinName: "print", children: { label } }] };
+        const result = { label: set === "settled" ? stored.outcome : "ok" };
+        expect((await replay(state, false)).outcome).toEqual({
+          status: "completed",
+          result: [result, result, result],
+        });
+        expect((await replayError(replay(state, true))).problem).toEqual({
+          reason: "conflict",
+          at: { kind: "child", joinName: "print", name: "label" },
+        });
+      }
+    },
+  );
 
   it("returns stored child set outcomes and accepts a fixture from JSON", async () => {
     const fixture = JSON.stringify({
@@ -672,6 +812,335 @@ describe("replayHandler", () => {
         at: { kind: "child", name: "label" },
       });
     }
+  });
+
+  describe("repeating a new child join after catching its suspension", () => {
+    const member = { name: "calculate", type: "price", payload: null };
+    const prefix: DurableState = {
+      childJoins: [{ joinName: "print", children: storedLabel(undefined).children! }],
+    };
+    const at = { kind: "child", joinName: "first", name: "calculate" };
+
+    it.each(["runChildIn", "runChildrenIn", "runChildrenAllIn"] as const)(
+      "keeps the first suspension and reports each member once for %s",
+      async (method) => {
+        const report = await replayHandler(
+          async (_, context) => {
+            const request = () =>
+              method === "runChildIn"
+                ? context.runChildIn("first", member.name, member.type, member.payload)
+                : context[method]("first", [member, { ...member, name: "check" }]);
+            await request().catch(() => null);
+            return request();
+          },
+          null,
+          {},
+        );
+        const added = method === "runChildIn" ? [at] : [at, { ...at, name: "check" }];
+        expect(report).toEqual({
+          new: added,
+          replayed: [],
+          unused: [],
+          outcome: { status: "suspended", at },
+        });
+      },
+    );
+
+    it("keeps the new suspension after a stored join", async () => {
+      const report = await replayHandler(
+        async (_, context) => {
+          await context.runChildIn("print", "label", "label.print", null);
+          await context.runChildrenIn("first", [member]).catch(() => null);
+          return context.runChildrenIn("first", [member]);
+        },
+        null,
+        prefix,
+      );
+      expect(report).toEqual({
+        new: [at],
+        replayed: [{ kind: "child", joinName: "print", name: "label" }],
+        unused: [],
+        outcome: { status: "suspended", at },
+      });
+    });
+
+    it("keeps a changed request as a conflict even if caught", async () => {
+      const error = await replayError(
+        replayHandler(
+          async (_, context) => {
+            await context.runChildIn("first", "calculate", "price", null).catch(() => null);
+            await context.runChildIn("first", "calculate", "price", 2).catch(() => null);
+          },
+          null,
+          {},
+        ),
+      );
+      expect(error.problem).toEqual({ reason: "conflict", at });
+      expect(error.message).toContain("differs from an earlier request");
+    });
+
+    it("cannot repeat a stored join after the new one", async () => {
+      const error = await replayError(
+        replayHandler(
+          async (_, context) => {
+            await context.runChildIn("print", "label", "label.print", null);
+            await context.runChildrenIn("first", [member]).catch(() => null);
+            return context.runChildIn("print", "label", "label.print", null);
+          },
+          null,
+          prefix,
+        ),
+      );
+      expect(error.problem.reason).toBe("conflict");
+      expect(error.message).toContain("an earlier child join cannot follow a later join");
+    });
+  });
+
+  it("replays child names in the scope of each ordered join", async () => {
+    const request = { name: "calculate", type: "price", payload: null };
+    const state: DurableState = {
+      childJoins: [
+        {
+          joinName: "first",
+          children: { calculate: { ...request, outcome: { status: "succeeded", result: 10 } } },
+        },
+        {
+          joinName: "second",
+          children: {
+            calculate: {
+              ...request,
+              set: "settled",
+              outcome: { status: "failed", error: "missing" },
+            },
+          },
+        },
+        {
+          joinName: "third",
+          children: {
+            calculate: {
+              ...request,
+              set: "all_success",
+              outcome: { status: "succeeded", result: 30 },
+            },
+          },
+        },
+      ],
+    };
+    const report = await replayHandler(
+      async (_payload, context) => [
+        await context.runChildIn("first", "calculate", "price", null),
+        await context.runChildrenIn("second", [request]),
+        await context.runChildrenAllIn("third", [request]),
+      ],
+      null,
+      state,
+    );
+    expect(report.replayed).toEqual(
+      ["first", "second", "third"].map((joinName) => ({
+        kind: "child",
+        name: "calculate",
+        joinName,
+      })),
+    );
+    expect(report.unused).toEqual([]);
+    expect(report.outcome).toEqual({
+      status: "completed",
+      result: [10, { calculate: { status: "failed", error: "missing" } }, { calculate: 30 }],
+    });
+    for (const handler of [
+      (_payload, context) => context.runChild("calculate", "price", null),
+      (_payload, context) => context.runChildrenIn("second", [request]),
+      (_payload, context) => context.runChildIn("first", "calculate", "price", 1),
+      (_payload, context) => context.runChildrenAllIn("first", [request]),
+      (_payload, context) =>
+        Promise.all([
+          context.runChildIn("first", "calculate", "price", null),
+          context.runChildrenIn("second", [request]),
+        ]),
+      async (_payload, context) => {
+        await context.runChildIn("first", "calculate", "price", null);
+        await context.runChildrenIn("second", [request]);
+        return context.runChildIn("first", "calculate", "price", null);
+      },
+    ] satisfies Handler[]) {
+      const error = await replayError(replayHandler(handler, null, state));
+      expect(error.problem.reason).toBe("conflict");
+    }
+    const repeat: Handler = (_payload, context) =>
+      Promise.all([
+        context.runChildIn("first", request.name, request.type, request.payload),
+        context.runChildIn("first", request.name, request.type, request.payload),
+      ]);
+    expect((await replayHandler(repeat, null, state)).outcome).toEqual({
+      status: "completed",
+      result: [10, 10],
+    });
+    expect((await replayHandler(repeat, null, {})).outcome.status).toBe("suspended");
+  });
+
+  it.each(storedUnitCosts)(
+    "compares the cost of each named join with a stored unit cost of %j",
+    async (options) => {
+      const child = { type: "price", payload: null };
+      const outcome = { status: "succeeded", result: 10 } as const;
+      const state: DurableState = {
+        childJoins: [
+          { joinName: "estimate", children: { calculate: { ...child, options, outcome } } },
+          {
+            joinName: "confirm",
+            children: {
+              calculate: {
+                ...child,
+                options: { budget: "vendor", budgetCost: 3 },
+                set: "all_success",
+                outcome,
+              },
+              verify: {
+                ...child,
+                options: { ...options, cancelWithParent: false },
+                set: "all_success",
+                outcome,
+              },
+            },
+          },
+        ],
+      };
+      const replay = (cost: number, repeatCost: number) =>
+        replayHandler(
+          async (_, context) => {
+            const estimate = (budgetCost?: number) =>
+              context.runChildIn("estimate", "calculate", "price", null, {
+                budget: "vendor",
+                budgetCost,
+              });
+            const confirm = (budgetCost: number, unit?: number) =>
+              context.runChildrenAllIn("confirm", [
+                { ...child, name: "calculate", options: { budget: "vendor", budgetCost } },
+                { ...child, name: "verify", options: { budget: "vendor", budgetCost: unit } },
+              ]);
+            await Promise.all([estimate(), estimate(1)]);
+            await Promise.all([confirm(cost), confirm(repeatCost, 1)]);
+            return confirm(cost, 1);
+          },
+          null,
+          state,
+        );
+      expect((await replay(3, 3)).outcome).toEqual({
+        status: "completed",
+        result: { calculate: 10, verify: 10 },
+      });
+      for (const cost of [4, 3]) {
+        expect((await replayError(replay(cost, 4))).problem).toEqual({
+          reason: "conflict",
+          at: { kind: "child", joinName: "confirm", name: "calculate" },
+        });
+      }
+    },
+  );
+
+  it("compares the handler version and cancellation policy of each named child independently", async () => {
+    const stored = {
+      type: "price",
+      payload: null,
+      outcome: { status: "succeeded", result: 10 } as const,
+    };
+    const version = "calculate-green";
+    const state: DurableState = {
+      childJoins: [
+        {
+          joinName: "estimate",
+          children: {
+            calculate: { ...stored, options: { handlerVersion: version, cancelWithParent: true } },
+          },
+        },
+        {
+          joinName: "confirm",
+          children: {
+            calculate: { ...stored, set: "all_success", options: { cancelWithParent: false } },
+          },
+        },
+      ],
+    };
+    const replay = (first?: string, second?: string, estimate = true, confirm = false) =>
+      replayHandler(
+        async (_, context) => {
+          await context.runChildIn("estimate", "calculate", "price", null, {
+            handlerVersion: first,
+            cancelWithParent: estimate,
+          });
+          return context.runChildrenAllIn("confirm", [
+            {
+              name: "calculate",
+              type: "price",
+              payload: null,
+              options: { handlerVersion: second, cancelWithParent: confirm },
+            },
+          ]);
+        },
+        null,
+        state,
+      );
+    expect((await replay(version)).outcome).toEqual({
+      status: "completed",
+      result: { calculate: 10 },
+    });
+    for (const first of [undefined, "calculate-GREEN"]) {
+      expect((await replayError(replay(first))).problem).toMatchObject({
+        reason: "conflict",
+        at: { joinName: "estimate", name: "calculate" },
+      });
+    }
+    expect((await replayError(replay(version, version))).problem).toMatchObject({
+      reason: "conflict",
+      at: { joinName: "confirm", name: "calculate" },
+    });
+    expect((await replayError(replay(version, undefined, false))).problem).toMatchObject({
+      reason: "conflict",
+      at: { joinName: "estimate", name: "calculate" },
+    });
+    expect((await replayError(replay(version, undefined, true, true))).problem).toMatchObject({
+      reason: "conflict",
+      at: { joinName: "confirm", name: "calculate" },
+    });
+    await expect(replay("")).rejects.toThrow(/handlerVersion/);
+    await expect(replay(version, "\0")).rejects.toThrow(/handlerVersion/);
+  });
+
+  it("suspends at the next named join and counts children across joins", async () => {
+    const children = Array.from({ length: 100 }, (_, index) => ({
+      name: String(index),
+      type: "price",
+      payload: null,
+    }));
+    const stored = Object.fromEntries(
+      children.map((request) => [
+        request.name,
+        {
+          ...request,
+          set: "settled" as const,
+          outcome: { status: "succeeded" as const, result: null },
+        },
+      ]),
+    );
+    const run = (count: number) =>
+      replayHandler(
+        async (_payload, context) => {
+          await context.runChildrenIn("first", children.slice(0, count));
+          return context.runChildIn("second", "0", "price", null);
+        },
+        null,
+        {
+          childJoins: [
+            {
+              joinName: "first",
+              children: Object.fromEntries(Object.entries(stored).slice(0, count)),
+            },
+          ],
+        },
+      );
+    const at = { kind: "child", joinName: "second", name: "0" };
+    expect(await run(99)).toMatchObject({ new: [at], outcome: { status: "suspended", at } });
+    await expect(run(100)).rejects.toThrow(ChildLimitExceededError);
   });
 
   it("fails when a child set changes its join mode or its call", async () => {

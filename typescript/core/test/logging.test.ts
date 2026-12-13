@@ -1083,6 +1083,33 @@ describe("worker log sink", () => {
     ).toEqual([GROUP_MEMBER]);
   });
 
+  it.each(["runChildIn", "runChildrenIn", "runChildrenAllIn"] as const)(
+    "[handler children] writes %s through the sink",
+    async (method) => {
+      const { database, calls } = fakeWorkerDatabase([TASK]);
+      const queue = new PlainQueue(database, "sink");
+      await sinkWorker(queue)
+        .handle(TASK.type, (_payload, context) =>
+          method === "runChildIn"
+            ? context.runChildIn("price", "first", "child", null)
+            : context[method]("price", [{ name: "first", type: "child", payload: null }]),
+        )
+        .runOnce();
+      const statement = method === "runChildIn" ? "create_child_v3" : "create_children_v3";
+      const writes = calls.filter(({ name }) => name === statement);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.values?.[5]).toBe("price");
+      const argument = {
+        runChildIn: expect.stringContaining('"type":"child"'),
+        runChildrenIn: "settled",
+        runChildrenAllIn: "all_success",
+      };
+      expect(writes[0]?.values?.[4]).toEqual(argument[method]);
+      expect(output.events()).toContain("workhorse.task.child_processed");
+      expect(output.events()).not.toContain("workhorse.task.completed");
+    },
+  );
+
   it("[handler children] writes the child set of runChildrenAll through the sink", async () => {
     const { queue, statements } = sinkQueue();
     await expect(

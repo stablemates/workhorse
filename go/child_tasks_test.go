@@ -384,6 +384,90 @@ func assertChildCancellationPolicy(t *testing.T, pool *pgxpool.Pool, parentID, n
 	}
 }
 
+func TestNamedChildJoinRequiresParentHandlerVersion(t *testing.T) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "go-unversioned-parent")
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "go-unversioned-parent")
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-unversioned-parent", WorkerName: new("worker")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.HandleVersioned("parent", "parent-blue", func(_ context.Context, payload any, handler *workhorse.HandlerContext) (any, error) {
+		if payload == "single" {
+			options := workhorse.EnqueueOptions{HandlerVersion: new("calculate-green")}
+			return handler.RunChildIn("first", "calculate", "tool", nil, options)
+		}
+		return handler.RunChildrenIn("first", []workhorse.ChildTaskRequest{{Name: "calculate", Type: "tool"}})
+	})
+	for _, shape := range []string{"single", "set"} {
+		parentID, err := queue.Enqueue(ctx, "parent", shape, workhorse.EnqueueOptions{MaxAttempts: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if processed, err := worker.RunOnce(ctx); err != nil || !processed {
+			t.Fatalf("%s: processed=%t err=%v", shape, processed, err)
+		}
+		var state, name string
+		var attempt, children, dependencies int
+		if err := pool.QueryRow(ctx, `SELECT state, current_attempt, error->>'name',
+			(SELECT count(*) FROM workhorse.task WHERE task_type = 'tool'),
+			(SELECT count(*) FROM workhorse.task_dependency WHERE dependent_task_id = $1)
+			FROM workhorse.task_outcome WHERE task_id = $1`, parentID).Scan(&state, &attempt, &name, &children, &dependencies); err != nil {
+			t.Fatal(err)
+		}
+		if state != "failed" || attempt != 1 || name != "ChildConflictError" || children != 0 || dependencies != 0 {
+			t.Fatalf("%s: %s at attempt %d with %s, %d children, %d dependencies", shape, state, attempt, name, children, dependencies)
+		}
+		assertChildCount(t, pool, parentID, 0)
+	}
+}
+
+func TestRunChildInReturnsTypedJoinedResultLimitError(t *testing.T) {
+	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "go-named-child-limit")
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "go-named-child-limit")
+	syncChildContract(t, queue, "parent", "v1", map[string]workhorse.TaskContractVersion{
+		"v1": {PayloadSchema: true, MaxResultBytes: 1},
+	})
+	parentID, err := queue.Enqueue(ctx, "parent", nil, workhorse.EnqueueOptions{HandlerVersion: new("parent-blue")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-named-child-limit", WorkerName: new("worker")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := make(chan *workhorse.ChildResultLimitExceededError, 1)
+	worker.HandleVersioned("parent", "parent-blue", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		_, err := handler.RunChildIn(" ", "calculate", "tool", nil)
+		var limit *workhorse.ChildResultLimitExceededError
+		if errors.As(err, &limit) {
+			returned <- limit
+		}
+		return nil, err
+	})
+	worker.Handle("tool", func(context.Context, any, *workhorse.HandlerContext) (any, error) { return 42, nil })
+	for step := range 3 {
+		if processed, err := worker.RunOnce(ctx); err != nil || !processed {
+			t.Fatalf("step %d: processed=%t err=%v", step, processed, err)
+		}
+	}
+	limit := awaitSignal(t, returned, "the child result error from the handler")
+	if limit.ParentTaskID != parentID || limit.ResultBytes != 2 || limit.ResultLimitBytes != 1 {
+		t.Fatalf("unexpected joined-result limit error: %#v", limit)
+	}
+}
+
 func TestRunChildrenReturnsTypedJoinedResultLimitError(t *testing.T) {
 	databaseURL := createConformanceDatabase(t, testDatabaseURL(t), "go-child-result-limit")
 	ctx := context.Background()

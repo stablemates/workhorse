@@ -96,6 +96,8 @@ public sealed partial class Worker
         /// <summary>A durable call in flight: its request, and the result that every caller shares.</summary>
         private sealed record Running(object? Request, TaskCompletionSource<object?> Result, CheckpointAdmissions? Admissions);
 
+        private sealed record NamedJoin(string JoinName, string Mode, string? Child, string Encoded);
+
         // -----------------------------------------------------------------------------------------
         // Checkpoints
 
@@ -373,29 +375,37 @@ public sealed partial class Worker
         // -----------------------------------------------------------------------------------------
         // Child tasks
 
-        private protected override async Task<T> RunChildCoreAsync<TPayload, T>(string name, string taskType, TPayload payload, EnqueueOptions options)
+        private protected override async Task<T> RunChildCoreAsync<TPayload, T>(string? joinName, string name, string taskType, TPayload payload, EnqueueOptions options)
         {
+            if (joinName is not null)
+            {
+                CheckJoinName(joinName);
+            }
+
             DurableName(name, "child");
             ArgumentNullException.ThrowIfNull(taskType);
             var encodedPayload = _worker._codec.Serialize(payload, "payload");
-            _worker.DurableQueue.ChildInput(Task, taskType, encodedPayload, options, null);
-            await DurableAsync("child tasks").ConfigureAwait(false);
+            var input = _worker.DurableQueue.ChildInput(Task, taskType, encodedPayload, options, null, joinName);
             Task<string> Build(IReadOnlyDictionary<string, Queue.ChildVersion> versions) =>
                 WithConnectionAsync(async connection => SortedJson(await _worker.DurableQueue
-                    .SerializeChildRequestAsync(connection, Task, taskType, encodedPayload, options, new(StringComparer.Ordinal), versions.GetValueOrDefault(name), _statements)
+                    .SerializeChildRequestAsync(connection, Task, taskType, encodedPayload, options, new(StringComparer.Ordinal), versions.GetValueOrDefault(name), joinName, _statements)
                     .ConfigureAwait(false)));
-            var encoded = await InitialAsync(Build).ConfigureAwait(false);
+            Task<Row> Send(string request) => joinName is null
+                ? FencedAsync(SqlCatalogue.CreateChildV2, Parameters.Text(name), Parameters.Json(request))
+                : FencedAsync(SqlCatalogue.CreateChildV3, Parameters.Text(name), Parameters.Json(request), Parameters.Text(joinName));
+            var identity = joinName is null ? await InitialAsync(null, Build).ConfigureAwait(false) : SortedJson(input);
             var text = (string)(await OnceAsync(
                 "runChild",
                 name,
-                encoded,
+                joinName is null ? identity : new NamedJoin(joinName, "single", name, identity),
                 name,
                 null,
                 async () =>
                 {
+                    var encoded = joinName is null ? identity : await InitialAsync(joinName, Build).ConfigureAwait(false);
                     Live("runChild");
-                    var row = await FencedAsync(SqlCatalogue.CreateChildV2, Parameters.Text(name), Parameters.Json(encoded)).ConfigureAwait(false);
-                    row = await ReplayedAsync(row, encoded, Build, accepted => FencedAsync(SqlCatalogue.CreateChildV2, Parameters.Text(name), Parameters.Json(accepted))).ConfigureAwait(false);
+                    var row = await Send(encoded).ConfigureAwait(false);
+                    row = await ReplayedAsync(joinName, row, encoded, Build, Send).ConfigureAwait(false);
                     var status = row.Text("status");
                     switch (status)
                     {
@@ -405,6 +415,8 @@ public sealed partial class Worker
                             throw new ConflictException("runChild", name, row.Text("stored_child_name"));
                         case "limit_exceeded":
                             throw new LimitExceededException("runChild", name);
+                        case "result_too_large" when joinName is not null:
+                            throw new ChildResultLimitExceededException(row.RequiredLong("result_bytes"), row.RequiredLong("result_limit_bytes"));
                         case "created" or "completed":
                             Processed(status == "created" ? Outcome.SuspendedForChild : null, () => DurableLog.ChildProcessed(_worker._logger, Task.Id, Task.Queue, _worker.WorkerId, name, status));
                             return JsonText(row, "result");
@@ -415,16 +427,25 @@ public sealed partial class Worker
             return Decode<T>(text);
         }
 
-        private protected override async Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenCoreAsync(IReadOnlyList<ChildRequest> children) =>
-            (IReadOnlyDictionary<string, ChildOutcome>)await RunChildSetAsync(children, "settled").ConfigureAwait(false);
+        private protected override async Task<IReadOnlyDictionary<string, ChildOutcome>> RunChildrenCoreAsync(string? joinName, IReadOnlyList<ChildRequest> children) =>
+            (IReadOnlyDictionary<string, ChildOutcome>)await RunChildSetAsync(joinName, children, "settled").ConfigureAwait(false);
 
-        private protected override async Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllCoreAsync(IReadOnlyList<ChildRequest> children) =>
-            (IReadOnlyDictionary<string, JsonElement>)await RunChildSetAsync(children, "all_success").ConfigureAwait(false);
+        private protected override async Task<IReadOnlyDictionary<string, JsonElement>> RunChildrenAllCoreAsync(string? joinName, IReadOnlyList<ChildRequest> children) =>
+            (IReadOnlyDictionary<string, JsonElement>)await RunChildSetAsync(joinName, children, "all_success").ConfigureAwait(false);
 
-        private async Task<object> RunChildSetAsync(IReadOnlyList<ChildRequest> children, string mode)
+        private async Task<object> RunChildSetAsync(string? joinName, IReadOnlyList<ChildRequest> children, string mode)
         {
             ArgumentNullException.ThrowIfNull(children);
             List<ChildRequest> requests = [.. children];
+            if (joinName is not null)
+            {
+                CheckJoinName(joinName);
+                if (requests.Count == 0)
+                {
+                    throw new ArgumentException("a named join must have at least one child", nameof(children));
+                }
+            }
+
             if (requests.Count > MaxChildren)
             {
                 throw new LimitExceededException("runChildren", "child set");
@@ -449,12 +470,14 @@ public sealed partial class Worker
             }
 
             var payloads = requests.Select(child => _worker._codec.Serialize(child.Payload, $"child {child.Name} payload")).ToList();
+            var inputs = joinName is null ? null : new JsonArray();
             for (var index = 0; index < requests.Count; index++)
             {
-                _worker.DurableQueue.ChildInput(Task, requests[index].TaskType, payloads[index], requests[index].Options ?? new EnqueueOptions(), null);
+                var child = requests[index];
+                var input = _worker.DurableQueue.ChildInput(Task, child.TaskType, payloads[index], child.Options ?? new EnqueueOptions(), null, joinName);
+                inputs?.Add(new JsonObject { ["name"] = child.Name, ["request"] = input });
             }
 
-            await DurableAsync("child tasks").ConfigureAwait(false);
             Task<string> Build(IReadOnlyDictionary<string, Queue.ChildVersion> versions) =>
                 WithConnectionAsync(async connection =>
                 {
@@ -464,25 +487,29 @@ public sealed partial class Worker
                     {
                         var child = requests[index];
                         var request = await _worker.DurableQueue
-                            .SerializeChildRequestAsync(connection, Task, child.TaskType, payloads[index], child.Options ?? new EnqueueOptions(), contracts, versions.GetValueOrDefault(child.Name), _statements)
+                            .SerializeChildRequestAsync(connection, Task, child.TaskType, payloads[index], child.Options ?? new EnqueueOptions(), contracts, versions.GetValueOrDefault(child.Name), joinName, _statements)
                             .ConfigureAwait(false);
                         document.Add(new JsonObject { ["name"] = child.Name, ["request"] = request });
                     }
 
                     return SortedJson(document);
                 });
-            var encoded = await InitialAsync(Build).ConfigureAwait(false);
+            Task<Row> Send(string request) => joinName is null
+                ? FencedAsync(SqlCatalogue.CreateChildrenV2, Parameters.Json(request), Parameters.Text(mode))
+                : FencedAsync(SqlCatalogue.CreateChildrenV3, Parameters.Json(request), Parameters.Text(mode), Parameters.Text(joinName));
+            var identity = joinName is null ? await InitialAsync(null, Build).ConfigureAwait(false) : SortedJson(inputs);
             return (await OnceAsync(
                 "runChildren",
                 "set",
-                $"{mode}:{encoded}",
+                joinName is null ? $"{mode}:{identity}" : new NamedJoin(joinName, mode, null, identity),
                 "child set",
                 null,
                 async () =>
                 {
+                    var encoded = joinName is null ? identity : await InitialAsync(joinName, Build).ConfigureAwait(false);
                     Live("runChildren");
-                    var row = await FencedAsync(SqlCatalogue.CreateChildrenV2, Parameters.Json(encoded), Parameters.Text(mode)).ConfigureAwait(false);
-                    row = await ReplayedAsync(row, encoded, Build, accepted => FencedAsync(SqlCatalogue.CreateChildrenV2, Parameters.Json(accepted), Parameters.Text(mode))).ConfigureAwait(false);
+                    var row = await Send(encoded).ConfigureAwait(false);
+                    row = await ReplayedAsync(joinName, row, encoded, Build, Send).ConfigureAwait(false);
                     var status = row.Text("status");
                     switch (status)
                     {
@@ -491,9 +518,7 @@ public sealed partial class Worker
                         case "conflict":
                             throw new ConflictException("runChildren", "child set");
                         case "limit_exceeded":
-                            // The set has at most 100 children, which the check above proves, so
-                            // the limit is the second child set of this activation.
-                            throw LimitExceededException.SecondChildSetLimit();
+                            throw new LimitExceededException("runChildren", "child set");
                         case "result_too_large":
                             throw new ChildResultLimitExceededException(row.RequiredLong("result_bytes"), row.RequiredLong("result_limit_bytes"));
                         case "created" or "completed":
@@ -510,15 +535,16 @@ public sealed partial class Worker
         /// contracts reject builds again with each existing child at the version that it was created
         /// under. PostgreSQL still rejects a request that differs from the accepted one.
         /// </summary>
-        private async Task<string> InitialAsync(Func<IReadOnlyDictionary<string, Queue.ChildVersion>, Task<string>> build)
+        private async Task<string> InitialAsync(string? joinName, Func<IReadOnlyDictionary<string, Queue.ChildVersion>, Task<string>> build)
         {
+            await DurableAsync("child tasks").ConfigureAwait(false);
             try
             {
                 return await build(new Dictionary<string, Queue.ChildVersion>()).ConfigureAwait(false);
             }
             catch (ContractValidationException)
             {
-                var versions = await AcceptedContractVersionsAsync().ConfigureAwait(false);
+                var versions = await AcceptedContractVersionsAsync(joinName).ConfigureAwait(false);
                 if (versions.Count == 0)
                 {
                     throw;
@@ -543,14 +569,14 @@ public sealed partial class Worker
         /// stamped with the contract version that it was created under.
         /// </summary>
         private async Task<Row> ReplayedAsync(
-            Row row, string encoded, Func<IReadOnlyDictionary<string, Queue.ChildVersion>, Task<string>> build, Func<string, Task<Row>> resend)
+            string? joinName, Row row, string encoded, Func<IReadOnlyDictionary<string, Queue.ChildVersion>, Task<string>> build, Func<string, Task<Row>> resend)
         {
             if (row.Text("status") != "conflict")
             {
                 return row;
             }
 
-            var versions = await AcceptedContractVersionsAsync().ConfigureAwait(false);
+            var versions = await AcceptedContractVersionsAsync(joinName).ConfigureAwait(false);
             if (versions.Count == 0)
             {
                 return row;
@@ -569,11 +595,14 @@ public sealed partial class Worker
             return accepted == encoded ? row : await resend(accepted).ConfigureAwait(false);
         }
 
-        /// <summary>The contract version and the queue of each child that this task created, by child name.</summary>
-        private async Task<Dictionary<string, Queue.ChildVersion>> AcceptedContractVersionsAsync()
+        /// <summary>The contract version and the queue of each child in the join, by child name.</summary>
+        private async Task<Dictionary<string, Queue.ChildVersion>> AcceptedContractVersionsAsync(string? joinName)
         {
             var versions = new Dictionary<string, Queue.ChildVersion>(StringComparer.Ordinal);
-            foreach (var edge in await RowsAsync(SqlCatalogue.TaskChild, Parameters.Uuid(Task.Id), Parameters.Integer(MaxChildren + 1)).ConfigureAwait(false))
+            var edges = joinName is null
+                ? await RowsAsync(SqlCatalogue.TaskChild, Parameters.Uuid(Task.Id), Parameters.Integer(MaxChildren + 1)).ConfigureAwait(false)
+                : await RowsAsync(SqlCatalogue.TaskChildIn, Parameters.Uuid(Task.Id), Parameters.Text(joinName)).ConfigureAwait(false);
+            foreach (var edge in edges)
             {
                 if (edge.Uuid("parent_task_id") != Task.Id)
                 {
@@ -782,7 +811,7 @@ public sealed partial class Worker
         private async Task<object?> OnceAsync(
             string kind, string name, object? request, string conflictName, Action<object?>? overlap, Func<Task<object?>> body, CheckpointAdmissions? admissions = null)
         {
-            var key = $"{kind}\0{name}";
+            var key = request is NamedJoin ? "namedJoin" : $"{kind}\0{name}";
             Running? running;
             Running? mine = null;
             lock (_lock)
@@ -798,8 +827,7 @@ public sealed partial class Worker
                 }
                 else if (!Equals(running.Request, request))
                 {
-                    // A task holds one child set, so a second set in the same activation is a limit.
-                    if (kind == "runChildren")
+                    if (kind == "runChildren" && request is not NamedJoin)
                     {
                         throw LimitExceededException.SecondChildSetLimit();
                     }
@@ -969,6 +997,14 @@ public sealed partial class Worker
             if (name is null || !LengthFits(name))
             {
                 throw new ArgumentException($"{label} name must contain between 1 and {MaxDurableNameLength} characters", nameof(name));
+            }
+        }
+
+        private static void CheckJoinName(string joinName)
+        {
+            if (!LengthFits(joinName) || joinName.Contains('\0', StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"join name must contain 1 to {MaxDurableNameLength} Unicode characters without NUL", nameof(joinName));
             }
         }
 
