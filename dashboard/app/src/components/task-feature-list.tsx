@@ -20,7 +20,7 @@ function FeatureIcon({ feature, inStrip = false }: { feature: TaskFeature; inStr
       data-indicator={feature.id}
       aria-hidden="true"
     >
-      <Icon size={16} weight={kind === "wait" || feature.id === "priority" ? "fill" : "bold"} />
+      <Icon size={16} weight="bold" />
       {inStrip && feature.stripValue}
     </span>
   );
