@@ -110,6 +110,7 @@ class EnqueueOptions:
     throttle: Throttle | None = None
     dependencies: Dependencies | None = None
     budget_cost: int | None = None
+    handler_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -597,6 +598,8 @@ def _validate_task_group_add(requests: Sequence[EnqueueRequest]) -> None:
     if len(requests) > _MAX_TASK_GROUP_ADD:
         raise ValueError(f"a task group add accepts at most {_MAX_TASK_GROUP_ADD} tasks")
     for request in requests:
+        if request.options.handler_version is not None:
+            raise ValueError("task group members cannot specify a handler version")
         if request.options.debounce is not None or request.options.throttle is not None:
             raise ValueError("a task group add cannot use debounce or throttle")
 

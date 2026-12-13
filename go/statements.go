@@ -99,6 +99,7 @@ const (
 	queueHealthStatementName             = "queue_health_v1"
 	cancelStatementName                  = "cancel_v1"
 	enqueueManyStatementName             = "enqueue_many_v1"
+	versionedEnqueueManyStatementName    = "enqueue_many_v2"
 	syncScheduleDefinitionsStatementName = "sync_schedule_definitions_v2"
 	syncConcurrencyPoliciesStatementName = "sync_concurrency_policies_v1"
 	listConcurrencyPoliciesStatementName = "list_concurrency_policies"
@@ -115,6 +116,7 @@ const (
 	fireDueSchedulesStatementName        = "fire_due_schedules_v2"
 	defaultScheduleTimezone              = "UTC"
 	claimManyStatementName               = "claim_many_v2"
+	versionedClaimManyStatementName      = "claim_many_v3"
 	heartbeatPoolStatementName           = "heartbeat_pool_v1"
 	expireOwnedStatementName             = "expire_owned_telemetry_v1"
 	releaseOwnedStatementName            = "release_owned_v1"
@@ -316,6 +318,10 @@ const (
 	invalidEnqueueResultMessage        = "PostgreSQL returned an invalid enqueue result"
 	contractPolicyChangedMessage       = "contract policy changed again while retrying enqueue"
 	invalidEnqueueOptionsMessage       = "invalid enqueue options"
+	invalidHandlerVersionMessage       = "handler version must contain 1 to 256 UTF-8 bytes and no NUL"
+	handlerVersionChangeMessage        = "cannot change the handler version of a registered task type"
+	handlerVersionLimitMessage         = "a worker can register at most 100 task types with a handler version"
+	unsupportedHandlerVersionMessage   = "%w: child tasks and task groups cannot use a handler version"
 	tooManyEnqueueOptionsMessage       = "%w: enqueue accepts at most one EnqueueOptions value"
 	tooManySyncSchedulesOptionsMessage = "%w: sync schedules accepts at most one SyncSchedulesOptions value"
 	invalidScheduleDefinitionMessage   = "invalid schedule definition"
@@ -362,6 +368,9 @@ const (
 	fastTierHumanWaitsFeature          = "human waits"
 	fastTierChildTasksFeature          = "child tasks"
 	completeManyAndClaimStatementName  = "complete_many_and_claim_v2"
+	versionedFusedClaimStatementName   = "complete_many_and_claim_v3"
+	invalidHandlerVersionFormat        = "%w: " + invalidHandlerVersionMessage
+	coalescedHandlerVersionMessage     = "%w: cannot combine a handler version with debounce or throttle"
 	// taskTypesKeySeparator joins the task types of a completion batch key. A PostgreSQL text value
 	// cannot hold a NUL byte, so the separator cannot occur in a task type.
 	taskTypesKeySeparator             = "\x00"

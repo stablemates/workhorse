@@ -20,6 +20,9 @@ A structured error pins `code`, `message`, and optionally `detail` and `hint`. S
 authoritative. From schema version 77, each also sets HINT to the same JSON text, because Npgsql
 hides DETAIL by default. A runner parses an expected `hint` as JSON and matches it as it matches
 `detail`.
+`P1019` identifies a claim without a matching handler version. It rolls back the statement
+and has no structured fields. Match the code itself, not a range. This protocol assigns no
+meaning to `P1011` through `P1018`.
 Objects containing only `$ref` reuse a captured value. Objects containing only `$type` accept a
 dynamic PostgreSQL value of `uuid`, `timestamp`, `integer`, or `string` while all surrounding JSON
 remains exact.

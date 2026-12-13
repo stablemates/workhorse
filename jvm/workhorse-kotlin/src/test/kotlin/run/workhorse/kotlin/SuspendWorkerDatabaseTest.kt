@@ -77,6 +77,27 @@ class SuspendWorkerDatabaseTest {
   }
 
   @Test
+  fun versionedSuspendAndBatchHandlersClaimOnlyTheirVersions() {
+    val options = EnqueueOptions.builder().queue(queueName).handlerVersion("v1").build()
+    val other = options.toBuilder().handlerVersion("v2").build()
+    val accepted = runBlocking { queue.enqueueSuspend("work", listOf(1), options).taskId }
+    val pending = runBlocking { queue.enqueueSuspend("work", listOf(2), other).taskId }
+    val batch = runBlocking { queue.enqueueSuspend("batch", listOf(3), other).taskId }
+    val worker =
+      worker("kotlin-version") {
+        handleVersioned<List<Int>>("work", "v1") { _, payload -> payload.single() }
+        handleBatchVersioned<List<Int>>("batch", "v2", BatchOptions(1, Duration.ZERO)) { items ->
+          listOf(BatchSucceeded(items.single().payload().single()))
+        }
+      }
+
+    assertTrue(worker.runOnce())
+    assertEquals("1", state(accepted).result)
+    assertEquals("ready", state(pending).state)
+    assertEquals("3", state(batch).result)
+  }
+
+  @Test
   fun cancelsTheCoroutineJobOfTheHandlerWhenTheTaskIsCancelled() {
     val taskId = enqueue("cancellable", mapOf("order" to 1L))
     val started = CountDownLatch(1)

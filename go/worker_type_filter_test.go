@@ -2,12 +2,91 @@ package workhorse_test
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	workhorse "github.com/stablemates/workhorse/go"
 )
+
+func TestHandlerVersionMixedBatch(t *testing.T) {
+	executor := &queueExecutor{responses: [][]workhorse.Row{compatibleRows(), {
+		{"ordinal": int32(1), "task_id": "first", "outcome": "accepted"},
+		{"ordinal": int32(2), "task_id": "second", "outcome": "accepted"},
+	}}}
+	version := strings.Repeat("é", 128)
+	_, err := workhorse.NewQueue(executor, "default").EnqueueMany(context.Background(), []workhorse.EnqueueRequest{
+		{Type: "ship"}, {Type: "ship", Options: workhorse.EnqueueOptions{HandlerVersion: &version}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := executor.calls[1]
+	if !strings.Contains(call.statement, "enqueue_many_v2") {
+		t.Fatalf("expected enqueue_many_v2, got %s", call.statement)
+	}
+	var batch []map[string]any
+	if err := json.Unmarshal(call.arguments[0].([]byte), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := batch[0]["handlerVersion"]; present || batch[1]["handlerVersion"] != version {
+		t.Fatalf("mixed batch = %#v", batch)
+	}
+}
+
+func TestHandlerVersionRouting(t *testing.T) {
+	if testing.Short() {
+		t.Skip("needs PostgreSQL")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, createConformanceDatabase(t, testDatabaseURL(t), "handler-version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	executor := workhorse.NewPGXExecutor(pool)
+	for _, tier := range []workhorse.QueueTier{workhorse.QueueTierFull, workhorse.QueueTierFast} {
+		t.Run(string(tier), func(t *testing.T) {
+			name := "go-version-" + string(tier)
+			if tier == workhorse.QueueTierFast {
+				audit := workhorse.AdminAudit{Actor: "go", Reason: "handler version", RequestID: name}
+				if _, err := workhorse.NewAdmin(executor).SetQueueTier(ctx, name, tier, audit); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, second := "ship-É", "ship-é"
+			ids, err := workhorse.NewQueue(executor, name).EnqueueMany(ctx, []workhorse.EnqueueRequest{
+				{Type: "ship", Payload: 1, Options: workhorse.EnqueueOptions{HandlerVersion: &first, Priority: 10}},
+				{Type: "ship", Payload: 2, Options: workhorse.EnqueueOptions{HandlerVersion: &second, Priority: 5}},
+				{Type: "ship", Payload: 3},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []struct{ version, want string }{{"", ids[2]}, {second, ids[1]}, {second, ""}, {first, ids[0]}} {
+				worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: name, DisableRegistry: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got string
+				handler := func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+					got = handler.Task.ID
+					return nil, nil
+				}
+				if step.version == "" {
+					worker.Handle("ship", handler)
+				} else {
+					worker.HandleVersioned("ship", step.version, handler)
+				}
+				if ran, err := worker.RunOnce(ctx); err != nil || ran != (step.want != "") || got != step.want {
+					t.Fatalf("version %q: ran %t, got %s, want %s, error %v", step.version, ran, got, step.want, err)
+				}
+			}
+		})
+	}
+}
 
 // SM-2085: a higher-priority task without a handler hid the lower-priority tasks that the worker
 // can run. The worker now names its handled task types in each claim, so one pass runs the

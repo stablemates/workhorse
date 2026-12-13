@@ -118,6 +118,11 @@ public sealed partial class Queue
     /// <exception cref="ArgumentException">An option is invalid for a child task.</exception>
     internal JsonObject ChildInput(ClaimedTask parent, string taskType, string payload, EnqueueOptions options, ChildVersion? stored)
     {
+        if (options.HandlerVersion is not null)
+        {
+            throw new ArgumentException("Child tasks cannot use handlerVersion", nameof(options));
+        }
+
         if (options.Idempotency is not null || options.Debounce is not null || options.Throttle is not null || options.Dependencies is not null)
         {
             throw new ArgumentException("Child tasks cannot use coalescing or dependency enqueue options");

@@ -95,7 +95,7 @@ async function untouched(ids: readonly string[]): Promise<boolean> {
 }
 
 // Runs one claim in a transaction that it rolls back, and counts the index entries that the claim
-// read from one ready index. The counter belongs to this session, so reads of other sessions do not
+// read from either ready index. The counter belongs to this session, so reads of other sessions do not
 // change it. It can also hold the earlier reads of this session that PostgreSQL did not flush yet,
 // so the count is the difference between a read before the claim and a read after it.
 async function readyIndexReadsOfClaim(
@@ -109,8 +109,9 @@ async function readyIndexReadsOfClaim(
       Number(
         (
           await client.query<{ reads: string }>(
-            "SELECT pg_stat_get_xact_tuples_returned(('workhorse.' || $1)::regclass)::text AS reads",
-            [indexName],
+            `SELECT sum(pg_stat_get_xact_tuples_returned(('workhorse.' || name)::regclass))::text AS reads
+               FROM unnest($1::text[]) name`,
+            [[indexName, indexName.replace("_unversioned", "")]],
           )
         ).rows[0]!.reads,
       );
@@ -253,7 +254,7 @@ describe("type-filtered claim", () => {
   });
 
   it("does not claim a fast-tier retry that another worker delayed after the claim read it", async () => {
-    // The filtered claim reads the head without a lock and locks later. A copy of fast_claim_v2
+    // The filtered claim reads the head without a lock and locks later. A copy of fast_claim_v3
     // waits 500 ms between the two. In that time another worker claims the task, fails it, and
     // commits a retry 30 s later. The lock gets that newer version, so it must recheck run_at.
     const queueName = `filter-fast-race-${randomUUID()}`;
@@ -261,18 +262,15 @@ describe("type-filtered claim", () => {
     const [id] = await queue.enqueueMany([
       { type: HANDLED, payload: null, options: { queue: queueName } },
     ]);
-    const signature = "workhorse.fast_claim_v2(text,text,integer,integer,boolean,text[])";
+    const signature = "workhorse.fast_claim_v3(text,text,integer,integer,boolean,text[],jsonb)";
     const original = (
       await pool.query<{ source: string }>(
         "SELECT pg_get_functiondef($1::regprocedure) AS source",
         [signature],
       )
     ).rows[0]!.source;
-    const lockStep = "WHERE head.task_type = ANY (p_task_types)\n";
-    const paused = original.replace(
-      lockStep,
-      "WHERE head.task_type = ANY (p_task_types) AND (SELECT true FROM pg_sleep(0.5))\n",
-    );
+    const lockStep = "WHERE (p_task_types IS NULL OR head.task_type = ANY (p_task_types))\n";
+    const paused = original.replace(lockStep, `${lockStep} AND (SELECT true FROM pg_sleep(0.5))\n`);
     expect(paused).not.toBe(original);
     await pool.query(paused);
     try {
@@ -303,7 +301,7 @@ describe("type-filtered claim", () => {
     const hidden = `filter-bound-${randomUUID()}`;
     const { handledIds } = await enqueueBlockedHead(hidden, 3 * READ_BOUND);
     const { rows, reads } = await readyIndexReadsOfClaim(
-      "task_runtime_ready_idx",
+      "task_runtime_unversioned_ready_idx",
       SQL_STATEMENTS["claim_many_v2"],
       [hidden, "bound-worker", 1, 30_000, [HANDLED]],
     );
@@ -331,7 +329,7 @@ describe("type-filtered claim", () => {
       // ready.
       await sleep(deadline.getTime() - Date.now() + 100);
       const { rows, reads } = await readyIndexReadsOfClaim(
-        "task_runtime_ready_idx",
+        "task_runtime_unversioned_ready_idx",
         SQL_STATEMENTS["claim_many_v2"],
         [queueName, "expired-worker", 1, 30_000, [HANDLED]],
       );
@@ -348,7 +346,7 @@ describe("type-filtered claim", () => {
     const { handledIds } = await enqueueBlockedHead(queueName, 3 * READ_BOUND, {}, deadline);
     await sleep(deadline.getTime() - Date.now() + 100);
     const { rows, reads } = await readyIndexReadsOfClaim(
-      "fast_task_runtime_ready_idx",
+      "fast_task_runtime_unversioned_ready_idx",
       SQL_STATEMENTS["complete_many_and_claim_v2"],
       ["fast-expired-worker", [], [], [], queueName, 1, 30_000, [HANDLED]],
     );
@@ -365,7 +363,7 @@ describe("type-filtered claim", () => {
     await queue.syncBudgets("test", [{ name: budget, maxActive: 10 }]);
     const { handledIds } = await enqueueBlockedHead(queueName, 3 * READ_BOUND, { budget });
     const { rows, reads } = await readyIndexReadsOfClaim(
-      "task_runtime_ready_idx",
+      "task_runtime_unversioned_ready_idx",
       SQL_STATEMENTS["claim_many_v2"],
       [queueName, "budget-bound-worker", 1, 30_000, [HANDLED]],
     );
@@ -380,7 +378,7 @@ describe("type-filtered claim", () => {
     await setFastTier(queueName);
     const { handledIds } = await enqueueBlockedHead(queueName, 3 * READ_BOUND);
     const { rows, reads } = await readyIndexReadsOfClaim(
-      "fast_task_runtime_ready_idx",
+      "fast_task_runtime_unversioned_ready_idx",
       SQL_STATEMENTS["complete_many_and_claim_v2"],
       ["fast-bound-worker", [], [], [], queueName, 1, 30_000, [HANDLED]],
     );

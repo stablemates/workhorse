@@ -9,7 +9,7 @@ that the old code stored. A replay is a later run of the handler for the same ta
 detects some changes, such as a changed absolute wait time. If the handler gives the input of a
 checkpoint, Workhorse also detects a changed input. Workhorse does not detect a checkpoint that new
 code adds, removes, or moves. It does not detect a new operation or an input that the handler does
-not give. Thus a task can complete with a wrong result and no error. This page gives two patterns that keep each task on the code that started it.
+not give. Thus a task can complete with a wrong result and no error. This page gives three patterns that keep each task on the code that started it.
 
 ## See how a changed handler gives a wrong result
 
@@ -76,6 +76,26 @@ for the task.
 More detail: [Data model: `task_checkpoint`](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#task_checkpoint), [Task lifecycle: Scheduling a timer wait](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#scheduling-a-timer-wait), and [Schema and protocol: Durable replay conflicts](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#durable-replay-conflicts).
 
 </details>
+
+## Select a handler version when you enqueue a task
+
+**Example.** The old shipping handler must finish the orders that it started. Register that
+handler with a version before producers start to select it.
+
+```ts
+const worker = new Worker(queue, { queue: "orders" });
+worker.handleVersioned("order.ship", "blue", ship);
+await queue.enqueue("order.ship", { orderId }, { queue: "orders", handlerVersion: "blue" });
+```
+
+1. Run the old code with this registration. Change the producers to select the same version.
+2. Wait for tasks without a version to finish. Either version can run those tasks.
+3. Start another worker for the new version. Change the producers to select the new version.
+4. Keep the old worker until no task needs it. Include tasks that wait and tasks due later.
+
+A retry or a resume requires the original version. So does a copy that you create with redrive.
+If no worker serves that version, the task stays in the queue. Restore a matching worker. Do
+not change the version of a stored task. A child does not inherit its parent's version.
 
 ## Branch on a stored version for a small change
 

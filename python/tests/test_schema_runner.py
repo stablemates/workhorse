@@ -193,24 +193,23 @@ def test_each_step_query_gets_the_lock_timeout_in_place_of_the_placeholder(
     recording: RecordingConnection,
 ) -> None:
     current = PLAN["currentVersion"]
-    recording.answer = answering_versions(iter([current - 2, current - 1, current]))
+    start = current - 3
+    recording.answer = answering_versions(iter(range(start, current + 1)))
     connection = cast(psycopg.Connection[Any], recording)
     result = _runner.migrate(connection, PLAN, 250)
 
     assert result == SchemaMigration(
-        start_version=current - 2, finished_version=current, contract_stop=None
+        start_version=start, finished_version=current, contract_stop=None
     )
     placeholder = PLAN["migrate"]["lockTimeout"]["placeholder"]
-    steps = [query for query in recording.sent if query.startswith("BEGIN")]
-    assert len(steps) == 2
-    for query in steps:
-        assert placeholder not in query
-        assert "SET LOCAL lock_timeout = 250;" in query
-    assert [query.count("lock_timeout = 250") for query in steps] == [
-        query.count(placeholder)
-        for version in (current - 2, current - 1)
+    expected = [
+        query.replace(placeholder, "250")
+        for version in range(start, current)
         for query in step_from(version)["queries"]
     ]
+    assert any("SET LOCAL lock_timeout = 250;" in query for query in expected)
+    assert [query for query in recording.sent if query in expected] == expected
+    assert all(placeholder not in query for query in recording.sent)
 
 
 def test_the_default_lock_timeout_is_the_default_of_the_plan(

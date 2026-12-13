@@ -11,7 +11,11 @@ import {
   WorkhorseError,
 } from "./errors.js";
 import { Queue } from "./queue.js";
-import { checkNameSize, checkQueueName } from "./queue/enqueue-contracts.js";
+import {
+  checkNameSize,
+  checkQueueName,
+  validateHandlerVersion,
+} from "./queue/enqueue-contracts.js";
 import {
   errorForTelemetry,
   inspectableThrownValue,
@@ -360,6 +364,8 @@ export type BatchHandler<TPayload extends Json = Json, TResult extends Json = Js
 ) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
 export interface BatchHandlerOptions {
+  /** Accept tasks without a version and tasks pinned to this exact version. */
+  handlerVersion?: string;
   /** Maximum tasks delivered in one invocation. It cannot exceed the worker's task concurrency. */
   maxSize: number;
   /** Maximum time after the first member arrives before a partial batch dispatches. */
@@ -761,6 +767,7 @@ export class Worker {
   readonly #workerId: string;
   private readonly workerName: string | null;
   private readonly batchHandlers = new WeakSet<Handler>();
+  private readonly handlerVersions = new Map<string, string>();
   private readonly queueNames: readonly string[];
   private nextQueueIndex = 0;
   // The monotonic time when a claim last asked each queue for tasks, plain or fused. A worker with
@@ -1329,12 +1336,41 @@ export class Worker {
     type: string,
     handler: Handler<TPayload, TResult>,
   ): this {
-    this.handlers.set(type, handler as unknown as Handler);
+    return this.registerHandler(type, undefined, handler as unknown as Handler);
+  }
+
+  /** Accept tasks without a version and tasks pinned to this exact version for the task type. */
+  handleVersioned<TPayload extends Json = Json, TResult extends Json = Json>(
+    type: string,
+    handlerVersion: string,
+    handler: Handler<TPayload, TResult>,
+  ): this {
+    validateHandlerVersion(handlerVersion);
+    return this.registerHandler(type, handlerVersion, handler as unknown as Handler);
+  }
+
+  private registerHandler(type: string, version: string | undefined, handler: Handler): this {
+    this.setHandler(type, version, handler);
     this.logSink.debug("workhorse.handler.registered", "Task handler registered", {
       "workhorse.task.type": type,
       "workhorse.worker.id": this.#workerId,
     });
     return this;
+  }
+
+  private setHandler(type: string, version: string | undefined, handler: Handler): void {
+    if (this.handlers.has(type) && this.handlerVersions.get(type) !== version) {
+      throw new TypeError("Cannot change handlerVersion for a registered task type");
+    }
+    if (
+      version !== undefined &&
+      !this.handlerVersions.has(type) &&
+      this.handlerVersions.size >= 100
+    ) {
+      throw new TypeError("A worker can register at most 100 versioned task types");
+    }
+    if (version !== undefined) this.handlerVersions.set(type, version);
+    this.handlers.set(type, handler);
   }
 
   handleBatch<TPayload extends Json = Json, TResult extends Json = Json>(
@@ -1357,6 +1393,8 @@ export class Worker {
     }
     const maxSize = options.maxSize;
     const lingerMs = options.lingerMs;
+    const handlerVersion = options.handlerVersion;
+    if (handlerVersion !== undefined) validateHandlerVersion(handlerVersion);
 
     type PendingItem = {
       arrivalOrder: number;
@@ -1554,7 +1592,7 @@ export class Worker {
         }
       });
 
-    this.handlers.set(type, adapter as unknown as Handler);
+    this.setHandler(type, handlerVersion, adapter as unknown as Handler);
     this.batchHandlers.add(adapter as unknown as Handler);
     this.logSink.debug("workhorse.handler.registered", "Batch task handler registered", {
       "workhorse.task.type": type,
@@ -1730,7 +1768,7 @@ export class Worker {
               this.queue.claim(this.#workerId, {
                 queue: queueName,
                 leaseMs: this.leaseMs,
-                taskTypes: this.claimTaskTypes(),
+                ...this.claimFilters(),
               }),
             ),
           );
@@ -1774,7 +1812,7 @@ export class Worker {
     limit: number,
     fastLimit = limit,
   ): Promise<ClaimedTask[]> {
-    const options = { queue: queueName, leaseMs: this.leaseMs, taskTypes: this.claimTaskTypes() };
+    const options = { queue: queueName, leaseMs: this.leaseMs, ...this.claimFilters() };
     const probedAt = monotonicNow();
     let claimed: ClaimedTask[] | undefined;
     let fast =
@@ -1820,8 +1858,11 @@ export class Worker {
   // handler does not hide the tasks that this worker can run. The list is read at each claim, so a
   // handler registered later takes part in the next claim. The release of ADR 0126 stays for a task
   // that a claim without this list returned.
-  private claimTaskTypes(): string[] {
-    return [...this.handlers.keys()];
+  private claimFilters(): Pick<ClaimOptions, "taskTypes" | "handlerVersions"> {
+    const taskTypes = [...this.handlers.keys()];
+    return this.handlerVersions.size === 0
+      ? { taskTypes }
+      : { taskTypes, handlerVersions: Object.fromEntries(this.handlerVersions) };
   }
 
   // Reports whether a probe can send a fast claim to the queue. A queue whose last claim answered
@@ -2184,7 +2225,7 @@ export class Worker {
           limit: 0,
           leaseMs: this.leaseMs,
           cohort: this.taskCohorts.get(task),
-          taskTypes: this.claimTaskTypes(),
+          ...this.claimFilters(),
         }),
       };
       // Not enumerable, so a custom WorkerQueueApi receives the same claim fields as before.
@@ -3180,7 +3221,7 @@ export class Worker {
           limit,
           leaseMs: this.leaseMs,
           cohort,
-          taskTypes: this.claimTaskTypes(),
+          ...this.claimFilters(),
         },
         settle: (claimed) => {
           reserved -= limit;

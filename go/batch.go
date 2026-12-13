@@ -130,6 +130,18 @@ func (worker *Worker) HandleBatch(
 	options BatchHandlerOptions,
 	handler BatchHandler,
 ) *Worker {
+	return worker.handleBatch(taskType, emptyString, options, handler)
+}
+
+// HandleBatchVersioned applies the version rules of HandleVersioned to a batch handler.
+func (worker *Worker) HandleBatchVersioned(taskType, version string, options BatchHandlerOptions, handler BatchHandler) *Worker {
+	if !validHandlerVersion(version) {
+		panic(invalidHandlerVersionMessage)
+	}
+	return worker.handleBatch(taskType, version, options, handler)
+}
+
+func (worker *Worker) handleBatch(taskType, version string, options BatchHandlerOptions, handler BatchHandler) *Worker {
 	if taskType == emptyString {
 		panic(emptyWorkerTaskTypeMessage)
 	}
@@ -149,7 +161,7 @@ func (worker *Worker) HandleBatch(
 		worker: worker, taskType: taskType, options: options, handler: handler,
 		pending: make(map[string][]*batchMember),
 	}
-	worker.registerHandler(taskType, coordinator.handle)
+	worker.registerHandler(taskType, version, coordinator.handle)
 	logWorkerEvent(context.Background(), worker.logger, slog.LevelDebug, handlerRegisteredEvent,
 		batchHandlerRegisteredLogMessage, func() []any {
 			return []any{

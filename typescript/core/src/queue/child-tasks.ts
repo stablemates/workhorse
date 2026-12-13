@@ -158,6 +158,9 @@ export function validateChildSetOptions(children: readonly ChildTaskRequest[]): 
 
 function validateChildOptions(options: ChildTaskOptions): void {
   const unsafe = options as EnqueueOptions;
+  if (unsafe.handlerVersion !== undefined) {
+    throw new TypeError("Child tasks cannot use handlerVersion");
+  }
   if (
     unsafe.idempotency !== undefined ||
     unsafe.debounce !== undefined ||

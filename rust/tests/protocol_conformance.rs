@@ -674,6 +674,10 @@ fn enqueue_options(options: &serde_json::Map<String, Value>) -> Result<EnqueueOp
                 result.concurrency_key =
                     Some(value.as_str().ok_or("concurrencyKey is not a string")?.into());
             }
+            "handlerVersion" => {
+                result.handler_version =
+                    Some(value.as_str().ok_or("handlerVersion is not a string")?.into());
+            }
             "budget" => {
                 result.budget = Some(value.as_str().ok_or("budget is not a string")?.into())
             }
@@ -706,15 +710,18 @@ fn enqueue_options(options: &serde_json::Map<String, Value>) -> Result<EnqueueOp
     Ok(result)
 }
 
-/// A request fixture records the JSON request every client sends to `enqueue_many_v1`, so the Rust
-/// `Queue::enqueue` passes only when it sends that call with that request.
+/// Record both entry points because `enqueue_many_v1` delegates to `enqueue_many_v2`.
 async fn run_requests(
     database: &ScratchDatabase,
     catalogue: &Catalogue,
     outcomes: &mut BTreeMap<String, Outcome>,
 ) {
     let setup = database.connect().await;
-    let interposed = record_calls(&setup, "enqueue_many_v1").await;
+    let interposed = async {
+        record_calls(&setup, "enqueue_many_v1").await?;
+        record_calls(&setup, "enqueue_many_v2").await
+    }
+    .await;
     for fixture in catalogue.category("requests") {
         let result = async {
             interposed.clone()?;
@@ -730,20 +737,29 @@ async fn run_requests(
                 )
                 .await
                 .map_err(client_error)?;
-            let calls = recorded(&setup, "enqueue_many_v1").await?;
+            let legacy = recorded(&setup, "enqueue_many_v1").await?;
+            let expected = usize::from(fixture["postgres"].get("handlerVersion").is_none());
+            if legacy.len() != expected {
+                return Err(format!(
+                    "expected {expected} enqueue_many_v1 calls, recorded {}",
+                    legacy.len()
+                ));
+            }
+            let calls = recorded(&setup, "enqueue_many_v2").await?;
             let [arguments] = calls.as_slice() else {
-                return Err(format!("expected one enqueue_many_v1 call, recorded {}", calls.len()));
+                return Err(format!("expected one enqueue_many_v2 call, recorded {}", calls.len()));
             };
             assert_value(
                 &json!([fixture["postgres"]]),
                 &arguments[0],
                 &References::new(),
-                "enqueue_many_v1.p_requests",
+                "enqueue_many_v2.p_requests",
             )
         }
         .await;
         // A failed attempt may have recorded a call; the next fixture must start clean.
         let _ = recorded(&setup, "enqueue_many_v1").await;
+        let _ = recorded(&setup, "enqueue_many_v2").await;
         record(outcomes, "requests", fixture, outcome(result));
     }
 }

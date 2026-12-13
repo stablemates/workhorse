@@ -138,6 +138,7 @@ export type EnqueueResult =
 export type EnqueueIdempotencyConflictField =
   | "queue"
   | "type"
+  | "handlerVersion"
   | "payload"
   | "priority"
   | "concurrencyKey"
@@ -207,11 +208,14 @@ type EnqueueDependencyOptions =
 export type EnqueueOptions = EnqueueBaseOptions &
   (
     | (EnqueueDependencyOptions & {
+        /** Require this exact handler version (1 to 256 UTF-8 bytes without NUL). Omit to allow any version. */
+        handlerVersion?: string;
         idempotency?: Idempotency;
         debounce?: never;
         throttle?: never;
       })
     | {
+        handlerVersion?: never;
         idempotency?: never;
         /** Replace one still-pending keyed task during a PostgreSQL-owned window. */
         debounce: Debounce;
@@ -220,6 +224,7 @@ export type EnqueueOptions = EnqueueBaseOptions &
         dependencies?: never;
       }
     | {
+        handlerVersion?: never;
         idempotency?: never;
         debounce?: never;
         /** Accept at most one equivalent task per PostgreSQL-owned window. */
@@ -756,7 +761,7 @@ export interface ChildTask<TResult extends Json = Json> {
 /** Enqueue fields accepted for one linked child. Its parent supplies idempotency and dependency. */
 export type ChildTaskOptions = Omit<
   EnqueueOptions,
-  "idempotency" | "debounce" | "throttle" | "prerequisiteTaskId" | "dependencies"
+  "idempotency" | "debounce" | "throttle" | "prerequisiteTaskId" | "dependencies" | "handlerVersion"
 >;
 
 /** One named child request in a bounded fan-out created by a fenced parent activation. */
@@ -843,6 +848,8 @@ export interface ClaimOptions {
    * it has handlers for. Omit it to claim every type. An empty list claims no task.
    */
   taskTypes?: readonly string[];
+  /** One exact version per task type. A claim also accepts tasks without a version. */
+  handlerVersions?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -861,6 +868,8 @@ export interface CompletionClaim {
   cohort?: number | undefined;
   /** The task types that the claim takes, as in {@link ClaimOptions.taskTypes}. */
   taskTypes?: readonly string[] | undefined;
+  /** The versions that the claim accepts, as in {@link ClaimOptions.handlerVersions}. */
+  handlerVersions?: Readonly<Record<string, string>> | undefined;
 }
 
 /** The outcome of a fast-tier completion and the tasks its claim leased. */

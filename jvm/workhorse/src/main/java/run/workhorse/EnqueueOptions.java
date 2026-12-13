@@ -1,5 +1,6 @@
 package run.workhorse;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -13,7 +14,8 @@ import run.workhorse.internal.Values;
  *
  * <p>Set at most one of {@code idempotency}, {@code debounce}, and {@code throttle}. A debounce
  * uses its PostgreSQL-owned window instead of {@code runAt}. Debounce and throttle cannot combine
- * with {@code dependencies}.
+ * with {@code dependencies} or {@code handlerVersion}. Child tasks and task groups cannot use
+ * {@code handlerVersion}.
  *
  * @param queue the queue, or {@code null} for the queue's default queue
  * @param priority the priority, 0 to 100, or {@code null} for 0
@@ -32,6 +34,7 @@ import run.workhorse.internal.Values;
  * @param throttle the keyed throttle, or {@code null}
  * @param dependencies the prerequisite tasks, or {@code null}
  * @param budgetCost the cost against the named budget, 1 to 1,000,000, or {@code null} for 1
+ * @param handlerVersion the required handler version, or {@code null} for any version
  */
 public record EnqueueOptions(
     @Nullable String queue,
@@ -48,13 +51,66 @@ public record EnqueueOptions(
     @Nullable Debounce debounce,
     @Nullable Throttle throttle,
     @Nullable Dependencies dependencies,
-    @Nullable Integer budgetCost) {
+    @Nullable Integer budgetCost,
+    @Nullable String handlerVersion) {
   private static final EnqueueOptions DEFAULTS = builder().build();
 
   /** Copies the tags, and copies the retry policy into an unmodifiable map. */
   public EnqueueOptions {
     retryPolicy = Values.deepCopy(retryPolicy);
     tags = List.copyOf(tags);
+    if (handlerVersion != null) {
+      requireHandlerVersion(handlerVersion);
+    }
+  }
+
+  /** The options without a required handler version. */
+  public EnqueueOptions(
+      @Nullable String queue,
+      @Nullable Integer priority,
+      @Nullable String concurrencyKey,
+      @Nullable String budget,
+      @Nullable Instant runAt,
+      @Nullable Instant deadline,
+      @Nullable Duration executionTimeout,
+      @Nullable Integer maxAttempts,
+      @Nullable Map<String, ?> retryPolicy,
+      List<String> tags,
+      @Nullable Idempotency idempotency,
+      @Nullable Debounce debounce,
+      @Nullable Throttle throttle,
+      @Nullable Dependencies dependencies,
+      @Nullable Integer budgetCost) {
+    this(
+        queue,
+        priority,
+        concurrencyKey,
+        budget,
+        runAt,
+        deadline,
+        executionTimeout,
+        maxAttempts,
+        retryPolicy,
+        tags,
+        idempotency,
+        debounce,
+        throttle,
+        dependencies,
+        budgetCost,
+        null);
+  }
+
+  static String requireHandlerVersion(@Nullable String version) {
+    if (version == null
+        || version.isEmpty()
+        || version.indexOf('\0') >= 0
+        || version.length() > 256
+        || !StandardCharsets.UTF_8.newEncoder().canEncode(version)
+        || version.getBytes(StandardCharsets.UTF_8).length > 256) {
+      throw new IllegalArgumentException(
+          "handlerVersion must contain 1 to 256 UTF-8 bytes and no NUL");
+    }
+    return version;
   }
 
   /** The earlier constructor uses the default cost of 1. */
@@ -118,7 +174,8 @@ public record EnqueueOptions(
         .idempotency(idempotency)
         .debounce(debounce)
         .throttle(throttle)
-        .dependencies(dependencies);
+        .dependencies(dependencies)
+        .handlerVersion(handlerVersion);
   }
 
   /** Builds {@link EnqueueOptions}. Each method replaces one field. */
@@ -138,6 +195,7 @@ public record EnqueueOptions(
     private @Nullable Debounce debounce;
     private @Nullable Throttle throttle;
     private @Nullable Dependencies dependencies;
+    private @Nullable String handlerVersion;
 
     private Builder() {}
 
@@ -237,6 +295,12 @@ public record EnqueueOptions(
       return this;
     }
 
+    /** Requires this handler version (1 to 256 UTF-8 bytes, no NUL) for a direct enqueue. */
+    public Builder handlerVersion(@Nullable String handlerVersion) {
+      this.handlerVersion = handlerVersion;
+      return this;
+    }
+
     /** The options. */
     public EnqueueOptions build() {
       return new EnqueueOptions(
@@ -254,7 +318,8 @@ public record EnqueueOptions(
           debounce,
           throttle,
           dependencies,
-          budgetCost);
+          budgetCost,
+          handlerVersion);
     }
   }
 }

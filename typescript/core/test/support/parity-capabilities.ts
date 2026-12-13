@@ -1045,6 +1045,27 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "worker_type_filter_test.go", pattern: "TypeFilter" },
   },
   {
+    capability: "Route a task to a handler version",
+    dotnet: {
+      file: "Workhorse.Tests/WorkerFastTierTests.cs",
+      test: "HandlerVersionsFilterEachClaimAndRefill",
+    },
+    jvm: {
+      fixtures: ["requests/handler-version-enqueue-request", "scenarios/handler-version-routing"],
+    },
+    ruby: {
+      file: "integration/type_filtered_claim_spec.rb",
+      example: "routes only unpinned tasks and exact handler versions on the #{tier} tier",
+    },
+    rust: {
+      file: "worker_postgres.rs",
+      test: "handler_versions_route_only_matching_and_unpinned_tasks_on_each_tier",
+    },
+    typescript: { file: "integration-handler-versions.test.ts", pattern: "handleVersioned" },
+    python: { file: "test_worker_type_filter.py", pattern: "handle_versioned" },
+    go: { file: "worker_type_filter_test.go", pattern: "TestHandlerVersionRouting" },
+  },
+  {
     capability: "Heartbeats, lease recovery, fenced ownership",
     dotnet: {
       fixtures: [

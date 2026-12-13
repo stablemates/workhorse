@@ -13,7 +13,7 @@ public sealed partial class Worker
     /// <see cref="BatchOptions.Linger"/> for other tasks of its queue, and at most
     /// <see cref="BatchOptions.MaxSize"/> run in one call. Once the worker stops, a batch waits only
     /// for tasks that it already claimed. Every task still holds its own lease and settles on its
-    /// own. Registering a task type again replaces its handler or batch handler.
+    /// own. A replacement handler or batch handler must keep the same version.
     /// </summary>
     /// <typeparam name="TPayload">The payload type, with its type arguments. The worker decodes each
     /// payload as this type, so a batch handler of <c>List&lt;Order&gt;</c> receives orders.</typeparam>
@@ -22,6 +22,21 @@ public sealed partial class Worker
     /// <exception cref="InvalidOperationException">The worker has already run.</exception>
     public void HandleBatch<TPayload>(
         string taskType,
+        BatchOptions options,
+        Func<IReadOnlyList<BatchHandlerItem<TPayload>>, CancellationToken, Task<IReadOnlyList<BatchHandlerOutcome>>> handler)
+        => RegisterBatch(taskType, null, options, handler);
+
+    /// <summary>Handles batches of tasks with no required version or with exactly this version.</summary>
+    public void HandleBatchVersioned<TPayload>(
+        string taskType,
+        string version,
+        BatchOptions options,
+        Func<IReadOnlyList<BatchHandlerItem<TPayload>>, CancellationToken, Task<IReadOnlyList<BatchHandlerOutcome>>> handler)
+        => RegisterBatch(taskType, Queue.RequireHandlerVersion(version), options, handler);
+
+    private void RegisterBatch<TPayload>(
+        string taskType,
+        string? version,
         BatchOptions options,
         Func<IReadOnlyList<BatchHandlerItem<TPayload>>, CancellationToken, Task<IReadOnlyList<BatchHandlerOutcome>>> handler)
     {
@@ -39,7 +54,7 @@ public sealed partial class Worker
             options,
             (members, token) => handler([.. members.Select(member => new BatchHandlerItem<TPayload>((TPayload)member.Payload!, member.Context))], token));
         // Each member decodes its own payload, so a payload that does not decode fails only its task.
-        Register(taskType, (context, payload) => coordinator.RunAsync(context, () => Decode<TPayload>(payload)), coordinator);
+        Register(taskType, version, (context, payload) => coordinator.RunAsync(context, () => Decode<TPayload>(payload)), coordinator);
         BatchRegistrationLog.Registered(_logger, taskType, options.MaxSize, (long)options.Linger.TotalMilliseconds, WorkerId);
     }
 
@@ -51,6 +66,13 @@ public sealed partial class Worker
     {
         ArgumentNullException.ThrowIfNull(handler);
         HandleBatch<TPayload>(handler.TaskType, options, handler.HandleAsync);
+    }
+
+    /// <summary>Registers a batch handler under its own task type for this version and unpinned tasks.</summary>
+    public void HandleBatchVersioned<TPayload>(string version, IBatchHandler<TPayload> handler, BatchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        HandleBatchVersioned<TPayload>(handler.TaskType, version, options, handler.HandleAsync);
     }
 
     /// <summary>Wakes the lingering members of every batch handler, because the worker drains.</summary>

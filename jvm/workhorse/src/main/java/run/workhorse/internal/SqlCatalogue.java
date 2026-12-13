@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 123;
-  public static final int MAXIMUM_SCHEMA_VERSION = 124;
+  public static final int MINIMUM_SCHEMA_VERSION = 127;
+  public static final int MAXIMUM_SCHEMA_VERSION = 127;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -101,6 +101,14 @@ public final class SqlCatalogue {
           5,
           new int[] {1, 2, 3, 4, 5});
 
+  /** {@code claim_many_v3} (protocol). */
+  public static final Statement CLAIM_MANY_V3 =
+      new Statement(
+          "claim_many_v3",
+          "SELECT * FROM workhorse.claim_many_v3(?::text, ?::text, ?::integer, ?::integer, ?::text[], ?::jsonb)",
+          6,
+          new int[] {1, 2, 3, 4, 5, 6});
+
   /** {@code complete_many_and_claim_v2} (protocol). */
   public static final Statement COMPLETE_MANY_AND_CLAIM_V2 =
       new Statement(
@@ -108,6 +116,14 @@ public final class SqlCatalogue {
           "SELECT * FROM workhorse.complete_many_and_claim_v2(?::text, ?::uuid[], ?::bigint[], ?::jsonb[], ?::text, ?::integer, ?::integer, ?::text[])",
           8,
           new int[] {1, 2, 3, 4, 5, 6, 7, 8});
+
+  /** {@code complete_many_and_claim_v3} (protocol). */
+  public static final Statement COMPLETE_MANY_AND_CLAIM_V3 =
+      new Statement(
+          "complete_many_and_claim_v3",
+          "SELECT * FROM workhorse.complete_many_and_claim_v3(?::text, ?::uuid[], ?::bigint[], ?::jsonb[], ?::text, ?::integer, ?::integer, ?::text[], ?::jsonb)",
+          9,
+          new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9});
 
   /** {@code claim_v1} (protocol). */
   public static final Statement CLAIM_V1 =
@@ -202,6 +218,14 @@ public final class SqlCatalogue {
       new Statement(
           "enqueue_many_v1",
           "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1(?::jsonb) ORDER BY ordinal",
+          1,
+          new int[] {1});
+
+  /** {@code enqueue_many_v2} (protocol). */
+  public static final Statement ENQUEUE_MANY_V2 =
+      new Statement(
+          "enqueue_many_v2",
+          "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2(?::jsonb) ORDER BY ordinal",
           1,
           new int[] {1});
 
@@ -1539,7 +1563,9 @@ public final class SqlCatalogue {
           ACKNOWLEDGE_CANCEL_V1,
           CANCEL_V1,
           CLAIM_MANY_V2,
+          CLAIM_MANY_V3,
           COMPLETE_MANY_AND_CLAIM_V2,
+          COMPLETE_MANY_AND_CLAIM_V3,
           CLAIM_V1,
           COMPLETE_HUMAN_WAIT_V1,
           COMPLETE_V1,
@@ -1552,6 +1578,7 @@ public final class SqlCatalogue {
           DEREGISTER_WORKER_V1,
           DEREGISTER_WORKER_V2,
           ENQUEUE_MANY_V1,
+          ENQUEUE_MANY_V2,
           EXPIRE_OWNED_TELEMETRY_V1,
           FAIL_V1,
           FAIL_V2,

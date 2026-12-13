@@ -13,6 +13,7 @@ from psycopg.rows import tuple_row
 from test_protocol_conformance import assert_value
 
 from workhorse import (
+    Debounce,
     Dependencies,
     EnqueueOptions,
     EnqueueRequest,
@@ -24,6 +25,7 @@ from workhorse import (
     TaskContractValidationError,
     TaskContractVersion,
     TaskTypeContracts,
+    Throttle,
 )
 from workhorse._protocol import serialize_child_request, serialize_request, serialize_schedules
 from workhorse._statements import MINIMUM_SCHEMA_VERSION, PROTOCOL_VERSION
@@ -91,6 +93,7 @@ def test_serializes_every_shared_request_fixture_and_returns_the_canonical_resul
                 queue=options.get("queue"),
                 priority=options.get("priority", 0),
                 concurrency_key=options.get("concurrencyKey"),
+                handler_version=options.get("handlerVersion"),
                 budget=options.get("budget"),
                 budget_cost=options.get("budgetCost"),
                 execution_timeout_ms=options.get("executionTimeoutMs"),
@@ -114,9 +117,75 @@ def test_serializes_every_shared_request_fixture_and_returns_the_canonical_resul
         serialized = json.loads(connection.calls[1][1][0])
         assert_value([fixture["postgres"]], serialized, {}, fixture["id"])
         assert connection.calls[0][0].startswith("SELECT 'protocol' AS kind, version")
-        assert "workhorse.enqueue_many_v1" in connection.calls[1][0]
+        function = "enqueue_many_v2" if "handlerVersion" in options else "enqueue_many_v1"
+        assert f"workhorse.{function}" in connection.calls[1][0]
         executed.add(fixture["id"])
     assert_fixture_execution("requests", fixtures, executed)
+
+
+def test_a_mixed_batch_uses_the_versioned_enqueue_statement() -> None:
+    connection = Connection(
+        [
+            [
+                {"kind": "schema", "version": MINIMUM_SCHEMA_VERSION},
+                {"kind": "protocol", "version": PROTOCOL_VERSION},
+            ],
+            [
+                {"ordinal": ordinal, "task_id": str(ordinal), "outcome": "accepted", "reason": None}
+                for ordinal in (1, 2)
+            ],
+        ]
+    )
+    version = "é" * 128
+    requests = [
+        EnqueueRequest("ship", {}),
+        EnqueueRequest(
+            "ship", {}, EnqueueOptions(handler_version=version, budget="shipments", budget_cost=2)
+        ),
+    ]
+    assert Queue(connection).enqueue_many(requests) == ["1", "2"]
+    statement, parameters = connection.calls[-1]
+    assert "workhorse.enqueue_many_v2" in statement
+    plain, pinned = json.loads(parameters[0])
+    assert "handlerVersion" not in plain
+    assert pinned["handlerVersion"] == version
+    assert pinned["budgetCost"] == 2
+
+
+@pytest.mark.parametrize("version", ["", "é" * 128 + "x", "v\0a", "\ud800", False, 3])
+def test_invalid_handler_version_sends_no_statement(version: Any) -> None:
+    connection = Connection([])
+    with pytest.raises(ValueError, match="handler version"):
+        Queue(connection).enqueue("ship", {}, EnqueueOptions(handler_version=version))
+    assert not connection.calls
+
+
+def test_unsupported_paths_refuse_handler_versions_before_any_statement() -> None:
+    connection = Connection([])
+    queue = Queue(connection)
+    options = EnqueueOptions(handler_version="v1")
+    request = EnqueueRequest("ship", {}, options)
+    with pytest.raises(ValueError, match="handler version"):
+        serialize_child_request(cast(Any, None), "ship", {}, options)
+    with pytest.raises(ValueError, match="handler version"):
+        queue.create_task_group(on_finish=request)
+    with pytest.raises(ValueError, match="handler version"):
+        queue.add_to_task_group("group", [request])
+    with pytest.raises(ValueError, match="handler version"):
+        queue.enqueue(
+            "ship", {}, EnqueueOptions(handler_version="v1", debounce=Debounce("d", 100, "reset"))
+        )
+    with pytest.raises(ValueError, match="handler version"):
+        queue.enqueue("ship", {}, EnqueueOptions(handler_version="v1", throttle=Throttle("t", 100)))
+
+    class PinnedTask(ScheduledTask):
+        handler_version = "v1"
+
+    with pytest.raises(ValueError, match="handler version"):
+        queue.sync_schedules(
+            "test", [ScheduleDefinition("daily", "0 0 * * *", PinnedTask("ship", {}))]
+        )
+    assert not connection.calls
 
 
 @pytest.mark.parametrize(

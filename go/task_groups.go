@@ -392,6 +392,9 @@ func validateTaskGroupRequests(requests []EnqueueRequest) error {
 		return ErrEnqueueBatchTooLarge
 	}
 	for _, request := range requests {
+		if request.Options.HandlerVersion != nil {
+			return fmt.Errorf(unsupportedHandlerVersionMessage, ErrInvalidEnqueueOptions)
+		}
 		if request.Options.Debounce != nil || request.Options.Throttle != nil {
 			return fmt.Errorf(taskGroupCoalescingMessage, ErrInvalidEnqueueOptions)
 		}
@@ -502,6 +505,9 @@ func validateTaskGroupCallbacks(callbacks TaskGroupCallbacks) error {
 			continue
 		}
 		options := request.Options
+		if options.HandlerVersion != nil {
+			return fmt.Errorf(unsupportedHandlerVersionMessage, ErrInvalidEnqueueOptions)
+		}
 		if options.Idempotency != nil || options.Debounce != nil || options.Throttle != nil {
 			return fmt.Errorf(taskGroupCallbackCoalescingMessage, ErrInvalidEnqueueOptions)
 		}

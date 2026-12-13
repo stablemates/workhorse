@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::admin::{validate_audit, Admin, AdminAudit};
 use crate::enqueue::{
-    enqueue_results, validate_callback, validate_requests, EnqueueClient, TokioTransport,
+    enqueue_results, validate_callback, validate_group_requests, EnqueueClient, TokioTransport,
 };
 use crate::queue::Rows as _;
 use crate::queue::{exactly_one, Executor, Queue};
@@ -544,7 +544,7 @@ async fn create<E: Executor>(
     for request in entries.iter().filter_map(|(_, request)| request.as_ref()) {
         validate_callback(request)?;
     }
-    validate_requests(requests)?;
+    validate_group_requests(requests)?;
     // A request without a queue goes to the default queue. The first callback sends the
     // compatibility query before a later request is prepared, so the default queue is checked
     // here (ADR 0133).
@@ -671,7 +671,7 @@ fn validate_add(requests: &[EnqueueRequest]) -> Result<(), Error> {
         )));
     }
     validate_coalescing(requests)?;
-    validate_requests(requests)
+    validate_group_requests(requests)
 }
 
 /// A group add refuses debounce and throttle: they could return a task that is not a member.
@@ -838,6 +838,14 @@ fn invalid(column: &str) -> Error {
 mod tests {
     use super::*;
     use crate::{Debounce, DebounceSchedule, EnqueueOptions, Throttle};
+
+    #[test]
+    fn handler_versions_are_refused_for_members_and_callbacks() {
+        let mut request = EnqueueRequest::new("task", Value::Null);
+        request.options.handler_version = Some("v1".into());
+        assert!(validate_callback(&request).is_err());
+        assert!(validate_add(&[request]).is_err());
+    }
 
     #[test]
     fn an_add_refuses_debounce_and_throttle() {

@@ -1,5 +1,6 @@
 import { claimDatabase, HeartbeatGateClosedError } from "../heartbeat-connection.js";
 import { SQL_STATEMENTS } from "./sql-catalogue.generated.js";
+import { validateHandlerVersion } from "./enqueue-contracts.js";
 import { queryFencedWrite } from "./fenced-write.js";
 import { expectOneRow, FastTierUnsupportedError, fastTierRejection } from "../errors.js";
 import { writeLog, type WorkerLogSink } from "../stdout-log.js";
@@ -64,7 +65,7 @@ type CompletionClaimRow = Omit<ClaimRow, "task_id"> & {
   task_id: string | null;
 };
 
-/** One completion waiting for the next fused `complete_many_and_claim_v2` round trip. */
+/** One completion waiting for the next fused round trip. */
 interface PendingCompletion {
   task: ClaimedTask;
   serializedResult: string;
@@ -81,12 +82,32 @@ interface PendingCompletionBatch {
   leaseMs: number;
   /** The task types that the claim of this batch takes. Null takes every type. */
   taskTypes: readonly string[] | null;
+  handlerVersions: string | null;
   entries: PendingCompletion[];
   /** The worker's watch for a statement of this batch that claims. */
   watch?: WorkerStatementWatch | undefined;
 }
 
-/** complete_many_and_claim_v2 takes at most this many completions and claims per call. */
+function handlerVersionsJson(versions: ClaimOptions["handlerVersions"]): string | null {
+  if (versions === undefined) return null;
+  if (versions === null || typeof versions !== "object" || Array.isArray(versions)) {
+    throw new TypeError("handlerVersions must map task types to versions");
+  }
+  const entries = Object.entries(versions);
+  if (entries.length > 100)
+    throw new TypeError("A claim can select at most 100 versioned task types");
+  for (const [type, version] of entries) {
+    if (!type || type.includes("\0") || Buffer.byteLength(type, "utf8") > 256) {
+      throw new TypeError(
+        "handlerVersions keys must be task types of 1 to 256 UTF-8 bytes without NUL",
+      );
+    }
+    validateHandlerVersion(version);
+  }
+  return entries.length === 0 ? null : JSON.stringify(Object.fromEntries(entries));
+}
+
+/** A fused statement takes at most this many completions and claims per call. */
 const COMPLETION_BATCH_LIMIT = 100;
 
 type CancelRow = {
@@ -493,28 +514,22 @@ export class ClaimLeaseFenceModule extends QueueModule {
     options: ClaimOptions = {},
     sink?: WorkerLogSink,
   ): Promise<ClaimedTask<TPayload> | null> {
+    if (options.taskTypes !== undefined || options.handlerVersions !== undefined) {
+      const tasks = await this.claimMany<TPayload>(workerId, 1, options, sink);
+      return tasks[0] ?? null;
+    }
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
     return claimSpan(queueName, async (span) => {
       // The claim commits ownership before returning the payload. Handler code must run only after
-      // this query resolves so no row lock or claim transaction spans user code. A claim with task
-      // types is claim_many_v2 with a limit of 1, because claim_v1 takes no types (SM-2085).
+      // this query resolves so no row lock or claim transaction spans user code.
       const leaseMs = options.leaseMs ?? 30_000;
       const database = claimDatabase(this.context.database);
-      const result =
-        options.taskTypes === undefined
-          ? await database.query<ClaimRow>(SQL_STATEMENTS["claim_v1"], [
-              queueName,
-              workerId,
-              leaseMs,
-            ])
-          : await database.query<ClaimRow>(SQL_STATEMENTS["claim_many_v2"], [
-              queueName,
-              workerId,
-              1,
-              leaseMs,
-              options.taskTypes,
-            ]);
+      const result = await database.query<ClaimRow>(SQL_STATEMENTS["claim_v1"], [
+        queueName,
+        workerId,
+        leaseMs,
+      ]);
       const row = result.rows[0];
       const task = row ? this.claimedTask<TPayload>(row, queueName) : null;
       this.recordClaims(span, task ? [task] : [], queueName, workerId, startedAt, sink);
@@ -531,9 +546,19 @@ export class ClaimLeaseFenceModule extends QueueModule {
     const queueName = options.queue ?? this.context.defaultQueue;
     const startedAt = performance.now();
     return claimSpan(queueName, async (span) => {
+      const versions = handlerVersionsJson(options.handlerVersions);
+      const statement = versions === null ? "claim_many_v2" : "claim_many_v3";
+      const parameters = [
+        queueName,
+        workerId,
+        limit,
+        options.leaseMs ?? 30_000,
+        options.taskTypes ?? null,
+      ];
+      if (versions !== null) parameters.push(versions);
       const result = await claimDatabase(this.context.database).query<ClaimRow>(
-        SQL_STATEMENTS["claim_many_v2"],
-        [queueName, workerId, limit, options.leaseMs ?? 30_000, options.taskTypes ?? null],
+        SQL_STATEMENTS[statement],
+        parameters,
       );
       const tasks = result.rows.map((row) => this.claimedTask<TPayload>(row, queueName));
       this.recordClaims(span, tasks, queueName, workerId, startedAt, sink);
@@ -780,10 +805,18 @@ export class ClaimLeaseFenceModule extends QueueModule {
     const leaseMs = claim.leaseMs ?? 30_000;
     const limit = Math.max(0, Math.min(COMPLETION_BATCH_LIMIT, Math.floor(claim.limit)));
     const taskTypes = claim.taskTypes ?? null;
-    const key = JSON.stringify([workerId, claim.queue, leaseMs, claim.cohort ?? null, taskTypes]);
+    const handlerVersions = handlerVersionsJson(claim.handlerVersions);
+    const key = JSON.stringify([
+      workerId,
+      claim.queue,
+      leaseMs,
+      claim.cohort ?? null,
+      taskTypes,
+      handlerVersions,
+    ]);
     let batch = this.pendingCompletions.get(key);
     if (!batch) {
-      batch = { workerId, queue: claim.queue, leaseMs, taskTypes, entries: [] };
+      batch = { workerId, queue: claim.queue, leaseMs, taskTypes, handlerVersions, entries: [] };
       this.pendingCompletions.set(key, batch);
       setImmediate(() => {
         this.pendingCompletions.delete(key);
@@ -820,6 +853,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
           [],
           limit,
           options.taskTypes ?? null,
+          handlerVersionsJson(options.handlerVersions),
         );
         this.recordClaims(span, claimed, queueName, workerId, startedAt, sink);
         return { claimed: claimed as ClaimedTask<TPayload>[] };
@@ -878,6 +912,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
               entries,
               limit,
               batch.taskTypes,
+              batch.handlerVersions,
             );
           // A statement that only completes claims nothing, so only a statement that claims is
           // watched.
@@ -918,6 +953,7 @@ export class ClaimLeaseFenceModule extends QueueModule {
     entries: readonly Pick<PendingCompletion, "task" | "serializedResult">[],
     limit: number,
     taskTypes: readonly string[] | null,
+    handlerVersions: string | null,
   ): Promise<{ accepted: ReadonlySet<string>; claimed: ClaimedTask[] }> {
     const parameters = [
       workerId,
@@ -929,16 +965,19 @@ export class ClaimLeaseFenceModule extends QueueModule {
       leaseMs,
       taskTypes,
     ];
+    const statement =
+      handlerVersions === null ? "complete_many_and_claim_v2" : "complete_many_and_claim_v3";
+    if (handlerVersions !== null) parameters.push(handlerVersions);
     // The fused claim gives up a lock wait before it can deadlock (SM-934). If PostgreSQL still
     // rolls this statement back with 40P01, nothing in it committed, so it is sent again.
     const result = await queryFencedWrite<CompletionClaimRow>(
       claimDatabase(this.context.database),
-      SQL_STATEMENTS["complete_many_and_claim_v2"],
+      SQL_STATEMENTS[statement],
       parameters,
     ).catch((error: unknown) => {
       throw fastTierRejection(error) ?? error;
     });
-    const first = expectOneRow(result, "workhorse.complete_many_and_claim_v2");
+    const first = expectOneRow(result, `workhorse.${statement}`);
     const claimed: ClaimedTask[] = [];
     for (const row of result.rows) {
       if (row.task_id !== null) claimed.push(this.claimedTask(row as ClaimRow, queueName));

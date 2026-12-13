@@ -848,7 +848,9 @@ CREATE TABLE IF NOT EXISTS workhorse.task (
   ),
   budget_cost integer CONSTRAINT task_budget_cost_check CHECK (
     budget_cost IS NULL OR (budget_name IS NOT NULL AND budget_cost BETWEEN 1 AND 1000000)
-  )
+  ),
+  handler_version text COLLATE "C",
+  CONSTRAINT task_handler_version_check CHECK (handler_version IS NULL OR octet_length(handler_version) BETWEEN 1 AND 256)
 );
 -- GIN indexes array elements so overlap and containment tag filters avoid scanning every task row.
 CREATE INDEX IF NOT EXISTS task_tags_gin_idx ON workhorse.task USING gin (tags);
@@ -1550,8 +1552,26 @@ CREATE TABLE IF NOT EXISTS workhorse.task_runtime (
   ),
   CONSTRAINT task_runtime_dependency_counter_check CHECK (
     state = 'blocked' OR (pending_prerequisites = 0 AND NOT dependency_rejected)
+  ),
+  handler_route text[] COLLATE "C",
+  claimed_handler_version text COLLATE "C",
+  CONSTRAINT task_runtime_handler_route_check CHECK (
+    claimed_handler_version IS NULL AND (handler_route IS NULL OR (
+      array_ndims(handler_route) = 1 AND array_lower(handler_route, 1) = 1
+      AND cardinality(handler_route) = 2 AND handler_route[1] IS NOT NULL
+      AND handler_route[2] IS NOT NULL AND octet_length(handler_route[1]) BETWEEN 1 AND 256
+      AND octet_length(handler_route[2]) BETWEEN 1 AND 256
+    ))
   )
 ) WITH (fillfactor = 70);
+CREATE INDEX IF NOT EXISTS task_runtime_unversioned_ready_idx
+  ON workhorse.task_runtime (queue_name, priority DESC, sequence, task_id)
+  WHERE state = 'ready' AND handler_route IS NULL;
+CREATE INDEX IF NOT EXISTS task_runtime_versioned_ready_idx
+  ON workhorse.task_runtime (queue_name, handler_route, priority DESC, sequence, task_id)
+  WHERE state = 'ready' AND handler_route IS NOT NULL;
+CREATE INDEX IF NOT EXISTS task_runtime_handler_backlog_idx
+  ON workhorse.task_runtime (queue_name, task_id) WHERE handler_route IS NOT NULL;
 CREATE INDEX IF NOT EXISTS task_runtime_ready_idx
   ON workhorse.task_runtime (queue_name, priority DESC, sequence, task_id) WHERE state = 'ready';
 CREATE INDEX IF NOT EXISTS task_runtime_blocked_queue_idx
@@ -2194,8 +2214,84 @@ CREATE TABLE IF NOT EXISTS workhorse.fast_task_runtime (
       AND expires_at IS NOT NULL AND fence_token > 0
       AND (cancel_requested_at IS NOT NULL
         OR (cancel_requested_by IS NULL AND cancel_reason IS NULL)))
+  ),
+  handler_route text[] COLLATE "C",
+  claimed_handler_version text COLLATE "C",
+  CONSTRAINT fast_task_runtime_handler_route_check CHECK (
+    claimed_handler_version IS NULL AND (handler_route IS NULL OR (
+      array_ndims(handler_route) = 1 AND array_lower(handler_route, 1) = 1
+      AND cardinality(handler_route) = 2 AND handler_route[1] IS NOT NULL
+      AND handler_route[2] IS NOT NULL AND octet_length(handler_route[1]) BETWEEN 1 AND 256
+      AND octet_length(handler_route[2]) BETWEEN 1 AND 256
+    ))
   )
 );
+CREATE INDEX IF NOT EXISTS fast_task_runtime_unversioned_ready_idx
+  ON workhorse.fast_task_runtime (queue_name, priority DESC, run_at, sequence)
+  WHERE state = 'ready' AND handler_route IS NULL;
+CREATE INDEX IF NOT EXISTS fast_task_runtime_versioned_ready_idx
+  ON workhorse.fast_task_runtime (queue_name, handler_route, priority DESC, run_at, sequence)
+  WHERE state = 'ready' AND handler_route IS NOT NULL;
+CREATE INDEX IF NOT EXISTS fast_task_runtime_handler_backlog_idx
+  ON workhorse.fast_task_runtime (queue_name, task_id) WHERE handler_route IS NOT NULL;
+CREATE OR REPLACE FUNCTION workhorse.protect_handler_version_internal_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.handler_version IS DISTINCT FROM OLD.handler_version OR
+     (OLD.handler_version IS NOT NULL AND NEW.task_type COLLATE "C" IS DISTINCT FROM OLD.task_type) THEN
+    RAISE EXCEPTION 'the handler version and its task type cannot change';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER task_handler_version_immutable
+  BEFORE UPDATE OF handler_version, task_type ON workhorse.task
+  FOR EACH ROW EXECUTE FUNCTION workhorse.protect_handler_version_internal_v1();
+
+CREATE OR REPLACE FUNCTION workhorse.protect_handler_route_internal_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' AND OLD.handler_route IS DISTINCT FROM NEW.handler_route THEN
+    RAISE EXCEPTION 'the handler route cannot change';
+  END IF;
+  IF NEW.state = 'active' AND NEW.handler_route IS NOT NULL THEN
+    IF NEW.claimed_handler_version IS DISTINCT FROM NEW.handler_route[2] COLLATE "C" THEN
+      RAISE EXCEPTION USING ERRCODE = 'P1019', MESSAGE = 'claim requires a matching handler version';
+    END IF;
+    NEW.claimed_handler_version := NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER task_runtime_handler_route_immutable
+  BEFORE UPDATE OF handler_route ON workhorse.task_runtime
+  FOR EACH ROW WHEN (OLD.handler_route IS DISTINCT FROM NEW.handler_route)
+  EXECUTE FUNCTION workhorse.protect_handler_route_internal_v1();
+CREATE OR REPLACE TRIGGER task_runtime_check_handler_claim
+  BEFORE UPDATE OF state ON workhorse.task_runtime
+  FOR EACH ROW WHEN (OLD.state <> 'active' AND NEW.state = 'active' AND NEW.handler_route IS NOT NULL)
+  EXECUTE FUNCTION workhorse.protect_handler_route_internal_v1();
+CREATE OR REPLACE TRIGGER task_runtime_check_handler_insert
+  BEFORE INSERT ON workhorse.task_runtime
+  FOR EACH ROW WHEN (NEW.state = 'active' AND NEW.handler_route IS NOT NULL)
+  EXECUTE FUNCTION workhorse.protect_handler_route_internal_v1();
+CREATE OR REPLACE TRIGGER fast_task_runtime_handler_route_immutable
+  BEFORE UPDATE OF handler_route ON workhorse.fast_task_runtime
+  FOR EACH ROW WHEN (OLD.handler_route IS DISTINCT FROM NEW.handler_route)
+  EXECUTE FUNCTION workhorse.protect_handler_route_internal_v1();
+CREATE OR REPLACE TRIGGER fast_task_runtime_check_handler_claim
+  BEFORE UPDATE OF state ON workhorse.fast_task_runtime
+  FOR EACH ROW WHEN (OLD.state <> 'active' AND NEW.state = 'active' AND NEW.handler_route IS NOT NULL)
+  EXECUTE FUNCTION workhorse.protect_handler_route_internal_v1();
+CREATE OR REPLACE TRIGGER fast_task_runtime_check_handler_insert
+  BEFORE INSERT ON workhorse.fast_task_runtime
+  FOR EACH ROW WHEN (NEW.state = 'active' AND NEW.handler_route IS NOT NULL)
+  EXECUTE FUNCTION workhorse.protect_handler_route_internal_v1();
+
 CREATE INDEX IF NOT EXISTS fast_task_runtime_ready_idx
   ON workhorse.fast_task_runtime (queue_name, priority DESC, run_at, sequence)
   WHERE state = 'ready';
@@ -6701,6 +6797,9 @@ BEGIN
   IF p_definitions IS NULL OR jsonb_typeof(p_definitions) <> 'array' THEN
     RAISE EXCEPTION 'schedule definitions must be a JSON array';
   END IF;
+  IF p_definitions @? '$[*].handlerVersion' THEN
+    RAISE EXCEPTION 'schedule definitions cannot use handlerVersion';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM jsonb_array_elements(p_definitions) definition
      WHERE COALESCE(definition->>'name', '') = ''
@@ -8517,7 +8616,7 @@ $$;
 -- Clients call workhorse.enqueue_many_v1 instead. This function is the shared implementation
 -- underneath it, enqueue_v1, enqueue_debounce_v1, and enqueue_throttle_v1, and it reports plain
 -- acceptance rather than the coalescing outcomes those callers map.
-CREATE OR REPLACE FUNCTION workhorse.enqueue_batch_v1(p_requests jsonb)
+CREATE OR REPLACE FUNCTION workhorse.enqueue_batch_v2(p_requests jsonb)
 RETURNS TABLE (ordinal integer, task_id uuid, accepted boolean)
 LANGUAGE plpgsql
 AS $$
@@ -8630,6 +8729,15 @@ BEGIN
   -- deadlocking while still serializing new and retained keys through the transaction boundary.
   FOR v_request IN SELECT value FROM jsonb_array_elements(p_requests)
   LOOP
+    IF v_request ? 'handlerVersion' AND v_request ?| ARRAY['debounce', 'throttle'] THEN
+      RAISE EXCEPTION 'handlerVersion cannot be combined with debounce or throttle';
+    END IF;
+    IF v_request ? 'handlerVersion' AND (
+      jsonb_typeof(v_request->'handlerVersion') <> 'string'
+      OR octet_length(v_request->>'handlerVersion') NOT BETWEEN 1 AND 256
+    ) THEN
+      RAISE EXCEPTION 'handlerVersion must be a string of 1 through 256 UTF-8 bytes';
+    END IF;
     v_idempotency := v_request->'idempotency';
     IF v_idempotency IS NULL OR v_idempotency = 'null'::jsonb THEN CONTINUE; END IF;
     IF jsonb_typeof(v_idempotency) <> 'object'
@@ -9043,7 +9151,10 @@ BEGIN
           ) END,
         'ttlMs', v_ttl_ms
       ) || CASE WHEN v_budget_name IS NULL THEN '{}'::jsonb
-           ELSE jsonb_strip_nulls(jsonb_build_object('budget', v_budget_name, 'budgetCost', v_budget_cost)) END;
+           ELSE jsonb_strip_nulls(jsonb_build_object('budget', v_budget_name, 'budgetCost', v_budget_cost)) END
+        || CASE WHEN v_request ? 'handlerVersion' THEN jsonb_build_object(
+             'handlerVersion', v_request->'handlerVersion'
+           ) ELSE '{}'::jsonb END;
       v_request_digest := workhorse.sha256_hex_v1(v_fingerprint::text);
 
       LOOP
@@ -9134,6 +9245,7 @@ BEGIN
       v_fast_task.task_type := v_task_type;
       v_fast_task.concurrency_key := NULL;
       v_fast_task.payload := v_payload;
+      v_fast_task.handler_version := v_request->>'handlerVersion';
       v_fast_task.contract_version := v_contract_version;
       v_fast_task.payload_max_bytes := v_payload_max_bytes::integer;
       v_fast_task.result_max_bytes := v_result_max_bytes::integer;
@@ -9152,6 +9264,8 @@ BEGIN
 
       v_fast_runtime := NULL;
       v_fast_runtime.task_id := task_id;
+      v_fast_runtime.handler_route := CASE WHEN v_fast_task.handler_version IS NOT NULL
+        THEN ARRAY[v_task_type, v_fast_task.handler_version] END;
       v_fast_runtime.queue_name := v_queue_name;
       v_fast_runtime.task_type := v_task_type;
       v_fast_runtime.state := 'ready';
@@ -9191,6 +9305,7 @@ BEGIN
       v_full_task.concurrency_key := v_concurrency_key;
       v_full_task.priority := v_priority::integer;
       v_full_task.payload := v_payload;
+      v_full_task.handler_version := v_request->>'handlerVersion';
       v_full_task.contract_version := v_contract_version;
       v_full_task.payload_max_bytes := v_payload_max_bytes::integer;
       v_full_task.result_max_bytes := v_result_max_bytes::integer;
@@ -9208,6 +9323,8 @@ BEGIN
 
       v_full_runtime := NULL;
       v_full_runtime.task_id := task_id;
+      v_full_runtime.handler_route := CASE WHEN v_full_task.handler_version IS NOT NULL
+        THEN ARRAY[v_task_type, v_full_task.handler_version] END;
       v_full_runtime.queue_name := v_queue_name;
       v_full_runtime.concurrency_key := v_concurrency_key;
       v_full_runtime.priority := v_priority::integer;
@@ -9274,24 +9391,25 @@ BEGIN
       id, queue_name, task_type, concurrency_key, priority, payload, contract_version,
       payload_max_bytes, result_max_bytes,
       payload_redact_keys, result_redact_keys, trace_context, tags, max_attempts, retry_policy,
-      deadline_at, execution_timeout_ms, budget_name, budget_cost
+      deadline_at, execution_timeout_ms, budget_name, budget_cost, handler_version
     )
     SELECT buffered.id, buffered.queue_name, buffered.task_type, buffered.concurrency_key,
            buffered.priority, buffered.payload, buffered.contract_version,
            buffered.payload_max_bytes, buffered.result_max_bytes,
            buffered.payload_redact_keys, buffered.result_redact_keys, buffered.trace_context,
            buffered.tags, buffered.max_attempts, buffered.retry_policy,
-           buffered.deadline_at, buffered.execution_timeout_ms, buffered.budget_name, buffered.budget_cost
+           buffered.deadline_at, buffered.execution_timeout_ms, buffered.budget_name, buffered.budget_cost,
+           buffered.handler_version
       FROM unnest(v_full_tasks) WITH ORDINALITY buffered
      ORDER BY buffered.ordinality;
     INSERT INTO workhorse.task_runtime(
       task_id, queue_name, concurrency_key, priority, state, current_attempt, run_at, ready_at,
-      sequence, deadline_at, budget_name, budget_cost, pending_prerequisites, dependency_rejected
+      sequence, deadline_at, budget_name, budget_cost, pending_prerequisites, dependency_rejected, handler_route
     )
     SELECT buffered.task_id, buffered.queue_name, buffered.concurrency_key, buffered.priority,
            buffered.state, buffered.current_attempt, buffered.run_at, buffered.ready_at,
            buffered.sequence, buffered.deadline_at, buffered.budget_name, buffered.budget_cost,
-           buffered.pending_prerequisites, buffered.dependency_rejected
+           buffered.pending_prerequisites, buffered.dependency_rejected, buffered.handler_route
       FROM unnest(v_full_runtimes) WITH ORDINALITY buffered
      ORDER BY buffered.ordinality;
     -- A batch without prerequisites has no edge to write and no dependent to resolve. Running the
@@ -9378,6 +9496,18 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.enqueue_batch_v1(p_requests jsonb)
+RETURNS TABLE (ordinal integer, task_id uuid, accepted boolean)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF jsonb_typeof(p_requests) = 'array' AND p_requests @? '$[*].handlerVersion' THEN
+    RAISE EXCEPTION 'task groups and callbacks cannot use handlerVersion; a direct request requires enqueue_many_v2';
+  END IF;
+  RETURN QUERY SELECT * FROM workhorse.enqueue_batch_v2(p_requests);
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION workhorse.enqueue_v1(
   p_queue_name text,
   p_task_type text,
@@ -9454,6 +9584,9 @@ DECLARE
   v_state text;
   v_sequence bigint;
 BEGIN
+  IF p_request ? 'handlerVersion' THEN
+    RAISE EXCEPTION 'handlerVersion requires a direct enqueue without debounce or throttle';
+  END IF;
   -- A request can return before its validation call to enqueue_batch_v1, so the queue name and
   -- task type limits of that function are also checked here, before any lock or write.
   IF octet_length(p_request->>'queue') > 256 THEN
@@ -9776,6 +9909,9 @@ DECLARE
   v_normalized jsonb;
   v_row record;
 BEGIN
+  IF p_request ? 'handlerVersion' THEN
+    RAISE EXCEPTION 'handlerVersion requires a direct enqueue without debounce or throttle';
+  END IF;
   -- A throttled request returns before its call to enqueue_batch_v1, so the task type limit of
   -- that function is also checked here, before any lock (ADR 0133). The tier lock checks the queue
   -- name limit.
@@ -9873,7 +10009,7 @@ $$;
 
 -- The client batch entry point. Adds keyed debounce and throttle handling over
 -- workhorse.enqueue_batch_v1 and reports one coalescing outcome per member.
-CREATE OR REPLACE FUNCTION workhorse.enqueue_many_v1(p_requests jsonb)
+CREATE OR REPLACE FUNCTION workhorse.enqueue_many_v2(p_requests jsonb)
 RETURNS TABLE (ordinal integer, task_id uuid, outcome text, reason text)
 LANGUAGE plpgsql
 AS $$
@@ -9894,6 +10030,13 @@ BEGIN
   END IF;
   IF jsonb_array_length(p_requests) > 1000 THEN
     RAISE EXCEPTION 'enqueue batch exceeds maximum size of 1000';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM jsonb_array_elements(p_requests) input(request)
+     WHERE request ? 'handlerVersion' AND request ?| ARRAY['debounce', 'throttle']
+  ) THEN
+    RAISE EXCEPTION 'handlerVersion cannot be combined with debounce or throttle';
   END IF;
 
   SELECT jsonb_build_object(
@@ -10031,7 +10174,7 @@ BEGIN
       SELECT result.ordinal, result.task_id,
              CASE WHEN result.accepted THEN 'accepted' ELSE 'replayed' END,
              NULL::text
-        FROM workhorse.enqueue_batch_v1(p_requests) result ORDER BY result.ordinal;
+        FROM workhorse.enqueue_batch_v2(p_requests) result ORDER BY result.ordinal;
     RETURN;
   END IF;
 
@@ -10089,7 +10232,7 @@ BEGIN
       reason := NULL;
     ELSE
       BEGIN
-        SELECT * INTO v_row FROM workhorse.enqueue_batch_v1(jsonb_build_array(v_request));
+        SELECT * INTO v_row FROM workhorse.enqueue_batch_v2(jsonb_build_array(v_request));
       EXCEPTION
         WHEN SQLSTATE 'P1001' THEN
           GET STACKED DIAGNOSTICS
@@ -10120,6 +10263,18 @@ BEGIN
     END IF;
     RETURN NEXT;
   END LOOP;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.enqueue_many_v1(p_requests jsonb)
+RETURNS TABLE (ordinal integer, task_id uuid, outcome text, reason text)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF jsonb_typeof(p_requests) = 'array' AND p_requests @? '$[*].handlerVersion' THEN
+    RAISE EXCEPTION 'task groups and callbacks cannot use handlerVersion; a direct request requires enqueue_many_v2';
+  END IF;
+  RETURN QUERY SELECT * FROM workhorse.enqueue_many_v2(p_requests);
 END;
 $$;
 
@@ -10258,6 +10413,7 @@ AS $$
 DECLARE
   v_diagnostic text;
   v_task workhorse.task%ROWTYPE;
+  v_route text[];
   v_source_state text;
   v_source_attempt integer;
   v_target_fast boolean;
@@ -10391,38 +10547,40 @@ BEGIN
   END IF;
   PERFORM workhorse.check_budget_burst_internal_v1(v_task.budget_name, v_task.budget_cost);
 
+  v_route := CASE WHEN v_task.handler_version IS NOT NULL
+    THEN ARRAY[v_task.task_type, v_task.handler_version] END;
   target_task_id := gen_random_uuid();
   INSERT INTO workhorse.task(
     id, queue_name, task_type, concurrency_key, priority, payload, contract_version,
     payload_max_bytes, result_max_bytes,
     payload_redact_keys, result_redact_keys, tags, max_attempts, retry_policy,
-    deadline_at, execution_timeout_ms, budget_name, budget_cost
+    deadline_at, execution_timeout_ms, budget_name, budget_cost, handler_version
   ) VALUES (
     target_task_id, v_task.queue_name, v_task.task_type, v_task.concurrency_key, v_task.priority,
     v_task.payload, v_task.contract_version,
     v_task.payload_max_bytes, v_task.result_max_bytes,
     v_task.payload_redact_keys, v_task.result_redact_keys, v_task.tags,
     v_task.max_attempts, v_task.retry_policy, NULL, v_task.execution_timeout_ms,
-    v_task.budget_name, v_task.budget_cost
+    v_task.budget_name, v_task.budget_cost, v_task.handler_version
   );
   IF v_target_fast THEN
     INSERT INTO workhorse.fast_task_runtime(
       task_id, queue_name, task_type, state, priority, run_at, sequence, payload, contract_version,
-      result_max_bytes, redact, retry_policy, max_attempts, execution_timeout_ms, enqueued_at
+      result_max_bytes, redact, retry_policy, max_attempts, execution_timeout_ms, enqueued_at, handler_route
     ) VALUES (
       target_task_id, v_task.queue_name, v_task.task_type, 'ready', v_task.priority, v_now,
       nextval('workhorse.ready_sequence_seq'), v_task.payload, v_task.contract_version,
       v_task.result_max_bytes,
       cardinality(v_task.payload_redact_keys) > 0 OR cardinality(v_task.result_redact_keys) > 0,
-      v_task.retry_policy, v_task.max_attempts, v_task.execution_timeout_ms, v_now
+      v_task.retry_policy, v_task.max_attempts, v_task.execution_timeout_ms, v_now, v_route
     );
   ELSE
     INSERT INTO workhorse.task_runtime(
       task_id, queue_name, concurrency_key, priority, state, current_attempt, run_at, ready_at, sequence,
-      deadline_at, budget_name, budget_cost
+      deadline_at, budget_name, budget_cost, handler_route
     ) VALUES (
       target_task_id, v_task.queue_name, v_task.concurrency_key, v_task.priority, 'ready', 1, v_now, v_now,
-      nextval('workhorse.ready_sequence_seq'), NULL, v_task.budget_name, v_task.budget_cost
+      nextval('workhorse.ready_sequence_seq'), NULL, v_task.budget_name, v_task.budget_cost, v_route
     );
   END IF;
   INSERT INTO workhorse.task_redrive(
@@ -11888,6 +12046,127 @@ $$;
 -- tables. The public functions below them branch here when the task or queue is fast-tier, so a
 -- client calls the same function for both tiers.
 
+CREATE OR REPLACE FUNCTION workhorse.handler_version_backlog_v1(
+  p_queue_name text, p_served jsonb, p_after_task_id uuid DEFAULT NULL
+) RETURNS TABLE (
+  task_type text, handler_version text, state text, tasks bigint, oldest_run_at timestamptz,
+  matched boolean, next_after_task_id uuid
+)
+LANGUAGE sql STABLE
+AS $$
+  WITH live AS MATERIALIZED (
+    (SELECT task_id, handler_route, state, run_at FROM workhorse.task_runtime
+      WHERE queue_name = p_queue_name AND handler_route IS NOT NULL
+        AND task_id > COALESCE(p_after_task_id, '00000000-0000-0000-0000-000000000000'::uuid)
+      ORDER BY task_id LIMIT 1001)
+    UNION ALL
+    (SELECT task_id, handler_route,
+            CASE WHEN state = 'ready' AND run_at > statement_timestamp() THEN 'scheduled'
+                 ELSE state END, run_at FROM workhorse.fast_task_runtime
+      WHERE queue_name = p_queue_name AND handler_route IS NOT NULL
+        AND task_id > COALESCE(p_after_task_id, '00000000-0000-0000-0000-000000000000'::uuid)
+      ORDER BY task_id LIMIT 1001)
+    ORDER BY task_id LIMIT 1001
+  ), page AS (
+    SELECT * FROM live ORDER BY task_id LIMIT 1000
+  )
+  SELECT handler_route[1], handler_route[2], state, count(*), min(run_at),
+         COALESCE((p_served -> handler_route[1]) @> jsonb_build_array(handler_route[2]), false),
+         CASE WHEN (SELECT count(*) FROM live) > 1000 THEN
+           (SELECT task_id FROM live ORDER BY task_id OFFSET 999 LIMIT 1) END
+    FROM page GROUP BY handler_route, state;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.check_handler_versions_internal_v1(
+  p_handler_versions jsonb, p_task_types text[]
+)
+RETURNS void
+LANGUAGE plpgsql IMMUTABLE
+AS $$
+BEGIN
+  IF p_handler_versions IS NULL THEN RETURN; END IF;
+  IF jsonb_typeof(p_handler_versions) <> 'object' THEN
+    RAISE EXCEPTION 'handler versions must be a JSON object';
+  END IF;
+  IF (SELECT count(*) FROM jsonb_object_keys(p_handler_versions)) > 100 THEN
+    RAISE EXCEPTION 'handler versions can name at most 100 task types';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM jsonb_each(p_handler_versions) entry
+     WHERE octet_length(entry.key) NOT BETWEEN 1 AND 256
+        OR (p_task_types IS NOT NULL AND NOT COALESCE(entry.key COLLATE "C" = ANY(p_task_types), false))
+        OR jsonb_typeof(entry.value) <> 'string'
+        OR octet_length(entry.value #>> '{}') NOT BETWEEN 1 AND 256
+  ) THEN
+    RAISE EXCEPTION 'handler versions must map selected task types to strings of 1 through 256 UTF-8 bytes';
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.handler_ready_head_internal_v1(
+  p_queue_name text, p_task_types text[], p_handler_versions jsonb
+) RETURNS TABLE (
+  task_id uuid, priority integer, sequence bigint, deadline_at timestamptz,
+  budget_name text, budget_cost integer, concurrency_key text, execution_used_ms bigint
+)
+LANGUAGE sql STABLE
+AS $$
+  (SELECT runtime.task_id, runtime.priority, runtime.sequence, runtime.deadline_at,
+            runtime.budget_name, runtime.budget_cost, runtime.concurrency_key, runtime.execution_used_ms
+     FROM workhorse.task_runtime runtime
+    WHERE runtime.queue_name = p_queue_name AND runtime.state = 'ready'
+      AND runtime.handler_route IS NULL
+    ORDER BY priority DESC, sequence, task_id
+    LIMIT 1000)
+  UNION ALL
+  SELECT matched.*
+    FROM jsonb_each_text(p_handler_versions) route
+    CROSS JOIN LATERAL (
+      SELECT runtime.task_id, runtime.priority, runtime.sequence, runtime.deadline_at,
+            runtime.budget_name, runtime.budget_cost, runtime.concurrency_key, runtime.execution_used_ms
+        FROM workhorse.task_runtime runtime
+       WHERE runtime.queue_name = p_queue_name AND runtime.state = 'ready'
+         AND runtime.handler_route = ARRAY[route.key, route.value] COLLATE "C"
+       ORDER BY priority DESC, sequence, task_id
+       LIMIT 1000
+    ) matched
+   WHERE p_task_types IS NULL OR route.key = ANY (p_task_types)
+   ORDER BY priority DESC, sequence, task_id
+   LIMIT 1000;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.fast_handler_ready_head_internal_v1(
+  p_queue_name text, p_task_types text[], p_handler_versions jsonb
+) RETURNS TABLE (
+  task_id uuid, priority integer, sequence bigint, deadline_at timestamptz,
+  task_type text, run_at timestamptz
+)
+LANGUAGE sql STABLE
+AS $$
+  (SELECT runtime.task_id, runtime.priority, runtime.sequence, runtime.deadline_at,
+            runtime.task_type, runtime.run_at
+     FROM workhorse.fast_task_runtime runtime
+    WHERE runtime.queue_name = p_queue_name AND runtime.state = 'ready'
+      AND runtime.handler_route IS NULL
+    ORDER BY priority DESC, run_at, sequence
+    LIMIT 1000)
+  UNION ALL
+  SELECT matched.*
+    FROM jsonb_each_text(p_handler_versions) route
+    CROSS JOIN LATERAL (
+      SELECT runtime.task_id, runtime.priority, runtime.sequence, runtime.deadline_at,
+            runtime.task_type, runtime.run_at
+        FROM workhorse.fast_task_runtime runtime
+       WHERE runtime.queue_name = p_queue_name AND runtime.state = 'ready'
+         AND runtime.handler_route = ARRAY[route.key, route.value] COLLATE "C"
+       ORDER BY priority DESC, run_at, sequence
+       LIMIT 1000
+    ) matched
+   WHERE p_task_types IS NULL OR route.key = ANY (p_task_types)
+   ORDER BY priority DESC, run_at, sequence
+   LIMIT 1000;
+$$;
+
 -- Claim up to p_limit ready rows of one fast-tier queue whose type p_task_types names. A null
 -- p_task_types names every type. fast_claim_v1 is this function with a null filter (SM-2085).
 -- The caller has already validated the arguments and checked that the queue is not paused. The
@@ -11903,13 +12182,14 @@ $$;
 -- subtransaction, which releases every row lock it took, and claims nothing. The caller's
 -- completion stays, and the worker's next poll claims again. The claim collects its rows before it
 -- returns any, because a set-returning function cannot withdraw rows it has already returned.
-CREATE OR REPLACE FUNCTION workhorse.fast_claim_v2(
+CREATE OR REPLACE FUNCTION workhorse.fast_claim_v3(
   p_queue_name text,
   p_worker_id text,
   p_limit integer,
   p_lease_ms integer,
   p_record_claims boolean,
-  p_task_types text[]
+  p_task_types text[],
+  p_handler_versions jsonb
 ) RETURNS TABLE (
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
   redact_error_details boolean,
@@ -11928,9 +12208,10 @@ DECLARE
   v_claimed workhorse.fast_task_runtime[];
   v_ids uuid[];
 BEGIN
+  PERFORM workhorse.check_handler_versions_internal_v1(p_handler_versions, p_task_types);
   BEGIN
     -- Lock the rows to claim first. Without a filter, the claim locks the first ready rows that it
-    -- can lock. With a filter, it reads the first 1,000 ready rows without a lock, also the rows
+    -- can lock. With a filter, it reads the first 1,000 route-compatible rows without a lock, also the rows
     -- that are not due or whose deadline passed, keeps the due rows whose type the filter names,
     -- and locks only those. The bound keeps the read finite when many
     -- ready rows of other types come first, and a row that the filter skips gets no lock. Between
@@ -11942,29 +12223,25 @@ BEGIN
     -- claim holds the lock, so the update below has
     -- no state predicate. That predicate let a plan with no table statistics read the whole partial
     -- ready index instead of the primary key.
-    IF p_task_types IS NULL THEN
+    IF p_task_types IS NULL AND p_handler_versions IS NULL THEN
       v_ids := ARRAY(
         SELECT candidate.task_id FROM workhorse.fast_task_runtime candidate
-         WHERE candidate.state = 'ready' AND candidate.queue_name = p_queue_name
+         WHERE candidate.handler_route IS NULL
+           AND candidate.state = 'ready' AND candidate.queue_name = p_queue_name
            AND candidate.run_at <= v_now
            AND (candidate.deadline_at IS NULL OR candidate.deadline_at > v_now)
          ORDER BY candidate.priority DESC, candidate.run_at, candidate.sequence
          LIMIT p_limit
-         FOR UPDATE SKIP LOCKED
+         FOR UPDATE OF candidate SKIP LOCKED
       );
     ELSE
       v_ids := ARRAY(
         SELECT candidate.task_id
-          FROM (
-            SELECT head.task_id, head.task_type, head.priority, head.run_at, head.sequence,
-                   head.deadline_at
-              FROM workhorse.fast_task_runtime head
-             WHERE head.state = 'ready' AND head.queue_name = p_queue_name
-             ORDER BY head.priority DESC, head.run_at, head.sequence
-             LIMIT 1000
-          ) head
+          FROM workhorse.fast_handler_ready_head_internal_v1(
+                 p_queue_name, p_task_types, p_handler_versions
+               ) head
           JOIN workhorse.fast_task_runtime candidate ON candidate.task_id = head.task_id
-         WHERE head.task_type = ANY (p_task_types)
+         WHERE (p_task_types IS NULL OR head.task_type = ANY (p_task_types))
            AND head.run_at <= v_now
            AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
            AND (candidate.state = 'ready' AND candidate.run_at <= v_now
@@ -11977,7 +12254,8 @@ BEGIN
     IF NOT p_record_claims THEN
       WITH claimed AS (
         UPDATE workhorse.fast_task_runtime runtime
-           SET state = 'active', fence_token = nextval('workhorse.fence_token_seq'),
+           SET state = 'active', claimed_handler_version = p_handler_versions->>runtime.handler_route[1],
+               fence_token = nextval('workhorse.fence_token_seq'),
                worker_id = p_worker_id, claimed_at = v_now,
                expires_at = v_now + p_lease_ms * interval '1 millisecond',
                attempt_timeout_at = v_now + runtime.execution_timeout_ms * interval '1 millisecond'
@@ -11993,7 +12271,8 @@ BEGIN
     ELSE
       WITH claimed AS (
         UPDATE workhorse.fast_task_runtime runtime
-           SET state = 'active', fence_token = nextval('workhorse.fence_token_seq'),
+           SET state = 'active', claimed_handler_version = p_handler_versions->>runtime.handler_route[1],
+               fence_token = nextval('workhorse.fence_token_seq'),
                worker_id = p_worker_id, claimed_at = v_now,
                expires_at = v_now + p_lease_ms * interval '1 millisecond',
                attempt_timeout_at = v_now + runtime.execution_timeout_ms * interval '1 millisecond'
@@ -12027,6 +12306,28 @@ BEGIN
       FROM unnest(v_claimed) WITH ORDINALITY AS claimed
      ORDER BY claimed.ordinality;
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.fast_claim_v2(
+  p_queue_name text,
+  p_worker_id text,
+  p_limit integer,
+  p_lease_ms integer,
+  p_record_claims boolean,
+  p_task_types text[]
+) RETURNS TABLE (
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.fast_claim_v3(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, p_record_claims, p_task_types, NULL
+  );
 $$;
 
 -- fast_claim_v1 is fast_claim_v2 with no task-type filter (SM-2085).
@@ -12736,15 +13037,16 @@ $$;
 -- the accepted task ids; the claimed tasks follow in claim order, and a call that claims nothing
 -- returns one row whose claim columns are null. The queue must be fast-tier. A paused queue
 -- completes the batch and claims nothing.
-CREATE OR REPLACE FUNCTION workhorse.complete_many_and_claim_v2(
+CREATE OR REPLACE FUNCTION workhorse.complete_many_and_claim_v3(
   p_worker_id text,
   p_task_ids uuid[],
   p_fence_tokens bigint[],
   p_results jsonb[],
   p_queue_name text,
   p_limit integer,
-  p_lease_ms integer DEFAULT 30000,
-  p_task_types text[] DEFAULT NULL
+  p_lease_ms integer,
+  p_task_types text[],
+  p_handler_versions jsonb
 ) RETURNS TABLE (
   accepted uuid[],
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
@@ -12763,6 +13065,7 @@ DECLARE
   v_control workhorse.queue_control%ROWTYPE;
   v_first boolean := true;
 BEGIN
+  PERFORM workhorse.check_handler_versions_internal_v1(p_handler_versions, p_task_types);
   IF p_worker_id IS NULL OR p_worker_id = '' THEN RAISE EXCEPTION 'worker_id must not be empty'; END IF;
   IF p_lease_ms IS NULL OR p_lease_ms NOT BETWEEN 100 AND 86400000 THEN
     RAISE EXCEPTION 'lease_ms must be between 100 and 86400000';
@@ -12806,8 +13109,8 @@ BEGIN
              claim.result_max_bytes, claim.redact_error_details, claim.trace_context, claim.attempt,
              claim.max_attempts, claim.retry_policy, claim.deadline_at, claim.execution_timeout_ms,
              claim.attempt_timeout_at, claim.fence_token, claim.lease_expires_at
-        FROM workhorse.fast_claim_v2(
-          p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims, p_task_types
+        FROM workhorse.fast_claim_v3(
+          p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims, p_task_types, p_handler_versions
         ) WITH ORDINALITY AS claim
        ORDER BY claim.ordinality;
     v_first := NOT FOUND;
@@ -12817,6 +13120,31 @@ BEGIN
     RETURN NEXT;
   END IF;
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.complete_many_and_claim_v2(
+  p_worker_id text,
+  p_task_ids uuid[],
+  p_fence_tokens bigint[],
+  p_results jsonb[],
+  p_queue_name text,
+  p_limit integer,
+  p_lease_ms integer DEFAULT 30000,
+  p_task_types text[] DEFAULT NULL
+) RETURNS TABLE (
+  accepted uuid[],
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.complete_many_and_claim_v3(
+    p_worker_id, p_task_ids, p_fence_tokens, p_results, p_queue_name, p_limit, p_lease_ms, p_task_types, NULL
+  );
 $$;
 
 -- complete_many_and_claim_v1 is complete_many_and_claim_v2 with no task-type filter (SM-2085).
@@ -12887,24 +13215,20 @@ $$;
 -- function plans every statement generically. Statements over the batch arrays otherwise keep a
 -- custom plan, because the generic estimate for an array parameter is pessimistic, and replanning
 -- them on every call doubled the latency of a claim.
--- claim_policy_batch_v2 is claim_policy_batch_v1 with a task-type filter (SM-2085). A null
--- p_task_types names every type, and the claim then reads and admits exactly as claim_policy_batch_v1
--- did. With a filter, every read of the ready rows starts from the first 1,000 ready rows of the
--- queue in claim order, and it uses only the rows whose type the filter names. The budget sample and
--- the admission window are the first 100 such rows. A row that the filter skips gets no lock, holds
--- no line, takes no key or budget rank, and changes no bucket. The bound keeps each read finite when
--- many ready rows of other types come first. A row behind the first 1,000 ready rows is not
--- reachable until the rows before it leave the ready state. When a ready row of the queue names a
--- budget, a round reads that head twice: once for the budget sample and once for its pick. A
--- round therefore reads at most 2,000 entries of task_runtime_ready_idx. The two reads stay
--- separate, because the pick must read the rows after the budget locks and the clock sample.
-CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v2(
+-- claim_policy_batch_v3 selects ready rows without a version and rows that match a registered
+-- handler version. With a filter, it merges up to 1,000 rows per route, including the route
+-- without a version, and keeps the first 1,000 in claim order before it applies the type filter.
+-- The budget sample and the admission window use the first 100 rows that pass the filter.
+-- A row that the filter skips gets no lock, takes no key or budget rank and changes no bucket.
+-- A round can read the head twice. The pick must follow the budget locks and the clock sample.
+CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v3(
   p_queue_name text,
   p_worker_id text,
   p_limit integer,
   p_lease_ms integer,
   p_wait_for_budgets boolean,
-  p_task_types text[]
+  p_task_types text[],
+  p_handler_versions jsonb
 ) RETURNS TABLE (
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
   redact_error_details boolean,
@@ -12921,8 +13245,8 @@ DECLARE
   v_policy workhorse.concurrency_policy%ROWTYPE;
   v_rate_policy workhorse.rate_limit_policy%ROWTYPE;
   v_budget_name text;
-  v_budget_names text[] := '{}';
   v_waiting_budgets text[] := '{}';
+  v_budget_names text[] := '{}';
   v_first_round boolean := true;
   v_now timestamptz;
   v_expires timestamptz;
@@ -12967,10 +13291,12 @@ DECLARE
   v_charge numeric;
   v_charged integer[];
   v_charges numeric[];
-  v_head integer := CASE WHEN p_task_types IS NULL THEN 100 ELSE 1000 END;
+  v_filtered boolean := p_task_types IS NOT NULL OR p_handler_versions IS NOT NULL;
+  v_head integer := CASE WHEN NOT v_filtered THEN 100 ELSE 1000 END;
   v_scanned integer;
   v_sample text[];
 BEGIN
+  PERFORM workhorse.check_handler_versions_internal_v1(p_handler_versions, p_task_types);
   IF p_worker_id IS NULL OR p_worker_id = '' THEN RAISE EXCEPTION 'worker_id must not be empty'; END IF;
   IF p_lease_ms IS NULL OR p_lease_ms NOT BETWEEN 100 AND 86400000 THEN
     RAISE EXCEPTION 'lease_ms must be between 100 and 86400000';
@@ -13028,14 +13354,15 @@ BEGIN
          AND runtime.budget_name IS NOT NULL
     ) THEN
       -- With a filter, the sample is the window of the rows that the filter names: the first 100
-      -- of them among the first 1,000 ready rows.
-      IF p_task_types IS NULL THEN
+      -- of them among the first 1,000 route-compatible ready rows.
+      IF NOT v_filtered THEN
         v_sample := ARRAY(
           SELECT DISTINCT sample.budget_name
             FROM (
               SELECT runtime.budget_name
                 FROM workhorse.task_runtime runtime
-               WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
+               WHERE runtime.handler_route IS NULL
+                 AND runtime.state = 'ready' AND runtime.queue_name = p_queue_name
                ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
                LIMIT 100
             ) sample
@@ -13047,16 +13374,11 @@ BEGIN
           SELECT DISTINCT sample.budget_name
             FROM (
               SELECT head.budget_name
-                FROM (
-                  SELECT runtime.budget_name, runtime.priority, runtime.sequence, runtime.task_id,
-                         task.task_type
-                    FROM workhorse.task_runtime runtime
-                    JOIN workhorse.task task ON task.id = runtime.task_id
-                   WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-                   ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
-                   LIMIT 1000
-                ) head
-               WHERE head.task_type = ANY (p_task_types)
+                FROM workhorse.handler_ready_head_internal_v1(
+                       p_queue_name, p_task_types, p_handler_versions
+                     ) head
+                JOIN workhorse.task task ON task.id = head.task_id
+               WHERE p_task_types IS NULL OR task.task_type = ANY (p_task_types)
                ORDER BY head.priority DESC, head.sequence, head.task_id
                LIMIT 100
             ) sample
@@ -13222,7 +13544,7 @@ BEGIN
 
     v_direct := v_policy.max_active_per_key IS NULL AND v_rate_policy.per_key_limit IS NULL
       AND cardinality(v_budget_names) = 0;
-    IF v_direct AND p_task_types IS NULL THEN
+    IF v_direct AND NOT v_filtered THEN
       -- No per-key rule and no budget lock, so no rule passes over a row, and the first ready rows
       -- this claim can lock are the rows it takes. As in claim_one_v1, a row that names a budget
       -- holds the line, and the rows after it stay ready.
@@ -13238,6 +13560,7 @@ BEGIN
                 FROM workhorse.task_runtime runtime
                 JOIN workhorse.task task ON task.id = runtime.task_id
                WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
+                 AND runtime.handler_route IS NULL
                  AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
                  AND (task.execution_timeout_ms IS NULL
                    OR runtime.execution_used_ms < task.execution_timeout_ms)
@@ -13252,7 +13575,7 @@ BEGIN
         ) line
        WHERE NOT line.reached_budget;
     ELSIF v_direct THEN
-      -- The direct round with a filter. It reads the first 1,000 ready rows without a lock, also
+      -- The direct round with a filter. It reads the first 1,000 route-compatible rows without a lock, also
       -- the rows whose deadline or execution budget is over, keeps the other rows whose type the
       -- filter names, and locks the first of them that it can lock. A row
       -- that the filter skips gets no lock and holds no line. A row that names a budget holds the
@@ -13266,24 +13589,19 @@ BEGIN
                  ) AS reached_budget
             FROM (
               SELECT runtime.task_id, runtime.budget_name, head.priority, head.sequence
-                FROM (
-                  SELECT ready.task_id, ready.priority, ready.sequence, ready.deadline_at,
-                         ready.execution_used_ms, task.task_type, task.execution_timeout_ms
-                    FROM workhorse.task_runtime ready
-                    JOIN workhorse.task task ON task.id = ready.task_id
-                   WHERE ready.state = 'ready' AND ready.queue_name = p_queue_name
-                     AND NOT EXISTS (
-                       SELECT 1 FROM workhorse.queue_control control
-                        WHERE control.queue_name = p_queue_name AND control.paused
-                     )
-                   ORDER BY ready.priority DESC, ready.sequence, ready.task_id
-                   LIMIT 1000
-                ) head
+                FROM workhorse.handler_ready_head_internal_v1(
+                       p_queue_name, p_task_types, p_handler_versions
+                     ) head
                 JOIN workhorse.task_runtime runtime ON runtime.task_id = head.task_id
-               WHERE head.task_type = ANY (p_task_types)
+                JOIN workhorse.task task ON task.id = head.task_id
+               WHERE (p_task_types IS NULL OR task.task_type = ANY (p_task_types))
                  AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
-                 AND (head.execution_timeout_ms IS NULL
-                   OR head.execution_used_ms < head.execution_timeout_ms)
+                 AND (task.execution_timeout_ms IS NULL
+                   OR head.execution_used_ms < task.execution_timeout_ms)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM workhorse.queue_control control
+                    WHERE control.queue_name = p_queue_name AND control.paused
+                 )
                  AND runtime.state = 'ready'
                ORDER BY head.priority DESC, head.sequence, head.task_id
                FOR NO KEY UPDATE OF runtime SKIP LOCKED
@@ -13301,34 +13619,36 @@ BEGIN
       -- row. A row that the filter skips gets no key rank and
       -- no budget rank, so it changes no admission count.
       WITH RECURSIVE ready_head AS MATERIALIZED (
-        SELECT runtime.task_id, runtime.concurrency_key, runtime.budget_name, runtime.budget_cost,
-               runtime.priority,
-               runtime.sequence, task.task_type, runtime.deadline_at, runtime.execution_used_ms,
+        (SELECT runtime.task_id, runtime.concurrency_key, runtime.budget_name, runtime.budget_cost, runtime.priority,
+                runtime.sequence, task.task_type, runtime.deadline_at, runtime.execution_used_ms,
+                task.execution_timeout_ms
+           FROM workhorse.task_runtime runtime
+           JOIN workhorse.task task ON task.id = runtime.task_id
+          WHERE NOT v_filtered AND runtime.handler_route IS NULL
+            AND runtime.state = 'ready' AND runtime.queue_name = p_queue_name
+            AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
+            AND (task.execution_timeout_ms IS NULL OR runtime.execution_used_ms < task.execution_timeout_ms)
+          ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
+          LIMIT 100)
+        UNION ALL
+        SELECT ready.task_id, ready.concurrency_key, ready.budget_name, ready.budget_cost, ready.priority,
+               ready.sequence, task.task_type, ready.deadline_at, ready.execution_used_ms,
                task.execution_timeout_ms
-          FROM workhorse.task_runtime runtime
-          JOIN workhorse.task task ON task.id = runtime.task_id
-         WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
-           AND (p_task_types IS NOT NULL OR (
-             (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
-             AND (task.execution_timeout_ms IS NULL
-               OR runtime.execution_used_ms < task.execution_timeout_ms)
-           ))
+          FROM workhorse.handler_ready_head_internal_v1(
+                 p_queue_name, p_task_types, p_handler_versions
+               ) ready
+          JOIN workhorse.task task ON task.id = ready.task_id
+         WHERE v_filtered
+      ), ready_window AS MATERIALIZED (
+        SELECT head.task_id, head.concurrency_key, head.budget_name, head.budget_cost, head.priority, head.sequence
+          FROM ready_head head
+         WHERE (p_task_types IS NULL OR head.task_type = ANY (p_task_types))
+           AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
+           AND (head.execution_timeout_ms IS NULL OR head.execution_used_ms < head.execution_timeout_ms)
            AND NOT EXISTS (
              SELECT 1 FROM workhorse.queue_control control
               WHERE control.queue_name = p_queue_name AND control.paused
            )
-         ORDER BY runtime.priority DESC, runtime.sequence, runtime.task_id
-         LIMIT v_head
-      ), ready_window AS MATERIALIZED (
-        SELECT head.task_id, head.concurrency_key, head.budget_name, head.budget_cost,
-               head.priority, head.sequence
-          FROM ready_head head
-         WHERE p_task_types IS NULL OR (
-           head.task_type = ANY (p_task_types)
-           AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
-           AND (head.execution_timeout_ms IS NULL
-             OR head.execution_used_ms < head.execution_timeout_ms)
-         )
          ORDER BY head.priority DESC, head.sequence, head.task_id
          LIMIT 100
       ), key_room AS (
@@ -13516,7 +13836,8 @@ BEGIN
     v_expires := v_lease_at + make_interval(secs => p_lease_ms::double precision / 1000.0);
     WITH activated AS (
       UPDATE workhorse.task_runtime runtime
-         SET state = 'active', fence_token = v_fences[array_position(v_picked, runtime.task_id)],
+         SET state = 'active', claimed_handler_version = p_handler_versions->>runtime.handler_route[1],
+             fence_token = v_fences[array_position(v_picked, runtime.task_id)],
              worker_id = p_worker_id,
              acquired_at = v_lease_at, heartbeat_at = v_lease_at, expires_at = v_expires,
              ready_at = NULL, sequence = NULL, wait_name = NULL,
@@ -13688,6 +14009,28 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v2(
+  p_queue_name text,
+  p_worker_id text,
+  p_limit integer,
+  p_lease_ms integer,
+  p_wait_for_budgets boolean,
+  p_task_types text[]
+) RETURNS TABLE (
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.claim_policy_batch_v3(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, p_wait_for_budgets, p_task_types, NULL
+  );
+$$;
+
 -- claim_policy_batch_v1 is claim_policy_batch_v2 with no task-type filter (SM-2085).
 CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v1(
   p_queue_name text,
@@ -13762,14 +14105,15 @@ $$;
 -- p_task_types names (SM-2085). A null p_task_types names every type. A worker passes the types
 -- that it has a handler for, so a ready task of another type does not take a slot of the worker,
 -- and a higher-priority task of another type does not hide the tasks that the worker can run. A
--- fast-tier queue branches to fast_claim_v2. Every other queue admits the batch as a set in
--- claim_policy_batch_v2 (SM-915, SM-948, ADR 0082).
-CREATE OR REPLACE FUNCTION workhorse.claim_many_v2(
+-- fast-tier queue branches to fast_claim_v3. Every other queue admits the batch as a set in
+-- claim_policy_batch_v3 (SM-915, SM-948, ADR 0082).
+CREATE OR REPLACE FUNCTION workhorse.claim_many_v3(
   p_queue_name text,
   p_worker_id text,
   p_limit integer,
-  p_lease_ms integer DEFAULT 30000,
-  p_task_types text[] DEFAULT NULL
+  p_lease_ms integer,
+  p_task_types text[],
+  p_handler_versions jsonb
 ) RETURNS TABLE (
   task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
   redact_error_details boolean,
@@ -13784,6 +14128,7 @@ AS $$
 DECLARE
   v_control workhorse.queue_control%ROWTYPE;
 BEGIN
+  PERFORM workhorse.check_handler_versions_internal_v1(p_handler_versions, p_task_types);
   IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 100 THEN
     RAISE EXCEPTION 'limit must be between 1 and 100';
   END IF;
@@ -13809,16 +14154,37 @@ BEGIN
       RAISE EXCEPTION 'lease_ms must be between 100 and 86400000';
     END IF;
     IF NOT v_control.paused THEN
-      RETURN QUERY SELECT * FROM workhorse.fast_claim_v2(
-        p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims, p_task_types
+      RETURN QUERY SELECT * FROM workhorse.fast_claim_v3(
+        p_queue_name, p_worker_id, p_limit, p_lease_ms, v_control.record_claims, p_task_types, p_handler_versions
       );
     END IF;
     RETURN;
   END IF;
-  RETURN QUERY SELECT * FROM workhorse.claim_policy_batch_v2(
-    p_queue_name, p_worker_id, p_limit, p_lease_ms, true, p_task_types
+  RETURN QUERY SELECT * FROM workhorse.claim_policy_batch_v3(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, true, p_task_types, p_handler_versions
   );
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.claim_many_v2(
+  p_queue_name text,
+  p_worker_id text,
+  p_limit integer,
+  p_lease_ms integer DEFAULT 30000,
+  p_task_types text[] DEFAULT NULL
+) RETURNS TABLE (
+  task_id uuid, task_type text, priority integer, payload jsonb, contract_version text, result_max_bytes integer,
+  redact_error_details boolean,
+  trace_context jsonb,
+  attempt integer, max_attempts integer,
+  retry_policy jsonb, deadline_at timestamptz, execution_timeout_ms bigint,
+  attempt_timeout_at timestamptz, fence_token bigint, lease_expires_at timestamptz
+)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.claim_many_v3(
+    p_queue_name, p_worker_id, p_limit, p_lease_ms, p_task_types, NULL
+  );
 $$;
 
 -- claim_many_v1 is claim_many_v2 with no task-type filter (SM-2085).
@@ -15959,6 +16325,9 @@ DECLARE
   v_outcome workhorse.task_outcome%ROWTYPE;
   v_now timestamptz;
 BEGIN
+  IF p_request ? 'handlerVersion' THEN
+    RAISE EXCEPTION 'child tasks cannot use handlerVersion';
+  END IF;
   IF p_child_name IS NULL OR p_child_name = '' OR char_length(p_child_name) > 200 THEN
     RAISE EXCEPTION 'child_name must contain between 1 and 200 characters';
   END IF;
@@ -16200,6 +16569,9 @@ DECLARE
   v_outcome workhorse.task_outcome%ROWTYPE;
   v_now timestamptz;
 BEGIN
+  IF p_request ? 'handlerVersion' THEN
+    RAISE EXCEPTION 'child tasks cannot use handlerVersion';
+  END IF;
   IF p_child_name IS NULL OR p_child_name = '' OR char_length(p_child_name) > 200 THEN
     RAISE EXCEPTION 'child_name must contain between 1 and 200 characters';
   END IF;
@@ -16450,6 +16822,9 @@ DECLARE
   v_had_unjoined boolean;
   v_fast_queue text;
 BEGIN
+  IF p_children @? '$[*].request.handlerVersion' THEN
+    RAISE EXCEPTION 'child tasks cannot use handlerVersion';
+  END IF;
   IF p_mode NOT IN ('settled', 'all_success') THEN
     RAISE EXCEPTION 'child join mode must be settled or all_success';
   END IF;
@@ -16786,6 +17161,9 @@ DECLARE
   v_same_activation boolean;
   v_same_names boolean;
 BEGIN
+  IF p_children @? '$[*].request.handlerVersion' THEN
+    RAISE EXCEPTION 'child tasks cannot use handlerVersion';
+  END IF;
   IF p_mode NOT IN ('settled', 'all_success') THEN
     RAISE EXCEPTION 'child join mode must be settled or all_success';
   END IF;
@@ -29888,10 +30266,13 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (121, 'add worker names to registration and dashboard reads'),
   (122, 'validate worker names'),
   (123, 'charge a named budget before a checkpoint operation'),
-  (124, 'explain named budget waits')
+  (124, 'explain named budget waits'),
+  (125, 'add handler routes to tasks'),
+  (126, 'index ready handler routes'),
+  (127, 'route tasks by handler version')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (124) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (127) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

@@ -672,6 +672,12 @@ impl<E: Executor> Queue<E> {
 }
 
 pub(crate) fn validate_options(options: &EnqueueOptions) -> Result<(), &'static str> {
+    if let Some(version) = &options.handler_version {
+        crate::names::check_handler_version(version)?;
+        if options.debounce.is_some() || options.throttle.is_some() {
+            return Err("cannot combine a handler version with debounce or throttle");
+        }
+    }
     let keyed =
         [options.idempotency.is_some(), options.debounce.is_some(), options.throttle.is_some()];
     if keyed.iter().filter(|present| **present).count() > 1 {

@@ -1815,6 +1815,7 @@ pub workhorse::EnqueueOptions::deadline: core::option::Option<chrono::datetime::
 pub workhorse::EnqueueOptions::debounce: core::option::Option<workhorse::Debounce>
 pub workhorse::EnqueueOptions::dependencies: core::option::Option<workhorse::Dependencies>
 pub workhorse::EnqueueOptions::execution_timeout_ms: core::option::Option<i64>
+pub workhorse::EnqueueOptions::handler_version: core::option::Option<alloc::string::String>
 pub workhorse::EnqueueOptions::idempotency: core::option::Option<workhorse::Idempotency>
 pub workhorse::EnqueueOptions::max_attempts: i32
 pub workhorse::EnqueueOptions::priority: i32
@@ -3113,12 +3114,14 @@ impl core::panic::unwind_safe::UnwindSafe for workhorse::Throttle
 pub struct workhorse::Worker(_)
 impl workhorse::Worker
 pub fn workhorse::Worker::handle<P, R, F, Fut>(&self, task_type: &str, handler: F) -> &Self where P: serde_core::de::DeserializeOwned + core::marker::Send + 'static, R: serde_core::ser::Serialize + core::marker::Send + 'static, F: core::ops::function::Fn(P, workhorse::HandlerContext) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<R, workhorse::HandlerError>> + core::marker::Send + 'static
+pub fn workhorse::Worker::handle_versioned<P, R, F, Fut>(&self, task_type: &str, version: &str, handler: F) -> &Self where P: serde_core::de::DeserializeOwned + core::marker::Send + 'static, R: serde_core::ser::Serialize + core::marker::Send + 'static, F: core::ops::function::Fn(P, workhorse::HandlerContext) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<R, workhorse::HandlerError>> + core::marker::Send + 'static
 pub fn workhorse::Worker::new(pool: deadpool_postgres::Pool, options: workhorse::WorkerOptions) -> core::result::Result<Self, workhorse::Error>
 pub async fn workhorse::Worker::run<F: core::future::future::Future<Output = ()> + core::marker::Send>(&self, shutdown: F) -> core::result::Result<(), workhorse::Error>
 pub async fn workhorse::Worker::run_once(&self) -> core::result::Result<bool, workhorse::Error>
 pub fn workhorse::Worker::worker_id(&self) -> &str
 impl workhorse::Worker
 pub fn workhorse::Worker::handle_batch<P, R, F, Fut>(&self, task_type: &str, options: workhorse::BatchOptions, handler: F) -> &Self where P: serde_core::de::DeserializeOwned + core::marker::Send + 'static, R: serde_core::ser::Serialize + core::marker::Send + 'static, F: core::ops::function::Fn(alloc::vec::Vec<workhorse::BatchItem<P>>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = alloc::vec::Vec<workhorse::BatchResult<R>>> + core::marker::Send + 'static
+pub fn workhorse::Worker::handle_batch_versioned<P, R, F, Fut>(&self, task_type: &str, version: &str, options: workhorse::BatchOptions, handler: F) -> &Self where P: serde_core::de::DeserializeOwned + core::marker::Send + 'static, R: serde_core::ser::Serialize + core::marker::Send + 'static, F: core::ops::function::Fn(alloc::vec::Vec<workhorse::BatchItem<P>>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = alloc::vec::Vec<workhorse::BatchResult<R>>> + core::marker::Send + 'static
 impl core::clone::Clone for workhorse::Worker
 pub fn workhorse::Worker::clone(&self) -> workhorse::Worker
 impl core::fmt::Debug for workhorse::Worker

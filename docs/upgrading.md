@@ -9,12 +9,12 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.3.x to the next release
 
-Go adds `BudgetCost *int` to `EnqueueOptions`. If a literal sets fields by position, name each
+Go adds `BudgetCost *int` and `HandlerVersion *string` to `EnqueueOptions`. If a literal sets fields by position, name each
 field before you upgrade. Keyed literals still compile.
 
-Java adds `budgetCost` as the last component of the `EnqueueOptions` record. If you use a record
-pattern to deconstruct `EnqueueOptions`, add a final component pattern before you recompile.
-The earlier constructor still works.
+Java adds `budgetCost` and then `handlerVersion` to the end of the `EnqueueOptions` record.
+If you use a record pattern to deconstruct `EnqueueOptions`, add both components before you recompile.
+The earlier constructors still work.
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
 
@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 123. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 127. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -82,17 +82,19 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 4. For new tasks, use task types of at most 256 UTF-8 bytes. Check schedule definitions and payload
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
-5. Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0125 and leaves the schema at
-   version 124. The SDK schema floor rises from 112 to 123. SQL protocol 5 does not change.
-   The new SDKs need `checkpoint_permit_v1`. They refuse every mutation on a schema below version 123.
+5. If new functions do not give `EXECUTE` to `PUBLIC`, first
+   [prepare the function grants](#function-grants-for-restricted-callers). This also applies to callers that do not set a handler version.
+   Run `workhorse schema migrate` from the deployment pipeline before any process of the next
+   release starts. The command applies migrations 0114 through 0128 and leaves the schema at
+   version 127. The SDK schema floor rises from 112 to 127. SQL protocol 5 does not change.
+   The new SDKs need `enqueue_many_v2` and the versioned claims. They refuse every mutation on a schema below version 127.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
    If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
    Migration 0125 adds a function that `dashboard_task_detail_v1` calls with the privileges of the caller.
    If you revoke the default `EXECUTE` privilege from `PUBLIC`, grant each dashboard role `EXECUTE` on
    `workhorse.dashboard_budget_at_capacity_v1(text, integer, timestamptz)`.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 124 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 127 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -100,10 +102,14 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 124. This also applies when a task resumes after a suspension.
+   a charge, even on schema 127. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
+
+8. Before you set a handler version, deploy a worker that registers it. Keep compatible workers
+   for tasks without a version until those tasks finish. Check delayed and suspended tasks before
+   you withdraw a version. See [Change a handler](guides/132-handler-changes.md).
 
 | Migration                                                       | Schema version | Purpose                                                                                                                                                                                      |
 | --------------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,9 +125,21 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0123-validate-worker-names.sql`                                | 122            | Validates the name constraint after migration 0122 releases the table lock                                                                                                                   |
 | `0124-charge-a-named-budget-before-a-checkpoint-operation.sql`  | 123            | Adds `checkpoint_permit_v1`, `task_permit_suspension`, `task_runtime.permit_wait_fence` and the `dashboard_checkpoint_permit_v1` view                                                        |
 | `0125-explain-named-budget-waits.sql`                           | 124            | Adds optional budget details to full-tier `claimed` events and `dashboard_task_detail_v1`. Appends `budget_name` and `budget_cost` to `dashboard_task_v1`                                    |
+| `0126-route-tasks-by-handler-version.sql`                       | 125            | Adds nullable handler version, route and claim proof columns                                                                                                                                 |
+| `0127-index-ready-handler-routes.sql`                           | 126            | Validates the checks and builds six partial indexes concurrently                                                                                                                             |
+| `0128-activate-handler-version-routing.sql`                     | 127            | Checks the indexes and enables versioned enqueue and claim calls together                                                                                                                    |
 
-Migration 0125 does not change earlier `claimed` events. On schema 123, the dashboard can still
-show a task without `claimBudget`.
+Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
+Upgrade the database before you start a dashboard host from the new release.
+
+Migrations 0126 and 0128 use the migration runner's lock timeout (5 seconds by default).
+Retry after conflicting work ends.
+If an index build fails, follow the error to remove the invalid index concurrently and rerun the
+migration. If a required index is missing after 0127, restore it with its `CREATE INDEX CONCURRENTLY`
+statement from 0127 before you retry 0128. A claim still running the old code can fail with `P1019`.
+Retry the claim. If the statement also completed tasks, retry those completions with the
+original fences only while the leases are valid. Otherwise let lease recovery run. See
+[ADR 0139](decisions/0139-route-tasks-by-handler-version.md).
 
 Migration 0114 adds four functions. Migration 0115 changes the body of seven functions and keeps
 their names. Migrations 0116 and 0117 each change one function body. Migration 0118 adds
@@ -152,6 +170,47 @@ Use at most 1,000 characters per number token after an optional minus sign. Some
 accepted these requests. Each host now answers 400 `BAD_REQUEST` for either violation.
 If a signal key has a different payload, check for `status: "conflict"` in the HTTP 200 response.
 The TypeScript and .NET hosts previously answered 500.
+
+### Function grants for restricted callers
+
+Migration 0128 creates the routing functions and changes the old entry points in the same transaction.
+The functions run with the privileges of the caller. A grant on a wrapper does not give `EXECUTE`
+on the functions it calls. Table and sequence grants do not give it either. A missing grant can
+stop a 1.3.x caller with SQLSTATE `42501` as soon as the migration commits.
+
+Replacing an existing function keeps its grants. A previous `REVOKE` on existing functions does not
+change the defaults for new functions. Check the default privileges of the role that runs the migration.
+If they already give each caller the necessary access, the grants take effect when 0128 creates the functions.
+Otherwise, pause affected callers before migration. Have the owner grant the privileges below and
+verify them before you resume traffic. Do not wait for the SDK rollout.
+Keep the [worker sessions that assume the owner role](architecture/operations.md#worker-role)
+as they are. They already have these privileges.
+
+Keep existing grants on the entry points and their dependencies. Add `EXECUTE` in the `workhorse`
+schema for each path the role uses:
+
+- **Enqueue.** `enqueue_many_v1` calls `enqueue_many_v2(jsonb)`. Grant both `enqueue_many_v2(jsonb)`
+  and `enqueue_batch_v2(jsonb)` to producers that use this path, including child creation and group
+  member addition. `enqueue_batch_v1` calls `enqueue_batch_v2(jsonb)`. Callers that reach only this
+  wrapper need only the new batch grant. This includes `enqueue_v1`, schedule fires, debounce,
+  throttle and group callbacks. Include roles that can trigger a callback when they seal or cancel
+  a group, such as a writable dashboard role, or when they process group outcomes.
+- **All claims.** Grant `check_handler_versions_internal_v1(jsonb, text[])` even for a null version map.
+  The v1 wrappers still call v2, and each v2 wrapper now calls its v3 implementation.
+  For `claim_v1`, `claim_many_v1` or `claim_many_v2`, grant
+  `claim_many_v3(text, text, integer, integer, text[], jsonb)` and the applicable tier grants below.
+  `claim_one_v1` goes directly to the tier wrappers. If a role can claim on both tiers, grant both sets.
+- **Full tier.** Grant `claim_policy_batch_v3(text, text, integer, integer, boolean, text[], jsonb)`
+  and `handler_ready_head_internal_v1(text, text[], jsonb)`. Keep the existing admission grants.
+- **Fast tier.** Grant `fast_claim_v3(text, text, integer, integer, boolean, text[], jsonb)`
+  and `fast_handler_ready_head_internal_v1(text, text[], jsonb)`.
+- **Complete and claim on the fast tier.** For `complete_many_and_claim_v1` or `complete_many_and_claim_v2`, grant
+  `complete_many_and_claim_v3(text, uuid[], bigint[], jsonb[], text, integer, integer, text[], jsonb)`.
+  Keep `fast_complete_many_v1(text, uuid[], bigint[], jsonb[])` for completion. Grant the common
+  claim check even without a refill. For a refill, add the fast-tier grants.
+- **Optional backlog check.** Only roles that run the check need
+  `handler_version_backlog_v1(text, jsonb, uuid)` and read access to `task_runtime` and
+  `fast_task_runtime`. Enqueue and claim do not call this function.
 
 ## Upgrade from 1.2.x to 1.3.0
 

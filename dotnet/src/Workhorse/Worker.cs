@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Workhorse.Internal;
@@ -64,10 +65,12 @@ public sealed partial class Worker : IAsyncDisposable
     private readonly Heartbeat _heartbeat;
     private readonly string _hostname = Environment.MachineName;
     private readonly Dictionary<string, Registration> _handlers = new(StringComparer.Ordinal);
+    private int _versionedTypeCount;
     private readonly SemaphoreSlim _runGate = new(1, 1);
     private readonly ConcurrentDictionary<Active, byte> _active = new();
     private readonly Wake _wake = new();
-    private volatile bool _frozen;
+    private bool _frozen;
+    private string? _claimHandlerVersions;
     private volatile bool _locallyPaused;
     private volatile bool _remotelyPaused;
     private int _runs;
@@ -239,24 +242,38 @@ public sealed partial class Worker : IAsyncDisposable
 
     /// <summary>
     /// Registers the handler of <paramref name="taskType"/>. Registering a task type again replaces
-    /// its handler. Each claim of the worker names the task types that have a handler or a batch
+    /// its handler and must keep the same version. Each claim names the types with a handler or a batch
     /// handler, so the worker does not claim a task of another type (SM-2085). If a claim still
     /// returns a task without a handler, the worker releases the task to its queue and charges no
     /// attempt.
     /// </summary>
     /// <exception cref="InvalidOperationException">The worker has already run.</exception>
     public void Handle<TPayload, TResult>(string taskType, Func<HandlerContext, TPayload, Task<TResult>> handler)
+        => RegisterHandler(taskType, null, handler);
+
+    /// <summary>Handles tasks with no required version or with exactly this version.</summary>
+    public void HandleVersioned<TPayload, TResult>(string taskType, string version, Func<HandlerContext, TPayload, Task<TResult>> handler)
+        => RegisterHandler(taskType, Queue.RequireHandlerVersion(version), handler);
+
+    private void RegisterHandler<TPayload, TResult>(string taskType, string? version, Func<HandlerContext, TPayload, Task<TResult>> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        Register(taskType, async (context, payload) => await handler(context, Decode<TPayload>(payload)).ConfigureAwait(false));
+        Register(taskType, version, async (context, payload) => await handler(context, Decode<TPayload>(payload)).ConfigureAwait(false));
     }
 
     /// <summary>Registers a handler of <paramref name="taskType"/> whose result is the JSON value <c>null</c>.</summary>
     /// <exception cref="InvalidOperationException">The worker has already run.</exception>
     public void Handle<TPayload>(string taskType, Func<HandlerContext, TPayload, Task> handler)
+        => RegisterHandler(taskType, null, handler);
+
+    /// <summary>Handles tasks with no required version or with exactly this version and returns JSON <c>null</c>.</summary>
+    public void HandleVersioned<TPayload>(string taskType, string version, Func<HandlerContext, TPayload, Task> handler)
+        => RegisterHandler(taskType, Queue.RequireHandlerVersion(version), handler);
+
+    private void RegisterHandler<TPayload>(string taskType, string? version, Func<HandlerContext, TPayload, Task> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        Register(taskType, async (context, payload) =>
+        Register(taskType, version, async (context, payload) =>
         {
             await handler(context, Decode<TPayload>(payload)).ConfigureAwait(false);
             return null;
@@ -268,7 +285,14 @@ public sealed partial class Worker : IAsyncDisposable
     public void Handle<TPayload>(ITaskHandler<TPayload> handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        Register(handler.TaskType, (context, payload) => handler.HandleAsync(context, Decode<TPayload>(payload)));
+        Register(handler.TaskType, null, (context, payload) => handler.HandleAsync(context, Decode<TPayload>(payload)));
+    }
+
+    /// <summary>Registers a handler under its own task type for this version and unpinned tasks.</summary>
+    public void HandleVersioned<TPayload>(string version, ITaskHandler<TPayload> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        Register(handler.TaskType, Queue.RequireHandlerVersion(version), (context, payload) => handler.HandleAsync(context, Decode<TPayload>(payload)));
     }
 
     /// <summary>
@@ -393,7 +417,24 @@ public sealed partial class Worker : IAsyncDisposable
             throw new InvalidOperationException("The worker already runs");
         }
 
-        _frozen = true;
+        lock (_handlers)
+        {
+            if (!_frozen)
+            {
+                var versions = new JsonObject();
+                foreach (var (taskType, registration) in _handlers)
+                {
+                    if (registration.Version is { } version)
+                    {
+                        versions[taskType] = version;
+                    }
+                }
+
+                _claimHandlerVersions = versions.Count == 0 ? null : Values.Write(versions);
+                _frozen = true;
+            }
+        }
+
         Interlocked.Increment(ref _runs);
     }
 
@@ -403,7 +444,7 @@ public sealed partial class Worker : IAsyncDisposable
         _runGate.Release();
     }
 
-    private void Register(string taskType, Func<HandlerContext, string, Task<object?>> invoke, BatchCoordinator? batch = null)
+    private void Register(string taskType, string? version, Func<HandlerContext, string, Task<object?>> invoke, BatchCoordinator? batch = null)
     {
         if (string.IsNullOrEmpty(taskType))
         {
@@ -417,7 +458,22 @@ public sealed partial class Worker : IAsyncDisposable
                 throw new InvalidOperationException("A handler registers before the worker's first run");
             }
 
-            _handlers[taskType] = new Registration(invoke, batch);
+            if (_handlers.TryGetValue(taskType, out var existing) && existing.Version != version)
+            {
+                throw new ArgumentException("A replacement handler must keep the same handlerVersion", nameof(version));
+            }
+
+            if (existing is null && version is not null)
+            {
+                if (_versionedTypeCount >= 100)
+                {
+                    throw new ArgumentException("A worker accepts at most 100 versioned task types", nameof(taskType));
+                }
+
+                _versionedTypeCount++;
+            }
+
+            _handlers[taskType] = new Registration(invoke, batch, version);
         }
 
         if (batch is null)
@@ -439,7 +495,7 @@ public sealed partial class Worker : IAsyncDisposable
     }
 
     /// <summary>A handler, and the coordinator of a batch handler.</summary>
-    private sealed record Registration(Func<HandlerContext, string, Task<object?>> Invoke, BatchCoordinator? Batch);
+    private sealed record Registration(Func<HandlerContext, string, Task<object?>> Invoke, BatchCoordinator? Batch, string? Version);
 
     private void OnRegistrationError(Exception error) =>
         CallReporter(RegistrationError, "registration_error", _registrationReporter, error);

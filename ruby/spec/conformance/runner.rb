@@ -472,6 +472,7 @@ module Conformance
         when "queue" then [:queue, value]
         when "priority" then [:priority, value]
         when "concurrencyKey" then [:concurrency_key, value]
+        when "handlerVersion" then [:handler_version, value]
         when "budget" then [:budget, value]
         when "budgetCost" then [:budget_cost, value]
         when "maxAttempts" then [:max_attempts, value]
@@ -494,25 +495,28 @@ module Conformance
       value
     end
 
-    # A request fixture records the JSON request every client sends to `enqueue_many_v1`, so
-    # `Queue#enqueue` passes only when it sends that call with that request.
     def run_requests(url, setup)
-      interposed = attempt { Runner.record_calls(setup, "enqueue_many_v1") }
+      functions = %w[enqueue_many_v1 enqueue_many_v2]
+      interposed = attempt { functions.each { |function| Runner.record_calls(setup, function) } }
       each_fixture("requests") do |fixture|
         raise Failure, interposed.reason unless interposed.status == :passed
 
         application = fixture["application"]
         options = Runner.enqueue_options(application["options"] || {})
+        function = fixture["postgres"].key?("handlerVersion") ? "enqueue_many_v2" : "enqueue_many_v1"
         with_connection(url) do |connection|
           client_call { Stablemates::Workhorse::Queue.new(connection).enqueue(application["type"], application["payload"], **options) }
         end
-        calls = Runner.recorded(setup, "enqueue_many_v1")
-        raise Failure, "expected one enqueue_many_v1 call, recorded #{calls.length}" unless calls.length == 1
+        if function == "enqueue_many_v2" && !Runner.recorded(setup, "enqueue_many_v1").empty?
+          raise Failure, "a versioned request used enqueue_many_v1"
+        end
+        calls = Runner.recorded(setup, function)
+        raise Failure, "expected one #{function} call, recorded #{calls.length}" unless calls.length == 1
 
-        Matcher.assert_value([fixture["postgres"]], calls.first[0], {}, "enqueue_many_v1.p_requests")
+        Matcher.assert_value([fixture["postgres"]], calls.first[0], {}, "#{function}.p_requests")
       ensure
         # A failed attempt may have recorded a call; the next fixture must start clean.
-        attempt { Runner.recorded(setup, "enqueue_many_v1") }
+        functions.each { |name| attempt { Runner.recorded(setup, name) } }
       end
     end
 

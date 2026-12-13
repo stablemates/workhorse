@@ -513,6 +513,7 @@ internal sealed class Runner(Catalogue catalogue, IReadOnlyList<Ledger.Entry> en
                 "queue" => translated with { Queue = (string?)value },
                 "priority" => translated with { Priority = Int(value) },
                 "concurrencyKey" => translated with { ConcurrencyKey = (string?)value },
+                "handlerVersion" => translated with { HandlerVersion = (string?)value },
                 "budget" => translated with { Budget = (string?)value },
                 "budgetCost" => translated with { BudgetCost = Int(value) },
                 "maxAttempts" => translated with { MaxAttempts = Int(value) },
@@ -557,13 +558,15 @@ internal sealed class Runner(Catalogue catalogue, IReadOnlyList<Ledger.Entry> en
     internal static int? Int(object? value) => value is null ? null : checked((int)(long)value);
 
     /// <summary>
-    /// A request fixture records the JSON request that every client sends to
-    /// <c>enqueue_many_v1</c>, so <c>Queue.EnqueueAsync</c> passes only when it sends that call with
-    /// that request.
+    /// Record both entry points because <c>enqueue_many_v1</c> delegates to <c>enqueue_many_v2</c>.
     /// </summary>
     private async Task RunRequestsAsync(NpgsqlDataSource dataSource, NpgsqlConnection setup)
     {
-        var interposed = Attempt(() => RecordCalls(setup, "enqueue_many_v1"));
+        var interposed = Attempt(() =>
+        {
+            RecordCalls(setup, "enqueue_many_v1");
+            RecordCalls(setup, "enqueue_many_v2");
+        });
         await EachFixtureAsync("requests", async fixture =>
         {
             try
@@ -572,18 +575,22 @@ internal sealed class Runner(Catalogue catalogue, IReadOnlyList<Ledger.Entry> en
                 var application = Object(fixture.GetValueOrDefault("application"), "application");
                 var options = EnqueueOptions(Json.Object(application.GetValueOrDefault("options")) ?? []);
                 await ClientCallAsync(() => new Queue(dataSource).EnqueueAsync((string)application["type"]!, Json.Element(application.GetValueOrDefault("payload")), options));
-                var calls = Recorded(setup, "enqueue_many_v1");
-                Failure.Check(calls.Count == 1, $"expected one enqueue_many_v1 call, recorded {calls.Count}");
+                var legacy = Recorded(setup, "enqueue_many_v1").Count;
+                var expected = Object(fixture.GetValueOrDefault("postgres"), "postgres").ContainsKey("handlerVersion") ? 0 : 1;
+                Failure.Check(legacy == expected, $"expected {expected} enqueue_many_v1 calls, recorded {legacy}");
+                var calls = Recorded(setup, "enqueue_many_v2");
+                Failure.Check(calls.Count == 1, $"expected one enqueue_many_v2 call, recorded {calls.Count}");
                 Matcher.AssertValue(
                     new List<object?> { fixture.GetValueOrDefault("postgres") },
                     ((List<object?>)calls[0]!)[0],
                     new Dictionary<string, object?>(StringComparer.Ordinal),
-                    "enqueue_many_v1.p_requests");
+                    "enqueue_many_v2.p_requests");
             }
             finally
             {
                 // A failed attempt may have recorded a call; the next fixture must start clean.
                 Attempt(() => Recorded(setup, "enqueue_many_v1"));
+                Attempt(() => Recorded(setup, "enqueue_many_v2"));
             }
         });
     }

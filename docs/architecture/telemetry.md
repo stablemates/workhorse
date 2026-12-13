@@ -105,11 +105,15 @@ result for a TypeScript process.
 
 #### Claim duration observations
 
+Handler versions do not add a log field, span attribute or metric label. A task that the claim
+skips has no claim or handler event. To find tasks that need a version the deployment does not
+serve, use the [backlog read](../decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
+
 A worker claims from each of its queues in turn. Each SDK records `workhorse.claim.duration` for a
 different unit of this work. The SDKs differ as follows:
 
 - TypeScript records one point for each claim statement that PostgreSQL answers: `claim_v1`,
-  `claim_many_v2`, or an accepted fast claim. The point covers that statement only. The tier read
+  `claim_many_v2`, `claim_many_v3`, or an accepted fast claim. The point covers that statement only. The tier read
   of the worker gets no point. A fast claim that PostgreSQL rejects for a full-tier queue gets no
   point, and the `claimMany` call that follows gets its own point.
 - Python, Go, Rust, Ruby, the JVM, and .NET record one point for each queue probe. The clock starts

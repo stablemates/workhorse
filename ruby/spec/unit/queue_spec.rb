@@ -33,6 +33,46 @@ RSpec.describe Stablemates::Workhorse::Queue do
     expect(refusal(dependencies: dependencies)).to eq("#{prefix}dependencies must contain unique prerequisite task IDs")
   end
 
+  it "sends a mixed batch through the versioned statement and omits a missing version" do
+    executor = FakeExecutor.new do |_sql, params|
+      JSON.parse(params.first).each_index.map do |index|
+        {"ordinal" => (index + 1).to_s, "task_id" => task, "outcome" => "accepted", "reason" => nil}
+      end
+    end
+    queue = described_class.new(executor)
+    version = "é" * 128
+    request = W::EnqueueRequest.new(task_type: "ship", payload: {})
+    queue.enqueue_many([request, request.with(handler_version: version, budget: "shipments", budget_cost: 2)])
+    statement, params = executor.statements.last
+    expect(statement).to eq(W::SqlCatalogue::ENQUEUE_MANY_V2)
+    plain, pinned = JSON.parse(params.first)
+    expect(plain).not_to have_key("handlerVersion")
+    expect(pinned.fetch("handlerVersion")).to eq(version)
+    expect(pinned.fetch("budgetCost")).to eq(2)
+    queue.enqueue("ship", {})
+    expect(executor.statements.last.first).to eq(W::SqlCatalogue::ENQUEUE_MANY_V1)
+  end
+
+  it "rejects invalid handler versions before any statement" do
+    ["", "é" * 128 + "x", "v\0a", false, 3, "\xff"].each do |version|
+      expect(refusal(handler_version: version)).to match(/handler version/)
+    end
+  end
+
+  it "rejects handler versions on unsupported paths before any statement" do
+    executor = RecordingExecutor.new
+    queue = described_class.new(executor)
+    request = W::EnqueueRequest.new(task_type: "ship", payload: {}, handler_version: "v1")
+    expect { queue.check_child_request(nil, "ship", {}, {handler_version: "v1"}) }.to raise_error(ArgumentError, /handler version/)
+    expect { queue.create_task_group(on_finish: request) }.to raise_error(ArgumentError, /handler version/)
+    expect { queue.add_to_task_group(task, [request]) }.to raise_error(ArgumentError, /handler version/)
+    schedule = W::ScheduleDefinition.new(name: "daily", schedule: "0 0 * * *", task: request)
+    expect { queue.sync_schedules("test", [schedule]) }.to raise_error(ArgumentError, /handler version/)
+    expect(refusal(handler_version: "v1", debounce: W::Debounce.new(key: "d", window: 1))).to match(/handler version/)
+    expect(refusal(handler_version: "v1", throttle: W::Throttle.new(key: "t", window: 1))).to match(/handler version/)
+    expect(executor.statements).to be_empty
+  end
+
   it "requires a JSON payload" do
     expect(refusal_for_payload({"a" => :b})).to match(/payload contains Symbol, which is not a JSON value/)
     expect(refusal_for_payload({a: 1})).to match(/payload object keys must be Strings/)

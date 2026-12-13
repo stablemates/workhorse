@@ -2700,7 +2700,7 @@ describe("SQL protocol conformance fixtures", () => {
     expect(fixtures.compatibility).toContainEqual(
       expect.objectContaining({ id: "current", compatible: true }),
     );
-    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(30);
+    expect(fixtures.compatibility.filter((fixture) => !fixture.compatible)).toHaveLength(32);
   });
 
   // Recreating the compatibility database mid-test waits on the same cluster-wide checkpoint
@@ -2883,8 +2883,10 @@ describe("SQL protocol conformance fixtures", () => {
     const executed = new Set<string>();
     for (const fixture of fixtures.requests) {
       let serialized: unknown;
+      let statement = "";
       const transaction: Queryable = {
-        async query() {
+        async query(text: string) {
+          statement = text;
           serialized = JSON.parse(String(arguments[1]?.[0]));
           return {
             rows: [{ ordinal: 1, task_id: fixture.id, outcome: "accepted", reason: null }],
@@ -2900,15 +2902,15 @@ describe("SQL protocol conformance fixtures", () => {
         new Map(),
       );
 
+      expect(statement).toContain(
+        fixture.postgres.handlerVersion ? "enqueue_many_v2" : "enqueue_many_v1",
+      );
       const accepted = await requestDatabase.pool.query<{
         ordinal: number;
         task_id: string;
         outcome: string;
         reason: string | null;
-      }>(
-        "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
-        [JSON.stringify(serialized)],
-      );
+      }>(statement, [JSON.stringify(serialized)]);
       expect(accepted.rows).toEqual([
         { ordinal: 1, task_id: expect.any(String), outcome: "accepted", reason: null },
       ]);

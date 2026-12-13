@@ -70,6 +70,9 @@ func TestQueueSerializesMinimalRequestsAndReturnsCanonicalResults(t *testing.T) 
 	if len(executor.calls) != 2 {
 		t.Fatalf("expected compatibility and enqueue calls, received %d", len(executor.calls))
 	}
+	if !strings.Contains(executor.calls[1].statement, "enqueue_many_v1") {
+		t.Fatalf("expected enqueue_many_v1, got %s", executor.calls[1].statement)
+	}
 	var request []map[string]any
 	encoded, ok := executor.calls[1].arguments[0].([]byte)
 	if !ok {
@@ -216,6 +219,13 @@ func TestQueueSatisfiesSharedRequestFixturesWithinCurrentScope(t *testing.T) {
 				options,
 			); err != nil {
 				t.Fatal(err)
+			}
+			expected := "enqueue_many_v1"
+			if _, pinned := fixture.Postgres["handlerVersion"]; pinned {
+				expected = "enqueue_many_v2"
+			}
+			if !strings.Contains(executor.calls[1].statement, expected) {
+				t.Fatalf("expected %s, got %s", expected, executor.calls[1].statement)
 			}
 			var actual any
 			if err := decodeJSON(executor.calls[1].arguments[0].([]byte), &actual); err != nil {
@@ -379,6 +389,8 @@ func goOptions(t *testing.T, input map[string]any) workhorse.EnqueueOptions {
 			options.Budget = value.(string)
 		case "budgetCost":
 			options.BudgetCost = new(fixtureInteger(t, value))
+		case "handlerVersion":
+			options.HandlerVersion = new(value.(string))
 		case "runAt":
 			parsed, err := time.Parse(time.RFC3339Nano, value.(string))
 			if err != nil {

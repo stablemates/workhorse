@@ -130,6 +130,8 @@ type EnqueueOptions struct {
 	Debounce           *Debounce
 	Throttle           *Throttle
 	Dependencies       *Dependencies
+	// HandlerVersion requires a matching handler. Nil accepts any version.
+	HandlerVersion *string
 }
 
 // EnqueueRequest is one task submitted through an atomic enqueue batch.
@@ -488,8 +490,15 @@ func (queue *Queue) EnqueueManyWithResults(
 	if len(requests) > MaxEnqueueBatchSize {
 		return nil, ErrEnqueueBatchTooLarge
 	}
+	statement := enqueueManyStatementName
+	for _, request := range requests {
+		if request.Options.HandlerVersion != nil {
+			statement = versionedEnqueueManyStatementName
+			break
+		}
+	}
 	return queue.submitEnqueueRequests(ctx, requests, func(ctx context.Context, input []byte) ([]Row, error) {
-		return queue.executor.Query(ctx, protocolStatementRegistry[enqueueManyStatementName], input)
+		return queue.executor.Query(ctx, protocolStatementRegistry[statement], input)
 	})
 }
 
@@ -1000,6 +1009,7 @@ func scheduleInputs(definitions []ScheduleDefinition, defaultQueue string) ([]sc
 }
 
 type enqueueInput struct {
+	HandlerVersion       *string           `json:"handlerVersion,omitempty"`
 	Queue                string            `json:"queue"`
 	Type                 string            `json:"type"`
 	Payload              any               `json:"payload"`
@@ -1062,6 +1072,7 @@ func serializeEnqueueRequest(request EnqueueRequest, defaultQueue string, now ti
 	}
 	tags := append([]string{}, options.Tags...)
 	value := enqueueInput{
+		HandlerVersion:       options.HandlerVersion,
 		Queue:                queueName,
 		Type:                 request.Type,
 		Payload:              request.Payload,
@@ -1129,6 +1140,12 @@ func wireBudgetCost(cost *int) int {
 }
 
 func validateEnqueueOptions(options EnqueueOptions) error {
+	if options.HandlerVersion != nil && !validHandlerVersion(*options.HandlerVersion) {
+		return fmt.Errorf(invalidHandlerVersionFormat, ErrInvalidEnqueueOptions)
+	}
+	if options.HandlerVersion != nil && (options.Debounce != nil || options.Throttle != nil) {
+		return fmt.Errorf(coalescedHandlerVersionMessage, ErrInvalidEnqueueOptions)
+	}
 	modes := 0
 	for _, present := range []bool{options.Idempotency != nil, options.Debounce != nil, options.Throttle != nil} {
 		if present {

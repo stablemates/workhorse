@@ -38,6 +38,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import run.workhorse.internal.Json;
 import run.workhorse.internal.Sql;
 import run.workhorse.internal.SqlCatalogue;
@@ -83,6 +85,73 @@ class WorkerFastTierDatabaseTest {
 
   private UUID enqueue(String taskType, @Nullable Object payload) {
     return enqueue(taskType, payload, EnqueueOptions.builder());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void handlerVersionsFilterEachClaimAndRefill(boolean fast) throws SQLException {
+    if (fast) {
+      makeFast();
+    }
+    RecordingDataSource recording = new RecordingDataSource(dataSource);
+    Queue client = new Queue(ConnectionSource.of(recording));
+    EnqueueOptions plain = EnqueueOptions.builder().queue(queueName).build();
+    EnqueueOptions pinned = plain.toBuilder().handlerVersion("Vé").build();
+    EnqueueOptions other = pinned.toBuilder().handlerVersion("vé").priority(100).build();
+    client.enqueueMany(
+        List.of(
+            EnqueueRequest.of("work", "plain", plain),
+            EnqueueRequest.of("work", "other", other),
+            EnqueueRequest.of("work", "match", pinned),
+            EnqueueRequest.of("legacy", "wrong-type", pinned)));
+    client.enqueue("work", "single", pinned);
+    client.enqueue("legacy", "legacy", plain);
+    assertEquals(2, recording.count(SqlCatalogue.ENQUEUE_MANY_V2));
+    assertEquals(1, recording.count(SqlCatalogue.ENQUEUE_MANY_V1));
+
+    List<String> seen = new CopyOnWriteArrayList<>();
+    Handler<String> handler = (context, value) -> seen.add(value);
+    try (Worker versioned =
+        Worker.builder(recording)
+            .queues(queueName)
+            .concurrency(1)
+            .disableRegistry(true)
+            .handleVersioned("work", "Vé", String.class, handler)
+            .handle("legacy", String.class, handler)
+            .build()) {
+      assertTrue(versioned.runOnce());
+      assertEquals(List.of("legacy", "match", "plain", "single"), seen.stream().sorted().toList());
+      assertTrue(
+          recording.count(
+                  fast ? SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V3 : SqlCatalogue.CLAIM_MANY_V3)
+              > 1);
+      assertEquals(0, recording.count(SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2));
+      assertEquals(0, recording.count(SqlCatalogue.CLAIM_MANY_V2));
+    }
+    try (Worker legacy =
+        worker()
+            .handle("work", String.class, handler)
+            .handle("legacy", String.class, handler)
+            .build()) {
+      assertFalse(legacy.runOnce());
+    }
+    seen.clear();
+    try (Worker remaining =
+        worker()
+            .handleVersioned("work", "vé", String.class, handler)
+            .handleBatchVersioned(
+                "legacy",
+                "Vé",
+                String.class,
+                new BatchOptions(1, Duration.ZERO),
+                items -> {
+                  seen.add(items.getFirst().payload());
+                  return List.of(new BatchSucceeded(null));
+                })
+            .build()) {
+      assertTrue(remaining.runOnce());
+      assertEquals(List.of("other", "wrong-type"), seen.stream().sorted().toList());
+    }
   }
 
   /** The state of each task that has a fast-tier outcome row. */

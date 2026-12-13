@@ -169,9 +169,13 @@ run.workhorse.kotlin.SuspendTaskGroupContext: public val java: run.workhorse.Tas
 @WorkhorseDsl public final class run.workhorse.kotlin.WorkerScope
 run.workhorse.kotlin.WorkerScope: @PublishedApi internal fun <P> register(taskType: String, payloadType: java.lang.reflect.Type, handler: run.workhorse.kotlin.SuspendHandler<P>): Unit
 run.workhorse.kotlin.WorkerScope: @PublishedApi internal fun <P> registerBatch(taskType: String, payloadType: java.lang.reflect.Type, options: run.workhorse.BatchOptions, handler: run.workhorse.BatchHandler<P>): Unit
+run.workhorse.kotlin.WorkerScope: @PublishedApi internal fun <P> registerVersioned(taskType: String, version: String, payloadType: java.lang.reflect.Type, handler: run.workhorse.kotlin.SuspendHandler<P>): Unit
+run.workhorse.kotlin.WorkerScope: @PublishedApi internal inline fun <reified P> checkedHandler(taskType: String, handler: run.workhorse.kotlin.SuspendHandler<P>): run.workhorse.kotlin.SuspendHandler<P>
 run.workhorse.kotlin.WorkerScope: public fun java(configure: run.workhorse.Worker.Builder.() -> Unit): Unit
 run.workhorse.kotlin.WorkerScope: public inline fun <reified P> handle(taskType: String, handler: run.workhorse.kotlin.SuspendHandler<P>): Unit
 run.workhorse.kotlin.WorkerScope: public inline fun <reified P> handleBatch(taskType: String, options: run.workhorse.BatchOptions, handler: run.workhorse.BatchHandler<P>): Unit
+run.workhorse.kotlin.WorkerScope: public inline fun <reified P> handleBatchVersioned(taskType: String, version: String, options: run.workhorse.BatchOptions, handler: run.workhorse.BatchHandler<P>): Unit
+run.workhorse.kotlin.WorkerScope: public inline fun <reified P> handleVersioned(taskType: String, version: String, handler: run.workhorse.kotlin.SuspendHandler<P>): Unit
 run.workhorse.kotlin.WorkerScope: public var codec: run.workhorse.JsonCodec? = null
 run.workhorse.kotlin.WorkerScope: public var cohorts: Int? = null
 run.workhorse.kotlin.WorkerScope: public var concurrency: Int? = null

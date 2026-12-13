@@ -198,12 +198,18 @@ impl EnqueueClient {
             return Err(Error::invalid("enqueue batch exceeds the shared limit"));
         }
         let known: Vec<&str> = requests.iter().map(|request| request.task_type.as_str()).collect();
+        let statement = if requests.iter().any(|request| request.options.handler_version.is_some())
+        {
+            sql::ENQUEUE_MANY_V2
+        } else {
+            sql::ENQUEUE_MANY_V1
+        };
         for _ in 0..2 {
             let document = self.prepare(transport, &requests).await?;
             let rows = query(
                 transport,
                 EnqueueQuery {
-                    statement: sql::ENQUEUE_MANY_V1,
+                    statement,
                     binds: vec![EnqueueBind::Json(&document)],
                     columns: ENQUEUE_COLUMNS,
                 },
@@ -370,6 +376,9 @@ impl EnqueueClient {
         });
         input.insert("dependencies".into(), json!(dependencies));
         input.insert("tags".into(), json!(options.tags));
+        if let Some(version) = &options.handler_version {
+            input.insert("handlerVersion".into(), json!(version));
+        }
         if let Some(idempotency) = &options.idempotency {
             let mut idempotency = idempotency.clone();
             idempotency.scope = default_scope(idempotency.scope);
@@ -586,8 +595,11 @@ fn contract_mismatch(rows: &[EnqueueRow]) -> Result<Option<Vec<String>>, Error> 
 
 /// Checks the options of every request of a batch, with the message `prepare` gives. A task group
 /// runs this before its first statement, so a later invalid request is refused before a read.
-pub(crate) fn validate_requests(requests: &[EnqueueRequest]) -> Result<(), Error> {
+pub(crate) fn validate_group_requests(requests: &[EnqueueRequest]) -> Result<(), Error> {
     for (index, request) in requests.iter().enumerate() {
+        if request.options.handler_version.is_some() {
+            return Err(Error::invalid("task group members cannot use a handler version"));
+        }
         check_enqueue_names(&request.task_type, request.options.queue.as_deref())?;
         validate_options(&request.options).map_err(|message| {
             Error::invalid(format!(
@@ -602,6 +614,9 @@ pub(crate) fn validate_requests(requests: &[EnqueueRequest]) -> Result<(), Error
 /// Checks the options of a task group callback, with the message `prepare_callback` gives.
 pub(crate) fn validate_callback(request: &EnqueueRequest) -> Result<(), Error> {
     let options = &request.options;
+    if options.handler_version.is_some() {
+        return Err(Error::invalid("task group callbacks cannot use a handler version"));
+    }
     if options.idempotency.is_some() || options.debounce.is_some() || options.throttle.is_some() {
         return Err(Error::invalid(
             "task group callbacks cannot use enqueue idempotency, debounce, or throttle",

@@ -95,10 +95,48 @@ impl Worker {
     /// # Panics
     ///
     /// Panics when `task_type` is empty, when `max_size` is outside 1 to 100 or above the
-    /// worker's concurrency, or when `linger` is not whole milliseconds up to 60 seconds.
+    /// worker's concurrency, when `linger` is not whole milliseconds up to 60 seconds,
+    /// or when the task type already has a versioned handler.
     pub fn handle_batch<P, R, F, Fut>(
         &self,
         task_type: &str,
+        options: BatchOptions,
+        handler: F,
+    ) -> &Self
+    where
+        P: serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + Send + 'static,
+        F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Vec<BatchResult<R>>> + Send + 'static,
+    {
+        self.register_batch(task_type, None, options, handler)
+    }
+
+    /// Applies the version rules of [`Worker::handle_versioned`] to a batch handler.
+    ///
+    /// # Panics
+    ///
+    /// Panics for invalid batch options or if [`Worker::handle_versioned`] would panic.
+    pub fn handle_batch_versioned<P, R, F, Fut>(
+        &self,
+        task_type: &str,
+        version: &str,
+        options: BatchOptions,
+        handler: F,
+    ) -> &Self
+    where
+        P: serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + Send + 'static,
+        F: Fn(Vec<BatchItem<P>>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Vec<BatchResult<R>>> + Send + 'static,
+    {
+        self.register_batch(task_type, Some(version), options, handler)
+    }
+
+    fn register_batch<P, R, F, Fut>(
+        &self,
+        task_type: &str,
+        version: Option<&str>,
         options: BatchOptions,
         handler: F,
     ) -> &Self
@@ -139,11 +177,7 @@ impl Worker {
             }
             .boxed()
         });
-        self.0
-            .handlers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(task_type.into(), erased);
+        self.0.register_handler(task_type, version, erased);
         crate::stdout_log::worker_log!(
             self.0.log,
             debug,
@@ -733,7 +767,7 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             async move { items.into_iter().map(|_| BatchResult::Succeeded(json!(null))).collect() }
         });
-        let erased = Arc::clone(&lock_handlers(&worker)["batched"]);
+        let erased = worker.0.handler("batched").unwrap();
         drop(worker);
         let error = erased(json!({}), context()).await.unwrap_err();
         assert_eq!(error, abandoned());
@@ -840,11 +874,5 @@ mod tests {
         assert_eq!(outcome.unwrap_err(), expected_error);
         assert_eq!(token.reason_at_return(), None);
         drop(held_result);
-    }
-
-    fn lock_handlers(
-        worker: &Worker,
-    ) -> std::sync::RwLockReadGuard<'_, HashMap<String, ErasedHandler>> {
-        worker.0.handlers.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }

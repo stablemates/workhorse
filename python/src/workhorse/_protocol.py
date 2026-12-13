@@ -35,6 +35,16 @@ MAX_TASK_DEPENDENCIES = 100
 MAX_NAME_BYTES = 256
 
 
+def check_handler_version(value: object) -> str:
+    if isinstance(value, str) and "\0" not in value:
+        try:
+            if 1 <= len(value.encode("utf-8")) <= MAX_NAME_BYTES:
+                return value
+        except UnicodeEncodeError:
+            pass
+    raise ValueError("handler version must be a string of 1 to 256 UTF-8 bytes without NUL")
+
+
 def check_task_type(value: object) -> None:
     """Refuse a task type of more than 256 UTF-8 bytes, before any statement (ADR 0133)."""
     _check_name_size("task type", value)
@@ -110,7 +120,7 @@ def serialize_request_values(
     default_queue: str,
     trace_context: Mapping[str, str] | None = None,
 ) -> list[dict[str, Json]]:
-    """Return the batch as the values enqueue_many_v1 receives, before JSON encoding."""
+    """Return the batch as the values PostgreSQL receives, before JSON encoding."""
     if len(requests) > MAX_BATCH_SIZE:
         raise ValueError(f"enqueue_many accepts at most {MAX_BATCH_SIZE} requests")
     return [serialize_request(request, default_queue, trace_context) for request in requests]
@@ -169,6 +179,8 @@ def serialize_schedules(
     values: list[dict[str, Json]] = []
     for definition in definitions:
         task = definition.task
+        if getattr(task, "handler_version", None) is not None:
+            raise ValueError("scheduled tasks cannot specify a handler version")
         check_task_type(task.type)
         check_queue_name(task.queue or default_queue)
         _validate_priority(task.priority)
@@ -229,6 +241,8 @@ def serialize_request(
         "tags": list(options.tags),
     }
     _add_budget_cost(value, options)
+    if options.handler_version is not None:
+        value["handlerVersion"] = check_handler_version(options.handler_version)
     keyed = options.idempotency or options.debounce or options.throttle
     if options.run_at is not None or keyed is None:
         value["runAt"] = _timestamp(options.run_at or datetime.now(UTC))
@@ -255,6 +269,8 @@ def serialize_child_request(
     # a longer type (ADR 0133).
     check_queue_name(options.queue)
     _validate_options(options)
+    if options.handler_version is not None:
+        raise ValueError("child tasks cannot specify a handler version")
     if any((options.idempotency, options.debounce, options.throttle, options.dependencies)):
         raise TypeError("Child tasks cannot use coalescing or dependency enqueue options")
     value: dict[str, Json] = {
@@ -304,6 +320,12 @@ def _validate_options(options: EnqueueOptions) -> None:
     modes = sum(mode is not None for mode in keyed_modes)
     if modes > 1:
         raise ValueError("enqueue options cannot combine idempotency, debounce, or throttle")
+    if options.handler_version is not None and (
+        options.debounce is not None or options.throttle is not None
+    ):
+        raise ValueError(
+            "enqueue options cannot combine a handler version with debounce or throttle"
+        )
     _validate_priority(options.priority)
     _max_attempts(options.max_attempts)
     if options.debounce is not None and options.run_at is not None:

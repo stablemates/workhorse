@@ -27,6 +27,17 @@ The task group tables `task_group`, `task_group_member`, `task_group_shard`,
 This table stores the stable identity and the current accepted definition of a task. `id` and
 `created_at` do not change.
 
+#### Handler version
+
+`task.handler_version` is nullable `text` with the `C` collation. A value fixes both the version
+and `task_type`. It is part of the enqueue fingerprint only when present. The two runtime tables
+store `handler_route` as a `text[]` pair of type and version with the same collation, or null.
+The route cannot change. `claimed_handler_version` is a temporary `text` value. A trigger checks
+and clears it before activation. A check constraint requires it to be null in a stored row.
+Each runtime table has separate partial ready indexes for unversioned and versioned rows. The
+latter adds `handler_route` after `queue_name` in the ready index order. A partial index on
+`(queue_name, task_id)` covers live tasks with versions for the [backlog read](../decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
+
 #### Definition replacement under debounce
 
 An ordinary enqueue inserts the row once. Keyed debounce is the exception. While it owns a
@@ -1513,12 +1524,15 @@ type wait for 2.0.0, because each changes the `RetryPolicy` type that a 1.x call
 
 Selective indexes keep unrelated states out of each access path:
 
-| Index                                 | Predicate             | Purpose                                                                         |
-| ------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
-| `task_runtime_ready_idx`              | `state = 'ready'`     | Strict-priority claims by `(queue_name, priority DESC, sequence, task_id)`      |
-| `task_runtime_scheduled_idx`          | `state = 'scheduled'` | Bounded due promotion by `(run_at, task_id)`                                    |
-| `task_runtime_expired_active_idx`     | `state = 'active'`    | Active recovery candidates by `task_id`; expiry stays heap-only for HOT updates |
-| `task_runtime_active_queue_shard_idx` | `state = 'active'`    | The active leases of one admission shard by `(queue_name, admission_shard)`     |
+| Index                                 | Predicate                   | Purpose                                                                         |
+| ------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
+| `task_runtime_ready_idx`              | `state = 'ready'`           | All ready rows by `(queue_name, priority DESC, sequence, task_id)`              |
+| `task_runtime_unversioned_ready_idx`  | Ready without a route       | Claims without a version in the same order                                      |
+| `task_runtime_versioned_ready_idx`    | Ready with a route          | Claims in the same order for each matching route                                |
+| `task_runtime_handler_backlog_idx`    | `handler_route IS NOT NULL` | Handler version backlog by `(queue_name, task_id)`                              |
+| `task_runtime_scheduled_idx`          | `state = 'scheduled'`       | Bounded due promotion by `(run_at, task_id)`                                    |
+| `task_runtime_expired_active_idx`     | `state = 'active'`          | Active recovery candidates by `task_id`; expiry stays heap-only for HOT updates |
+| `task_runtime_active_queue_shard_idx` | `state = 'active'`          | The active leases of one admission shard by `(queue_name, admission_shard)`     |
 
 The table uses fillfactor 70 because heartbeat and lifecycle updates are intentional churn. State
 changes can still require index maintenance when rows enter or leave a partial index.

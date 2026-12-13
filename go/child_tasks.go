@@ -689,6 +689,9 @@ func (handler *HandlerContext) serializeChildRequest(
 // It does not check the task type: the replay of a parent that an earlier release started must get
 // its stored child, and PostgreSQL refuses a new child with a longer type (ADR 0133).
 func validateChildOptions(options EnqueueOptions) error {
+	if options.HandlerVersion != nil {
+		return fmt.Errorf(unsupportedHandlerVersionMessage, ErrInvalidEnqueueOptions)
+	}
 	if err := checkQueueName(options.Queue); err != nil {
 		return err
 	}

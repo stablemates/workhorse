@@ -169,6 +169,62 @@ function tasks(prefix: string, count: number, type = "dispatch"): ClaimedTask[] 
 }
 
 describe("worker dispatch", () => {
+  it("limits the number of distinct versioned types across single and batch handlers", () => {
+    const { queue } = fakeQueue();
+    const worker = new Worker(queue);
+    for (let index = 0; index < 100; index++) {
+      worker.handleVersioned(`task-${index}`, "blue", () => null);
+    }
+    worker.handle("plain", () => null);
+    worker.handleVersioned("task-0", "blue", () => null);
+    expect(() => worker.handleVersioned("more", "blue", () => null)).toThrow(/at most 100/);
+    expect(() =>
+      worker.handleBatch("more", { maxSize: 1, lingerMs: 0, handlerVersion: "blue" }, () => []),
+    ).toThrow(/at most 100/);
+  });
+
+  it("keeps one version per task type across individual and batch registrations", async () => {
+    const { queue } = fakeQueue();
+    delete queue.claimMany;
+    const claim = vi.fn<WorkerQueueApi["claim"]>(async () => null);
+    queue.claim = claim;
+    const worker = new Worker(queue, { registryIntervalMs: 0 })
+      .handle("plain", () => null)
+      .handleVersioned("__proto__", "1", () => null)
+      .handleBatch("batch", { maxSize: 1, lingerMs: 0, handlerVersion: "2" }, () => []);
+    expect(() => worker.handleVersioned("plain", "1", () => null)).toThrow(/handlerVersion/);
+    expect(() => worker.handle("batch", () => null)).toThrow(/handlerVersion/);
+    expect(() => worker.handleVersioned("batch", "3", () => null)).toThrow(/handlerVersion/);
+    expect(() => worker.handleBatch("__proto__", { maxSize: 1, lingerMs: 0 }, () => [])).toThrow(
+      /handlerVersion/,
+    );
+    worker.handleVersioned("__proto__", "1", () => null);
+    await worker.runOnce();
+    expect(claim).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        taskTypes: ["plain", "__proto__", "batch"],
+        handlerVersions: { ["__proto__"]: "1", batch: "2" },
+      }),
+    );
+  });
+
+  it("includes versions when a fast completion refills its slot", async () => {
+    const fake = fastQueue();
+    const worker = new Worker(fake.queue, {
+      concurrency: 1,
+      registryIntervalMs: 0,
+    }).handleVersioned("dispatch", "blue", () => null);
+    const running = worker.run();
+    await fake.claimsReceived(1);
+    fake.held[0]!.answer.resolve([claimedTask("first")]);
+    await fake.claimsReceived(2);
+    worker.stop();
+    fake.held[1]!.answer.resolve([]);
+    await running;
+    expect(fake.completions).toMatchObject([{ limit: 1, handlerVersions: { dispatch: "blue" } }]);
+  });
+
   it("sizes the refill batch at a quarter of the concurrency, rounded up", () => {
     expect([1, 2, 4, 5, 8, 16].map(dispatchRefillBatch)).toEqual([1, 1, 1, 2, 2, 4]);
   });

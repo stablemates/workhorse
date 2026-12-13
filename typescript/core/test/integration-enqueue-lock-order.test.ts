@@ -925,8 +925,9 @@ describe("enqueue lock order at read committed", () => {
          FROM pg_proc proc JOIN pg_namespace namespace ON namespace.oid = proc.pronamespace
         WHERE namespace.nspname = 'workhorse'
           AND proc.proname = ANY(ARRAY[
-            'lock_queue_tiers_v1', 'lock_queue_controls_internal_v1', 'enqueue_batch_v1',
-            'enqueue_many_v1', 'enqueue_debounce_v1',
+            'lock_queue_tiers_v1', 'lock_queue_controls_internal_v1',
+            'enqueue_batch_v1', 'enqueue_batch_v2', 'enqueue_many_v1', 'enqueue_many_v2',
+            'enqueue_debounce_v1',
             'enqueue_throttle_v1', 'lock_enqueue_prerequisites_internal_v1',
             'add_task_group_members_v1'
           ])`,

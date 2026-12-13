@@ -202,6 +202,18 @@ class BatchOptionOrderTest {
   }
 
   @Test
+  void addingAHandlerVersionPreservesTheBudgetCostOfTheEarlierConstructor() {
+    EnqueueOptions weighted =
+        new EnqueueOptions(
+            null, null, null, "vendor", null, null, null, null, null, List.of(), null, null, null,
+            null, 7);
+    EnqueueOptions pinned = weighted.toBuilder().handlerVersion("v1").build();
+    assertEquals(7, pinned.budgetCost());
+    assertEquals("v1", pinned.handlerVersion());
+    assertEquals(weighted, pinned.toBuilder().handlerVersion(null).build());
+  }
+
+  @Test
   void onlyANonDefaultCostChangesTheChildRequestOnReplay() {
     EnqueueOptions original =
         new EnqueueOptions(

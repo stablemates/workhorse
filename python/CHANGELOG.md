@@ -11,6 +11,13 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Handler versions
+
+Set `handler_version` on a direct enqueue to require an exact version on either tier. Register
+`handle_versioned` or use `handle_batch_versioned` for a batch. The worker also accepts tasks without a
+version. Apply migrations 0126 through 0128 before deployment. The SDK requires schema 127 and
+SQL protocol 5. See [the rollout steps](../docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
+
 ### Breaking change: the SDK generates the worker ID (SM-2138)
 
 The next minor release makes an exception to SemVer. There is no deprecation period.
@@ -34,7 +41,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 123. Migration 0123 validates the constraint at schema 122.
+require schema 127. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -68,7 +75,7 @@ not the worker's `retry_delay_ms`. A task cannot charge its own budget for a new
 If a permit decision or the save after a grant reports a stale lease, the worker starts no more
 checkpoint operations under that fence, even for calls without a permit.
 
-Migration 0124 adds checkpoint permits. The SDK requires schema version 123.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 127.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 

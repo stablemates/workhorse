@@ -54,19 +54,27 @@ fn result(ordinal: i32, task_id: Uuid) -> EnqueueRow {
 struct Scripted {
     replies: VecDeque<Result<Vec<EnqueueRow>, Error>>,
     documents: Vec<Value>,
+    statements: Vec<&'static str>,
     calls: usize,
     mutable_only: Cell<usize>,
 }
 
 impl Scripted {
     fn new(replies: Vec<Result<Vec<EnqueueRow>, Error>>) -> Self {
-        Self { replies: replies.into(), documents: vec![], calls: 0, mutable_only: Cell::new(0) }
+        Self {
+            replies: replies.into(),
+            documents: vec![],
+            statements: vec![],
+            calls: 0,
+            mutable_only: Cell::new(0),
+        }
     }
 }
 
 impl EnqueueTransport for Scripted {
     async fn query(&mut self, query: EnqueueQuery<'_>) -> Result<Vec<EnqueueRow>, Error> {
         self.calls += 1;
+        self.statements.push(query.statement());
         self.mutable_only.set(self.calls);
         if let [EnqueueBind::Json(document)] = query.binds() {
             self.documents.push((*document).clone());
@@ -100,6 +108,50 @@ async fn mutable_non_sync_transport_restores_batch_order_and_prepares_values() {
     assert_eq!(transport.documents[0][0]["payload"], json!({"nested": [null, true, "é"]}));
     assert!(transport.documents[0][0]["runAt"].as_str().unwrap().ends_with('Z'));
     assert_eq!(transport.documents[0][0]["contractVersion"], Value::Null);
+    assert!(transport.statements[1].contains("enqueue_many_v1"));
+    assert!(transport.documents[0][0].get("handlerVersion").is_none());
+}
+
+#[tokio::test]
+async fn a_mixed_batch_sends_handler_versions_only_for_pinned_requests() {
+    let client = EnqueueClient::new("mixed");
+    let mut transport = Scripted::new(vec![
+        Ok(compatible()),
+        Ok(vec![result(1, Uuid::new_v4()), result(2, Uuid::new_v4())]),
+    ]);
+    let plain = EnqueueRequest::new("ship", json!({}));
+    let mut pinned = plain.clone();
+    let version = "é".repeat(128);
+    pinned.options.handler_version = Some(version.clone());
+    client.enqueue_many(&mut transport, vec![plain, pinned]).await.unwrap();
+    assert!(transport.statements[1].contains("enqueue_many_v2"));
+    assert!(transport.documents[0][0].get("handlerVersion").is_none());
+    assert_eq!(transport.documents[0][1]["handlerVersion"], version);
+}
+
+#[tokio::test]
+async fn invalid_handler_versions_and_coalescing_never_touch_the_transport() {
+    let client = EnqueueClient::new("invalid");
+    let mut transport = Scripted::new(vec![]);
+    let mut debounced = EnqueueOptions::default();
+    debounced.debounce =
+        Some(workhorse::Debounce::new("k", 1000, workhorse::DebounceSchedule::Reset));
+    let mut throttled = EnqueueOptions::default();
+    throttled.throttle = Some(workhorse::Throttle::new("k", 1000));
+    for (version, mut options) in [
+        (String::new(), EnqueueOptions::default()),
+        ("bad\0value".into(), EnqueueOptions::default()),
+        ("é".repeat(128) + "a", EnqueueOptions::default()),
+        ("v1".into(), debounced),
+        ("v1".into(), throttled),
+    ] {
+        options.handler_version = Some(version);
+        assert!(matches!(
+            client.enqueue(&mut transport, "ship", &json!({}), options).await,
+            Err(Error::InvalidArgument(_))
+        ));
+    }
+    assert_eq!(transport.calls, 0);
 }
 
 #[tokio::test]

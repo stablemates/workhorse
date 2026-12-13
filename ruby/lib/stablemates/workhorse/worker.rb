@@ -31,6 +31,17 @@ module Stablemates
       class UncheckedResultHandler < Proc # :nodoc:
       end
 
+      ClaimFilter = Data.define(:types, :versions) do
+        def parameters = [types, versions].compact
+
+        def claim = versions ? SqlCatalogue::CLAIM_MANY_V3 : SqlCatalogue::CLAIM_MANY_V2
+
+        def complete_and_claim
+          versions ? SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V3 : SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2
+        end
+      end
+      private_constant :ClaimFilter
+
       MAX_EMPTY_POLL_MS = 5_000
       DEFAULT_POLL_MS = 250
       NOTIFICATION_POLL_MS = 5_000
@@ -354,6 +365,7 @@ module Stablemates
         @queue = Queue.new(@executor, default_queue: @queues.first, logger: @log_route)
         @heartbeat = Heartbeat.dedicated(pool)
         @handlers = Concurrent::Map.new
+        @handler_versions = {}
         @batch_coordinators = Concurrent::Map.new
         # Whether the token of each running handler held :shutdown when the handler returned, keyed
         # by the token. A batch member records it when the batch handler returns (ADR 0117).
@@ -411,9 +423,11 @@ module Stablemates
       # Registers the block that runs tasks of +task_type+. The block receives the payload and a
       # HandlerContext; its return value is the task's JSON result. A second call replaces the first.
       def handle(task_type, &handler)
-        register_handler(task_type, handler)
-        log(:debug, "workhorse.handler.registered", "Task handler registered", "workhorse.task.type" => task_type)
-        self
+        register_single_handler(task_type, handler, nil)
+      end
+
+      def handle_versioned(task_type, version, &handler)
+        register_single_handler(task_type, handler, Values.handler_version(version))
       end
 
       # Claims and runs tasks until +stop+. Raises the first error that ended the run.
@@ -469,12 +483,32 @@ module Stablemates
 
       private
 
-      def register_handler(task_type, handler)
+      def register_single_handler(task_type, handler, version)
+        register_handler(task_type, handler, version)
+        log(:debug, "workhorse.handler.registered", "Task handler registered", "workhorse.task.type" => task_type)
+        self
+      end
+
+      def register_handler(task_type, handler, version, coordinator = nil)
         raise ArgumentError, "task_type must be a non-empty String" unless task_type.is_a?(String) && !task_type.empty?
         raise ArgumentError, "handle requires a block" if handler.nil?
 
-        @handlers[task_type] = handler
-        @batch_coordinators.delete(task_type)
+        @state_lock.synchronize do
+          if @handlers.key?(task_type) && @handler_versions[task_type] != version
+            raise ArgumentError, "cannot change the handler version for #{task_type.inspect}"
+          end
+          if version && !@handler_versions.key?(task_type)
+            raise ArgumentError, "a worker can register at most 100 versioned task types" if @handler_versions.size >= 100
+
+            @handler_versions[task_type] = version
+          end
+          @handlers[task_type] = handler
+          if coordinator
+            @batch_coordinators[task_type] = coordinator
+          else
+            @batch_coordinators.delete(task_type)
+          end
+        end
       end
 
       def refuse_removed_options(removed)
@@ -1120,8 +1154,9 @@ module Stablemates
             leased_at = monotonic
             rows = @statement_watch.watch("claim") do
               permitted(gate) do |build|
-                @executor.rows(SqlCatalogue::CLAIM_MANY_V2,
-                  build.call { [queue, @worker_id, limit.to_s, @lease_ms.to_s, claim_task_types] })
+                filter = claim_filter
+                @executor.rows(filter.claim,
+                  build.call { [queue, @worker_id, limit.to_s, @lease_ms.to_s, *filter.parameters] })
               end
             end
             track_full_tier_claim(queue, rows) if rows.any?
@@ -1190,8 +1225,9 @@ module Stablemates
         begin
           rows = @statement_watch.watch("claim") do
             permitted(gate) do |build|
-              @executor.fenced_rows(SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2,
-                build.call { [@worker_id, "{}", "{}", "{}", queue, fast_limit.to_s, @lease_ms.to_s, claim_task_types] })
+              filter = claim_filter
+              @executor.fenced_rows(filter.complete_and_claim,
+                build.call { [@worker_id, "{}", "{}", "{}", queue, fast_limit.to_s, @lease_ms.to_s, *filter.parameters] })
             end
           end
         rescue FastTierUnsupportedError
@@ -1280,7 +1316,7 @@ module Stablemates
         pending = PendingCompletion.new(task, encoded, reservation.limit, Concurrent::Event.new, false, [], false, nil, false,
           reservation.gate)
         begin
-          send_batched_completion(pending, [task.queue, reservation.cohort, claim_task_types])
+          send_batched_completion(pending, [task.queue, reservation.cohort, claim_filter])
         ensure
           settle_completion_claim(task, reservation, pending.error ? nil : pending.claimed)
         end
@@ -1413,7 +1449,7 @@ module Stablemates
 
       # Completes a batch in statements within the protocol's array and claim limits. A failed
       # statement fails only the completions it carried.
-      def flush_completions(queue, task_types, batch)
+      def flush_completions(queue, filter, batch)
         start = 0
         while start < batch.size
           finish = start
@@ -1426,7 +1462,7 @@ module Stablemates
           chunk = batch[start...finish]
           start = finish
           begin
-            send_completion_chunk(queue, task_types, chunk, claim_limit)
+            send_completion_chunk(queue, filter, chunk, claim_limit)
           rescue Exception => e # rubocop:disable Lint/RescueException
             chunk.each { |member| member.error = e }
           ensure
@@ -1442,8 +1478,8 @@ module Stablemates
       # again. The statement reads the claim gate after it has its connection, and again before
       # each retry. A closed gate sends a claim limit of zero, also for completions that reserved
       # slots or waited behind another statement. Each completion then gets nil as its claimed
-      # tasks, so the empty answer proves no queue empty. The claim takes only +task_types+.
-      def send_completion_chunk(queue, task_types, chunk, claim_limit)
+      # tasks, so the empty answer proves no queue empty. The claim applies +filter+.
+      def send_completion_chunk(queue, filter, chunk, claim_limit)
         chunk.sort_by! { |member| member.task.id }
         sent_at = monotonic
         gated = false
@@ -1461,11 +1497,11 @@ module Stablemates
             Values.text_array(chunk.map { |member| member.task.id }, "task ids"),
             Values.text_array(chunk.map { |member| member.task.fence_token.to_s }, "fence tokens"),
             Values.text_array(chunk.map(&:encoded), "results"),
-            queue, (gated ? 0 : claim_limit).to_s, @lease_ms.to_s, task_types
+            queue, (gated ? 0 : claim_limit).to_s, @lease_ms.to_s, *filter.parameters
           ]
         end
         begin
-          send = -> { @executor.fenced_rows(SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V2, params) }
+          send = -> { @executor.fenced_rows(filter.complete_and_claim, params) }
           # A send that only completes claims nothing, so only a send that claims is watched.
           rows = claim_limit.positive? ? @statement_watch.watch("claim", &send) : send.call
         rescue FastTierUnsupportedError
@@ -1513,7 +1549,12 @@ module Stablemates
       # registers joins the next claim (SM-2085). The claim does not take a task of another type, so
       # such a task does not take a slot or hide the lower-priority tasks that the worker can run.
       # The types are sorted, so equal sets give equal completion batch keys.
-      def claim_task_types = Values.text_array(@handlers.keys.sort, "task types")
+      def claim_filter
+        types, versions = @state_lock.synchronize do
+          [@handlers.keys, @handler_versions.empty? ? nil : @handler_versions.dup]
+        end
+        ClaimFilter.new(Values.text_array(types.sort, "task types"), versions && JSON.generate(versions))
+      end
 
       # Gives a claimed task a slot and a handler thread. The caller holds @state_lock, so the slot
       # and the reservation it came from change together. The task joins +cohort+ while that

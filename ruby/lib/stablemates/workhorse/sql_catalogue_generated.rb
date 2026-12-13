@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 123
-      MAXIMUM_SCHEMA_VERSION = 124
+      MINIMUM_SCHEMA_VERSION = 127
+      MAXIMUM_SCHEMA_VERSION = 127
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -25,8 +25,14 @@ module Stablemates
       # `claim_many_v2` (protocol)
       CLAIM_MANY_V2 = 'SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])'
 
+      # `claim_many_v3` (protocol)
+      CLAIM_MANY_V3 = 'SELECT * FROM workhorse.claim_many_v3($1::text, $2::text, $3::integer, $4::integer, $5::text[], $6::jsonb)'
+
       # `complete_many_and_claim_v2` (protocol)
       COMPLETE_MANY_AND_CLAIM_V2 = 'SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])'
+
+      # `complete_many_and_claim_v3` (protocol)
+      COMPLETE_MANY_AND_CLAIM_V3 = 'SELECT * FROM workhorse.complete_many_and_claim_v3($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[], $9::jsonb)'
 
       # `claim_v1` (protocol)
       CLAIM_V1 = 'SELECT * FROM workhorse.claim_v1($1::text, $2::text, $3::integer)'
@@ -63,6 +69,9 @@ module Stablemates
 
       # `enqueue_many_v1` (protocol)
       ENQUEUE_MANY_V1 = 'SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal'
+
+      # `enqueue_many_v2` (protocol)
+      ENQUEUE_MANY_V2 = 'SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal'
 
       # `expire_owned_telemetry_v1` (protocol)
       EXPIRE_OWNED_TELEMETRY_V1 = 'SELECT * FROM workhorse.expire_owned_telemetry_v1($1::uuid, $2::text, $3::bigint)'

@@ -456,15 +456,21 @@ describe("schema installation", () => {
       { name: "budget_status_v2" },
       { name: "cancel_task_group_v2" },
       { name: "claim_many_v2" },
+      { name: "claim_many_v3" },
       { name: "claim_policy_batch_v2" },
+      { name: "claim_policy_batch_v3" },
       { name: "complete_many_and_claim_v2" },
+      { name: "complete_many_and_claim_v3" },
       { name: "create_child_v2" },
       { name: "create_children_v2" },
       { name: "create_single_child_v2" },
       { name: "create_task_group_v2" },
       { name: "deregister_worker_v2" },
+      { name: "enqueue_batch_v2" },
+      { name: "enqueue_many_v2" },
       { name: "fail_v2" },
       { name: "fast_claim_v2" },
+      { name: "fast_claim_v3" },
       { name: "fast_fail_v2" },
       { name: "fire_due_schedules_v2" },
       { name: "get_task_group_v2" },
@@ -876,6 +882,18 @@ describe("schema installation", () => {
       { version: 122, description: "validate worker names" },
       { version: 123, description: "charge a named budget before a checkpoint operation" },
       { version: 124, description: "explain named budget waits" },
+      {
+        version: 125,
+        description: "add handler routes to tasks",
+      },
+      {
+        version: 126,
+        description: "index ready handler routes",
+      },
+      {
+        version: 127,
+        description: "route tasks by handler version",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

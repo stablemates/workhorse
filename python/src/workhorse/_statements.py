@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 123
-MAXIMUM_SCHEMA_VERSION = 124
+MINIMUM_SCHEMA_VERSION = 127
+MAXIMUM_SCHEMA_VERSION = 127
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -39,9 +39,17 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
         "SELECT * FROM workhorse.claim_many_v2(%s::text, %s::text, %s::integer, %s::integer, %s::text[])",
         "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])",
     ),
+    "claim_many_v3": (
+        "SELECT * FROM workhorse.claim_many_v3(%s::text, %s::text, %s::integer, %s::integer, %s::text[], %s::jsonb)",
+        "SELECT * FROM workhorse.claim_many_v3($1::text, $2::text, $3::integer, $4::integer, $5::text[], $6::jsonb)",
+    ),
     "complete_many_and_claim_v2": (
         "SELECT * FROM workhorse.complete_many_and_claim_v2(%s::text, %s::uuid[], %s::bigint[], %s::jsonb[], %s::text, %s::integer, %s::integer, %s::text[])",
         "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])",
+    ),
+    "complete_many_and_claim_v3": (
+        "SELECT * FROM workhorse.complete_many_and_claim_v3(%s::text, %s::uuid[], %s::bigint[], %s::jsonb[], %s::text, %s::integer, %s::integer, %s::text[], %s::jsonb)",
+        "SELECT * FROM workhorse.complete_many_and_claim_v3($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[], $9::jsonb)",
     ),
     "claim_v1": (
         "SELECT * FROM workhorse.claim_v1(%s::text, %s::text, %s::integer)",
@@ -90,6 +98,10 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
     "enqueue_many_v1": (
         "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1(%s::jsonb) ORDER BY ordinal",
         "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+    ),
+    "enqueue_many_v2": (
+        "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2(%s::jsonb) ORDER BY ordinal",
+        "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal",
     ),
     "expire_owned_telemetry_v1": (
         "SELECT * FROM workhorse.expire_owned_telemetry_v1(%s::uuid, %s::text, %s::bigint)",
@@ -768,13 +780,16 @@ class StatementRegistry:
     acknowledge_cancel: DriverStatement
     cancel: DriverStatement
     claim_many: DriverStatement
+    claim_many_versioned: DriverStatement
     complete_many_and_claim: DriverStatement
+    complete_many_and_claim_versioned: DriverStatement
     complete_human_wait: DriverStatement
     complete: DriverStatement
     create_child: DriverStatement
     create_children: DriverStatement
     deregister_worker: DriverStatement
     enqueue_many: DriverStatement
+    enqueue_many_versioned: DriverStatement
     expire_owned: DriverStatement
     fail: DriverStatement
     release_owned: DriverStatement
@@ -815,13 +830,16 @@ STATEMENTS = StatementRegistry(
     acknowledge_cancel=_statement("acknowledge_cancel_v1"),
     cancel=_statement("cancel_v1"),
     claim_many=_statement("claim_many_v2"),
+    claim_many_versioned=_statement("claim_many_v3"),
     complete_many_and_claim=_statement("complete_many_and_claim_v2"),
+    complete_many_and_claim_versioned=_statement("complete_many_and_claim_v3"),
     complete_human_wait=_statement("complete_human_wait_v1"),
     complete=_statement("complete_v1"),
     create_child=_statement("create_child_v2"),
     create_children=_statement("create_children_v2"),
     deregister_worker=_statement("deregister_worker_v2"),
     enqueue_many=_statement("enqueue_many_v1"),
+    enqueue_many_versioned=_statement("enqueue_many_v2"),
     expire_owned=_statement("expire_owned_telemetry_v1"),
     fail=_statement("fail_v2"),
     release_owned=_statement("release_owned_v1"),

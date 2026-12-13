@@ -200,6 +200,33 @@ describe("claim gate on an ORM adapter", () => {
 });
 
 describe("claim gate around a fused completion", () => {
+  it("blocks versioned claims and lets a versioned completion settle without a refill", async () => {
+    const pool = controlledPool();
+    const task = claimedTask("00000000-0000-4000-8000-000000000004");
+    pool.answerWith(() => result([fusedRow(task)]));
+    const queue = new Queue(answerSchemaCheck(pool.pool as unknown as Queryable));
+    const claim = { queue: "gate", limit: 2, handlerVersions: { "gate.task": "blue" } };
+    await withClaimGate(
+      () => false,
+      async () => {
+        await expect(queue.claimMany("worker", 2, claim)).rejects.toThrow(/no usable heartbeat/);
+        await expect(queue.claimFast("worker", 2, claim)).rejects.toThrow(/no usable heartbeat/);
+        await expect(queue.completeAndClaim(task, "worker", null, claim)).resolves.toEqual({
+          accepted: true,
+          claimed: [],
+        });
+      },
+    );
+    expect(pool.sent).toHaveLength(1);
+    expect(pool.sent[0]!.text).toContain("complete_many_and_claim_v3");
+    expect(pool.sent[0]!.values.slice(5)).toEqual([
+      0,
+      30_000,
+      null,
+      JSON.stringify(claim.handlerVersions),
+    ]);
+  });
+
   it("reads the gate after the completion waited for its batch", async () => {
     const pool = controlledPool();
     const task = claimedTask("00000000-0000-4000-8000-000000000002");
