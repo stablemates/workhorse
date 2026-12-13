@@ -14,7 +14,6 @@ import {
   FlagIcon,
   GaugeIcon,
   GitBranchIcon,
-  HashIcon,
   HourglassIcon,
   KeyIcon,
   KeyholeIcon,
@@ -31,10 +30,9 @@ import {
   TimerIcon,
   TrafficSignalIcon,
   TreeStructureIcon,
-  UserCheckIcon,
   UsersThreeIcon,
   WalletIcon,
-  type Icon,
+  type IconProps,
 } from "@phosphor-icons/react";
 import {
   readDashboardIdempotencyEvidence,
@@ -42,6 +40,8 @@ import {
   type DashboardTaskFeatureHints,
   type DashboardTaskRow,
 } from "@stablemates/workhorse-dashboard-server/wire";
+import type { ComponentType } from "react";
+import { HumanDecisionIcon, ParallelPathsIcon } from "./components/task-feature-icons.js";
 import { formatExact } from "./preferences.js";
 import {
   describeRetryPolicy,
@@ -52,7 +52,7 @@ import {
 
 export interface TaskFeature {
   id: string;
-  icon: Icon;
+  icon: ComponentType<Pick<IconProps, "size" | "weight">>;
   label: string;
   description: string;
   stripValue?: number;
@@ -64,7 +64,7 @@ type Events = DashboardTaskDetail["events"];
 type AddFeature = (
   kind: TaskFeature["kind"],
   id: string,
-  icon: Icon,
+  icon: TaskFeature["icon"],
   label: string,
   description: string,
 ) => void;
@@ -281,7 +281,7 @@ function addBoundaries(
     add(
       "wait",
       "human",
-      UserCheckIcon,
+      HumanDecisionIcon,
       "Human decision",
       `${name(human.name) ?? "Decision"}${deadline ? `. Deadline: ${deadline}.` : ""}`,
     );
@@ -293,7 +293,7 @@ function addBoundaries(
     add(
       "recorded",
       "human",
-      UserCheckIcon,
+      HumanDecisionIcon,
       "Human decision",
       "The task requested a human decision.",
     );
@@ -471,7 +471,7 @@ function addQueue(add: AddFeature, { hints, detail, live, state }: FeatureContex
     add(
       "configured",
       "key",
-      HashIcon,
+      ParallelPathsIcon,
       "Concurrency key",
       "The task has a queue-scoped concurrency key.",
     );

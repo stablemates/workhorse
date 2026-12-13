@@ -268,29 +268,10 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--mantine-radius-sm);
   height: 1.375rem;
   min-width: 1.375rem;
   flex-shrink: 0;
-  color: var(--mantine-primary-color-light-color);
-  background: var(--mantine-primary-color-light);
-}
-
-.task-feature-icon[data-kind="wait"] {
-  border-radius: 50%;
-  color: var(--workhorse-color-warning-text);
-  background: var(--mantine-color-yellow-light);
-}
-
-.task-feature-icon[data-kind="recorded"] {
-  border: 1px solid var(--mantine-color-default-border);
-  background: transparent;
-  color: var(--mantine-color-dimmed);
-}
-
-.task-feature-icon[data-indicator="priority"] {
-  color: var(--workhorse-color-warning-text);
-  background: var(--mantine-color-orange-light);
+  color: color-mix(in srgb, var(--mantine-color-text) 78%, var(--mantine-color-body));
 }
 
 .task-feature-strip [data-indicator="priority"] {
@@ -463,6 +444,10 @@ body {
 .task-table__col--features {
   width: 1%;
   min-width: 8.25rem;
+}
+
+.task-table__col--features .task-feature-strip {
+  margin-inline-start: auto;
 }
 
 .task-table__col--queue {

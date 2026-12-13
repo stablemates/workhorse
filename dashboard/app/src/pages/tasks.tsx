@@ -588,7 +588,9 @@ export const TasksPage = memo(function TasksPage({
                 <Table.Th className="task-table__col--queue">Queue</Table.Th>
                 <Table.Th className="task-table__col--task">Task</Table.Th>
                 {compact ? null : (
-                  <Table.Th className="task-table__col--features">Indicators</Table.Th>
+                  <Table.Th className="task-table__col--features">
+                    <VisuallyHidden>Indicators</VisuallyHidden>
+                  </Table.Th>
                 )}
                 <Table.Th className="task-table__col--tags">Tags</Table.Th>
                 <Table.Th className="task-table__col--steps" ta="right">
