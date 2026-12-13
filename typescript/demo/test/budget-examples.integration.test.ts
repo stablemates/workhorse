@@ -19,6 +19,7 @@ import {
 import { BUDGET_EXAMPLES_SEED_NAME, seedBudgetExamples } from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
+import { WORKFLOW_SEED_NAME } from "../src/workflow-seeds.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { database, pool, createTestApplication, dashboardClient, taskResult } =
@@ -26,7 +27,7 @@ const { database, pool, createTestApplication, dashboardClient, taskResult } =
 
 function exampleWorker() {
   const adapter = createDemoWorkerAdapter(pool);
-  const definition = createDemoWorkerDefinition(database, adapter.queue, {
+  const definition = createDemoWorkerDefinition(database, adapter, {
     queues: [DEMO_QUEUE, DEMO_REPORT_EXPORT_QUEUE],
     scheduleNamespaces: [],
     concurrency: 6,
@@ -58,6 +59,7 @@ describe("demo budget examples", () => {
         RUBY_SEED_NAME,
         JVM_DOTNET_SEED_NAME,
         TASK_GROUP_SEED_NAME,
+        WORKFLOW_SEED_NAME,
       ],
     ]);
     const seeded = await seedDemoData(database);

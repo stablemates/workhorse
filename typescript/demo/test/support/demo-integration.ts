@@ -291,7 +291,7 @@ export function createDemoIntegrationSuite(fileUrl: string) {
 
         const definitions = [
           ...DEMO_WORKER_CONCURRENCY.map((concurrency) =>
-            createDemoWorkerDefinition(database, adapter.queue, {
+            createDemoWorkerDefinition(database, adapter, {
               concurrency,
               pollMs: options.workerPollMs ?? DEMO_WORKER_POLL_MS,
               maintenanceIntervalMs: options.maintenanceIntervalMs ?? DEMO_MAINTENANCE_INTERVAL_MS,
@@ -308,7 +308,7 @@ export function createDemoIntegrationSuite(fileUrl: string) {
           ),
           ...(options.rateLimitWorker
             ? [
-                createDemoWorkerDefinition(database, adapter.queue, {
+                createDemoWorkerDefinition(database, adapter, {
                   queue: DEMO_RATE_LIMIT_QUEUE,
                   scheduleNamespaces: [],
                   concurrency: 1,

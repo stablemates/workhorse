@@ -156,7 +156,8 @@ if (stagingPool) {
   await syncDemoRateLimitPolicies(stagingPool);
   await syncDemoBudgets(stagingPool);
 }
-await syncDemoSchedules(pool);
+const seedEnabled = process.env.SEED_DEMO_DATA !== "false";
+await syncDemoSchedules(pool, seedEnabled);
 await syncDemoConcurrencyPolicies(pool);
 await syncDemoRateLimitPolicies(pool);
 await syncDemoBudgets(pool);
@@ -215,8 +216,8 @@ const { app } = createDemoApplication(database, {
   ...(stagingDatabaseNameLabel ? { stagingDatabaseName: stagingDatabaseNameLabel } : {}),
 });
 const metricsObserver = startDemoMetricsObserver(pool);
-if (process.env.SEED_DEMO_DATA !== "false") {
-  const seed = await seedDemoData(database);
+const seed = await seedDemoData(database, seedEnabled);
+if (seedEnabled) {
   demoLogger.info(
     seed.seeded ? "workhorse.demo.seeded" : "workhorse.demo.seed_reused",
     seed.seeded ? "Seeded demo data" : "Live showcase and historical demo data already exist",

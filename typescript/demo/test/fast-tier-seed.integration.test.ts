@@ -26,6 +26,7 @@ import { DEMO_QUEUE_OPTIONS } from "../src/contracts.js";
 import { BUDGET_EXAMPLES_SEED_NAME } from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerDefinition } from "../src/worker-definition.js";
+import { WORKFLOW_SEED_NAME } from "../src/workflow-seeds.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { createTestApplication, dashboardClient, database, pool, waitFor } =
@@ -56,6 +57,7 @@ async function markExistingSeedSteps() {
       JVM_DOTNET_SEED_NAME,
       TASK_GROUP_SEED_NAME,
       BUDGET_EXAMPLES_SEED_NAME,
+      WORKFLOW_SEED_NAME,
     ],
   ]);
 }
@@ -112,6 +114,7 @@ describe("Workhorse demo fast-tier seed", () => {
         JVM_DOTNET_SEED_NAME,
         TASK_GROUP_SEED_NAME,
         BUDGET_EXAMPLES_SEED_NAME,
+        WORKFLOW_SEED_NAME,
         FAST_TIER_SEED_NAME,
       ].toSorted(),
     );
@@ -173,7 +176,7 @@ describe("Workhorse demo fast-tier seed", () => {
       defaultQueue: DEMO_FAST_QUEUE,
       queueOptions: DEMO_QUEUE_OPTIONS,
     });
-    const definition = createDemoWorkerDefinition(database, adapter.queue, {
+    const definition = createDemoWorkerDefinition(database, adapter, {
       queues: [DEMO_FAST_QUEUE],
       scheduleNamespaces: [DEMO_FAST_TIER_SCHEDULE_NAMESPACE],
       concurrency: 3,

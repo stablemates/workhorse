@@ -88,6 +88,8 @@ import {
 } from "../src/feature-showcase.js";
 import { reportExportBurstRequests } from "../src/handlers.js";
 import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
+import { workflowScenarios } from "../src/workflow-scenarios.js";
+import { workflowSchedules } from "../src/workflow-seeds.js";
 import {
   GENERATED_WORKER_ID,
   createDemoIntegrationSuite,
@@ -430,6 +432,15 @@ describe("Workhorse demo", () => {
           queue_name: DEMO_QUEUE,
           configured_enabled: true,
         })).toSorted((left, right) => left.schedule_name.localeCompare(right.schedule_name)),
+        ...workflowSchedules(true)
+          .map(({ name, schedule, task }) => ({
+            schedule_name: name,
+            cron_expression: schedule,
+            task_type: task.type,
+            queue_name: DEMO_QUEUE,
+            configured_enabled: true,
+          }))
+          .toSorted((left, right) => left.schedule_name.localeCompare(right.schedule_name)),
       ],
     });
   });
@@ -449,7 +460,7 @@ describe("Workhorse demo", () => {
       ).rows,
     ).toEqual([{ name: "staging.release-validation", cron_expression: "*/10 * * * *" }]);
     const adapter = createDemoWorkerAdapter(pool);
-    const definition = createDemoWorkerDefinition(database, adapter.queue, {
+    const definition = createDemoWorkerDefinition(database, adapter, {
       concurrency: 2,
       workerName: "test-staging",
       pollMs: 20,
@@ -488,7 +499,7 @@ describe("Workhorse demo", () => {
       { tier: tier.tier, minSize: tier.minSize, maxSize: tier.maxSize },
       { maxAttempts: 1 },
     );
-    const definition = createDemoWorkerDefinition(database, adapter.queue, {
+    const definition = createDemoWorkerDefinition(database, adapter, {
       concurrency: 1,
       workerName: "test-traffic",
       pollMs: 20,
@@ -529,7 +540,7 @@ describe("Workhorse demo", () => {
 
     const seeded = await seedDemoData(database);
     expect(seeded).toMatchObject({ seeded: true, historicalTaskCount: 362 });
-    expect(seeded.taskIds).toHaveLength(143);
+    expect(seeded.taskIds).toHaveLength(150);
     expect(await seedDemoData(database)).toEqual({
       seeded: false,
       taskIds: [],
@@ -549,6 +560,7 @@ describe("Workhorse demo", () => {
                  AND NOT 'fast-tier' = ANY(tags)
                  AND NOT 'task-group' = ANY(tags)
                  AND NOT 'budget-demo' = ANY(tags)
+                 AND NOT 'workflow' = ANY(tags)
                  AND queue_name NOT IN ('demo-rust', 'demo-ruby', 'demo-jvm', 'demo-dotnet')
              UNION ALL SELECT xmin::text FROM public.workhorse_demo_order
             UNION ALL SELECT xmin::text FROM public.workhorse_demo_seed
@@ -566,7 +578,7 @@ describe("Workhorse demo", () => {
       {
         // The task group step adds 18 member tasks and the two callbacks of its canceled group. The
         // JVM and .NET step adds five tasks for each of its two languages.
-        rows: [{ count: 507 }],
+        rows: [{ count: 514 }],
       },
     );
     const blockedTasks = await dashboardClient(app).dashboard.tasks({
@@ -833,9 +845,9 @@ describe("Workhorse demo", () => {
     // the Rust and Ruby seeds each add one due full-tier task. The task group seed adds 13 due
     // members, one held member, and two callbacks of its canceled group.
     await expect(client.dashboard.taskCounts()).resolves.toMatchObject({
-      all: 507,
+      all: 514,
       scheduled: 18,
-      queued: 109,
+      queued: 116,
       completed: 350,
       discarded: 21,
       retried: 22,
@@ -876,11 +888,11 @@ describe("Workhorse demo", () => {
     });
     await expect(
       client.dashboard.tasks({ filter: "all", page: 1, pageSize: 25, count: "exact" }),
-    ).resolves.toMatchObject({ count: "exact", total: 507 });
+    ).resolves.toMatchObject({ count: "exact", total: 514 });
     await expect(client.dashboard.taskCounts()).resolves.toMatchObject({
-      all: 507,
+      all: 514,
       scheduled: 18,
-      queued: 109,
+      queued: 116,
       completed: 350,
       discarded: 21,
     });
@@ -920,9 +932,18 @@ describe("Workhorse demo", () => {
         "showcase-seed-redrive-replay",
         "showcase-seed-redrive-success",
       ],
-      taskTypes: expect.arrayContaining(["demo.report", "order.process"]),
-      tags: expect.arrayContaining(["billing", "email", "reports", "weekly"]),
+      taskTypes: expect.arrayContaining(["demo.report", "order.process", "demo.workflow.shipment"]),
+      tags: expect.arrayContaining(["billing", "email", "reports", "weekly", "workflow"]),
     });
+    const workflows = await client.dashboard.tasks({
+      filter: "all",
+      tags: ["workflow"],
+      page: 1,
+      pageSize: 25,
+    });
+    expect(workflows.tasks.map(({ type }) => type).toSorted()).toEqual(
+      workflowScenarios.map(({ type }) => type).toSorted(),
+    );
     expect(firstPage.tasks.some((task) => task.tags.length > 0)).toBe(true);
     expect(secondPage).toMatchObject({ filter: "all", page: 2, pageSize: 25, total: 51 });
     expect(secondPage.tasks).toHaveLength(25);
@@ -1412,7 +1433,7 @@ describe("Workhorse demo", () => {
     // Run one demo worker rather than the full seven-worker fleet on this file's four-connection
     // pool so maintenance, registration, and draining do not starve the timeout check under load.
     const adapter = createDemoWorkerAdapter(pool);
-    const definition = createDemoWorkerDefinition(database, adapter.queue, {
+    const definition = createDemoWorkerDefinition(database, adapter, {
       concurrency: 6,
       workerName: "test-execution-timeout",
       pollMs: 20,

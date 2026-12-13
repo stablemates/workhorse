@@ -47,7 +47,7 @@ const adapter = createDemoWorkerAdapter(pool, () => pool.end());
 export default defineWorkerProcess({
   adapter: () => adapter,
   workers: [
-    createDemoWorkerDefinition(database, adapter.queue, {
+    createDemoWorkerDefinition(database, adapter, {
       queues: [
         DEMO_QUEUE,
         DEMO_RATE_LIMIT_QUEUE,

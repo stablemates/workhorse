@@ -30,6 +30,7 @@ import {
 } from "../src/app.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { BUDGET_EXAMPLES_SEED_NAME } from "../src/budget-examples.js";
+import { WORKFLOW_SEED_NAME } from "../src/workflow-seeds.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { createTestApplication, dashboardClient, database, pool } = createDemoIntegrationSuite(
@@ -105,7 +106,7 @@ describe("Workhorse demo late language seeds", () => {
     async ({ seedName, otherMarkers, languages, schedules }) => {
       const { app } = createTestApplication({ workers: false });
       await pool.query("INSERT INTO public.workhorse_demo_seed (name) SELECT unnest($1::text[])", [
-        [...EXISTING_SEED_MARKERS, ...otherMarkers, BUDGET_EXAMPLES_SEED_NAME],
+        [...EXISTING_SEED_MARKERS, ...otherMarkers, BUDGET_EXAMPLES_SEED_NAME, WORKFLOW_SEED_NAME],
       ]);
 
       const seeded = await seedDemoData(database);
@@ -146,7 +147,13 @@ describe("Workhorse demo late language seeds", () => {
         "SELECT name FROM public.workhorse_demo_seed ORDER BY name",
       );
       expect(markers.rows.map((row) => row.name)).toEqual(
-        [...EXISTING_SEED_MARKERS, ...otherMarkers, BUDGET_EXAMPLES_SEED_NAME, seedName].toSorted(),
+        [
+          ...EXISTING_SEED_MARKERS,
+          ...otherMarkers,
+          BUDGET_EXAMPLES_SEED_NAME,
+          WORKFLOW_SEED_NAME,
+          seedName,
+        ].toSorted(),
       );
 
       // The sync replaces the namespace, so the earlier fast-tier schedules survive beside this one.
