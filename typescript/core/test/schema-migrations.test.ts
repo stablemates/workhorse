@@ -661,6 +661,174 @@ describe("schema migrations", () => {
     expect(drift.map((finding) => formatSignatureDrift(finding))).toEqual([]);
   });
 
+  it("keeps prepared 1.3 claims off pinned work after a populated upgrade", async () => {
+    const database = releaseDatabase.pool;
+    await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
+    await database.query(
+      await readFile(path.join(repository, "sql", "releases", "0112.sql"), "utf8"),
+    );
+    const legacy = await database.connect();
+    try {
+      const claim = {
+        name: "legacy-claim",
+        text: "SELECT task_id FROM workhorse.claim_many_v2('rollout', 'legacy', 1, 30000, '{ship}')",
+      };
+      const request = { queue: "rollout", type: "ship", payload: null };
+      const pinned = JSON.stringify([
+        { ...request, handlerVersion: "blue", priority: 90, budget: "api", budgetCost: 3 },
+      ]);
+      await expect(
+        legacy.query("SELECT * FROM workhorse.enqueue_many_v2($1)", [pinned]),
+      ).rejects.toMatchObject({ code: "42883" });
+      expect((await legacy.query(claim)).rows).toEqual([]);
+      const enqueue = {
+        name: "legacy-enqueue",
+        text: "SELECT task_id FROM workhorse.enqueue_many_v1($1)",
+        values: [
+          JSON.stringify([
+            { ...request, idempotency: { scope: "test", key: "legacy", ttlMs: 60000 } },
+          ]),
+        ],
+      };
+      const original = await legacy.query(enqueue);
+      const oldBodies = await legacy.query<{
+        definition: string;
+      }>(`SELECT pg_get_functiondef(oid) AS definition
+        FROM pg_proc WHERE pronamespace = 'workhorse'::regnamespace
+        AND proname IN ('fast_claim_v2', 'claim_policy_batch_v2', 'complete_many_and_claim_v2')`);
+      await applySchemaMigrationPlan(database, {
+        baselineVersion: WORKHORSE_SCHEMA_BASELINE_VERSION,
+        currentVersion: 124,
+        steps: SCHEMA_MIGRATIONS.filter((step) => step.toVersion <= 124),
+        readStep: (file) => readFile(path.join(repository, "sql", "migrations", file), "utf8"),
+      });
+      const evidenceBody = await legacy.query<{ definition: string }>(
+        `SELECT pg_get_functiondef('workhorse.claim_policy_batch_v2'::regproc) AS definition`,
+      );
+      await legacy.query(
+        `SELECT * FROM workhorse.sync_budgets_v1('test',
+          '[{"name":"api","rate":{"limit":1,"intervalMs":3600000,"burst":3}}]')`,
+      );
+      await migrateThroughContracts(database);
+      await legacy.query(
+        evidenceBody.rows[0]!.definition.replace(
+          "workhorse.claim_policy_batch_v2(",
+          "workhorse.inflight_evidence_v2(",
+        ),
+      );
+      for (const { definition } of oldBodies.rows) {
+        await legacy.query(
+          definition.replaceAll(
+            /workhorse\.(fast_claim_v2|claim_policy_batch_v2|complete_many_and_claim_v2)\(/g,
+            "workhorse.inflight_$1(",
+          ),
+        );
+      }
+      const routed = await database.query("SELECT task_id FROM workhorse.enqueue_many_v2($1)", [
+        pinned,
+      ]);
+      expect((await legacy.query(enqueue)).rows).toEqual(original.rows);
+      expect((await legacy.query(claim)).rows).toEqual(original.rows);
+      expect((await legacy.query(claim)).rows).toEqual([]);
+      await expect(
+        legacy.query(
+          "SELECT * FROM workhorse.inflight_claim_policy_batch_v2('rollout','old',1,30000,true,NULL)",
+        ),
+      ).rejects.toMatchObject({ code: "P1019" });
+      await expect(
+        legacy.query(
+          "SELECT * FROM workhorse.inflight_evidence_v2('rollout','old',1,30000,true,NULL)",
+        ),
+      ).rejects.toMatchObject({ code: "P1019" });
+      const current = await database.query(
+        `SELECT task_id FROM workhorse.claim_many_v3('rollout', 'blue', 1, 30000, '{ship}', '{"ship":"blue"}')`,
+      );
+      expect(current.rows).toEqual(routed.rows);
+      const evidence = await database.query(
+        `SELECT details->'claim_budget'->'cost' AS cost FROM workhorse.task_event
+          WHERE task_id = $1 AND event_type = 'claimed'`,
+        [routed.rows[0]!.task_id],
+      );
+      expect(evidence.rows).toEqual([{ cost: 3 }]);
+      await legacy.query(
+        "INSERT INTO workhorse.queue_control(queue_name,tier) VALUES ('refill','fast')",
+      );
+      await legacy.query("SELECT * FROM workhorse.enqueue_many_v1($1)", [
+        JSON.stringify([{ ...request, queue: "refill" }]),
+      ]);
+      const [active] = (
+        await legacy.query(
+          "SELECT task_id, fence_token FROM workhorse.claim_many_v2('refill','old',1,30000,NULL)",
+        )
+      ).rows;
+      await legacy.query("SELECT * FROM workhorse.enqueue_many_v2($1)", [
+        JSON.stringify([{ ...request, queue: "refill", handlerVersion: "blue" }]),
+      ]);
+      const completion = [[active.task_id], [active.fence_token]];
+      await expect(
+        legacy.query(
+          `SELECT * FROM workhorse.inflight_complete_many_and_claim_v2('old',$1,$2,'{null}','refill',1,30000,NULL)`,
+          completion,
+        ),
+      ).rejects.toMatchObject({ code: "P1019" });
+      await legacy.query(
+        `SELECT * FROM workhorse.complete_many_and_claim_v2('old',$1,$2,'{null}','refill',1,30000,NULL)`,
+        completion,
+      );
+      expect(
+        (
+          await legacy.query("SELECT state FROM workhorse.fast_task_outcome WHERE task_id=$1", [
+            active.task_id,
+          ])
+        ).rows,
+      ).toEqual([{ state: "succeeded" }]);
+      await legacy.query(
+        "ALTER INDEX workhorse.task_runtime_versioned_ready_idx RENAME TO original_ready_idx",
+      );
+      await expect(
+        legacy.query(
+          "CREATE UNIQUE INDEX CONCURRENTLY task_runtime_versioned_ready_idx ON workhorse.task_runtime (queue_name)",
+        ),
+      ).rejects.toMatchObject({ code: "23505" });
+      const activation = await readFile(
+        path.join(repository, "sql/migrations/0128-activate-handler-version-routing.sql"),
+        "utf8",
+      );
+      await legacy.query("BEGIN");
+      await expect(legacy.query(activation)).rejects.toMatchObject({
+        code: "55000",
+        message: expect.stringContaining("task_runtime_versioned_ready_idx is missing or invalid"),
+      });
+    } finally {
+      await legacy.query("ROLLBACK");
+      legacy.release();
+    }
+  });
+
+  it("refuses activation if any routing index is missing", async () => {
+    const client = await cleanDatabase.pool.connect();
+    try {
+      const activation = await readFile(
+        path.join(repository, "sql/migrations/0128-activate-handler-version-routing.sql"),
+        "utf8",
+      );
+      for (const tier of ["task_runtime", "fast_task_runtime"]) {
+        for (const index of ["versioned_ready", "unversioned_ready", "handler_backlog"]) {
+          await client.query("BEGIN");
+          await client.query(`ALTER INDEX workhorse.${tier}_${index}_idx RENAME TO missing_index`);
+          await expect(client.query(activation)).rejects.toMatchObject({
+            code: "55000",
+            message: expect.stringContaining(`${tier}_${index}_idx is missing or invalid`),
+          });
+          await client.query("ROLLBACK");
+        }
+      }
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   // The first frozen artifact is `0006.sql`, the 0.2.0 clean install and the baseline this release
   // migrates from. Each later release freezes its own, and these tests prove every one of them
   // migrates to a schema byte-identical to a clean installation of the current artifact, on a

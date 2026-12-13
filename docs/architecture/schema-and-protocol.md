@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 124 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 127 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 124 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 127 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0125`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0128`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 124.
+- An installed version below the baseline 6 or above the current 127.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -140,13 +140,17 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 123 and newer inside the major line, and client protocol 5 only. A clean installation
-uses version 124, the highest tested version. Migration 0125 adds optional `details.claim_budget`
+schema versions 127 and newer inside the major line, and client protocol 5 only. Version 127 is
+the installed version and the floor. Migrations 0126 through 0128 add handler versions. The SDKs
+use `enqueue_many_v2`, `claim_many_v3` and `complete_many_and_claim_v3` for requests with versions.
+See [ADR 0139](../decisions/0139-route-tasks-by-handler-version.md).
+
+Migration 0125 adds optional `details.claim_budget`
 to full-tier `claimed` events and optional `claimBudget` to the result of `dashboard_task_detail_v1`.
 It appends `budget_name` (text) and `budget_cost` (integer) after `priority` in `dashboard_task_v1`.
 Both columns allow null. If a task names a budget, a null cost means one token.
 
-Version 123 remains the floor. Migration 0124 adds `checkpoint_permit_v1`, which every SDK
+Migration 0124 adds `checkpoint_permit_v1`, which every SDK
 catalogue names, and `dashboard_checkpoint_permit_v1` for [permit suspensions](data-model.md#task_permit_suspension)
 ([ADR 0137](../decisions/0137-charge-a-named-budget-before-a-checkpoint-operation.md)).
 Version 121 adds `register_worker_v2` for worker names. Version 122 validates the name constraint.
@@ -275,6 +279,11 @@ pin `hint` beside `detail`, so every language runner checks that PostgreSQL send
 ([ADR 0107](../decisions/0107-shape-the-dotnet-sdk-as-a-csharp-core-with-hosting-ef-core-and-asp-net-core-packages.md),
 "Amendment: HINT carries the diagnostic details").
 
+`P1019` is a claim safety check, not a structured application error. A claim that tries to
+activate a task without proof of its required handler version fails with this SQLSTATE. It has
+no DETAIL or HINT. The statement rolls back, including any completions. See
+[ADR 0139](../decisions/0139-route-tasks-by-handler-version.md#claims-and-compatibility).
+
 ### Interpreter fixture
 
 `protocol/v1/interpreter.json` pins the semantics of `$type`, `$ref`, normalization, capture reuse,
@@ -342,7 +351,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 123, includes it.
+Thus workers require schema version 54 or newer. The current floor, 127, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -1045,7 +1054,7 @@ through a cached check for each queue instead. Thus a warm enqueue sends only `e
 `serialize_request` in `_protocol.py` refuses an option, the call raises `ValueError` and sends no
 statement. PostgreSQL checks the other limits.
 
-`python/src/workhorse/_protocol.py` accepts schema version 123 or newer and client protocol 5. Before
+`python/src/workhorse/_protocol.py` accepts schema version 127 or newer and client protocol 5. Before
 the mutating statement, it refuses an unreadable, missing or older schema.
 
 `python/src/workhorse/_statements.py` owns each statement in `STATEMENTS`, with explicit Psycopg and

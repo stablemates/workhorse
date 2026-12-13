@@ -568,13 +568,14 @@ public sealed partial class Worker
                         startedAt = Monotonic.Now();
                         rows = await Sql.RowsAsync(
                                 connection,
-                                SqlCatalogue.ClaimManyV2,
+                                _claimHandlerVersions is null ? SqlCatalogue.ClaimManyV2 : SqlCatalogue.ClaimManyV3,
                                 [
                                     Parameters.Text(queue),
                                     Parameters.Text(WorkerId),
                                     Parameters.Integer(limit - claimed.Count),
                                     Parameters.Integer(_leaseMs),
                                     Parameters.TextArray(ClaimTaskTypes()),
+                                    .. ClaimVersionParameters(),
                                 ],
                                 CancellationToken.None)
                             .ConfigureAwait(false);

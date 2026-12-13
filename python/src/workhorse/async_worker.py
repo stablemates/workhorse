@@ -64,7 +64,13 @@ from .types import (
     _NoInput,
     _WorkerCheckpoint,
 )
-from .worker import Worker, _CheckedExecutor, _reject_unknown_options
+from .worker import (
+    BatchHandler as _BatchHandler,
+    Handler as _Handler,
+    Worker,
+    _CheckedExecutor,
+    _reject_unknown_options,
+)
 
 AsyncHandler = Callable[[Any, AsyncHandlerContext], Awaitable[Json]]
 AsyncBatchHandler = Callable[
@@ -670,6 +676,15 @@ class AsyncWorker:
         return self._inner.concurrency
 
     def handle(self, type: str, handler: AsyncHandler) -> AsyncWorker:
+        self._inner.handle(type, self._adapt_handler(handler))
+        return self
+
+    def handle_versioned(self, type: str, version: str, handler: AsyncHandler) -> AsyncWorker:
+        """Run unpinned tasks of this type and tasks pinned to this exact version."""
+        self._inner.handle_versioned(type, version, self._adapt_handler(handler))
+        return self
+
+    def _adapt_handler(self, handler: AsyncHandler) -> _Handler:
         def invoke(payload: Any, context: HandlerContext) -> Json:
             loop = self._require_loop()
             async_context = _AsyncContextAdapter(context, loop, self._threads).context()
@@ -677,8 +692,7 @@ class AsyncWorker:
                 _call_on_loop(lambda: handler(payload, async_context)), loop
             ).result()
 
-        self._inner.handle(type, invoke)
-        return self
+        return invoke
 
     def handle_batch(
         self,
@@ -688,6 +702,31 @@ class AsyncWorker:
         max_size: int,
         linger_ms: int,
     ) -> AsyncWorker:
+        self._inner.handle_batch(
+            type, self._adapt_batch_handler(handler), max_size=max_size, linger_ms=linger_ms
+        )
+        return self
+
+    def handle_batch_versioned(
+        self,
+        type: str,
+        version: str,
+        handler: AsyncBatchHandler,
+        *,
+        max_size: int,
+        linger_ms: int,
+    ) -> AsyncWorker:
+        """Batch unpinned tasks of this type and tasks pinned to this exact version."""
+        self._inner.handle_batch_versioned(
+            type,
+            version,
+            self._adapt_batch_handler(handler),
+            max_size=max_size,
+            linger_ms=linger_ms,
+        )
+        return self
+
+    def _adapt_batch_handler(self, handler: AsyncBatchHandler) -> _BatchHandler:
         def invoke(items: Sequence[BatchHandlerItem]) -> Sequence[BatchHandlerOutcome]:
             loop = self._require_loop()
             async_items = tuple(
@@ -697,8 +736,7 @@ class AsyncWorker:
                 _call_on_loop(lambda: handler(async_items)), loop
             ).result()
 
-        self._inner.handle_batch(type, invoke, max_size=max_size, linger_ms=linger_ms)
-        return self
+        return invoke
 
     async def run_once(self) -> bool:
         self._start_run()

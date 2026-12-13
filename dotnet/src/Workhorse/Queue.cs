@@ -159,10 +159,12 @@ public sealed partial class Queue
         using var span = QueueTelemetry.StartEnqueue(requests, _shared.DefaultQueue, static request => request.Options.Queue, static request => request.TaskType);
         try
         {
+            var statement = requests.Any(request => request.Options.HandlerVersion is not null)
+                ? SqlCatalogue.EnqueueManyV2 : SqlCatalogue.EnqueueManyV1;
             var rows = await SubmitAsync(
                 call,
                 requests,
-                document => Sql.RowsAsync(call.Connection, SqlCatalogue.EnqueueManyV1, [Parameters.Json(document)], cancellationToken),
+                document => Sql.RowsAsync(call.Connection, statement, [Parameters.Json(document)], cancellationToken),
                 cancellationToken).ConfigureAwait(false);
             var results = EnqueueResults(rows, requests);
             QueueTelemetry.Enqueued(span, results);
@@ -204,6 +206,7 @@ public sealed partial class Queue
         var builder = new TaskGroupBuilder();
         build(builder);
         var pending = Prepare(builder.Requests, "task group");
+        RejectGroupVersions(pending);
         SerializeRequests(pending);
         return RunAsync(call => CreateGroupAsync(call, entries, callbacks.Name, pending, true, cancellationToken), cancellationToken);
     }
@@ -367,6 +370,11 @@ public sealed partial class Queue
                 continue;
             }
 
+            if (request.Options?.HandlerVersion is not null)
+            {
+                throw new ArgumentException("Task group callbacks cannot use handlerVersion", nameof(callbacks));
+            }
+
             if (request.Options is { Idempotency: not null } or { Debounce: not null } or { Throttle: not null })
             {
                 throw new ArgumentException("task group callbacks cannot use enqueue idempotency, debounce, or throttle", nameof(callbacks));
@@ -413,8 +421,17 @@ public sealed partial class Queue
         return Values.Write(document);
     }
 
+    private static void RejectGroupVersions(IReadOnlyList<Pending> requests)
+    {
+        if (requests.Any(request => request.Options.HandlerVersion is not null))
+        {
+            throw new ArgumentException("Task group members cannot use handlerVersion", nameof(requests));
+        }
+    }
+
     private static void ValidateGroupAdd(IReadOnlyList<Pending> requests)
     {
+        RejectGroupVersions(requests);
         if (requests.Count > SqlCatalogue.MaxEnqueueBatchSize)
         {
             throw new ArgumentException($"a task group add accepts at most {SqlCatalogue.MaxEnqueueBatchSize} tasks", nameof(requests));
@@ -1075,6 +1092,11 @@ public sealed partial class Queue
         }
 
         var input = TaskInput(request.TaskType, request.Payload, options.Queue, options.Priority ?? 0, options.ConcurrencyKey, options.MaxAttempts, options.RetryPolicy);
+        if (options.HandlerVersion is { } version)
+        {
+            input["handlerVersion"] = RequireHandlerVersion(version);
+        }
+
         var keyed = options.Idempotency is not null || options.Debounce is not null || options.Throttle is not null;
         if (options.RunAt is not null || !keyed)
         {
@@ -1143,6 +1165,11 @@ public sealed partial class Queue
 
     private static void ValidateOptions(EnqueueOptions options)
     {
+        if (options.HandlerVersion is not null && (options.Debounce is not null || options.Throttle is not null))
+        {
+            throw new ArgumentException("cannot combine handlerVersion with debounce or throttle");
+        }
+
         var keyed = (options.Idempotency is null ? 0 : 1) + (options.Debounce is null ? 0 : 1) + (options.Throttle is null ? 0 : 1);
         if (keyed > 1)
         {
@@ -1445,6 +1472,14 @@ public sealed partial class Queue
         string.IsNullOrEmpty(value)
             ? throw new ArgumentException($"{label} must be a non-empty String")
             : Utf16.Require(value, label);
+
+    internal static string RequireHandlerVersion(string version)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+        return version.Contains('\0')
+            ? throw new ArgumentException("handlerVersion cannot contain NUL", nameof(version))
+            : RequiredBytes(version, MaxNameBytes, "handlerVersion");
+    }
 
     private static string RequiredBytes(string? value, int maximum, string label)
     {

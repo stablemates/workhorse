@@ -25,6 +25,7 @@ const registry = {
   P1008: ["the task group does not accept tasks"],
   P1009: ["a task group accepts at most 100000 member tasks"],
   P1010: ["enqueue idempotency returned a task that is not a member of the task group"],
+  P1019: ["claim requires a matching handler version"],
 } as const;
 
 describe("Workhorse SQLSTATE registry", () => {
@@ -52,16 +53,19 @@ describe("Workhorse SQLSTATE registry", () => {
     ).toEqual(registry);
   });
 
-  it("copies the DETAIL of every P1001 to P1010 raise into HINT", async () => {
+  it("copies the DETAIL of each structured error into HINT", async () => {
     const schema = await readFile(path.join(repository, "sql", "schema", "current.sql"), "utf8");
     // Npgsql hides DETAIL by default, so the .NET SDK reads the same JSON from HINT (ADR 0107).
-    // P1004 carries no DETAIL. Every other raise passes one variable to both fields.
+    // P1004 and P1019 carry no DETAIL. Every other raise passes one variable to both fields.
     const raises = [...schema.matchAll(/ERRCODE\s*=\s*'(P\d{4})'[^;]*;/g)];
-    const leaseLost = raises.filter(([, code]) => code === "P1004").map(([statement]) => statement);
-    const diagnosed = raises.filter(([, code]) => code !== "P1004").map(([statement]) => statement);
-    expect(leaseLost).toHaveLength(4);
+    const plain = raises.filter(([, code]) => code === "P1004" || code === "P1019");
+    const diagnosed = raises
+      .filter((raise) => !plain.includes(raise))
+      .map(([statement]) => statement);
+    expect(plain.filter(([, code]) => code === "P1004")).toHaveLength(4);
+    expect(plain.filter(([, code]) => code === "P1019")).toHaveLength(1);
     expect(diagnosed).toHaveLength(20);
-    expect(leaseLost.filter((statement) => /DETAIL|HINT/.test(statement))).toEqual([]);
+    expect(plain.filter(([statement]) => /DETAIL|HINT/.test(statement))).toEqual([]);
     expect(
       diagnosed.filter(
         (statement) => !/DETAIL = v_diagnostic,\s*HINT = v_diagnostic;$/.test(statement),

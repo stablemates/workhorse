@@ -9,6 +9,7 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -93,6 +94,102 @@ class NameSizeLimitTest {
     assertEquals(256, AT_THE_LIMIT.getBytes(StandardCharsets.UTF_8).length);
     assertEquals(257, PAST_THE_LIMIT.getBytes(StandardCharsets.UTF_8).length);
     assertEquals(255, PAST_THE_LIMIT.codePointCount(0, PAST_THE_LIMIT.length()));
+  }
+
+  @Test
+  void handlerVersionsUseUtf8BytesAndCannotChangeOnReplacement() {
+    Worker.Builder builder = Worker.builder(refusingDataSource());
+    Handler<String> handler = (context, value) -> value;
+    for (String invalid : List.of("", "a\0b", "\ud800", PAST_THE_LIMIT)) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> EnqueueOptions.builder().handlerVersion(invalid).build());
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> builder.handleVersioned("work", invalid, String.class, handler));
+    }
+    EnqueueOptions pinned = EnqueueOptions.builder().handlerVersion(AT_THE_LIMIT).build();
+    assertEquals(AT_THE_LIMIT, pinned.toBuilder().build().handlerVersion());
+    assertEquals(EnqueueOptions.defaults(), pinned.toBuilder().handlerVersion(null).build());
+    builder.handleVersioned("work", AT_THE_LIMIT, String.class, handler);
+    BatchOptions batch = new BatchOptions(1, Duration.ZERO);
+    builder.handleBatchVersioned("work", AT_THE_LIMIT, String.class, batch, items -> List.of());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.handleVersioned("work", "other", String.class, handler));
+    assertThrows(
+        IllegalArgumentException.class, () -> builder.handle("work", String.class, handler));
+    builder.handle("legacy", String.class, handler);
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            builder.handleBatchVersioned("legacy", "v1", String.class, batch, items -> List.of()));
+  }
+
+  @Test
+  void aWorkerCountsDistinctVersionedTypesAcrossSingleAndBatchHandlers() {
+    Worker.Builder builder = Worker.builder(refusingDataSource());
+    Handler<String> handler = (context, value) -> value;
+    BatchOptions batch = new BatchOptions(1, Duration.ZERO);
+    builder.handle("legacy", String.class, handler);
+    for (int index = 1; index < 100; index++) {
+      builder.handleVersioned("type-" + index, "v1", String.class, handler);
+    }
+    builder.handleBatchVersioned("last", "v1", String.class, batch, items -> List.of());
+    builder.handleVersioned("last", "v1", String.class, handler);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.handleVersioned("extra", "v1", String.class, handler));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> builder.handleBatchVersioned("extra", "v1", String.class, batch, items -> List.of()));
+    builder.handle("extra", String.class, handler);
+  }
+
+  @Test
+  void unsupportedRequestsRefuseHandlerVersionsBeforeAnyStatement() {
+    EnqueueOptions options = EnqueueOptions.builder().handlerVersion("v1").build();
+    EnqueueRequest request = EnqueueRequest.of("work", null, options);
+    Duration window = Duration.ofSeconds(1);
+    for (EnqueueOptions invalid :
+        List.of(
+            options.toBuilder().debounce(new Debounce("key", window)).build(),
+            options.toBuilder().throttle(new Throttle("key", window)).build())) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> queue.enqueueMany(List.of(request, EnqueueRequest.of("work", null, invalid))));
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.createTaskGroup(new TaskGroupCallbacks(request, null, null)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.taskGroup(TaskGroupCallbacks.none(), group -> group.add(List.of(request))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.addToTaskGroup(UUID.randomUUID(), List.of(request)));
+    ClaimedTask parent =
+        new ClaimedTask(
+            UUID.randomUUID(),
+            "default",
+            "parent",
+            0,
+            null,
+            null,
+            null,
+            false,
+            null,
+            1,
+            1,
+            null,
+            null,
+            null,
+            null,
+            1,
+            null);
+    assertThrows(
+        IllegalArgumentException.class, () -> queue.checkChildRequest(parent, "work", options));
+    assertEquals(0, statements.get());
   }
 
   @Test

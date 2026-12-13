@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 123;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 124;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 127;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 127;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -21,8 +21,14 @@ pub const CANCEL_V1: &str = r#"SELECT status, state, current_attempt, requested_
 /// `claim_many_v2` (protocol)
 pub const CLAIM_MANY_V2: &str = r#"SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])"#;
 
+/// `claim_many_v3` (protocol)
+pub const CLAIM_MANY_V3: &str = r#"SELECT * FROM workhorse.claim_many_v3($1::text, $2::text, $3::integer, $4::integer, $5::text[], $6::jsonb)"#;
+
 /// `complete_many_and_claim_v2` (protocol)
 pub const COMPLETE_MANY_AND_CLAIM_V2: &str = r#"SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])"#;
+
+/// `complete_many_and_claim_v3` (protocol)
+pub const COMPLETE_MANY_AND_CLAIM_V3: &str = r#"SELECT * FROM workhorse.complete_many_and_claim_v3($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[], $9::jsonb)"#;
 
 /// `claim_v1` (protocol)
 pub const CLAIM_V1: &str = r#"SELECT * FROM workhorse.claim_v1($1::text, $2::text, $3::integer)"#;
@@ -62,6 +68,9 @@ pub const DEREGISTER_WORKER_V2: &str =
 
 /// `enqueue_many_v1` (protocol)
 pub const ENQUEUE_MANY_V1: &str = r#"SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal"#;
+
+/// `enqueue_many_v2` (protocol)
+pub const ENQUEUE_MANY_V2: &str = r#"SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal"#;
 
 /// `expire_owned_telemetry_v1` (protocol)
 pub const EXPIRE_OWNED_TELEMETRY_V1: &str =

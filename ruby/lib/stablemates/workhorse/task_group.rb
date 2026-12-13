@@ -147,6 +147,8 @@ module Stablemates
           requests.length > SqlCatalogue::MAX_ENQUEUE_BATCH_SIZE
         raise ArgumentError, "a task group add cannot use debounce or throttle" if
           requests.any? { |request| request.debounce || request.throttle }
+        raise ArgumentError, "task group members cannot specify a handler version" if
+          requests.any? { |request| !request.handler_version.nil? }
       end
 
       def group_id(value) = Values.task_id(value, "task group ID")

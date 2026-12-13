@@ -16,12 +16,12 @@ module Stablemates
     EnqueueRequest = Data.define(
       :task_type, :payload, :queue, :priority, :concurrency_key, :budget, :run_at, :deadline,
       :execution_timeout, :max_attempts, :retry_policy, :tags, :idempotency, :debounce, :throttle,
-      :dependencies, :budget_cost
+      :dependencies, :budget_cost, :handler_version
     ) do
       def initialize(task_type:, payload:, queue: nil, priority: nil, concurrency_key: nil, budget: nil,
         run_at: nil, deadline: nil, execution_timeout: nil, max_attempts: nil,
         retry_policy: nil, tags: nil, idempotency: nil, debounce: nil, throttle: nil,
-        dependencies: nil, budget_cost: nil)
+        dependencies: nil, budget_cost: nil, handler_version: nil)
         super
       end
     end
@@ -173,6 +173,14 @@ module Stablemates
       private_constant :UUID
 
       module_function
+
+      def handler_version(value)
+        valid = value.is_a?(String) && (value.ascii_only? || value.encoding == Encoding::UTF_8) &&
+          value.valid_encoding? && value.bytesize.between?(1, 256) && !value.include?("\0")
+        raise ArgumentError, "handler version must be a String of 1 to 256 UTF-8 bytes without NUL" unless valid
+
+        value.dup.freeze
+      end
 
       # A JSON document for a +jsonb+ parameter. Refuses every value that is not a JSON type.
       def json(value, label = "value")

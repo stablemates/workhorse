@@ -63,6 +63,11 @@ same worker object. An operator pause applies to one instance.
 An optional label that an application gives a worker for display. Several workers can have the
 same name. A name does not identify a lease owner or select a worker for an operator action.
 
+**Handler version**:
+An optional name that a producer stores on a task at enqueue. Only a handler that registers the
+same version for that task type can claim the task. The version cannot change. It identifies
+handler code, not a payload contract or a worker instance.
+
 **Checkpoint**:
 A named piece of handler code whose result Workhorse stores for its task, so a later run of that
 task returns the stored result instead of running the code again.

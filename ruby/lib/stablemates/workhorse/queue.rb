@@ -94,7 +94,11 @@ module Stablemates
         raise ArgumentError, "enqueue batch exceeds the shared limit" if
           requests.length > SqlCatalogue::MAX_ENQUEUE_BATCH_SIZE
 
-        rows = submit_requests(requests) { |document| @executor.rows(SqlCatalogue::ENQUEUE_MANY_V1, [document]) }
+        rows = submit_requests(requests) do |document|
+          versioned = requests.any? { |request| !request.handler_version.nil? }
+          statement = versioned ? SqlCatalogue::ENQUEUE_MANY_V2 : SqlCatalogue::ENQUEUE_MANY_V1
+          @executor.rows(statement, [document])
+        end
         enqueue_results(rows, requests)
       end
 
@@ -413,6 +417,7 @@ module Stablemates
       # The request and the input of a child, without its contract stamp.
       def child_input(parent, task_type, payload, options, stored_queue)
         request = PositionalRequest.build(task_type, payload, **options)
+        raise ArgumentError, "child tasks cannot specify a handler version" unless request.handler_version.nil?
         if request.idempotency || request.debounce || request.throttle || request.dependencies
           raise ArgumentError, "Child tasks cannot use coalescing or dependency enqueue options"
         end
@@ -480,6 +485,7 @@ module Stablemates
         callbacks.each do |kind, request|
           next if request.nil?
           raise ArgumentError, "#{kind} must be an EnqueueRequest or nil" unless request.is_a?(EnqueueRequest)
+          raise ArgumentError, "task group callbacks cannot specify a handler version" unless request.handler_version.nil?
           if request.idempotency || request.debounce || request.throttle
             raise ArgumentError, "task group callbacks cannot use enqueue idempotency, debounce, or throttle"
           end
@@ -545,6 +551,7 @@ module Stablemates
         end
         Values.check_json(request.payload, "payload")
         input = task_input(request)
+        input["handlerVersion"] = Values.handler_version(request.handler_version) unless request.handler_version.nil?
         keyed = request.idempotency || request.debounce || request.throttle
         input["runAt"] = Values.timestamp(request.run_at || now, "run at") if request.run_at || !keyed
         input["deadline"] = request.deadline && Values.timestamp(request.deadline, "deadline")
@@ -579,6 +586,9 @@ module Stablemates
       def validate_options(request)
         keyed = [request.idempotency, request.debounce, request.throttle].compact
         raise ArgumentError, "cannot combine idempotency, debounce, or throttle" if keyed.length > 1
+        if !request.handler_version.nil? && (request.debounce || request.throttle)
+          raise ArgumentError, "cannot combine a handler version with debounce or throttle"
+        end
         if request.debounce && request.run_at
           raise ArgumentError, "debounced enqueue uses its PostgreSQL-owned window instead of run at"
         end
@@ -673,6 +683,9 @@ module Stablemates
 
       def schedule_document(definition)
         task = definition.task
+        if task.respond_to?(:handler_version) && !task.handler_version.nil?
+          raise ArgumentError, "scheduled tasks cannot specify a handler version"
+        end
         raise ArgumentError, "task must be a ScheduledTask" unless task.is_a?(ScheduledTask)
 
         Values.check_json(task.payload, "payload")

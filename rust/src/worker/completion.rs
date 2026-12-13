@@ -1,4 +1,4 @@
-//! Batches the fast-tier completions that finish together into one `complete_many_and_claim_v2`
+//! Batches the fast-tier completions that finish together into one `complete_many_and_claim`
 //! statement per queue, cohort, and list of claimed task types (ADR 0076, rule 12).
 //!
 //! Each completion may also claim successors for its cohort. The statement claims the sum of
@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{lock, millis_i32, sql, ClaimedTask, Inner, RunGate};
+use super::{lock, millis_i32, sql, ClaimFilter, ClaimedTask, Inner, RunGate};
 use crate::fenced_write::fenced_rows;
 use crate::queue::BoundedPool;
 use crate::Error;
@@ -42,7 +42,7 @@ pub(super) struct Batcher {
 
 /// The queue, the cohort, the run, and the claimed task types of a batch. A statement claims for
 /// one list of task types, so two completions that read different lists do not share one.
-type BatchKey = (String, usize, RunKey, Vec<String>);
+type BatchKey = (String, usize, RunKey, ClaimFilter);
 
 /// The gate of the run that submitted a batch, and its completions.
 type Batch = (Option<Arc<RunGate>>, Vec<Entry>);
@@ -67,7 +67,7 @@ impl Inner {
         };
         let gate = self.run_gate();
         let run = gate.as_ref().map_or(0, |gate| Arc::as_ptr(gate) as usize);
-        let key = (task.queue.clone(), cohort, run, self.claim_task_types());
+        let key = (task.queue.clone(), cohort, run, self.claim_filter());
         let first = {
             let mut pending = lock(&self.completions.pending);
             let (_, entries) = pending.entry(key.clone()).or_insert_with(|| (gate, Vec::new()));
@@ -93,7 +93,7 @@ impl Inner {
     async fn flush(
         &self,
         queue: &str,
-        task_types: &[String],
+        filter: &ClaimFilter,
         gate: Option<&RunGate>,
         entries: Vec<Entry>,
     ) {
@@ -115,7 +115,7 @@ impl Inner {
         futures_util::future::join_all(
             chunks
                 .into_iter()
-                .map(|(chunk, limit)| self.flush_chunk(queue, task_types, gate, chunk, limit)),
+                .map(|(chunk, limit)| self.flush_chunk(queue, filter, gate, chunk, limit)),
         )
         .await;
     }
@@ -123,7 +123,7 @@ impl Inner {
     async fn flush_chunk(
         &self,
         queue: &str,
-        task_types: &[String],
+        filter: &ClaimFilter,
         gate: Option<&RunGate>,
         mut chunk: Vec<Entry>,
         limit: usize,
@@ -132,7 +132,7 @@ impl Inner {
         chunk.sort_unstable_by_key(|entry| entry.id);
         // The fused claim gives up a lock wait before it can deadlock (SM-934). If PostgreSQL
         // still rolls the chunk back as a deadlock victim, fenced_rows sends it again.
-        match self.send_chunk(queue, task_types, gate, &chunk, limit).await {
+        match self.send_chunk(queue, filter, gate, &chunk, limit).await {
             Ok((accepted, claimed)) => {
                 let mut claimed = claimed.into_iter();
                 for entry in chunk {
@@ -151,7 +151,7 @@ impl Inner {
     async fn send_chunk(
         &self,
         queue: &str,
-        task_types: &[String],
+        filter: &ClaimFilter,
         gate: Option<&RunGate>,
         chunk: &[Entry],
         limit: usize,
@@ -160,7 +160,7 @@ impl Inner {
         let fences: Vec<i64> = chunk.iter().map(|entry| entry.fence).collect();
         let results: Vec<Value> = chunk.iter().map(|entry| entry.result.clone()).collect();
         let sent_at = Instant::now();
-        let statement = (queue, ids.as_slice(), fences.as_slice(), results.as_slice(), task_types);
+        let statement = (queue, ids.as_slice(), fences.as_slice(), results.as_slice(), filter);
         // Only an attempt that can claim asks the gate, and it asks the gate of the run that
         // submitted the batch, after its checkout. A completion that waited while the heartbeat
         // connection went, or while its run ended, then settles and claims nothing (ADR 0071,
@@ -200,18 +200,19 @@ impl Inner {
         Ok((accepted, claimed))
     }
 
-    /// Sends `complete_many_and_claim_v2` for one chunk through `executor`, claiming up to `limit`
-    /// tasks of `task_types`.
-    async fn send_completions(
+    /// Claims up to `limit` matching tasks and settles the chunk, if any.
+    pub(super) async fn send_completions(
         &self,
         executor: &BoundedPool<'_>,
-        (queue, ids, fences, results, task_types): (&str, &[Uuid], &[i64], &[Value], &[String]),
+        (queue, ids, fences, results, filter): (&str, &[Uuid], &[i64], &[Value], &ClaimFilter),
         limit: usize,
     ) -> Result<Vec<tokio_postgres::Row>, Error> {
+        let statement =
+            filter.statement(sql::COMPLETE_MANY_AND_CLAIM_V2, sql::COMPLETE_MANY_AND_CLAIM_V3);
         fenced_rows(
             executor,
-            sql::COMPLETE_MANY_AND_CLAIM_V2,
-            &[
+            if ids.is_empty() { self.claim_statement(statement) } else { statement },
+            &filter.parameters(&[
                 &self.worker_id,
                 &ids,
                 &fences,
@@ -219,8 +220,7 @@ impl Inner {
                 &queue,
                 &(limit as i32),
                 &millis_i32(self.options.lease_duration),
-                &task_types,
-            ],
+            ]),
         )
         .await
     }

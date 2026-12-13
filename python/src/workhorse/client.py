@@ -41,7 +41,11 @@ from ._protocol import (
     serialize_request as _serialize_request,
     serialize_schedules as _serialize_schedules,
 )
-from ._statements import MAX_BATCH_SIZE as _MAX_BATCH_SIZE, STATEMENTS as _STATEMENTS
+from ._statements import (
+    MAX_BATCH_SIZE as _MAX_BATCH_SIZE,
+    STATEMENTS as _STATEMENTS,
+    DriverStatement as _DriverStatement,
+)
 from ._task_groups import (
     ADD as _ADD_TASK_GROUP_MEMBERS,
     CREATE as _CREATE_TASK_GROUP,
@@ -177,7 +181,7 @@ class Queue:
             raise ValueError(f"enqueue_many accepts at most {_MAX_BATCH_SIZE} requests")
         return self._submit_requests(
             requests,
-            lambda encoded, _values: self._executor.rows(_STATEMENTS.enqueue_many, (encoded,)),
+            lambda encoded, values: self._executor.rows(_enqueue_statement(values), (encoded,)),
         )
 
     def _submit_requests(
@@ -618,7 +622,7 @@ class AsyncQueue:
             raise ValueError(f"enqueue_many accepts at most {_MAX_BATCH_SIZE} requests")
         return await self._submit_requests(
             requests,
-            lambda encoded, _values: self._executor.rows(_STATEMENTS.enqueue_many, (encoded,)),
+            lambda encoded, values: self._executor.rows(_enqueue_statement(values), (encoded,)),
         )
 
     async def _submit_requests(
@@ -1039,6 +1043,12 @@ def _cancel_result(row: _Row, task_id: str) -> CancelResult:
 
 
 _CONTRACT_POLICY_CHANGED = "contract policy changed again while retrying enqueue"
+
+
+def _enqueue_statement(values: Sequence[Mapping[str, Json]]) -> _DriverStatement:
+    if any("handlerVersion" in value for value in values):
+        return _STATEMENTS.enqueue_many_versioned
+    return _STATEMENTS.enqueue_many
 
 
 def _serialize_batch(

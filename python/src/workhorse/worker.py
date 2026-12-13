@@ -82,6 +82,7 @@ from ._pool_hub import (
 from ._protocol import (
     MAX_NAME_BYTES as _MAX_NAME_BYTES,
     _check_name_size,
+    check_handler_version as _check_handler_version,
     check_queue_name as _check_queue_name,
     serialize_child_request as _serialize_child_request,
 )
@@ -1829,6 +1830,7 @@ class Worker:
             self._executor if type(self._executor) is _PooledSyncExecutor else None
         )
         self._handlers: dict[str, Handler] = {}
+        self._handler_versions: dict[str, str] = {}
         self.queues = unique_queues
         self.queue = unique_queues[0]
         if worker_name is not None:
@@ -2348,7 +2350,24 @@ class Worker:
         return status
 
     def handle(self, type: str, handler: Handler) -> Worker:
-        self._handlers[type] = handler
+        return self._handle(type, handler, None)
+
+    def handle_versioned(self, type: str, version: str, handler: Handler) -> Worker:
+        """Run unpinned tasks of this type and tasks pinned to this exact version."""
+        return self._handle(type, handler, _check_handler_version(version))
+
+    def _register_handler(self, type: str, handler: Handler, version: str | None) -> None:
+        with self._state_lock:
+            if type in self._handlers and self._handler_versions.get(type) != version:
+                raise ValueError(f"cannot change the handler version for {type!r}")
+            if version is not None and type not in self._handler_versions:
+                if len(self._handler_versions) >= 100:
+                    raise ValueError("a worker can register at most 100 versioned task types")
+                self._handler_versions[type] = version
+            self._handlers[type] = handler
+
+    def _handle(self, type: str, handler: Handler, version: str | None) -> Worker:
+        self._register_handler(type, handler, version)
         self._log_sink.emit(
             "DEBUG",
             "workhorse.handler.registered",
@@ -2384,6 +2403,30 @@ class Worker:
         *,
         max_size: int,
         linger_ms: int,
+    ) -> Worker:
+        return self._handle_batch(type, handler, max_size, linger_ms, None)
+
+    def handle_batch_versioned(
+        self,
+        type: str,
+        version: str,
+        handler: BatchHandler,
+        *,
+        max_size: int,
+        linger_ms: int,
+    ) -> Worker:
+        """Batch unpinned tasks of this type and tasks pinned to this exact version."""
+        return self._handle_batch(
+            type, handler, max_size, linger_ms, _check_handler_version(version)
+        )
+
+    def _handle_batch(
+        self,
+        type: str,
+        handler: BatchHandler,
+        max_size: int,
+        linger_ms: int,
+        version: str | None,
     ) -> Worker:
         if isinstance(max_size, bool) or not isinstance(max_size, int) or not 1 <= max_size <= 100:
             raise ValueError("max_size must be an integer between 1 and 100")
@@ -2582,7 +2625,7 @@ class Worker:
                         dispatch(batch)
             return member.result.result()
 
-        self._handlers[type] = batch_member_handler
+        self._register_handler(type, batch_member_handler, version)
         self._log_sink.emit(
             "DEBUG",
             "workhorse.handler.registered",
@@ -3332,14 +3375,15 @@ class Worker:
                     # a slow read cannot make a task that the claim just leased look expired.
                     leased_at = monotonic()
                     with self._statement_watch.watch("claim"):
+                        statement, filters = self._claim_filter(fused=False)
                         rows = self._claim_executor(generation).rows(
-                            _STATEMENTS.claim_many,
+                            statement,
                             (
                                 queue_name,
                                 self.worker_id,
                                 limit - len(claimed),
                                 self.lease_ms,
-                                self._claim_task_types(),
+                                *filters,
                             ),
                         )
                 claimed_tasks = tuple(_claimed_task(row, queue_name) for row in rows)
@@ -3397,9 +3441,10 @@ class Worker:
         sent_at = monotonic()
         try:
             with self._statement_watch.watch("claim"):
+                statement, filters = self._claim_filter(fused=True)
                 rows = _fenced_write_rows(
                     self._claim_executor(generation),
-                    _STATEMENTS.complete_many_and_claim,
+                    statement,
                     (
                         self.worker_id,
                         [],
@@ -3408,7 +3453,7 @@ class Worker:
                         queue_name,
                         fast_limit,
                         self.lease_ms,
-                        self._claim_task_types(),
+                        *filters,
                     ),
                 )
         except Exception as error:
@@ -3423,6 +3468,20 @@ class Worker:
             self._fast_tier_queues.add(queue_name)
             self._fast_task_ids.update(str(row["task_id"]) for row in claimed)
         return claimed, sent_at
+
+    def _claim_filter(self, *, fused: bool) -> tuple[_DriverStatement, tuple[object, ...]]:
+        with self._state_lock:
+            types = self._claim_task_types()
+            if not self._handler_versions:
+                statement = _STATEMENTS.complete_many_and_claim if fused else _STATEMENTS.claim_many
+                return statement, (types,)
+            versions = self._handler_versions.copy()
+        statement = (
+            _STATEMENTS.complete_many_and_claim_versioned
+            if fused
+            else _STATEMENTS.claim_many_versioned
+        )
+        return statement, (types, json.dumps(versions, separators=(",", ":")))
 
     def _claim_task_types(self) -> list[str]:
         """Return the task types that each claim of this worker names (SM-2085).
@@ -3663,6 +3722,7 @@ class Worker:
         task types.
         """
         chunk.sort(key=lambda pending: pending.task.id)
+        statement, filters = self._claim_filter(fused=True)
         parameters = (
             self.worker_id,
             [pending.task.id for pending in chunk],
@@ -3671,7 +3731,7 @@ class Worker:
             queue_name,
             claim_limit,
             self.lease_ms,
-            self._claim_task_types(),
+            *filters,
         )
         sent_at = monotonic()
         # The claim limit each attempt sent. A completion that waited behind another batch, or
@@ -3689,7 +3749,7 @@ class Worker:
         try:
             # A send that only completes claims nothing, so only a send that claims is watched.
             with self._statement_watch.watch("claim") if claim_limit > 0 else nullcontext():
-                rows = _fenced_write_rows(executor, _STATEMENTS.complete_many_and_claim, parameters)
+                rows = _fenced_write_rows(executor, statement, parameters)
         except Exception as error:
             if not isinstance(_translate_database_error(error), FastTierUnsupportedError):
                 raise

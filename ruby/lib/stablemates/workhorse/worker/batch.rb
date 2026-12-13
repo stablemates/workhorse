@@ -16,6 +16,14 @@ module Stablemates
       # <tt>{status: :succeeded, result: value}</tt> or <tt>{status: :failed, error: exception}</tt>.
       # Every task still holds its own lease and settles on its own. A second call replaces the first.
       def handle_batch(task_type, max_size:, linger:, &handler)
+        register_batch_handler(task_type, handler, max_size, linger, nil)
+      end
+
+      def handle_batch_versioned(task_type, version, max_size:, linger:, &handler)
+        register_batch_handler(task_type, handler, max_size, linger, Values.handler_version(version))
+      end
+
+      def register_batch_handler(task_type, handler, max_size, linger, version)
         raise ArgumentError, "handle_batch requires a block" if handler.nil?
         raise ArgumentError, "max_size must be an integer between 1 and 100" unless
           max_size.is_a?(Integer) && max_size.between?(1, 100)
@@ -23,13 +31,13 @@ module Stablemates
 
         linger_ms = Values.milliseconds(linger, "linger", 0..60_000)
         coordinator = BatchCoordinator.new(self, task_type, handler, max_size, linger_ms)
-        register_handler(task_type, proc { |payload, context| coordinator.run(payload, context) })
-        @batch_coordinators[task_type] = coordinator
+        register_handler(task_type, proc { |payload, context| coordinator.run(payload, context) }, version, coordinator)
         log(:debug, "workhorse.handler.registered", "Batch task handler registered",
           "workhorse.task.type" => task_type, "workhorse.handler.batch.max_size" => max_size,
           "workhorse.handler.batch.linger_ms" => linger_ms)
         self
       end
+      private :register_batch_handler
 
       # Whether the worker stops and every task of +task_type+ it admitted from +queue+ has
       # reached the coordinator, as the Set +entered+ records. No later member can join a batch then.

@@ -2993,7 +2993,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 124,
+                "schemaVersion": 127,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -5583,6 +5583,137 @@
                 "sameWake": true,
                 "empty": true
               }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "handler-version-routing",
+    "steps": [
+      {
+        "id": "use-fast-queue",
+        "sql": "SELECT workhorse.set_queue_tier_v1($1, $2, $3, $4) AS tier",
+        "parameters": ["route-fast", "fast", "protocol", "route"],
+        "expect": {
+          "rows": [
+            {
+              "tier": "fast"
+            }
+          ]
+        }
+      },
+      {
+        "id": "pin-on-both-tiers",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal",
+        "parameters": [
+          [
+            {
+              "queue": "route-full",
+              "type": "ship",
+              "handlerVersion": "release-β",
+              "payload": null
+            },
+            {
+              "queue": "route-fast",
+              "type": "ship",
+              "handlerVersion": "release-β",
+              "payload": null
+            }
+          ]
+        ],
+        "expect": {
+          "rows": [
+            {
+              "outcome": "accepted"
+            },
+            {
+              "outcome": "accepted"
+            }
+          ]
+        }
+      },
+      {
+        "id": "legacy-skips-full",
+        "sql": "SELECT task_type FROM workhorse.claim_many_v2($1, 'legacy', 1, 30000, '{ship}')",
+        "parameters": ["route-full"],
+        "expect": {
+          "rows": []
+        }
+      },
+      {
+        "id": "incompatible-skips-full",
+        "sql": "SELECT task_type FROM workhorse.claim_many_v3($1, 'new', 1, 30000, '{ship}', $2::jsonb)",
+        "parameters": [
+          "route-full",
+          {
+            "ship": "release-B"
+          }
+        ],
+        "expect": {
+          "rows": []
+        }
+      },
+      {
+        "id": "legacy-skips-fast",
+        "sql": "SELECT task_type FROM workhorse.claim_many_v2($1, 'legacy', 1, 30000, '{ship}')",
+        "parameters": ["route-fast"],
+        "expect": {
+          "rows": []
+        }
+      },
+      {
+        "id": "incompatible-skips-fast",
+        "sql": "SELECT task_type FROM workhorse.claim_many_v3($1, 'new', 1, 30000, '{ship}', $2::jsonb)",
+        "parameters": [
+          "route-fast",
+          {
+            "ship": "release-B"
+          }
+        ],
+        "expect": {
+          "rows": []
+        }
+      },
+      {
+        "id": "exact-match-full",
+        "sql": "SELECT task_type FROM workhorse.claim_many_v3($1, 'new', 1, 30000, '{ship}', $2::jsonb)",
+        "parameters": [
+          "route-full",
+          {
+            "ship": "release-β"
+          }
+        ],
+        "expect": {
+          "rows": [
+            {
+              "task_type": "ship"
+            }
+          ]
+        }
+      },
+      {
+        "id": "legacy-refill-skips-fast",
+        "sql": "SELECT task_type FROM workhorse.complete_many_and_claim_v2('legacy', '{}', '{}', '{}', $1, 1, 30000, NULL) WHERE task_id IS NOT NULL",
+        "parameters": ["route-fast"],
+        "expect": {
+          "rows": []
+        }
+      },
+      {
+        "id": "exact-match-refill-fast",
+        "sql": "SELECT task_type FROM workhorse.complete_many_and_claim_v3('new', '{}', '{}', '{}', $1, 1, 30000, '{ship}', $2::jsonb)",
+        "parameters": [
+          "route-fast",
+          {
+            "ship": "release-β"
+          }
+        ],
+        "expect": {
+          "rows": [
+            {
+              "task_type": "ship"
             }
           ]
         }

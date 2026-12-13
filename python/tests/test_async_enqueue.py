@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 
 import pytest
@@ -121,6 +122,16 @@ async def test_asyncpg_uses_native_parameters_without_owning_the_transaction() -
     assert result == "asyncpg"
     assert "$1::jsonb" in connection.calls[1][0]
     assert len(connection.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_asyncpg_sends_the_versioned_enqueue_statement() -> None:
+    connection = AsyncpgConnection()
+    queue = AsyncQueue.from_asyncpg(connection)
+    await queue.enqueue("ship", {}, EnqueueOptions(handler_version="v1"))
+    statement, parameters = connection.calls[-1]
+    assert "workhorse.enqueue_many_v2($1::jsonb)" in statement
+    assert json.loads(str(parameters[0]))[0]["handlerVersion"] == "v1"
 
 
 @pytest.mark.asyncio

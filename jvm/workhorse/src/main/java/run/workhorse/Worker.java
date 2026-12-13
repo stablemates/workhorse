@@ -198,6 +198,8 @@ public final class Worker implements AutoCloseable {
    */
   private final String[] claimTaskTypes;
 
+  private final @Nullable String claimHandlerVersions;
+
   private final Map<String, BatchCoordinator> coordinators;
   private final Heartbeat heartbeat;
 
@@ -468,9 +470,13 @@ public final class Worker implements AutoCloseable {
     Map<String, Registration> registered = new LinkedHashMap<>(builder.handlers);
     this.handlers = Map.copyOf(registered);
     this.claimTaskTypes = new TreeMap<>(handlers).keySet().toArray(String[]::new);
+    Map<String, String> versions = new TreeMap<>();
     Map<String, BatchCoordinator> batches = new HashMap<>();
     for (Map.Entry<String, Registration> entry : handlers.entrySet()) {
       Registration registration = entry.getValue();
+      if (registration.version != null) {
+        versions.put(entry.getKey(), registration.version);
+      }
       BatchOptions options = registration.batchOptions;
       BatchHandler<?> batchHandler = registration.batchHandler;
       if (options != null && batchHandler != null) {
@@ -481,6 +487,7 @@ public final class Worker implements AutoCloseable {
             entry.getKey(), new BatchCoordinator(this, entry.getKey(), options, batchHandler));
       }
     }
+    this.claimHandlerVersions = versions.isEmpty() ? null : Json.write(versions);
     this.coordinators = Map.copyOf(batches);
     // In the order of registration, as the TypeScript worker writes each record when the
     // application registers the handler. The log format gate compares this order.
@@ -2029,12 +2036,15 @@ public final class Worker implements AutoCloseable {
                   sentAt.set(System.nanoTime());
                   return Sql.rows(
                       connection,
-                      SqlCatalogue.CLAIM_MANY_V2,
-                      name,
-                      workerId,
-                      Integer.toString(limit),
-                      Long.toString(leaseMs),
-                      claimTaskTypes);
+                      claimHandlerVersions == null
+                          ? SqlCatalogue.CLAIM_MANY_V2
+                          : SqlCatalogue.CLAIM_MANY_V3,
+                      claimParameters(
+                          name,
+                          workerId,
+                          Integer.toString(limit),
+                          Long.toString(leaseMs),
+                          claimTaskTypes));
                 });
       } finally {
         watch.run();
@@ -2048,6 +2058,21 @@ public final class Worker implements AutoCloseable {
     telemetry.claimed(
         name, startedAt, tasks.stream().map(task -> task.task).toList(), fast == null);
     logClaimed(tasks);
+  }
+
+  private SqlCatalogue.Statement fusedClaimStatement() {
+    return claimHandlerVersions == null
+        ? SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2
+        : SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V3;
+  }
+
+  private @Nullable Object[] claimParameters(@Nullable Object... parameters) {
+    if (claimHandlerVersions == null) {
+      return parameters;
+    }
+    @Nullable Object[] versioned = Arrays.copyOf(parameters, parameters.length + 1);
+    versioned[parameters.length] = claimHandlerVersions;
+    return versioned;
   }
 
   /** The tier read of a task that a fast-tier statement claimed. */
@@ -2127,23 +2152,22 @@ public final class Worker implements AutoCloseable {
               connection ->
                   Sql.fencedRows(
                       connection,
-                      SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2,
+                      fusedClaimStatement(),
                       () -> {
                         if (!permit.admit()) {
                           withdrawn.set(true);
                           return null;
                         }
                         sentAt.set(System.nanoTime());
-                        return new @Nullable Object[] {
-                          workerId,
-                          new String[0],
-                          new String[0],
-                          new String[0],
-                          name,
-                          Integer.toString(claimLimit),
-                          Long.toString(leaseMs),
-                          claimTaskTypes
-                        };
+                        return claimParameters(
+                            workerId,
+                            new String[0],
+                            new String[0],
+                            new String[0],
+                            name,
+                            Integer.toString(claimLimit),
+                            Long.toString(leaseMs),
+                            claimTaskTypes);
                       }));
     } catch (FastTierUnsupportedException fullTier) {
       markFullTier(name, probeAt);
@@ -3169,7 +3193,8 @@ public final class Worker implements AutoCloseable {
       Type payloadType,
       @Nullable Handler<?> handler,
       @Nullable BatchOptions batchOptions,
-      @Nullable BatchHandler<?> batchHandler) {}
+      @Nullable BatchHandler<?> batchHandler,
+      @Nullable String version) {}
 
   /**
    * Gives a claimed task a slot and a handler thread. The caller holds {@link #stateLock}, so the
@@ -4103,7 +4128,7 @@ public final class Worker implements AutoCloseable {
               connection ->
                   Sql.fencedRows(
                       connection,
-                      SqlCatalogue.COMPLETE_MANY_AND_CLAIM_V2,
+                      fusedClaimStatement(),
                       () -> {
                         int limit = 0;
                         for (PendingCompletion member : chunk) {
@@ -4113,16 +4138,15 @@ public final class Worker implements AutoCloseable {
                           }
                         }
                         sentLimit.set(limit);
-                        return new @Nullable Object[] {
-                          workerId,
-                          Sql.textArray(ids),
-                          Sql.textArray(fences),
-                          Sql.textArray(results),
-                          queueName,
-                          Integer.toString(limit),
-                          Long.toString(leaseMs),
-                          claimTaskTypes
-                        };
+                        return claimParameters(
+                            workerId,
+                            Sql.textArray(ids),
+                            Sql.textArray(fences),
+                            Sql.textArray(results),
+                            queueName,
+                            Integer.toString(limit),
+                            Long.toString(leaseMs),
+                            claimTaskTypes);
                       }));
     } catch (FastTierUnsupportedException fullTier) {
       markFullTier(queueName, sentAt);
@@ -5404,6 +5428,7 @@ public final class Worker implements AutoCloseable {
     private WorkhorseTelemetry telemetry = WorkhorseTelemetry.global();
     private @Nullable Integer cohorts;
     private final Map<String, Registration> handlers = new LinkedHashMap<>();
+    private int versionedTypeCount;
 
     private Builder(DataSource dataSource) {
       this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
@@ -5621,31 +5646,64 @@ public final class Worker implements AutoCloseable {
     }
 
     /**
-     * Registers the handler of {@code taskType}. A second registration replaces the first. A
+     * Registers the handler of {@code taskType}. A replacement must keep the same version. A
      * claimed task with no handler goes back to its queue for another worker.
      */
     public <P extends @Nullable Object> Builder handle(
         String taskType, Class<P> payloadType, Handler<P> handler) {
-      if (taskType.isEmpty()) {
-        throw new IllegalArgumentException("taskType must be a non-empty String");
-      }
-      handlers.put(
+      return registerHandler(taskType, null, payloadType, handler);
+    }
+
+    /** Handles tasks with no required version or with exactly this version. */
+    public <P extends @Nullable Object> Builder handleVersioned(
+        String taskType, String version, Class<P> payloadType, Handler<P> handler) {
+      return registerHandler(
+          taskType, EnqueueOptions.requireHandlerVersion(version), payloadType, handler);
+    }
+
+    private Builder registerHandler(
+        String taskType, @Nullable String version, Type payloadType, Handler<?> handler) {
+      return register(
           taskType,
           new Registration(
               Objects.requireNonNull(payloadType, "payloadType"),
               Objects.requireNonNull(handler, "handler"),
               null,
-              null));
-      return this;
+              null,
+              version));
     }
 
     /** Registers a handler under its own task type and payload type. */
     public <P extends @Nullable Object> Builder handle(TaskHandler<P> handler) {
-      String taskType = handler.taskType();
+      return registerHandler(handler.taskType(), null, handler.payloadType(), handler);
+    }
+
+    /** Registers a handler under its own task type for this version and unpinned tasks. */
+    public <P extends @Nullable Object> Builder handleVersioned(
+        String version, TaskHandler<P> handler) {
+      return registerHandler(
+          handler.taskType(),
+          EnqueueOptions.requireHandlerVersion(version),
+          handler.payloadType(),
+          handler);
+    }
+
+    private Builder register(String taskType, Registration registration) {
       if (taskType.isEmpty()) {
         throw new IllegalArgumentException("taskType must be a non-empty String");
       }
-      handlers.put(taskType, new Registration(handler.payloadType(), handler, null, null));
+      Registration existing = handlers.get(taskType);
+      if (existing != null && !Objects.equals(existing.version, registration.version)) {
+        throw new IllegalArgumentException(
+            "A replacement handler must keep the same handlerVersion");
+      }
+      if (existing == null && registration.version != null) {
+        if (versionedTypeCount >= 100) {
+          throw new IllegalArgumentException("A worker accepts at most 100 versioned task types");
+        }
+        versionedTypeCount++;
+      }
+      handlers.put(taskType, registration);
       return this;
     }
 
@@ -5654,7 +5712,7 @@ public final class Worker implements AutoCloseable {
      * options.linger()} for others of its queue, and at most {@code options.maxSize()} run in one
      * call. Once the worker stops, a batch waits only for tasks it already claimed. Every task
      * still holds its own lease and settles on its own. A second registration replaces the first,
-     * whether it is a batch handler or a handler.
+     * whether it is a batch handler or a handler, and must keep the same version.
      */
     public <P extends @Nullable Object> Builder handleBatch(
         String taskType, Class<P> payloadType, BatchOptions options, BatchHandler<P> handler) {
@@ -5670,17 +5728,44 @@ public final class Worker implements AutoCloseable {
      */
     public <P extends @Nullable Object> Builder handleBatch(
         String taskType, Type payloadType, BatchOptions options, BatchHandler<P> handler) {
-      if (taskType.isEmpty()) {
-        throw new IllegalArgumentException("taskType must be a non-empty String");
-      }
-      handlers.put(
+      return registerBatch(taskType, null, payloadType, options, handler);
+    }
+
+    /** Handles a batch of tasks with no required version or with exactly this version. */
+    public <P extends @Nullable Object> Builder handleBatchVersioned(
+        String taskType,
+        String version,
+        Class<P> payloadType,
+        BatchOptions options,
+        BatchHandler<P> handler) {
+      return handleBatchVersioned(taskType, version, (Type) payloadType, options, handler);
+    }
+
+    /** Handles a versioned batch and decodes each payload with its type arguments. */
+    public <P extends @Nullable Object> Builder handleBatchVersioned(
+        String taskType,
+        String version,
+        Type payloadType,
+        BatchOptions options,
+        BatchHandler<P> handler) {
+      return registerBatch(
+          taskType, EnqueueOptions.requireHandlerVersion(version), payloadType, options, handler);
+    }
+
+    private Builder registerBatch(
+        String taskType,
+        @Nullable String version,
+        Type payloadType,
+        BatchOptions options,
+        BatchHandler<?> handler) {
+      return register(
           taskType,
           new Registration(
               Objects.requireNonNull(payloadType, "payloadType"),
               null,
               Objects.requireNonNull(options, "options"),
-              Objects.requireNonNull(handler, "handler")));
-      return this;
+              Objects.requireNonNull(handler, "handler"),
+              version));
     }
 
     /**

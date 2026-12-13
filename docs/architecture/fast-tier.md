@@ -152,13 +152,17 @@ has no separate scheduled state and no promotion pass.
 
 #### Indexes
 
-Three partial indexes serve the three scans:
+The general ready index remains available during an upgrade. Claims use the partial indexes
+for tasks without a version and for each matching handler route:
 
-| Index                                  | Key                                                  | Predicate                                       | Serves                                                 |
-| -------------------------------------- | ---------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------ |
-| `fast_task_runtime_ready_idx`          | `(queue_name, priority DESC, run_at, sequence)`      | `state = 'ready'`                               | The claim                                              |
-| `fast_task_runtime_active_due_idx`     | `least(expires_at, attempt_timeout_at, deadline_at)` | `state = 'active'`                              | Recovery of every overdue active row in one range scan |
-| `fast_task_runtime_ready_deadline_idx` | `(deadline_at)`                                      | `state = 'ready'` and `deadline_at IS NOT NULL` | Ready-row deadline recovery                            |
+| Index                                     | Key                                                            | Predicate                                       | Serves                                                 |
+| ----------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------ |
+| `fast_task_runtime_ready_idx`             | `(queue_name, priority DESC, run_at, sequence)`                | `state = 'ready'`                               | All ready rows                                         |
+| `fast_task_runtime_unversioned_ready_idx` | `(queue_name, priority DESC, run_at, sequence)`                | Ready without a route                           | Claims without a version                               |
+| `fast_task_runtime_versioned_ready_idx`   | `(queue_name, handler_route, priority DESC, run_at, sequence)` | Ready with a route                              | Claims for a matching route                            |
+| `fast_task_runtime_handler_backlog_idx`   | `(queue_name, task_id)`                                        | `handler_route IS NOT NULL`                     | Handler version backlog                                |
+| `fast_task_runtime_active_due_idx`        | `least(expires_at, attempt_timeout_at, deadline_at)`           | `state = 'active'`                              | Recovery of every overdue active row in one range scan |
+| `fast_task_runtime_ready_deadline_idx`    | `(deadline_at)`                                                | `state = 'ready'` and `deadline_at IS NOT NULL` | Ready-row deadline recovery                            |
 
 #### What the tier does not keep
 
@@ -314,10 +318,10 @@ full-tier batch does.
 
 ### Fast claim
 
-`claim_many_v2` and `complete_many_and_claim_v2` claim through `fast_claim_v2(p_queue_name,
-p_worker_id, p_limit, p_lease_ms, p_record_claims, p_task_types)` when the queue is fast-tier.
-`claim_one_v1` and `fast_claim_v1` call it with a null `p_task_types`. A paused queue claims nothing.
-[Task-type filter](lifecycle.md#task-type-filter) gives the read of a claim with a list.
+`claim_many_v3` and `complete_many_and_claim_v3` claim through `fast_claim_v3(p_queue_name,
+p_worker_id, p_limit, p_lease_ms, p_record_claims, p_task_types, p_handler_versions)` on the fast tier.
+The v2 calls pass no version map. The v1 calls also pass no type list. Neither can claim a task
+that requires a version. A paused queue claims nothing. See [Task-type filter](lifecycle.md#task-type-filter).
 
 The claim selects ready rows whose `run_at` has arrived and whose deadline has not passed,
 in `priority DESC,
@@ -326,7 +330,7 @@ It sets `expires_at` from the lease and `attempt_timeout_at` from `execution_tim
 
 The timeout restarts on every claim, because the tier keeps no execution budget.
 
-`fast_claim_v2` selects one of two statements. Thus a queue that does not record claims pays for no
+`fast_claim_v3` selects one of two statements. Thus a queue that does not record claims pays for no
 `task_event` write.
 
 #### Lock waits and deadlock avoidance
@@ -345,7 +349,7 @@ deadlock occurs in these steps:
 
 In that cycle, PostgreSQL rolled one statement back with SQLSTATE `40P01` (SM-934).
 
-`fast_claim_v2` therefore guards its claim:
+`fast_claim_v3` therefore guards its claim:
 
 - It runs with `SET lock_timeout = '50ms'`.
 - It runs its claim inside a PL/pgSQL `BEGIN ... EXCEPTION WHEN lock_not_available` block.
@@ -356,7 +360,8 @@ In that cycle, PostgreSQL rolled one statement back with SQLSTATE `40P01` (SM-93
 - The claim collects its rows into an array before it returns any, because a set-returning function
   cannot withdraw a row it has returned.
 
-In `complete_many_and_claim_v2` the completion is outside that block and still commits.
+In `complete_many_and_claim_v3` the completion is outside that block and still commits on a lock timeout.
+In contrast, a stale claim that fails with `P1019` rolls back the whole statement, including the completion.
 
 The timeout is far below the PostgreSQL default `deadlock_timeout` of 1 s. Thus the claim leaves
 the cycle before the deadlock detector runs. If the `deadlock_timeout` of a server is below 50 ms,
@@ -525,7 +530,8 @@ p_limit, p_lease_ms, p_task_types)` completes up to 100 tasks and claims up to `
 one fast-tier queue in one round trip. The claim takes only the task types that `p_task_types`
 names, and a null list names every type
 ([Task-type filter](lifecycle.md#task-type-filter)). `complete_many_and_claim_v1` is this function with a null
-list.
+list. Both call `complete_many_and_claim_v3` without a version map. Its final parameter,
+`p_handler_versions`, selects compatible versions for the new claims, not for the completions.
 
 | Parameter    | Range                                  |
 | ------------ | -------------------------------------- |

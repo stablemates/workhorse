@@ -48,7 +48,7 @@ export type TaskGroupMemberOutcome = "succeeded" | "failed" | "canceled";
 
 /**
  * The callbacks of a task group. Each one is an ordinary enqueue request without enqueue
- * idempotency, debounce, or throttle. A callback can be on any queue, the fast tier included.
+ * idempotency, debounce, throttle, or a handler version. A callback can use either tier.
  */
 export interface TaskGroupCallbacks {
   /** Runs when every member task is finished. */
@@ -398,6 +398,14 @@ function validateRequestCount(requests: readonly EnqueueRequest[]): void {
   }
 }
 
+function encodeMembers(requests: readonly EnqueueRequest[]): EncodedEnqueueRequest[] {
+  const encoded = encodeEnqueueRequests(requests);
+  if (encoded.some(({ request }) => request.options?.handlerVersion !== undefined)) {
+    throw new TypeError("Task group members cannot use handlerVersion");
+  }
+  return encoded;
+}
+
 // A task group checks every request of an add before its first statement. Thus an invalid option
 // of a later request is refused before a contract read or a membership read.
 function validateAddedRequests(requests: readonly EnqueueRequest[]): void {
@@ -485,7 +493,7 @@ export class TaskGroupsModule extends QueueModule {
    */
   encodeAdd(requests: readonly EnqueueRequest[]): EncodedEnqueueRequest[] {
     validateAddedRequests(requests);
-    return encodeEnqueueRequests(requests);
+    return encodeMembers(requests);
   }
 
   async create(
@@ -519,7 +527,7 @@ export class TaskGroupsModule extends QueueModule {
     // The options are checked after the build, so a build sees the same refusals as before.
     validateEnqueueRequests(requests);
     validateCallbacks(options);
-    const encodedRequests = encodeEnqueueRequests(requests);
+    const encodedRequests = encodeMembers(requests);
     const group = { callbacks: encodeCallbacks(options), name: groupName(options) };
     await beforeCreate();
     return this.createWith(group, encodedRequests, true, transaction);

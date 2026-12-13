@@ -55,6 +55,7 @@ describe("schema plan", () => {
     expect(plan.steps.map((step) => step.file)).toEqual(SCHEMA_MIGRATIONS.map((step) => step.file));
     for (const step of SCHEMA_MIGRATIONS) {
       const body = await read(`sql/migrations/${step.file}`);
+      expect(body).not.toMatch(/^SET LOCAL lock_timeout\s*=/im);
       const rendered = plan.steps.find((candidate) => candidate.file === step.file)!.queries;
       const sent = rendered.map((query) =>
         query.replace(

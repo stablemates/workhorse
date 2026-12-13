@@ -264,8 +264,8 @@ class Stablemates::Workhorse::EnqueueIdempotencyConflictError
 
 class Stablemates::Workhorse::EnqueueRequest
   superclass Data
-  members task_type, payload, queue, priority, concurrency_key, budget, run_at, deadline, execution_timeout, max_attempts, retry_policy, tags, idempotency, debounce, throttle, dependencies, budget_cost
-  def initialize(task_type:, payload:, queue: nil, priority: nil, concurrency_key: nil, budget: nil, run_at: nil, deadline: nil, execution_timeout: nil, max_attempts: nil, retry_policy: nil, tags: nil, idempotency: nil, debounce: nil, throttle: nil, dependencies: nil, budget_cost: nil)
+  members task_type, payload, queue, priority, concurrency_key, budget, run_at, deadline, execution_timeout, max_attempts, retry_policy, tags, idempotency, debounce, throttle, dependencies, budget_cost, handler_version
+  def initialize(task_type:, payload:, queue: nil, priority: nil, concurrency_key: nil, budget: nil, run_at: nil, deadline: nil, execution_timeout: nil, max_attempts: nil, retry_policy: nil, tags: nil, idempotency: nil, debounce: nil, throttle: nil, dependencies: nil, budget_cost: nil, handler_version: nil)
 
 class Stablemates::Workhorse::EnqueueResult
   superclass Data
@@ -603,6 +603,8 @@ class Stablemates::Workhorse::Worker
   def concurrency
   def handle(task_type, &handler)
   def handle_batch(task_type, max_size:, linger:, &handler)
+  def handle_batch_versioned(task_type, version, max_size:, linger:, &handler)
+  def handle_versioned(task_type, version, &handler)
   def pause
   def paused?
   def queues

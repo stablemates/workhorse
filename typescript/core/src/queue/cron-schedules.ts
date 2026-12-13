@@ -75,6 +75,9 @@ export class CronSchedulesModule extends QueueModule {
    */
   encodeSchedules(definitions: readonly ScheduleDefinition[]): EncodedSchedule[] {
     for (const definition of definitions) {
+      if ("handlerVersion" in definition.task && definition.task.handlerVersion !== undefined) {
+        throw new TypeError("Scheduled tasks cannot use handlerVersion");
+      }
       checkTaskType(definition.task.type);
       checkQueueName(definition.task.queue);
       maxAttemptsValue(definition.task.maxAttempts);

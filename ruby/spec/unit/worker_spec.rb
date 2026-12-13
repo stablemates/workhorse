@@ -288,6 +288,32 @@ RSpec.describe W::Worker do
       .to eq(["{a,b}", "{a,b,c}"])
   end
 
+  it "keeps each handler version fixed across single and batch registration" do
+    version = +"v1"
+    subject = worker.handle_versioned("b", version) { nil }
+    version.replace("v2")
+    subject.handle_batch_versioned("b", "v1", max_size: 1, linger: 0) { [] }
+    subject.handle("a") { nil }
+    expect { subject.handle_versioned("a", "v1") { nil } }.to raise_error(ArgumentError, /handler version/)
+    expect { subject.handle_versioned("b", "v2") { nil } }.to raise_error(ArgumentError, /handler version/)
+    expect { subject.handle("b") { nil } }.to raise_error(ArgumentError, /handler version/)
+    expect { subject.handle_batch_versioned("c", "é" * 129, max_size: 1, linger: 0) { [] } }
+      .to raise_error(ArgumentError, /handler version/)
+    subject.run_once
+    claims = pool.statements.select { |sql, _| sql == W::SqlCatalogue::COMPLETE_MANY_AND_CLAIM_V3 }
+    expect(claims.size).to eq(1)
+    expect(claims.first.last.last(2)).to eq(["{a,b}", '{"b":"v1"}'])
+  end
+
+  it "counts only distinct versioned task types toward the worker limit" do
+    subject = worker.handle("plain") { nil }
+    100.times { |index| subject.handle_versioned("type-#{index}", "v1") { nil } }
+    subject.handle_batch_versioned("type-0", "v1", max_size: 1, linger: 0) { [] }
+    expect { subject.handle_batch_versioned("extra", "v1", max_size: 1, linger: 0) { [] } }
+      .to raise_error(ArgumentError, /100 versioned task types/)
+    subject.handle("extra") { nil }
+  end
+
   it "claims nothing while paused and resumes claiming" do
     subject = worker
     subject.pause

@@ -384,6 +384,7 @@ Workhorse.EnqueueOptions: public int? MaxAttempts { get; init; }
 Workhorse.EnqueueOptions: public int? Priority { get; init; }
 Workhorse.EnqueueOptions: public string? Budget { get; init; }
 Workhorse.EnqueueOptions: public string? ConcurrencyKey { get; init; }
+Workhorse.EnqueueOptions: public string? HandlerVersion { get; init; }
 Workhorse.EnqueueOptions: public string? Queue { get; init; }
 
 public enum Workhorse.EnqueueOutcome
@@ -1128,6 +1129,11 @@ Workhorse.Worker: public void Handle<TPayload>(Workhorse.ITaskHandler<TPayload> 
 Workhorse.Worker: public void Handle<TPayload>(string taskType, System.Func<Workhorse.HandlerContext, TPayload, System.Threading.Tasks.Task> handler)
 Workhorse.Worker: public void HandleBatch<TPayload>(Workhorse.IBatchHandler<TPayload> handler, Workhorse.BatchOptions options)
 Workhorse.Worker: public void HandleBatch<TPayload>(string taskType, Workhorse.BatchOptions options, System.Func<System.Collections.Generic.IReadOnlyList<Workhorse.BatchHandlerItem<TPayload>>, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Workhorse.BatchHandlerOutcome>>> handler)
+Workhorse.Worker: public void HandleBatchVersioned<TPayload>(string taskType, string version, Workhorse.BatchOptions options, System.Func<System.Collections.Generic.IReadOnlyList<Workhorse.BatchHandlerItem<TPayload>>, System.Threading.CancellationToken, System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Workhorse.BatchHandlerOutcome>>> handler)
+Workhorse.Worker: public void HandleBatchVersioned<TPayload>(string version, Workhorse.IBatchHandler<TPayload> handler, Workhorse.BatchOptions options)
+Workhorse.Worker: public void HandleVersioned<TPayload, TResult>(string taskType, string version, System.Func<Workhorse.HandlerContext, TPayload, System.Threading.Tasks.Task<TResult>> handler)
+Workhorse.Worker: public void HandleVersioned<TPayload>(string taskType, string version, System.Func<Workhorse.HandlerContext, TPayload, System.Threading.Tasks.Task> handler)
+Workhorse.Worker: public void HandleVersioned<TPayload>(string version, Workhorse.ITaskHandler<TPayload> handler)
 Workhorse.Worker: public void Pause()
 Workhorse.Worker: public void Resume()
 

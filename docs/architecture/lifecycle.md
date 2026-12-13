@@ -1051,7 +1051,7 @@ No transaction stays open while user code runs.
 
 #### Claim clock
 
-`claim_policy_batch_v2` reads `clock_timestamp()` two times in each claim round, including a
+`claim_policy_batch_v3` reads `clock_timestamp()` two times in each claim round, including a
 full-tier claim from `claim_one_v1`:
 
 1. Admission reads the clock after its advisory locks. The active-lease count, the deadline filter of
@@ -1206,7 +1206,7 @@ those locks, which can block.
 
 | Policy                | Selection                                                                                                                                                                                                                                                                                        |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| No concurrency policy | Selects the strict-priority head through `task_runtime_ready_idx`.                                                                                                                                                                                                                               |
+| No concurrency policy | Selects the first compatible ready rows in strict priority order.                                                                                                                                                                                                                                |
 | Concurrency policy    | Counts only unexpired active rows through a partial index of the active rows of the queue and stops when its held shards are full. A per-key count uses `task_runtime_active_queue_key_expiry_idx`. The queue count can use it or `task_runtime_active_queue_shard_idx`, as the planner chooses. |
 | Rate policy           | Refills the held shards from PostgreSQL time and returns null when they hold no whole token.                                                                                                                                                                                                     |
 
@@ -1262,7 +1262,7 @@ A release below the limit has a similar count. See [Count cost](#count-cost).
 
 #### Budgets
 
-If the first 100 ready rows of the queue name budgets, `claim_policy_batch_v2` also takes one
+If the first 100 compatible ready rows name budgets, `claim_policy_batch_v3` also takes one
 exclusive advisory lock for each budget name. It takes them in name order, before it reads the
 clock. See [`budget`](data-model.md#budget-and-budget_bucket).
 
@@ -1277,9 +1277,9 @@ with claims. They do not consume concurrency capacity.
 
 #### Key limits and the policy window
 
-If concurrency-key or rate-key limits apply, `claim_policy_batch_v2` inspects at most the first 100
+If concurrency-key or rate-key limits apply, `claim_policy_batch_v3` inspects at most the first 100
 ready rows. It orders them by priority descending, FIFO sequence, and task identity. A claim with a
-task-type list inspects the first 100 rows of the listed types among the first 1,000 ready rows
+task-type list inspects the first 100 rows of the listed types among the first 1,000 ready rows with a compatible route
 ([Task-type filter](#task-type-filter)). In this section, "the first 100 ready rows" means that
 window. It selects the
 earliest candidate whose queue-scoped key has concurrency capacity and a rate token.
@@ -1292,7 +1292,7 @@ earliest candidate whose queue-scoped key has concurrency capacity and a rate to
 - If the claim reads the full window and admits nothing, it returns null. The Worker then enters
   its normal bounded empty-claim wait, not a claim loop.
 
-That window reads without locking. `claim_policy_batch_v2` takes a row lock, with
+That window reads without locking. `claim_policy_batch_v3` takes a row lock, with
 `FOR NO KEY UPDATE SKIP LOCKED`, only on the candidates that it admits. Thus, if a claim admits
 nothing, another claim can lock every row that it read.
 
@@ -1309,7 +1309,9 @@ records.
 
 #### Batched admission rounds
 
-On every full-tier queue, `claim_many_v2` admits the batch as a set through `claim_policy_batch_v2`.
+On every full-tier queue, `claim_many_v3` admits the batch as a set through `claim_policy_batch_v3`.
+Each v2 function calls its v3 function without a version map. Only an admitted task with a budget
+gets [claim budget evidence](dashboard.md#claim-budget) in its `claimed` event.
 Before schema version 41, a queue with no concurrency or rate-limit policy row called `claim_one_v1`
 once per task. That repeated the policy locks, the budget sample, and the key-bucket prune for every
 start (SM-948).
@@ -1319,7 +1321,7 @@ it then computes the shard count and a home shard, `pg_backend_pid() % shards`. 
 `admission_shard` rows do not match that count, it calls `rebalance_admission_shards_v1` and holds
 every shard. The batch then runs rounds. Each round:
 
-1. Locks the budgets that the first 100 ready rows name, in name order. Only a first round that did
+1. Locks the budgets that the first 100 compatible ready rows name, in name order. Only a first round that did
    not rebalance waits for each lock. Any other round uses `pg_try_advisory_xact_lock` and skips a
    budget that it cannot lock. A queue with no ready row that names a budget skips this sample.
 2. In the first round, takes the first shard lock that it can get at once, starting at the home
@@ -1381,7 +1383,7 @@ claim round.
 
 #### Plan caching
 
-The declarations of `claim_many_v2` and `claim_policy_batch_v2` include
+The declarations of `claim_many_v3` and `claim_policy_batch_v3` include
 `SET plan_cache_mode = force_generic_plan`. Their statements over the batch arrays have a
 pessimistic generic row estimate. Thus, under the default mode, PL/pgSQL planned them again on every
 call. That planning doubled the latency of a limit-1 policy claim. Every such claim holds a shard
@@ -3759,12 +3761,15 @@ list.
 3. The worker runs it. The `order.ship-v2` task stays `ready` at its first attempt, with no
    `claimed` or `released` event.
 
-`claim_policy_batch_v2` and `fast_claim_v2` do the filtered claim on the two tiers. A claim with a
-filter reads the first 1,000 ready rows of the queue in claim order, without a row lock. It uses
-only the rows whose type the list names, and it locks only the rows that it takes. On the full tier,
-that read is `task_runtime_ready_idx` and a primary-key lookup of `task` for each row, because
-`task_runtime` has no task type. On the fast tier, it is `fast_task_runtime_ready_idx`. The budget
-sample and the admission window are the first 100 rows of that read that the list names.
+`claim_many_v3` and `complete_many_and_claim_v3` also take a map of up to 100 types to versions.
+Each key must be in the type list if the list is not null. The map follows the same registration
+rules as the list. A batch that combines completions must not mix maps. `claim_policy_batch_v3`
+and `fast_claim_v3` read the first 1,000 ready rows without a version and the first 1,000 of
+each matching route from separate partial indexes. They merge these rows in claim order and keep
+the first 1,000 without a row lock. Earlier functions pass no map, so they can claim only tasks
+without a version. A claim without a filter or map uses the unversioned index directly.
+The budget sample and admission window use at most 100 rows of the selected types. See
+[ADR 0139](../decisions/0139-route-tasks-by-handler-version.md) for rollout and recovery.
 
 A row that the filter passes over:
 
@@ -3774,13 +3779,12 @@ A row that the filter passes over:
 - changes no bucket of the queue rate, the key rate, or a budget.
 
 The bound of 1,000 rows keeps each claim finite when many ready rows of other types come first. The
-1,000 rows are the first ready rows of the queue in claim order before any other check. Thus a row
+1,000 rows are the first ready rows with a compatible route before the other checks. Thus a row
 whose deadline passed, a row whose execution budget is over, and a fast-tier row whose `run_at` is
 still in the future also count. The claim then passes over such a row, and the lock rechecks the
-state, `run_at`, and deadline of the row that it takes. A claim reads at most 1,000 entries of the
-ready index for each read. If a ready row of a full-tier queue names a budget, the budget sample of
-a round reads the same head before the pick reads it. Thus such a round reads at most 2,000
-entries. The pick must read the rows after the budget locks and the clock sample, so it does not
+state, `run_at`, and deadline of the row that it takes. If a ready row of a full-tier queue names
+a budget, the budget sample of a round reads the same set of routes before the pick reads it.
+The pick must read the rows after the budget locks and the clock sample, so it does not
 use the rows of the sample. If 1,000 or more such rows or rows of other types come before the first
 row that the list names, the claim returns no task, and the worker starts its empty wait. It reaches the row after some of the rows before it leave the ready
 state. No index on the task type is added, because each write of a ready row would pay for it.

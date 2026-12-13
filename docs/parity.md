@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 124. It owns one question: which language can use which capability today. What each
+version 127. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -132,6 +132,7 @@ telemetry, and graceful shutdown.
 | Fused refill gives the other queues of a worker a claim     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Unhandled task type released to its queue                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Claim only the task types that the worker has handlers for  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Route a task to a handler version                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Heartbeats, lease recovery, fenced ownership                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Cooperative cancellation delivery                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Notification-assisted dispatch with polling                 | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -156,11 +157,12 @@ telemetry, and graceful shutdown.
 
 The `workhorse-kotlin` module reaches every cell of the JVM column through the core. Its suspend
 handlers, its worker DSL, and its suspend wrappers call the `workhorse` artifact and add no protocol
-behavior. The Spring Boot starter reaches every Client, Worker, and Operator cell through the
-`Queue` and `Admin` beans and the `Worker` that it builds.
+behavior. Except for handler version registration, the Spring Boot starter reaches every Client,
+Worker, and Operator cell through the `Queue` and `Admin` beans and the `Worker` that it builds.
 
-`Workhorse.Hosting` reaches every Client and Worker cell of the .NET column through the services it
-registers: the `Queue`, the `Admin`, and the hosted `Worker`. A .NET `Worker` installs no signal
+Except for handler version registration, `Workhorse.Hosting` reaches every Client and Worker cell
+of the .NET column through the services it registers: the `Queue`, the `Admin`, and the hosted
+`Worker`. A .NET `Worker` installs no signal
 handler. The Generic Host stops it when the process gets a stop signal. The "Graceful stop and
 signal drain" cell cites the test that drains a hosted worker when the host stops.
 
@@ -431,6 +433,50 @@ the race with an ordinary suspension, it can suppress the warning. A confirmed `
 permit decision still counts as a recorded suspension. A lost reply alone does not.
 See [worker log differences](#worker-log-differences) for errors that wrap
 the suspension signal.
+
+## Handler versions
+
+All seven core SDKs support a handler version on an enqueue, on each request of a batch, and on
+single and batch handler registrations. The map of versions follows the [task-type
+filter](architecture/lifecycle.md#task-type-filter). TypeScript, Python, Go, Rust and Ruby take
+the map at each claim. The JVM takes it at build time. .NET fixes it at the first run. A worker
+cannot change the version of a type that it already handles. It can register at most 100 distinct
+versioned types. The errors in the table also apply to a change of version or a registration
+above the limit. An empty map and SQL null both authorize only tasks without a version.
+See [ADR 0139](decisions/0139-route-tasks-by-handler-version.md).
+
+| SDK        | Enqueue option    | Single handler     | Batch handler                       | Invalid version at registration |
+| ---------- | ----------------- | ------------------ | ----------------------------------- | ------------------------------- |
+| TypeScript | `handlerVersion`  | `handleVersioned`  | `handleBatch` with `handlerVersion` | `TypeError`                     |
+| Python     | `handler_version` | `handle_versioned` | `handle_batch_versioned`            | `ValueError`                    |
+| Go         | `HandlerVersion`  | `HandleVersioned`  | `HandleBatchVersioned`              | Panic                           |
+| Rust       | `handler_version` | `handle_versioned` | `handle_batch_versioned`            | Panic                           |
+| Ruby       | `handler_version` | `handle_versioned` | `handle_batch_versioned`            | `ArgumentError`                 |
+| JVM        | `handlerVersion`  | `handleVersioned`  | `handleBatchVersioned`              | `IllegalArgumentException`      |
+| .NET       | `HandlerVersion`  | `HandleVersioned`  | `HandleBatchVersioned`              | `ArgumentException`             |
+
+These differences follow each SDK's registration API. Python includes `AsyncWorker`. Kotlin
+uses the Java worker through `WorkerScope`. The JVM also accepts a handler object through
+`handleVersioned(version, TaskHandler)`. .NET accepts delegates and handler objects. Only
+TypeScript has public manual claim options. Its `handlerVersions` map also applies to a fast
+claim and a completion that claims more tasks. Use the core worker for versioned registrations.
+Automatic registration through Spring Boot, .NET hosting, Active Job or Django Tasks does not
+infer a version. Do not rely on a framework adapter to add one.
+
+Go reports an invalid enqueue option with `ErrInvalidEnqueueOptions`. Rust returns an invalid
+input error. The other SDKs use their argument errors. The JVM checks the version when it builds
+`EnqueueOptions`. The other SDKs check it at enqueue. In Ruby, a version with non-ASCII
+characters must be a UTF-8 string, not a binary string. Error text can differ, including the
+name of an unsupported option or the task type. A schedule type that has no version field
+prevents the option at construction. TypeScript also checks at run time, as do Python and Ruby.
+The SQL protocol uses `handlerVersion` for the field in an idempotency conflict. TypeScript names
+it in its field union. The other SDKs carry the field name as text.
+
+TypeScript checks the map inside the claim span for `Queue.claim` and `Queue.claimMany`.
+An invalid map can end that span before a statement runs. The other SDKs have no manual claim map.
+No SDK adds the handler version to worker log records, spans or metric labels. A skipped task
+does not start an attempt. No handler runs to report a mismatch. Compare the stored versions
+with the handlers that the deployment serves instead.
 
 ## Reporter callback failures
 
@@ -726,7 +772,7 @@ If one of these issues closes without its change, the row with that condition be
 | The `workhorse.claim` span                                 | Go, Rust                                                      | The worker emits no `workhorse.claim` span. It records `workhorse.claim.duration` with `workhorse.claim.result` for each queue probe that PostgreSQL answers, as the next row states. A failed claim statement records no observation. The Go worker then returns the error from `Run`, and the Rust worker writes the warning `task claim failed`.                                                                                                                                                                                                                                                                                                                                                                                                  | A claim span is a root span for each poll, outside the trace of a task. For a probe that PostgreSQL answers, the histogram gives its latency at a lower cost. This row has no condition.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | The unit of a claim observation                            | All seven                                                     | A `workhorse.claim.duration` point and a `workhorse.claim` span cover different work in each SDK ([Claim duration observations](architecture/telemetry.md#claim-duration-observations)). TypeScript records one point for each claim statement that PostgreSQL answers. Its tier read gets no span and no point. A fast claim that a full-tier queue rejects gets a span with `workhorse.queue.tier` `full`, but no point. The other six workers record one point for each queue probe, which can include the tier read, a rejected fast claim, and the full-tier claim. Python, Ruby, the JVM, and .NET put the probe in one span and can set `workhorse.queue.tier` `full` on it ([TypeScript spans](architecture/telemetry.md#typescript-spans)). | Each form follows the claim loop of its SDK. A change alters the number of spans and points that the dashboards of an application count. Thus compare the claim latency of one SDK with its own history, not with another SDK. The tier attribute marks the span that found the full tier in the claim loop of its SDK.                                                                                                                                                                                                                                                                                                  |
 | The `workhorse.complete` span                              | Go, Rust                                                      | The worker emits no `workhorse.complete` span. The handler span covers the settlement, and `workhorse.tasks.completed` counts each accepted completion. The Go and Rust handler spans carry the settled `workhorse.handler.outcome`, which is `succeeded` for an accepted completion.                                                                                                                                                                                                                                                                                                                                                                                                                                                                | The handler span outcome and the counter identify each accepted completion. They do not give the latency of the completion statement or the `workhorse.complete.accepted` attribute. This row has the condition above.                                                                                                                                                                                                                                                                                                                                                                                                   |
-| The `workhorse.complete` span of a fast-tier completion    | TypeScript, Python, Ruby, JVM, .NET                           | TypeScript collects the fast-tier completions of one worker by queue, lease duration, cohort, and task types. It sends them in statements of at most 100 completions and 100 requested tasks. It emits one `workhorse.complete` span for each statement, with `workhorse.queue.name` and `workhorse.complete.batch_size`, so a count of spans is a count of statements. If the statement claims tasks, the span also gets the task attributes of the first claimed task. Python, Ruby, the JVM, and .NET emit one span for each task, around its wait for the shared statement, with `workhorse.complete.accepted`. There, a count of spans is a count of completion attempts, also of rejected ones.                                                | Each form follows the settlement design of its SDK. A change alters the number of spans in the existing traces of an application. `workhorse.tasks.completed` counts each accepted completion in each SDK.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| The `workhorse.complete` span of a fast-tier completion    | TypeScript, Python, Ruby, JVM, .NET                           | TypeScript collects the fast-tier completions of one worker by queue, lease duration, cohort, task types, and handler versions. It sends them in statements of at most 100 completions and 100 requested tasks. It emits one `workhorse.complete` span for each statement, with `workhorse.queue.name` and `workhorse.complete.batch_size`, so a count of spans is a count of statements. If the statement claims tasks, the span also gets the task attributes of the first claimed task. Python, Ruby, the JVM, and .NET emit one span for each task, around its wait for the shared statement, with `workhorse.complete.accepted`. There, a count of spans is a count of completion attempts, also of rejected ones.                              | Each form follows the settlement design of its SDK. A change alters the number of spans in the existing traces of an application. `workhorse.tasks.completed` counts each accepted completion in each SDK.                                                                                                                                                                                                                                                                                                                                                                                                               |
 | The `workhorse.recovery` and `workhorse.maintenance` spans | Go, Rust                                                      | The worker emits no `workhorse.recovery` span and no `workhorse.maintenance` span. It records `workhorse.leases.expired`. It writes the `workhorse.maintenance.completed` log record for a phase that changed rows or returned an error. If a maintenance statement fails before it returns its phases, the worker writes no phase record. The Go worker then returns the error from `Run`. The Rust worker writes the error `maintenance failed; the worker stops`.                                                                                                                                                                                                                                                                                 | In the SDKs that emit these spans, they are outside the trace of a task. The worker starts the maintenance span, and the recovery span is its child. An operator needs the maintenance metrics more than the spans, and SM-2107 added them.                                                                                                                                                                                                                                                                                                                                                                              |
 | The warning of a failed maintenance phase                  | Go                                                            | If a phase of `tick_v1` returns an error, the Go worker writes a warning without an `event.name`: `Maintenance phase failed; the next tick retries it`, with `workhorse.maintenance.phase`, `workhorse.worker.id`, and the SQLSTATE in `db.response.status_code`. If the code is missing or is not five characters of `0`-`9` and `A`-`Z`, the warning has no `db.response.status_code`. It has no error text. The other SDKs write only the `workhorse.maintenance.completed` record for such a phase.                                                                                                                                                                                                                                              | The Go worker had a warning with the error text. [ADR 0131](decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md), section 6.2, keeps the warning and removes the error text, which can hold data of a row.                                                                                                                                                                                                                                                                                                                                                                                       |
 | The coverage of the `workhorse.recovery` span              | TypeScript, Python, Ruby, JVM, .NET                           | On each worker path that emits it, `workhorse.recovery` is a child of a `workhorse.maintenance` span. The TypeScript span of `tick` covers the `tick_v1` statement and the processing of its result. `Queue.recoverExpired` also emits the span, with no maintenance span, and that span gets the three recovery counts but no `workhorse.recovery.skipped`. The Python, Ruby, JVM, and .NET spans stay open through the background routines of the same pass.                                                                                                                                                                                                                                                                                       | The span follows the maintenance pass of its SDK. On a worker path, its attributes come from the `recover` phase of `tick_v1` in each SDK. `Queue.recoverExpired` is a TypeScript queue call, and its statement returns no `skipped_lock`. `workhorse.maintenance.duration` with the phase `recover` gives the duration of recovery itself in each SDK.                                                                                                                                                                                                                                                                  |
@@ -1275,7 +1321,7 @@ remain after [SM-2131](https://linear.app/stablemates/issue/SM-2131).
 | A repeated human wait key with a different result                        | TypeScript and .NET can give 500. The other hosts give 200 with `conflict`.                                                                                                        | The first two hosts use queue methods that throw exceptions. The other five return the SQL status. The rule for `signalTask` does not change `completeHumanWait`.                                                                                                                                                                                                            |
 
 **Claim budget in task detail.** If a task names a claim budget, all hosts return its name and
-cost in `claimBudget`. Only a `ready` task includes `claimBudget.current`. Earlier schemas omit
+cost in `claimBudget`. Only a `ready` task includes `claimBudget.current`. Schema 124 introduced
 `claimBudget`. TypeScript and Python mark both fields as optional. In Go, use
 `DashboardTaskDetailWithClaimBudget` to read them. `DashboardTaskDetail`, `TaskDetailOutput` and
 `DashboardTaskDetailWithPermit` keep their fields so that existing positional literals still compile.

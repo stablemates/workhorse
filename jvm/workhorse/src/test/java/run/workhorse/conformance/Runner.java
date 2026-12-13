@@ -618,6 +618,7 @@ final class Runner {
             case "queue" -> builder.queue((String) value);
             case "priority" -> builder.priority(intValue(value));
             case "concurrencyKey" -> builder.concurrencyKey((String) value);
+            case "handlerVersion" -> builder.handlerVersion((String) value);
             case "budget" -> builder.budget((String) value);
             case "budgetCost" -> builder.budgetCost(intValue(value));
             case "maxAttempts" -> builder.maxAttempts(intValue(value));
@@ -656,11 +657,15 @@ final class Runner {
   }
 
   /**
-   * A request fixture records the JSON request every client sends to {@code enqueue_many_v1}, so
-   * {@code Queue.enqueue} passes only when it sends that call with that request.
+   * Record both entry points because {@code enqueue_many_v1} delegates to {@code enqueue_many_v2}.
    */
   private void runRequests(ScratchDatabase.Extra database, Connection setup) {
-    Outcome interposed = attempt(() -> recordCalls(setup, "enqueue_many_v1"));
+    Outcome interposed =
+        attempt(
+            () -> {
+              recordCalls(setup, "enqueue_many_v1");
+              recordCalls(setup, "enqueue_many_v2");
+            });
     eachFixture(
         "requests",
         fixture -> {
@@ -680,16 +685,23 @@ final class Runner {
                               application.get("payload"),
                               translated));
             }
-            List<@Nullable Object> calls = recorded(setup, "enqueue_many_v1");
-            check(calls.size() == 1, "expected one enqueue_many_v1 call, recorded " + calls.size());
+            int legacy = recorded(setup, "enqueue_many_v1").size();
+            int expected =
+                object(fixture.get("postgres"), "postgres").containsKey("handlerVersion") ? 0 : 1;
+            check(
+                legacy == expected,
+                "expected " + expected + " enqueue_many_v1 calls, recorded " + legacy);
+            List<@Nullable Object> calls = recorded(setup, "enqueue_many_v2");
+            check(calls.size() == 1, "expected one enqueue_many_v2 call, recorded " + calls.size());
             Matcher.assertValue(
                 List.of(fixture.get("postgres")),
                 ((List<?>) calls.get(0)).get(0),
                 new LinkedHashMap<>(),
-                "enqueue_many_v1.p_requests");
+                "enqueue_many_v2.p_requests");
           } finally {
             // A failed attempt may have recorded a call; the next fixture must start clean.
             attempt(() -> recorded(setup, "enqueue_many_v1"));
+            attempt(() -> recorded(setup, "enqueue_many_v2"));
           }
         });
   }

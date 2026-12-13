@@ -3,6 +3,10 @@ namespace Workhorse;
 /// <summary>The settings of one enqueue request. Every property is optional.</summary>
 public sealed record EnqueueOptions
 {
+    /// <summary>The required handler version for a direct enqueue, 1 to 256 UTF-8 bytes without NUL, or <c>null</c> for any version.</summary>
+    /// <remarks>Child tasks, task groups, debounce and throttle cannot use a handler version.</remarks>
+    public string? HandlerVersion { get; init; }
+
     /// <summary>The queue, or <c>null</c> for the default queue of the <see cref="Queue"/>.</summary>
     public string? Queue { get; init; }
 

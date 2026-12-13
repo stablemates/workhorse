@@ -77,28 +77,40 @@ public class WorkerScope internal constructor(private val builder: Worker.Builde
   /**
    * Registers [handler] for [taskType]. The worker decodes each payload as [P], with its type
    * arguments, so `handle<List<Order>>` receives a list of `Order`. Registering a task type again
-   * replaces its handler.
+   * replaces its handler and must keep the same version.
    *
    * A JSON `null` payload reaches [handler] only when [P] is nullable, as in `handle<Order?>`.
    * Otherwise the attempt fails with `IllegalArgumentException`, and [handler] does not run.
    */
   public inline fun <reified P> handle(taskType: String, handler: SuspendHandler<P>) {
-    register(
-      taskType,
-      javaTypeOf<P>(),
-      if (null is P) handler
-      else
-        SuspendHandler { ctx, payload ->
-          handler.handle(
-            ctx,
-            payload
-              ?: throw IllegalArgumentException(
-                "The payload of task type $taskType is null, and the payload type is not nullable",
-              ),
-          )
-        },
-    )
+    register(taskType, javaTypeOf<P>(), checkedHandler(taskType, handler))
   }
+
+  /** Handles tasks with no required version or with exactly [version]. */
+  public inline fun <reified P> handleVersioned(
+    taskType: String,
+    version: String,
+    handler: SuspendHandler<P>,
+  ) {
+    registerVersioned(taskType, version, javaTypeOf<P>(), checkedHandler(taskType, handler))
+  }
+
+  @PublishedApi
+  internal inline fun <reified P> checkedHandler(
+    taskType: String,
+    handler: SuspendHandler<P>,
+  ): SuspendHandler<P> =
+    if (null is P) handler
+    else
+      SuspendHandler { ctx, payload ->
+        handler.handle(
+          ctx,
+          payload
+            ?: throw IllegalArgumentException(
+              "The payload of task type $taskType is null, and the payload type is not nullable",
+            ),
+        )
+      }
 
   /**
    * Registers the blocking batch [handler] for [taskType], as `Worker.Builder.handleBatch` does.
@@ -111,6 +123,16 @@ public class WorkerScope internal constructor(private val builder: Worker.Builde
     handler: BatchHandler<P>,
   ) {
     registerBatch(taskType, javaTypeOf<P>(), options, handler)
+  }
+
+  /** Handles batches of tasks with no required version or with exactly [version]. */
+  public inline fun <reified P> handleBatchVersioned(
+    taskType: String,
+    version: String,
+    options: BatchOptions,
+    handler: BatchHandler<P>,
+  ) {
+    java { handleBatchVersioned(taskType, version, javaTypeOf<P>(), options, handler) }
   }
 
   @PublishedApi
@@ -126,6 +148,19 @@ public class WorkerScope internal constructor(private val builder: Worker.Builde
   @PublishedApi
   internal fun <P> register(taskType: String, payloadType: Type, handler: SuspendHandler<P>) {
     builder.handle(SuspendTaskHandler(taskType, payloadType, SuspendHandlerAdapter(scope, handler)))
+  }
+
+  @PublishedApi
+  internal fun <P> registerVersioned(
+    taskType: String,
+    version: String,
+    payloadType: Type,
+    handler: SuspendHandler<P>,
+  ) {
+    builder.handleVersioned(
+      version,
+      SuspendTaskHandler(taskType, payloadType, SuspendHandlerAdapter(scope, handler)),
+    )
   }
 
   /** Configures the core's builder directly, for an option that this scope has no property for. */

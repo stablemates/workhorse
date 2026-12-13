@@ -63,6 +63,8 @@ def callback_requests(
     callbacks = [(key, request) for (_kind, key), request in requested if request is not None]
     for _key, request in callbacks:
         options = request.options
+        if options.handler_version is not None:
+            raise ValueError("task group callbacks cannot specify a handler version")
         if any((options.idempotency, options.debounce, options.throttle)):
             raise ValueError(
                 "task group callbacks cannot use enqueue idempotency, debounce, or throttle"

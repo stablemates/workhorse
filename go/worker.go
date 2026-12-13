@@ -45,6 +45,7 @@ const (
 	minimumWorkerLease         = 100 * time.Millisecond
 	maximumWorkerLease         = 24 * time.Hour
 	maximumWorkerConcurrency   = 100
+	maximumVersionedTaskTypes  = 100
 	workerPromotionLimit       = 100
 	workerRecoveryLimit        = 100
 	expirationRetryInterval    = 5 * time.Millisecond
@@ -70,10 +71,10 @@ const (
 	// the ceiling between empty claims. A worker without a live subscription starts at the shorter
 	// interval and backs off toward the same ceiling.
 	defaultNotificationPollInterval = maximumEmptyPollInterval
-	// The worker claims a full-tier queue through claim_many_v2 for this long before it reads the
+	// The worker claims a full-tier queue through claim_many for this long before it reads the
 	// tier again, so a tier change reaches running workers.
 	fastTierProbeInterval = 30 * time.Second
-	// completionBatchLimit bounds both the completions one complete_many_and_claim_v2 call settles
+	// completionBatchLimit bounds both the completions one complete_many_and_claim call settles
 	// and the tasks it claims, which is the statement's own per-call limit.
 	completionBatchLimit = 100
 )
@@ -401,7 +402,8 @@ type Worker struct {
 	runPermit            chan struct{}
 	// handlersMu guards handlers. Handle and HandleBatch can run while Run or RunOnce reads the map.
 	handlersMu           sync.RWMutex
-	handlers             map[string]Handler
+	handlers             map[string]registeredHandler
+	versionedTaskTypes   int
 	compatibility        *CachedCompatibilityCheck
 	onRegistrationError  func(error)
 	registrationReporter reporterFailures
@@ -704,7 +706,7 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 		metrics:                    metrics,
 		runPermit:                  runPermit,
 		endedRunSlotFreed:          make(chan struct{}, 1),
-		handlers:                   make(map[string]Handler),
+		handlers:                   make(map[string]registeredHandler),
 		compatibility:              NewCachedCompatibilityCheck(NewPGXExecutor(pool)),
 		onRegistrationError:        options.OnRegistrationError,
 		retryDelay:                 options.RetryDelay,
@@ -719,7 +721,7 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 }
 
 // Handle registers the handler for a task type and returns the worker for chaining. A later
-// registration for the same task type replaces the earlier one.
+// registration for the same task type replaces the earlier one. It cannot change the version.
 //
 // Handle is safe to call from any goroutine, also while Run or RunOnce runs. A registration
 // applies to each claim that the worker starts after Handle returns: each claim names only the
@@ -727,13 +729,27 @@ func NewWorker(pool *pgxpool.Pool, options WorkerOptions) (*Worker, error) {
 // still returns a task without a handler, the worker releases the task to its queue and charges no
 // attempt. HandleBatch follows the same rule.
 func (worker *Worker) Handle(taskType string, handler Handler) *Worker {
+	return worker.handle(taskType, emptyString, handler)
+}
+
+// HandleVersioned accepts tasks without a version and tasks that require this version.
+// It panics if the version is invalid, changes a previous registration, or would put the
+// worker above 100 task types with a version.
+func (worker *Worker) HandleVersioned(taskType, version string, handler Handler) *Worker {
+	if !validHandlerVersion(version) {
+		panic(invalidHandlerVersionMessage)
+	}
+	return worker.handle(taskType, version, handler)
+}
+
+func (worker *Worker) handle(taskType, version string, handler Handler) *Worker {
 	if taskType == emptyString {
 		panic(emptyWorkerTaskTypeMessage)
 	}
 	if handler == nil {
 		panic(nilWorkerHandlerMessage)
 	}
-	worker.registerHandler(taskType, handler)
+	worker.registerHandler(taskType, version, handler)
 	logWorkerEvent(context.Background(), worker.logger, slog.LevelDebug, handlerRegisteredEvent,
 		handlerRegisteredLogMessage, func() []any {
 			return []any{slog.String(taskTypeAttribute, taskType), slog.String(workerIDAttribute, worker.workerID)}
@@ -741,35 +757,76 @@ func (worker *Worker) Handle(taskType string, handler Handler) *Worker {
 	return worker
 }
 
-func (worker *Worker) registerHandler(taskType string, handler Handler) {
-	worker.handlersMu.Lock()
-	defer worker.handlersMu.Unlock()
-	worker.handlers[taskType] = handler
+type registeredHandler struct {
+	handler Handler
+	version string
 }
 
-// claimTaskTypes returns the task types that each claim of this worker names: the types that it
+func (worker *Worker) registerHandler(taskType, version string, handler Handler) {
+	worker.handlersMu.Lock()
+	defer worker.handlersMu.Unlock()
+	previous, found := worker.handlers[taskType]
+	if found && previous.version != version {
+		panic(handlerVersionChangeMessage)
+	}
+	if !found && version != emptyString {
+		if worker.versionedTaskTypes >= maximumVersionedTaskTypes {
+			panic(handlerVersionLimitMessage)
+		}
+		worker.versionedTaskTypes++
+	}
+	worker.handlers[taskType] = registeredHandler{handler: handler, version: version}
+}
+
+type claimFilter struct {
+	taskTypes []string
+	versions  map[string]string
+}
+
+func (filter claimFilter) statement(legacy, versioned string) string {
+	if len(filter.versions) != 0 {
+		return protocolStatementRegistry[versioned]
+	}
+	return protocolStatementRegistry[legacy]
+}
+
+func (filter claimFilter) arguments(arguments ...any) []any {
+	arguments = append(arguments, filter.taskTypes)
+	if len(filter.versions) != 0 {
+		arguments = append(arguments, filter.versions)
+	}
+	return arguments
+}
+
+// claimFilter returns the task types that each claim of this worker names: the types that it
 // has a single or batch handler for, in sorted order (SM-2085). A claim thus does not take a task
 // of another type, so a higher-priority task without a handler does not hide the tasks that this
 // worker can run. The worker reads the list at each claim, so a handler registered later takes
 // part in the next claim. The list is never nil: pgx binds a nil slice as NULL, and a NULL filter
 // claims every type. A worker without a handler thus sends an empty list and claims no task. The
 // release of ADR 0126 stays for a task that a claim returns without a handler.
-func (worker *Worker) claimTaskTypes() []string {
+func (worker *Worker) claimFilter() claimFilter {
 	worker.handlersMu.RLock()
-	taskTypes := make([]string, 0, len(worker.handlers))
-	for taskType := range worker.handlers {
-		taskTypes = append(taskTypes, taskType)
+	filter := claimFilter{taskTypes: make([]string, 0, len(worker.handlers))}
+	if worker.versionedTaskTypes != 0 {
+		filter.versions = make(map[string]string, worker.versionedTaskTypes)
+	}
+	for taskType, registration := range worker.handlers {
+		filter.taskTypes = append(filter.taskTypes, taskType)
+		if registration.version != emptyString {
+			filter.versions[taskType] = registration.version
+		}
 	}
 	worker.handlersMu.RUnlock()
-	slices.Sort(taskTypes)
-	return taskTypes
+	slices.Sort(filter.taskTypes)
+	return filter
 }
 
 // handlerFor returns the handler registered for taskType, or nil.
 func (worker *Worker) handlerFor(taskType string) Handler {
 	worker.handlersMu.RLock()
 	defer worker.handlersMu.RUnlock()
-	return worker.handlers[taskType]
+	return worker.handlers[taskType].handler
 }
 
 // Run listens and polls until the context is cancelled or an operational lifecycle error occurs, then drains.
@@ -2465,7 +2522,7 @@ func (worker *Worker) appendClaimedTasks(
 }
 
 // writeCompletion records a success and reports whether the fence still held. A fast task completes
-// through complete_many_and_claim_v2. Inside Run it joins the batch of its cohort, and the same
+// through complete_many_and_claim. Inside Run it joins the batch of its cohort, and the same
 // statement claims replacements for the slots the dispatch loop reserved. If its queue left the fast
 // tier after the claim, PostgreSQL refuses that statement and complete_v1 settles the task instead.
 func (worker *Worker) writeCompletion(
@@ -2503,12 +2560,12 @@ func (worker *Worker) writeFastCompletion(
 	encoded []byte,
 ) (bool, error) {
 	entry := &completionEntry{
-		ctx:       ctx,
-		executor:  executor,
-		task:      task,
-		encoded:   encoded,
-		taskTypes: worker.claimTaskTypes(),
-		answer:    make(chan completionAnswer, 1),
+		ctx:      ctx,
+		executor: executor,
+		task:     task,
+		encoded:  encoded,
+		filter:   worker.claimFilter(),
+		answer:   make(chan completionAnswer, 1),
 	}
 	if task.slot == nil {
 		// Outside Run the executor may be a caller's transaction, so the completion goes alone.
@@ -2525,7 +2582,7 @@ func (worker *Worker) writeFastCompletion(
 		queue:     task.Queue,
 		cohort:    task.slot.cohort,
 		claimer:   task.slot.claimer,
-		taskTypes: taskTypesKey(entry.taskTypes),
+		taskTypes: taskTypesKey(entry.filter.taskTypes),
 	}
 	answer := worker.completions.submit(worker, key, entry)
 	if answer.err != nil {
@@ -2587,8 +2644,7 @@ type completionEntry struct {
 	executor Executor
 	task     ClaimedTask
 	encoded  json.RawMessage
-	// taskTypes are the task types that the claim of this entry takes (SM-2085).
-	taskTypes []string
+	filter   claimFilter
 	// limit is how many tasks this entry's reservation lets the statement claim.
 	limit  int
 	answer chan completionAnswer
@@ -2662,7 +2718,7 @@ func completionChunks(entries []*completionEntry) [][]*completionEntry {
 	return append(chunks, chunk)
 }
 
-// completeChunk runs one complete_many_and_claim_v2 statement and answers every entry in it. The
+// completeChunk runs one complete_many_and_claim statement and answers every entry in it. The
 // claimed tasks go to the entries in order, each up to its own limit. A failed statement fails only
 // its own entries.
 //
@@ -2711,13 +2767,13 @@ func (worker *Worker) completeChunk(queue string, chunk []*completionEntry, guar
 	if limit > 0 {
 		defer worker.warnWhenSlow(chunk[0].ctx, claimStatementKind)()
 	}
-	// The batch key holds the task types, so every entry of the chunk names the same list.
-	taskTypes := chunk[0].taskTypes
+	// The batch key holds the task types. Each type keeps its version for the life of the worker.
+	filter := chunk[0].filter
 	var sentAt time.Time
 	rows, err := queryFencedWriteEach(
 		chunk[0].ctx,
 		executor,
-		protocolStatementRegistry[completeManyAndClaimStatementName],
+		filter.statement(completeManyAndClaimStatementName, versionedFusedClaimStatementName),
 		func() ([]any, error) {
 			// Without the heartbeat connection, this attempt and every later one settle the
 			// chunk and claim nothing. The entries keep a limit of 0, so the dispatch loop
@@ -2729,10 +2785,9 @@ func (worker *Worker) completeChunk(queue string, chunk []*completionEntry, guar
 				limit = 0
 			}
 			sentAt = time.Now()
-			return []any{
-				worker.workerID, ids, fences, results, queue, limit, int(worker.leaseDuration / time.Millisecond),
-				taskTypes,
-			}, nil
+			return filter.arguments(
+				worker.workerID, ids, fences, results, queue, limit, int(worker.leaseDuration/time.Millisecond),
+			), nil
 		},
 	)
 	var accepted []any
@@ -2773,7 +2828,7 @@ func (worker *Worker) completeChunk(queue string, chunk []*completionEntry, guar
 // claimQueue claims from one queue. It tries the fast claim first, because only PostgreSQL knows a
 // queue's tier. Before it probes a queue of unknown tier, the worker reads the tier. A full-tier
 // answer marks the queue as full tier until the next probe, and the worker then claims through
-// claim_many_v2. Thus a full-tier queue never receives the fast claim, which PostgreSQL refuses
+// claim_many. Thus a full-tier queue never receives the fast claim, which PostgreSQL refuses
 // with an error that it writes to its log. A queue that moved to the full tier after the read
 // still refuses the fast claim, and the refusal also marks it full tier. A fast-tier queue takes
 // at most fastLimit tasks. sentAt is when the worker sent the claim statement that returned rows.
@@ -2791,7 +2846,7 @@ func (worker *Worker) claimQueue(
 	fastLimit int,
 ) ([]Row, bool, time.Time, error) {
 	leaseMS := int(worker.leaseDuration / time.Millisecond)
-	taskTypes := worker.claimTaskTypes()
+	filter := worker.claimFilter()
 	if worker.probesFastTier(queue) {
 		// The tier read comes first. A full-tier queue does not use the fast limit, so a fast limit
 		// of zero must not stop its claim.
@@ -2801,7 +2856,7 @@ func (worker *Worker) claimQueue(
 		}
 		if !fast {
 			worker.markFullTier(queue)
-			return worker.claimFullTier(ctx, executor, queue, limit, taskTypes)
+			return worker.claimFullTier(ctx, executor, queue, limit, filter)
 		}
 		if fastLimit <= 0 {
 			return nil, false, time.Time{}, nil
@@ -2812,16 +2867,15 @@ func (worker *Worker) claimQueue(
 			return queryFencedWriteEach(
 				ctx,
 				executor,
-				protocolStatementRegistry[completeManyAndClaimStatementName],
+				filter.statement(completeManyAndClaimStatementName, versionedFusedClaimStatementName),
 				func() ([]any, error) {
 					if !worker.heartbeatReady() {
 						return nil, errHeartbeatClaimGateClosed
 					}
 					sentAt = time.Now()
-					return []any{
+					return filter.arguments(
 						worker.workerID, []string{}, []int64{}, []json.RawMessage{}, queue, min(limit, fastLimit), leaseMS,
-						taskTypes,
-					}, nil
+					), nil
 				},
 			)
 		}()
@@ -2834,18 +2888,17 @@ func (worker *Worker) claimQueue(
 		}
 		worker.markFullTier(queue)
 	}
-	return worker.claimFullTier(ctx, executor, queue, limit, taskTypes)
+	return worker.claimFullTier(ctx, executor, queue, limit, filter)
 }
 
-// claimFullTier claims from a full-tier queue through claim_many_v2. sentAt is when the worker
-// sent claim_many_v2, which is when the lease of each claimed task starts. The claim takes only
-// the tasks of taskTypes.
+// claimFullTier claims matching tasks from a full-tier queue. sentAt is when the worker sent
+// the claim, which is when the lease of each claimed task starts.
 func (worker *Worker) claimFullTier(
 	ctx context.Context,
 	executor Executor,
 	queue string,
 	limit int,
-	taskTypes []string,
+	filter claimFilter,
 ) ([]Row, bool, time.Time, error) {
 	// The claim after a tier read or a refused fast claim is a new statement, so it reads the gate
 	// again.
@@ -2856,12 +2909,8 @@ func (worker *Worker) claimFullTier(
 	sentAt := time.Now()
 	rows, err := executor.Query(
 		ctx,
-		protocolStatementRegistry[claimManyStatementName],
-		queue,
-		worker.workerID,
-		limit,
-		int(worker.leaseDuration/time.Millisecond),
-		taskTypes,
+		filter.statement(claimManyStatementName, versionedClaimManyStatementName),
+		filter.arguments(queue, worker.workerID, limit, int(worker.leaseDuration/time.Millisecond))...,
 	)
 	return rows, false, sentAt, err
 }

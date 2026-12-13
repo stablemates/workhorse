@@ -45,6 +45,41 @@ RSpec.describe "Worker type filter against PostgreSQL" do
   end
 
   %w[full fast].each do |tier|
+    it "routes only unpinned tasks and exact handler versions on the #{tier} tier" do
+      if tier == "fast"
+        @connection.exec_params(W::SqlCatalogue::SET_QUEUE_TIER_V1,
+          [@queue_name, "fast", "ruby-type-filter-spec", "exercise the version filter"])
+      end
+      version = 'v"é'
+      request = W::EnqueueRequest.new(task_type: handled, payload: {})
+      pinned = request.with(handler_version: version)
+      blocked, plain, first, second = queue.enqueue_many([
+        request.with(handler_version: "other", priority: 5), request, pinned.with(priority: 2), pinned.with(priority: 1)
+      ]).map(&:task_id)
+      legacy = worker(concurrency: 1).handle(handled) { nil }
+      expect(legacy.run_once).to be(true)
+      expect(legacy.run_once).to be(false)
+      expect(succeeded([plain])).to eq(1)
+      expect(untouched([blocked, first, second])).to eq(3)
+
+      unpinned = queue.enqueue(handled, {}).task_id
+      seen = []
+      subject = worker(concurrency: 1).handle_versioned(handled, version) do |_payload, context|
+        seen << context.task.id
+        nil
+      end
+      3.times { break unless subject.run_once }
+      expect(seen).to eq([first, second, unpinned])
+      expect(succeeded(seen)).to eq(3)
+      expect(untouched([blocked])).to eq(1)
+
+      batch = worker(concurrency: 1).handle_batch_versioned(handled, "other", max_size: 1, linger: 0) do |items|
+        items.map { {status: :succeeded, result: nil} }
+      end
+      expect(batch.run_once).to be(true)
+      expect(succeeded([blocked])).to eq(1)
+    end
+
     it "type filter: reaches the handled tasks behind a higher-priority task of another type (#{tier} tier)" do
       if tier == "fast"
         @connection.exec_params(W::SqlCatalogue::SET_QUEUE_TIER_V1,

@@ -2,9 +2,9 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 124,
-    "minimumVersion": 123,
-    "maximumVersion": 124,
+    "installedVersion": 127,
+    "minimumVersion": 127,
+    "maximumVersion": 127,
     "baselineVersion": 6
   },
   "supportedClientProtocol": {
@@ -21,6 +21,7 @@
       "weighted-budget-request",
       "unit-budget-request",
       "minimal-enqueue-request",
+      "handler-version-enqueue-request",
       "zero-execution-timeout-request",
       "minimum-execution-timeout-request",
       "maximum-execution-timeout-request",
@@ -143,6 +144,11 @@
       "contract": "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal"
     },
     {
+      "name": "enqueue_many_v2",
+      "arity": 1,
+      "contract": "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal"
+    },
+    {
       "name": "claim_v1",
       "arity": 3,
       "contract": "SELECT * FROM workhorse.claim_v1($1::text, $2::text, $3::integer)"
@@ -153,9 +159,19 @@
       "contract": "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])"
     },
     {
+      "name": "claim_many_v3",
+      "arity": 6,
+      "contract": "SELECT * FROM workhorse.claim_many_v3($1::text, $2::text, $3::integer, $4::integer, $5::text[], $6::jsonb)"
+    },
+    {
       "name": "complete_many_and_claim_v2",
       "arity": 8,
       "contract": "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])"
+    },
+    {
+      "name": "complete_many_and_claim_v3",
+      "arity": 9,
+      "contract": "SELECT * FROM workhorse.complete_many_and_claim_v3($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[], $9::jsonb)"
     },
     {
       "name": "record_batch_dispatch_v1",
@@ -342,10 +358,24 @@
       "catalogues": ["protocol"]
     },
     {
+      "name": "claim_many_v3",
+      "pythonBinding": "claim_many_versioned",
+      "arity": 6,
+      "contract": "SELECT * FROM workhorse.claim_many_v3($1::text, $2::text, $3::integer, $4::integer, $5::text[], $6::jsonb)",
+      "catalogues": ["protocol"]
+    },
+    {
       "name": "complete_many_and_claim_v2",
       "pythonBinding": "complete_many_and_claim",
       "arity": 8,
       "contract": "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "complete_many_and_claim_v3",
+      "pythonBinding": "complete_many_and_claim_versioned",
+      "arity": 9,
+      "contract": "SELECT * FROM workhorse.complete_many_and_claim_v3($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[], $9::jsonb)",
       "catalogues": ["protocol"]
     },
     {
@@ -424,6 +454,13 @@
       "pythonBinding": "enqueue_many",
       "arity": 1,
       "contract": "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "enqueue_many_v2",
+      "pythonBinding": "enqueue_many_versioned",
+      "arity": 1,
+      "contract": "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal",
       "catalogues": ["protocol"]
     },
     {

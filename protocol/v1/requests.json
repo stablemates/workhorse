@@ -170,6 +170,44 @@
     }
   },
   {
+    "id": "handler-version-enqueue-request",
+    "application": {
+      "type": "protocol.minimal",
+      "payload": {
+        "message": "hello"
+      },
+      "options": {
+        "handlerVersion": "release-β"
+      }
+    },
+    "postgres": {
+      "queue": "default",
+      "type": "protocol.minimal",
+      "payload": {
+        "message": "hello"
+      },
+      "priority": 0,
+      "contractVersion": null,
+      "payloadMaxBytes": 1048576,
+      "resultMaxBytes": 1048576,
+      "sensitivePayloadKeys": [],
+      "sensitiveResultKeys": [],
+      "runAt": {
+        "$type": "timestamp"
+      },
+      "deadline": null,
+      "concurrencyKey": null,
+      "budget": null,
+      "executionTimeoutMs": null,
+      "maxAttempts": 25,
+      "retryPolicy": null,
+      "prerequisiteTaskId": null,
+      "dependencies": null,
+      "tags": [],
+      "handlerVersion": "release-β"
+    }
+  },
+  {
     "id": "zero-execution-timeout-request",
     "application": {
       "type": "protocol.execution-timeout",

@@ -34,6 +34,7 @@ use serde_json::Value;
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{timeout_at, Instant};
+use tokio_postgres::types::ToSql;
 use tokio_util::sync::CancellationToken as StopToken;
 use uuid::Uuid;
 
@@ -44,7 +45,6 @@ pub use notifications::ListenTls;
 pub use process::run_worker_process;
 
 use crate::contracts::ContractSchema;
-use crate::fenced_write::fenced_rows;
 use crate::queue::Rows as _;
 use crate::queue::{exactly_one, BoundedPool};
 use crate::sql_catalogue_generated as sql;
@@ -68,6 +68,7 @@ const MAX_EMPTY_POLL: Duration = Duration::from_secs(5);
 const LISTENER_STARTUP_GRACE: Duration = Duration::from_secs(5);
 const MAX_NOTIFICATION_DELAY_MS: u128 = 50;
 const MAX_CONCURRENCY: usize = 100;
+const MAX_VERSIONED_TASK_TYPES: usize = 100;
 // register_worker_v2 takes each maintenance, routine, and registry interval as a PostgreSQL
 // integer, and its check refuses a value below 100 ms. Every SDK accepts this range (ADR 0112).
 const MIN_INTERVAL: Duration = Duration::from_millis(100);
@@ -87,7 +88,7 @@ const MIN_DEDICATED_POOL: usize = 3;
 const STARTUP_FLOOR: Duration = Duration::from_secs(5);
 /// A worker statement waits for a pooled connection for the larger of the lease and this floor.
 const CHECKOUT_FLOOR: Duration = Duration::from_secs(5);
-/// How long a worker claims a full-tier queue through `claim_many_v2` before it reads the tier
+/// How long a worker claims a full-tier queue through `claim_many` before it reads the tier
 /// again. A queue can change tier only while it holds no live tasks (ADR 0077).
 const TIER_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -392,6 +393,37 @@ fn default_cohorts(concurrency: usize, spare_connections: usize) -> usize {
     cohorts.min(spare_connections).max(1)
 }
 
+struct RegisteredHandler {
+    handler: ErasedHandler,
+    version: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClaimFilter {
+    task_types: Vec<String>,
+    versions: Option<Value>,
+}
+
+impl ClaimFilter {
+    fn statement(&self, legacy: &'static str, versioned: &'static str) -> &'static str {
+        if self.versions.is_some() {
+            versioned
+        } else {
+            legacy
+        }
+    }
+
+    fn parameters<'a>(&'a self, base: &[&'a (dyn ToSql + Sync)]) -> Vec<&'a (dyn ToSql + Sync)> {
+        let mut params = Vec::with_capacity(base.len() + 2);
+        params.extend_from_slice(base);
+        params.push(&self.task_types);
+        if let Some(versions) = &self.versions {
+            params.push(versions);
+        }
+        params
+    }
+}
+
 pub(crate) struct Inner {
     /// The sink of each worker record (ADR 0131). Each handler context holds a clone.
     log: WorkerLog,
@@ -405,7 +437,7 @@ pub(crate) struct Inner {
     cohorts: usize,
     heartbeats: heartbeat::Heartbeats,
     metrics: Metrics,
-    handlers: RwLock<HashMap<String, ErasedHandler>>,
+    handlers: RwLock<HashMap<String, RegisteredHandler>>,
     run_permit: Arc<Semaphore>,
     instance: Mutex<Uuid>,
     registered: AtomicBool,
@@ -894,8 +926,45 @@ impl Worker {
     ///
     /// # Panics
     ///
-    /// Panics when `task_type` is empty.
+    /// Panics when `task_type` is empty or already has a versioned handler.
     pub fn handle<P, R, F, Fut>(&self, task_type: &str, handler: F) -> &Self
+    where
+        P: serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + Send + 'static,
+        F: Fn(P, HandlerContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R, HandlerError>> + Send + 'static,
+    {
+        self.register_single(task_type, None, handler)
+    }
+
+    /// Accepts tasks without a version and tasks that require `version`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the task type is empty, the version is not 1 to 256 UTF-8 bytes without NUL,
+    /// or a previous registration for this type has a different version or no version.
+    /// Also panics if the worker would have more than 100 task types with a version.
+    pub fn handle_versioned<P, R, F, Fut>(
+        &self,
+        task_type: &str,
+        version: &str,
+        handler: F,
+    ) -> &Self
+    where
+        P: serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + Send + 'static,
+        F: Fn(P, HandlerContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R, HandlerError>> + Send + 'static,
+    {
+        self.register_single(task_type, Some(version), handler)
+    }
+
+    fn register_single<P, R, F, Fut>(
+        &self,
+        task_type: &str,
+        version: Option<&str>,
+        handler: F,
+    ) -> &Self
     where
         P: serde::de::DeserializeOwned + Send + 'static,
         R: serde::Serialize + Send + 'static,
@@ -908,11 +977,7 @@ impl Worker {
             let handler = Arc::clone(&handler);
             async move { handler(handler::decode(payload)?, context).await.and_then(handler::encode) }.boxed()
         });
-        self.0
-            .handlers
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(task_type.into(), erased);
+        self.0.register_handler(task_type, version, erased);
         crate::stdout_log::worker_log!(
             self.0.log,
             debug,
@@ -1423,12 +1488,37 @@ async fn join_until(mut task: tokio::task::JoinHandle<()>, deadline: Option<Inst
 }
 
 impl Inner {
+    fn register_handler(&self, task_type: &str, version: Option<&str>, handler: ErasedHandler) {
+        if let Some(version) = version {
+            crate::names::check_handler_version(version)
+                .unwrap_or_else(|message| panic!("{message}"));
+        }
+        let mut handlers = self.handlers.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(previous) = handlers.get(task_type) {
+            if previous.version.as_deref() != version {
+                drop(handlers);
+                panic!("cannot change the handler version of a registered task type");
+            }
+        } else if version.is_some()
+            && handlers.len() >= MAX_VERSIONED_TASK_TYPES
+            && handlers.values().filter(|entry| entry.version.is_some()).count()
+                >= MAX_VERSIONED_TASK_TYPES
+        {
+            drop(handlers);
+            panic!("a worker can register at most 100 task types with a handler version");
+        }
+        handlers.insert(
+            task_type.into(),
+            RegisteredHandler { handler, version: version.map(str::to_owned) },
+        );
+    }
+
     fn handler(&self, task_type: &str) -> Option<ErasedHandler> {
         self.handlers
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(task_type)
-            .cloned()
+            .map(|registration| Arc::clone(&registration.handler))
     }
 
     /// The task types that each claim of this worker names: the types of its single and batch
@@ -1437,16 +1527,22 @@ impl Inner {
     /// The worker reads the list at each claim, so a handler that it registers later takes part in
     /// the next claim. The release of ADR 0126 stays for a task that a claim without a list
     /// returned.
-    fn claim_task_types(&self) -> Vec<String> {
-        let mut task_types: Vec<String> = self
-            .handlers
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+    fn claim_filter(&self) -> ClaimFilter {
+        let handlers = self.handlers.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut task_types = Vec::with_capacity(handlers.len());
+        let mut versions = serde_json::Map::new();
+        for (task_type, registration) in handlers.iter() {
+            task_types.push(task_type.clone());
+            if let Some(version) = &registration.version {
+                versions.insert(task_type.clone(), Value::String(version.clone()));
+            }
+        }
+        drop(handlers);
         task_types.sort_unstable();
-        task_types
+        ClaimFilter {
+            task_types,
+            versions: (!versions.is_empty()).then_some(Value::Object(versions)),
+        }
     }
 
     fn spawn_execution(
@@ -2387,20 +2483,20 @@ impl Inner {
         self.options.queues.iter().all(|queue| fast.contains(queue))
     }
 
-    /// Claims one queue through the fast-tier path, or through `claim_many_v2` when the queue is
+    /// Claims one queue through the fast-tier path, or through `claim_many` when the queue is
     /// full-tier, and reports which path answered and when the claim statement went out. Returns
     /// `None` when the claim gate closed before a claim statement went out. `probed_at` is the
     /// instant that the 30 s probe interval of the queue counts from.
     ///
-    /// The fast claim is `complete_many_and_claim_v2` with no completions, and claims at most
+    /// The fast claim is `complete_many_and_claim` with no completions, and claims at most
     /// `fast_limit`. Before it sends a fast claim to a queue of unknown tier, the worker reads the
-    /// tier. A full-tier answer makes the worker claim that queue through `claim_many_v2` until the
+    /// tier. A full-tier answer makes the worker claim that queue through `claim_many` until the
     /// next probe. Thus a full-tier queue never receives the fast claim, which PostgreSQL rejects
     /// with an error that it writes to its log. A queue that moved to the full tier after the read
     /// still rejects the fast claim, and the worker then marks it full-tier.
     ///
-    /// Both claims name the task types of [`Inner::claim_task_types`], so they take no task that
-    /// this worker has no handler for.
+    /// Both claims use the task types and versions of [`Inner::claim_filter`], so they take no
+    /// task that this worker has no handler for.
     async fn claim_queue(
         &self,
         gate: &RunGate,
@@ -2449,26 +2545,17 @@ impl Inner {
         }
         // The lease of a claimed task starts at its claim, not at the tier read. Thus a slow read
         // cannot make a task that the claim just leased look expired.
+        let filter = self.claim_filter();
         let mut sent_at = Instant::now();
         if probe_due {
-            let fast_limit = limit.min(fast_limit) as i32;
             let gated = self.statements().gated(&allowed);
             let claimed = self
                 .warn_when_slow(
                     "claim",
-                    fenced_rows(
+                    self.send_completions(
                         &gated,
-                        self.claim_statement(sql::COMPLETE_MANY_AND_CLAIM_V2),
-                        &[
-                            &self.worker_id,
-                            &Vec::<Uuid>::new(),
-                            &Vec::<i64>::new(),
-                            &Vec::<Value>::new(),
-                            &queue,
-                            &fast_limit,
-                            &lease,
-                            &self.claim_task_types(),
-                        ],
+                        (queue, &[], &[], &[], &filter),
+                        limit.min(fast_limit),
                     ),
                 )
                 .await
@@ -2502,8 +2589,8 @@ impl Inner {
             .warn_when_slow(
                 "claim",
                 gated.rows(
-                    self.claim_statement(sql::CLAIM_MANY_V2),
-                    &[&queue, &self.worker_id, &limit, &lease, &self.claim_task_types()],
+                    self.claim_statement(filter.statement(sql::CLAIM_MANY_V2, sql::CLAIM_MANY_V3)),
+                    &filter.parameters(&[&queue, &self.worker_id, &limit, &lease]),
                 ),
             )
             .await;
@@ -3380,7 +3467,7 @@ mod tests {
     async fn type_filter_names_every_single_and_batch_handler_type() {
         let options = WorkerOptions { concurrency: 2, ..WorkerOptions::default() };
         let worker = Worker::new(pool(4), options).unwrap();
-        assert!(worker.0.claim_task_types().is_empty());
+        assert!(worker.0.claim_filter().task_types.is_empty());
         worker.handle("order.ship", |_: Value, _| async { Ok(Value::Null) });
         worker.handle_batch(
             "invoice.send",
@@ -3389,7 +3476,63 @@ mod tests {
                 items.into_iter().map(|_| BatchResult::Succeeded(Value::Null)).collect()
             },
         );
-        assert_eq!(worker.0.claim_task_types(), ["invoice.send", "order.ship"]);
+        assert_eq!(worker.0.claim_filter().task_types, ["invoice.send", "order.ship"]);
+    }
+
+    #[tokio::test]
+    async fn handler_version_limit_counts_distinct_types_across_single_and_batch_handlers() {
+        let worker = Worker::new(pool(4), WorkerOptions::default()).unwrap();
+        let single = |_: Value, _| async { Ok(Value::Null) };
+        let batch = |_: Vec<BatchItem<Value>>| async { Vec::<BatchResult<Value>>::new() };
+        let options = BatchOptions::new(1, Duration::ZERO);
+        worker.handle("legacy", single);
+        for index in 0..99 {
+            worker.handle_versioned(&format!("task-{index}"), "v1", single);
+        }
+        worker.handle_batch_versioned("batch", "v1", options, batch);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.handle_versioned("extra", "v1", single);
+        }))
+        .is_err());
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.handle_batch_versioned("extra", "v1", options, batch);
+        }))
+        .is_err());
+        worker.handle_batch_versioned("task-0", "v1", options, batch);
+        worker.handle_versioned("batch", "v1", single).handle("other", single);
+        let filter = worker.0.claim_filter();
+        assert_eq!(filter.versions.unwrap().as_object().unwrap().len(), 100);
+        assert_eq!(filter.task_types.len(), 102);
+        assert!(worker.0.handler("extra").is_none());
+    }
+
+    #[tokio::test]
+    async fn handler_versions_are_fixed_across_single_and_batch_registrations() {
+        let worker = Worker::new(pool(4), WorkerOptions::default()).unwrap();
+        let single = |_: Value, _| async { Ok(Value::Null) };
+        let batch = |_: Vec<BatchItem<Value>>| async { Vec::<BatchResult<Value>>::new() };
+        let options = BatchOptions::new(1, Duration::ZERO);
+        worker.handle("legacy", single).handle_versioned("ship", "v1", single);
+        worker.handle_batch_versioned("ship", "v1", options, batch);
+        for (task_type, version) in [
+            ("new", ""),
+            ("new", "v\0"),
+            ("new", &"é".repeat(129)),
+            ("ship", "v2"),
+            ("legacy", "v1"),
+        ] {
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                worker.handle_versioned(task_type, version, single);
+            }))
+            .is_err());
+        }
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.handle_batch("ship", options, batch);
+        }))
+        .is_err());
+        let filter = worker.0.claim_filter();
+        assert_eq!(filter.task_types, ["legacy", "ship"]);
+        assert_eq!(filter.versions, Some(serde_json::json!({"ship": "v1"})));
     }
 
     // SM-2085: a higher-priority task without a handler does not hide the lower-priority tasks

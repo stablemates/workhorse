@@ -19,7 +19,7 @@ import type {
   Json,
   Queryable,
 } from "../src/types.js";
-import type { HandlerContext, WorkerQueueApi } from "../src/worker.js";
+import { Worker, type HandlerContext, type WorkerQueueApi } from "../src/worker.js";
 import { workerQueueTierRead } from "../src/worker-internal.js";
 import { answerSchemaCheck } from "./support/schema-check.js";
 
@@ -56,6 +56,141 @@ function recordingQueue(): { queue: Queue; statements: string[] } {
   };
   return { queue: new Queue(answerSchemaCheck(queryable)), statements };
 }
+
+describe("handler version inputs", () => {
+  it.each(["", "a\0b", "\ud800", "🦋".repeat(64) + "a", null, 7, {}])(
+    "refuses an invalid version before a statement: %j",
+    async (value) => {
+      const { queue, statements } = recordingQueue();
+      const handlerVersion = value as string;
+      await expect(
+        queue.enqueueMany([
+          { type: "plain", payload: null },
+          { type: "send", payload: null, options: { handlerVersion } },
+        ]),
+      ).rejects.toThrow(/handlerVersion/);
+      const worker = new Worker({ defaultQueue: "test" } as WorkerQueueApi);
+      expect(() => worker.handleVersioned("send", handlerVersion, () => null)).toThrow(
+        /handlerVersion/,
+      );
+      expect(() =>
+        worker.handleBatch("send", { maxSize: 1, lingerMs: 0, handlerVersion }, () => []),
+      ).toThrow(/handlerVersion/);
+      await expect(
+        queue.claim("worker", { handlerVersions: { send: handlerVersion } }),
+      ).rejects.toThrow(/handlerVersion/);
+      expect(statements).toEqual([]);
+    },
+  );
+
+  it("sends mixed batches through enqueue_many_v2, including after a contract refresh", async () => {
+    const { queue, writes } = contractMismatchOnce("enqueue_many_v2");
+    const options = { handlerVersion: "v1" };
+    const pending = queue.enqueueMany([
+      { type: "plain", payload: null },
+      { type: "invoice.send", payload: null, options },
+    ]);
+    options.handlerVersion = "v2";
+    await pending;
+    expect(writes).toHaveLength(2);
+    for (const [input] of writes) {
+      const requests = JSON.parse(input as string);
+      expect(requests[0]).not.toHaveProperty("handlerVersion");
+      expect(requests[1]).toHaveProperty("handlerVersion", "v1");
+    }
+  });
+
+  it.each([
+    { version: "blue", statement: "enqueue_many_v2" },
+    { version: undefined, statement: "enqueue_many_v1" },
+  ])("reads the version and policy once for $statement", async ({ version, statement }) => {
+    const reads = { version: 0, policy: 0, encodings: 0 };
+    class Options {
+      get handlerVersion() {
+        reads.version += 1;
+        return version;
+      }
+      get retryPolicy() {
+        reads.policy += 1;
+        return {
+          type: "fixed" as const,
+          delayMs: 10,
+          toJSON: () => ({ type: "fixed", delayMs: ++reads.encodings }),
+        };
+      }
+    }
+    const { queue, writes } = contractMismatchOnce(statement);
+    await queue.enqueue("invoice.send", null, new Options());
+    expect(writes).toHaveLength(2);
+    for (const [input] of writes) {
+      const [request] = JSON.parse(input as string);
+      expect(request.retryPolicy).toEqual({ type: "fixed", delayMs: 1 });
+      expect(request.handlerVersion).toBe(version);
+    }
+    expect(reads).toEqual({ version: 1, policy: 1, encodings: 1 });
+  });
+
+  it("checks and sends the first values of own option getters in a batch", async () => {
+    let versions = 0;
+    let policies = 0;
+    const options = {
+      get handlerVersion() {
+        return ++versions === 1 ? "blue" : "red";
+      },
+      get retryPolicy() {
+        return { type: "fixed" as const, delayMs: ++policies };
+      },
+    };
+    const { queue, writes } = contractMismatchOnce("enqueue_many_v2");
+    await queue.enqueueMany([{ type: "invoice.send", payload: null, options }]);
+    expect(JSON.parse(writes[0]![0] as string)).toMatchObject([
+      { handlerVersion: "blue", retryPolicy: { type: "fixed", delayMs: 1 } },
+    ]);
+    expect({ versions, policies }).toEqual({ versions: 1, policies: 1 });
+  });
+
+  it("refuses an invalid non-enumerable retry policy on a versioned request", async () => {
+    const { queue, statements } = recordingQueue();
+    const options = Object.defineProperty({ handlerVersion: "blue" }, "retryPolicy", {
+      value: { type: "fixed", delayMs: Number.NaN },
+    });
+    await expect(queue.enqueue("invoice.send", null, options)).rejects.toThrow(/Retry policy/);
+    expect(statements).toEqual([]);
+  });
+
+  it.each(["debounce", "throttle"])("refuses a pin with %s", async (mode) => {
+    const { queue, statements } = recordingQueue();
+    const options = {
+      handlerVersion: "v1",
+      [mode]: { key: "send", windowMs: 1000, schedule: "reset" },
+    };
+    await expect(queue.enqueue("send", null, options)).rejects.toThrow(/handlerVersion/);
+    expect(statements).toEqual([]);
+  });
+
+  it("refuses a pin on paths that cannot guarantee it", async () => {
+    const { queue, statements } = recordingQueue();
+    const options = { queue: "mail", handlerVersion: "new" };
+    const request = { type: "send", payload: null, options };
+    await expect(
+      queue.createChild(parent, "worker", "child", "send", null, options),
+    ).rejects.toThrow(/handlerVersion/);
+    await expect(
+      queue.createChildren(parent, "worker", [{ ...request, name: "child" }]),
+    ).rejects.toThrow(/handlerVersion/);
+    await expect(queue.addToTaskGroup("group", [request])).rejects.toThrow(/handlerVersion/);
+    await expect(queue.createTaskGroup({ onFinish: request })).rejects.toThrow(/handlerVersion/);
+    await expect(queue.taskGroup({}, (group) => group.add([request]))).rejects.toThrow(
+      /handlerVersion/,
+    );
+    await expect(
+      queue.syncSchedules("mail", [
+        { name: "send", schedule: "0 1 * * *", task: { ...request, ...options } },
+      ]),
+    ).rejects.toThrow(/handlerVersion/);
+    expect(statements).toEqual([]);
+  });
+});
 
 // Each value that JSON cannot store as given, with the path and the text that the message names.
 const unstorable: Array<[string, unknown, string]> = [

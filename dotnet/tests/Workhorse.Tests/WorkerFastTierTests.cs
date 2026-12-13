@@ -34,6 +34,66 @@ public sealed class WorkerFastTierTests(ScratchDatabase database) : IClassFixtur
     private async Task<long> CountAsync(string table, IEnumerable<Guid> ids) =>
         (long)(await ScalarAsync(database.DataSource, $"SELECT count(*) FROM workhorse.{table} WHERE task_id = ANY($1)", ids.ToArray()))!;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandlerVersionsFilterEachClaimAndRefill(bool fast)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var queue = UniqueQueue("versions");
+        if (fast)
+        {
+            await FastTierAsync(database.DataSource, queue);
+        }
+
+        var calls = new ConcurrentQueue<Intercept.Call>();
+        await using var intercept = Intercept.Create(database.CreateDataSourceBuilder(), new Intercept.Callbacks(after: calls.Enqueue));
+        var client = new Queue(intercept.DataSource, new QueueOptions { DefaultQueue = queue });
+        var pinned = new EnqueueOptions { HandlerVersion = "Vé" };
+        await client.EnqueueManyAsync(
+        [
+            new() { TaskType = "work", Payload = "plain" },
+            new() { TaskType = "work", Payload = "other", Options = pinned with { HandlerVersion = "vé", Priority = 100 } },
+            new() { TaskType = "work", Payload = "match", Options = pinned },
+            new() { TaskType = "legacy", Payload = "wrong-type", Options = pinned },
+        ], token);
+        await client.EnqueueAsync("work", "single", pinned, token);
+        await client.EnqueueAsync("legacy", "legacy", token);
+        Assert.Equal(2, calls.Count(call => call.Is(SqlCatalogue.EnqueueManyV2)));
+        Assert.Single(calls, call => call.Is(SqlCatalogue.EnqueueManyV1));
+
+        var seen = new ConcurrentQueue<string>();
+        Task Handle(HandlerContext context, string value)
+        {
+            seen.Enqueue(value);
+            return Task.CompletedTask;
+        }
+
+        await using var versioned = new Worker(intercept.DataSource, Options(queue, options => options.Concurrency = 1));
+        versioned.HandleVersioned<string>("work", "Vé", Handle);
+        versioned.Handle<string>("legacy", Handle);
+        Assert.True(await versioned.RunOnceAsync(token));
+        Assert.Equal(["legacy", "match", "plain", "single"], seen.Order(StringComparer.Ordinal));
+        Assert.True(calls.Count(call => call.Is(fast ? SqlCatalogue.CompleteManyAndClaimV3 : SqlCatalogue.ClaimManyV3)) > 1);
+        Assert.DoesNotContain(calls, call => call.Is(SqlCatalogue.CompleteManyAndClaimV2) || call.Is(SqlCatalogue.ClaimManyV2));
+
+        await using var legacy = new Worker(database.DataSource, Options(queue));
+        legacy.Handle<string>("work", Handle);
+        legacy.Handle<string>("legacy", Handle);
+        Assert.False(await legacy.RunOnceAsync(token));
+
+        seen.Clear();
+        await using var remaining = new Worker(database.DataSource, Options(queue));
+        remaining.HandleVersioned<string>("work", "vé", Handle);
+        remaining.HandleBatchVersioned<string>("legacy", "Vé", new BatchOptions { MaxSize = 1, Linger = TimeSpan.Zero }, (items, _) =>
+        {
+            seen.Enqueue(items.Single().Payload);
+            return Task.FromResult<IReadOnlyList<BatchHandlerOutcome>>([new BatchSucceeded(null)]);
+        });
+        Assert.True(await remaining.RunOnceAsync(token));
+        Assert.Equal(["other", "wrong-type"], seen.Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public async Task AFastTierTaskLeavesOneOutcomeRowAndNoHistory()
     {

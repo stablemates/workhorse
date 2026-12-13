@@ -172,6 +172,7 @@ export class TaskContractUnavailableError extends WorkhorseError {
 const enqueueConflictFields = new Set<EnqueueIdempotencyConflictField>([
   "queue",
   "type",
+  "handlerVersion",
   "payload",
   "priority",
   "concurrencyKey",
@@ -401,9 +402,21 @@ export function enqueueQueueName(queue: string | undefined, fallback: string): s
   return queue === "" ? fallback : (queue ?? fallback);
 }
 
+export function validateHandlerVersion(version: string): void {
+  if (
+    typeof version !== "string" ||
+    version.length === 0 ||
+    version.includes("\0") ||
+    LONE_SURROGATE.test(version) ||
+    Buffer.byteLength(version, "utf8") > 256
+  ) {
+    throw new TypeError("handlerVersion must be a string of 1 to 256 UTF-8 bytes without NUL");
+  }
+}
+
 /**
- * Check every option of one enqueue request. The check sends no statement, so a queue can refuse an
- * invalid option before its schema compatibility check.
+ * Check the common options before the schema compatibility check. The enqueue snapshot checks
+ * the handler version when it reads it.
  */
 export function validateEnqueueOptions(options: EnqueueOptions): void {
   checkQueueName(options.queue);
@@ -508,6 +521,9 @@ export function validateEnqueueBatch(requests: readonly EnqueueRequest[]): void 
 /** Check the options of a task group callback. A callback is enqueued later, with no coalescing. */
 export function validateCallbackRequest(request: EnqueueRequest): void {
   const options = request.options ?? {};
+  if (options.handlerVersion !== undefined) {
+    throw new TypeError("Task group callbacks cannot use handlerVersion");
+  }
   if (
     options.idempotency !== undefined ||
     options.debounce !== undefined ||
@@ -611,12 +627,30 @@ export interface EncodedEnqueueRequest {
   readonly payload: EncodedJson;
 }
 
+function snapshotEnqueueOptions(options: EnqueueOptions): EnqueueOptions {
+  const { handlerVersion, retryPolicy, ...rest } = options;
+  const snapshot: EnqueueOptions = rest;
+  if (handlerVersion !== undefined) {
+    validateHandlerVersion(handlerVersion);
+    const debounce = "debounce" in rest ? rest.debounce : options.debounce;
+    const throttle = "throttle" in rest ? rest.throttle : options.throttle;
+    if (debounce !== undefined || throttle !== undefined) {
+      throw new TypeError("Enqueue cannot combine handlerVersion with debounce or throttle");
+    }
+    snapshot.handlerVersion = handlerVersion;
+  }
+  if (retryPolicy !== undefined) snapshot.retryPolicy = retryPolicy;
+  return snapshot;
+}
+
 /**
  * Encode the payload of one request, and copy its checked retry policy. The first value that JSON
  * would change throws.
  */
 export function encodeEnqueueRequest(request: EnqueueRequest): EncodedEnqueueRequest {
   checkTaskType(request.type);
+  const options = request.options;
+  const snapshot = options === undefined ? undefined : snapshotEnqueueOptions(options);
   const payload = encodePayload(request.type, request.payload);
   // The request is a copy, so a change that the caller makes to its request after this check does
   // not reach a statement.
@@ -624,9 +658,9 @@ export function encodeEnqueueRequest(request: EnqueueRequest): EncodedEnqueueReq
     request: {
       ...request,
       options:
-        request.options === undefined
+        snapshot === undefined
           ? undefined
-          : checkedOptions(request.options, `Enqueue options of task type ${request.type}`),
+          : checkedOptions(snapshot, `Enqueue options of task type ${request.type}`),
       tags:
         request.tags === undefined
           ? undefined
@@ -1191,10 +1225,11 @@ export class EnqueueContractsModule extends QueueModule {
     transaction: Queryable = this.context.database,
   ): Promise<EnqueueResult[]> {
     if (requests.length === 0) return [];
+    const statement = requests.some(({ request }) => request.options?.handlerVersion !== undefined)
+      ? SQL_STATEMENTS["enqueue_many_v2"]
+      : SQL_STATEMENTS["enqueue_many_v1"];
     return this.submitEnqueueRequests(requests, transaction, async (serializedInput) => {
-      const result = await transaction.query<EnqueueRow>(SQL_STATEMENTS["enqueue_many_v1"], [
-        serializedInput,
-      ]);
+      const result = await transaction.query<EnqueueRow>(statement, [serializedInput]);
       return result.rows;
     });
   }
@@ -1258,6 +1293,7 @@ export class EnqueueContractsModule extends QueueModule {
     return {
       queue: enqueueQueueName(options.queue, this.context.defaultQueue),
       type,
+      handlerVersion: options.handlerVersion,
       serializedPayload,
       priority: validateTaskPriority(options.priority),
       ...acceptance,

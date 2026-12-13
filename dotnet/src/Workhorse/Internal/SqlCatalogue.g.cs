@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 123;
-    internal const int MaximumSchemaVersion = 124;
+    internal const int MinimumSchemaVersion = 127;
+    internal const int MaximumSchemaVersion = 127;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -48,11 +48,23 @@ internal static class SqlCatalogue
         "SELECT * FROM workhorse.claim_many_v2($1::text, $2::text, $3::integer, $4::integer, $5::text[])",
         5);
 
+    /// <summary><c>claim_many_v3</c> (protocol).</summary>
+    internal static readonly Statement ClaimManyV3 = new(
+        "claim_many_v3",
+        "SELECT * FROM workhorse.claim_many_v3($1::text, $2::text, $3::integer, $4::integer, $5::text[], $6::jsonb)",
+        6);
+
     /// <summary><c>complete_many_and_claim_v2</c> (protocol).</summary>
     internal static readonly Statement CompleteManyAndClaimV2 = new(
         "complete_many_and_claim_v2",
         "SELECT * FROM workhorse.complete_many_and_claim_v2($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[])",
         8);
+
+    /// <summary><c>complete_many_and_claim_v3</c> (protocol).</summary>
+    internal static readonly Statement CompleteManyAndClaimV3 = new(
+        "complete_many_and_claim_v3",
+        "SELECT * FROM workhorse.complete_many_and_claim_v3($1::text, $2::uuid[], $3::bigint[], $4::jsonb[], $5::text, $6::integer, $7::integer, $8::text[], $9::jsonb)",
+        9);
 
     /// <summary><c>claim_v1</c> (protocol).</summary>
     internal static readonly Statement ClaimV1 = new(
@@ -124,6 +136,12 @@ internal static class SqlCatalogue
     internal static readonly Statement EnqueueManyV1 = new(
         "enqueue_many_v1",
         "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v1($1::jsonb) ORDER BY ordinal",
+        1);
+
+    /// <summary><c>enqueue_many_v2</c> (protocol).</summary>
+    internal static readonly Statement EnqueueManyV2 = new(
+        "enqueue_many_v2",
+        "SELECT ordinal, task_id, outcome, reason FROM workhorse.enqueue_many_v2($1::jsonb) ORDER BY ordinal",
         1);
 
     /// <summary><c>expire_owned_telemetry_v1</c> (protocol).</summary>
@@ -1128,7 +1146,9 @@ internal static class SqlCatalogue
         AcknowledgeCancelV1,
         CancelV1,
         ClaimManyV2,
+        ClaimManyV3,
         CompleteManyAndClaimV2,
+        CompleteManyAndClaimV3,
         ClaimV1,
         CompleteHumanWaitV1,
         CompleteV1,
@@ -1141,6 +1161,7 @@ internal static class SqlCatalogue
         DeregisterWorkerV1,
         DeregisterWorkerV2,
         EnqueueManyV1,
+        EnqueueManyV2,
         ExpireOwnedTelemetryV1,
         FailV1,
         FailV2,

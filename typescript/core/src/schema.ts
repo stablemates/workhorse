@@ -898,6 +898,28 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "explain named budget waits",
     kind: "additive",
   },
+  {
+    fromVersion: 124,
+    toVersion: 125,
+    file: "0126-route-tasks-by-handler-version.sql",
+    description: "add handler routes to tasks",
+    kind: "additive",
+  },
+  {
+    fromVersion: 125,
+    toVersion: 126,
+    file: "0127-index-ready-handler-routes.sql",
+    description: "index ready handler routes",
+    kind: "additive",
+    execution: "nontransactional",
+  },
+  {
+    fromVersion: 126,
+    toVersion: 127,
+    file: "0128-activate-handler-version-routing.sql",
+    description: "route tasks by handler version",
+    kind: "additive",
+  },
 ];
 
 /**

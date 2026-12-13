@@ -108,7 +108,7 @@ public sealed partial class Worker
             // local lease window starts when the statement goes out, after the wait for the pool.
             rows = await Sql.FencedRowsAsync(
                     connection,
-                    SqlCatalogue.CompleteManyAndClaimV2,
+                    FusedClaimStatement,
                     () =>
                     {
                         if (!permit.Admit())
@@ -171,6 +171,11 @@ public sealed partial class Worker
         }
     }
 
+    private SqlCatalogue.Statement FusedClaimStatement => _claimHandlerVersions is null
+        ? SqlCatalogue.CompleteManyAndClaimV2 : SqlCatalogue.CompleteManyAndClaimV3;
+
+    private NpgsqlParameter[] ClaimVersionParameters() => _claimHandlerVersions is null ? [] : [Parameters.Json(_claimHandlerVersions)];
+
     private NpgsqlParameter[] FusedParameters(Guid[] ids, long[] fences, string[] results, string queue, int limit, string[]? taskTypes) =>
     [
         Parameters.Text(WorkerId),
@@ -181,6 +186,7 @@ public sealed partial class Worker
         Parameters.Integer(limit),
         Parameters.Integer(_leaseMs),
         Parameters.TextArray(taskTypes),
+        .. ClaimVersionParameters(),
     ];
 
     private void MarkFullTier(string queue, long sentAt)
@@ -516,7 +522,7 @@ public sealed partial class Worker
             await using var connection = await DataSources.OpenAsync(_dataSource, cancellationToken).ConfigureAwait(false);
             rows = await Sql.FencedRowsAsync(
                     connection,
-                    SqlCatalogue.CompleteManyAndClaimV2,
+                    FusedClaimStatement,
                     () =>
                     {
                         // The local lease window of a claimed task starts when the statement goes out.

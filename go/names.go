@@ -2,11 +2,16 @@ package workhorse
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
 // maxNameBytes is the UTF-8 size limit of a task type and of a queue name (ADR 0133).
 const maxNameBytes = 256
+
+func validHandlerVersion(version string) bool {
+	return len(version) > 0 && len(version) <= maxNameBytes && utf8.ValidString(version) && !strings.ContainsRune(version, 0)
+}
 
 // NameSizeLimitError reports a task type or a queue name of more than 256 UTF-8 bytes (ADR 0133).
 // Workhorse returns it before it sends a statement.

@@ -20,6 +20,80 @@ function claimDetails(task: DashboardTaskDetail) {
 }
 
 describe("claim budget evidence in task detail", () => {
+  it("keeps the ready time of the cheaper legacy task separate from the pinned task", async () => {
+    await queue.syncBudgets("accounts", [{ name: budget, rate }]);
+    const pinned = await queue.enqueue("send", null, {
+      budget,
+      budgetCost: 3,
+      priority: 10,
+      handlerVersion: "blue",
+    });
+    const cheaper = await queue.enqueue("send", null, { budget });
+    await pool.query(
+      `UPDATE workhorse.task_runtime SET ready_at = date_trunc('milliseconds', ready_at) -
+         CASE WHEN task_id = $1 THEN interval '2 hours' ELSE interval '1 hour' END`,
+      [pinned],
+    );
+    const ready = await pool.query<{ task_id: string; ready_at: Date }>(
+      "SELECT task_id, ready_at FROM workhorse.task_runtime",
+    );
+    expect(await queue.claim("legacy")).toMatchObject({ id: cheaper });
+    expect((await detail(pinned)).events.some((event) => event.type === "claimed")).toBe(false);
+    expect(await queue.claim("blue", { handlerVersions: { send: "blue" } })).toMatchObject({
+      id: pinned,
+    });
+    for (const { task_id: id, ready_at: readyAt } of ready.rows) {
+      const lease = await pool.query<{ acquired_at: Date }>(
+        "SELECT acquired_at FROM workhorse.task_runtime WHERE task_id = $1",
+        [id],
+      );
+      expect(claimDetails(await detail(id))).toMatchObject({
+        claim_budget: {
+          cost: id === pinned ? 3 : 1,
+          ready_wait_ms: lease.rows[0]!.acquired_at.getTime() - readyAt.getTime(),
+          rate_wait_ms: null,
+        },
+      });
+    }
+  });
+
+  it("records only admitted costs when a worker skips a different handler version", async () => {
+    await queue.syncBudgets("accounts", [{ name: budget, rate }]);
+    const skipped = await queue.enqueue("send", null, {
+      budget,
+      budgetCost: 4,
+      handlerVersion: "green",
+      priority: 10,
+    });
+    const pinned = await queue.enqueue("send", null, {
+      budget,
+      budgetCost: 3,
+      handlerVersion: "blue",
+    });
+    const cheaper = await queue.enqueue("send", null, { budget });
+    const before = await detail(skipped);
+    const claimed = await queue.claimMany("sender", 3, {
+      taskTypes: ["send"],
+      handlerVersions: { send: "blue" },
+    });
+    expect(claimed.map((task) => task.id)).toEqual([pinned, cheaper]);
+    for (const [id, cost] of [
+      [pinned, 3],
+      [cheaper, 1],
+    ] as const) {
+      expect(claimDetails(await detail(id))).toMatchObject({
+        worker_id: "sender",
+        claim_budget: { name: budget, cost, ready_wait_ms: expect.any(Number), rate_wait_ms: null },
+      });
+    }
+    const waiting = await detail(skipped);
+    expect(waiting.events).toEqual(before.events);
+    expect(waiting.claimBudget).toMatchObject({
+      cost: 4,
+      current: { availableTokens: 0, tokensReadyAt: expect.any(String) },
+    });
+  });
+
   it.each([
     { readyMinutes: -10, policyChanged: false, rateWait: 3_600_000 },
     { readyMinutes: 30, policyChanged: false, rateWait: 1_800_000 },

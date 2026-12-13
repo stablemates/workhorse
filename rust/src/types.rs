@@ -222,6 +222,8 @@ impl Dependencies {
 pub struct EnqueueOptions {
     /// `None` uses the queue's default queue name.
     pub queue: Option<String>,
+    /// Requires a matching handler version. `None` accepts any version.
+    pub handler_version: Option<String>,
     /// Between 0 and 100; higher runs first.
     pub priority: i32,
     pub concurrency_key: Option<String>,
@@ -247,6 +249,7 @@ impl Default for EnqueueOptions {
     fn default() -> Self {
         Self {
             queue: None,
+            handler_version: None,
             priority: 0,
             concurrency_key: None,
             budget: None,

@@ -196,13 +196,16 @@ public final class Queue {
     if (requests.size() > SqlCatalogue.MAX_ENQUEUE_BATCH_SIZE) {
       throw new IllegalArgumentException("enqueue batch exceeds the shared limit");
     }
+    requests = List.copyOf(requests);
+    SqlCatalogue.Statement statement =
+        requests.stream().anyMatch(request -> request.options().handlerVersion() != null)
+            ? SqlCatalogue.ENQUEUE_MANY_V2
+            : SqlCatalogue.ENQUEUE_MANY_V1;
     TelemetrySpan span = telemetry.span(Names.SPAN_ENQUEUE, enqueueAttributes(requests));
     try {
       List<Row> rows =
           submitRequests(
-              call,
-              requests,
-              document -> Sql.rows(call.connection, SqlCatalogue.ENQUEUE_MANY_V1, document));
+              call, requests, document -> Sql.rows(call.connection, statement, document));
       List<EnqueueResult> results = enqueueResults(rows, requests.size());
       recordEnqueued(rows, requests);
       if (results.size() == 1) {
@@ -580,6 +583,7 @@ public final class Queue {
     Map<TaskGroupCallbackKind, EnqueueRequest> entries = callbackEntries(callbacks);
     for (EnqueueRequest request : entries.values()) {
       EnqueueOptions options = request.options();
+      rejectHandlerVersion(options);
       if (options.idempotency() != null
           || options.debounce() != null
           || options.throttle() != null) {
@@ -816,6 +820,7 @@ public final class Queue {
       @Nullable Object payload,
       EnqueueOptions options,
       @Nullable ChildVersion stored) {
+    rejectHandlerVersion(options);
     if (options.idempotency() != null
         || options.debounce() != null
         || options.throttle() != null
@@ -857,6 +862,12 @@ public final class Queue {
     return input;
   }
 
+  private static void rejectHandlerVersion(EnqueueOptions options) {
+    if (options.handlerVersion() != null) {
+      throw new IllegalArgumentException("Child tasks and task groups cannot use handlerVersion");
+    }
+  }
+
   /** Throws {@link IllegalArgumentException} for an add that PostgreSQL would refuse. */
   static void validateGroupAdd(List<EnqueueRequest> requests) {
     if (requests.size() > SqlCatalogue.MAX_ENQUEUE_BATCH_SIZE) {
@@ -864,6 +875,7 @@ public final class Queue {
           "a task group add accepts at most " + SqlCatalogue.MAX_ENQUEUE_BATCH_SIZE + " tasks");
     }
     for (EnqueueRequest request : requests) {
+      rejectHandlerVersion(request.options());
       if (request.options().debounce() != null || request.options().throttle() != null) {
         throw new IllegalArgumentException("a task group add cannot use debounce or throttle");
       }
@@ -1766,6 +1778,9 @@ public final class Queue {
             options.concurrencyKey(),
             options.maxAttempts(),
             options.retryPolicy());
+    if (options.handlerVersion() != null) {
+      input.put("handlerVersion", options.handlerVersion());
+    }
     boolean keyed =
         options.idempotency() != null || options.debounce() != null || options.throttle() != null;
     Instant runAt = options.runAt();
@@ -1808,6 +1823,10 @@ public final class Queue {
   }
 
   private static void validateOptions(EnqueueOptions options) {
+    if (options.handlerVersion() != null
+        && (options.debounce() != null || options.throttle() != null)) {
+      throw new IllegalArgumentException("cannot combine handlerVersion with debounce or throttle");
+    }
     int keyed =
         (options.idempotency() == null ? 0 : 1)
             + (options.debounce() == null ? 0 : 1)

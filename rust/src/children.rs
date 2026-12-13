@@ -412,6 +412,9 @@ fn shaped(
 
 /// Refuses child options a child cannot use before any statement.
 fn validate_child_options(options: &EnqueueOptions) -> Result<(), Error> {
+    if options.handler_version.is_some() {
+        return Err(Error::invalid("child tasks cannot use a handler version"));
+    }
     validate_options(options)
         .map_err(|message| Error::invalid(format!("invalid child options: {message}")))?;
     if options.idempotency.is_some()
@@ -522,6 +525,12 @@ mod tests {
             assert_eq!(request(Some(2)).unwrap(), original);
             assert!(matches!(request(Some(0)), Err(Error::InvalidArgument(_))));
         }
+    }
+
+    #[test]
+    fn a_child_refuses_a_handler_version() {
+        let options = EnqueueOptions { handler_version: Some("v1".into()), ..Default::default() };
+        assert!(validate_child_options(&options).is_err());
     }
 
     #[test]

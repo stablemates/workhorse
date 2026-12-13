@@ -8,7 +8,7 @@ that the old code stored. A replay is a later run of the handler for the same ta
 detects some changes, such as a changed absolute wait time. If the handler gives the input of a
 checkpoint, Workhorse also detects a changed input. Workhorse does not detect a checkpoint that new
 code adds, removes, or moves. It does not detect a new operation or an input that the handler does
-not give. Thus a task can complete with a wrong result and no error. This guide gives two patterns that keep each task on the code that started it.
+not give. Thus a task can complete with a wrong result and no error. This guide gives three patterns that keep each task on the code that started it.
 
 ## See how a changed handler gives a wrong result
 
@@ -75,6 +75,39 @@ the two fingerprints first. The primary key `(task_id, checkpoint_name)` makes e
 for the task.
 
 More detail: [Data model: `task_checkpoint`](../architecture/data-model.md#task_checkpoint), [Task lifecycle: Scheduling a timer wait](../architecture/lifecycle.md#scheduling-a-timer-wait), and [Schema and protocol: Durable replay conflicts](../architecture/schema-and-protocol.md#durable-replay-conflicts).
+
+</details>
+
+## Select a handler version when you enqueue a task
+
+**Example.** The old shipping handler must finish the orders that it started. Register that
+handler with a version before producers start to select it.
+
+```ts
+const worker = new Worker(queue, { queue: "orders" });
+worker.handleVersioned("order.ship", "blue", ship);
+await queue.enqueue("order.ship", { orderId }, { queue: "orders", handlerVersion: "blue" });
+```
+
+1. Run the old code with this registration. Change the producers to select the same version.
+2. Wait for tasks without a version to finish. Either version can run those tasks.
+3. Start another worker for the new version. Change the producers to select the new version.
+4. Keep the old worker until no task needs it. Include tasks that wait and tasks due later.
+
+A retry or a resume requires the original version. So does a copy that you create with redrive.
+If no worker serves that version, the task stays in the queue. Restore a matching worker. Do
+not change the version of a stored task. A child does not inherit its parent's version.
+
+<details>
+<summary>Reference: handler versions</summary>
+
+| Setting                                                  | Rule                                                                                                             |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `handlerVersion`                                         | An exact string of 1 through 256 UTF-8 bytes without NUL. Use it on a direct enqueue or on a request in a batch. |
+| `handleVersioned` or `handleBatch` with `handlerVersion` | One version per type and at most 100 versioned types per worker.                                                 |
+| Other enqueue paths                                      | Children, groups, callbacks, schedules, debounce and throttle do not accept a version.                           |
+
+More detail: [Handler versions](../decisions/0139-route-tasks-by-handler-version.md#decision).
 
 </details>
 

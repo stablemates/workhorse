@@ -94,6 +94,50 @@ fn audit() -> AdminAudit {
     AdminAudit { actor: "ops".into(), reason: "test".into(), request_id: "req-1".into() }
 }
 
+#[tokio::test]
+async fn handler_versions_route_only_matching_and_unpinned_tasks_on_each_tier() {
+    let Some(harness) = harness("handler_version").await else { return };
+    for name in ["full-versions", "fast-versions"] {
+        if name == "fast-versions" {
+            harness.make_fast(name).await;
+        }
+        let queue = Queue::connect(harness.database.url(), name).await.unwrap();
+        let request = |value, version: Option<&str>, priority| {
+            let mut request = EnqueueRequest::new("ship", json!(value));
+            request.options.handler_version = version.map(str::to_owned);
+            request.options.priority = priority;
+            request
+        };
+        queue
+            .enqueue_many(vec![
+                request(1, Some("ship-É"), 10),
+                request(2, Some("ship-é"), 5),
+                request(3, None, 0),
+            ])
+            .await
+            .unwrap();
+        let legacy = harness.worker(serving(name));
+        legacy.handle("ship", |_: Value, _| async { Ok(Value::Null) });
+        let (sender, mut received) = mpsc::unbounded_channel();
+        let worker = harness.worker(serving(name));
+        worker.handle_batch_versioned("ship", "ship-é", BatchOptions::new(1, Duration::ZERO), move |items: Vec<BatchItem<i32>>| {
+            for item in &items {
+                sender.send(item.payload).unwrap();
+            }
+            async move { items.into_iter().map(|_| BatchResult::Succeeded(Value::Null)).collect() }
+        });
+        assert!(worker.run_once().await.unwrap());
+        assert_eq!(received.try_recv().unwrap(), 2);
+        assert!(worker.run_once().await.unwrap());
+        assert_eq!(received.try_recv().unwrap(), 3);
+        assert!(!worker.run_once().await.unwrap());
+        assert!(!legacy.run_once().await.unwrap());
+        let other = harness.worker(serving(name));
+        other.handle_versioned("ship", "ship-É", |_: Value, _| async { Ok(Value::Null) });
+        assert!(other.run_once().await.unwrap());
+    }
+}
+
 /// Runs `worker` in the background; sending on the returned channel starts its shutdown.
 fn run(worker: &Worker) -> (oneshot::Sender<()>, tokio::task::JoinHandle<Result<(), Error>>) {
     let (stop, stopped) = oneshot::channel::<()>();

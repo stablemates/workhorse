@@ -55,6 +55,78 @@ public sealed class NameSizeLimitTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task HandlerVersionsUseUtf8BytesAndCannotChangeOnReplacement()
+    {
+        var queue = new Queue(_unreachable);
+        await using var worker = new Worker(_unreachable, new WorkerOptions { Queues = ["default"] });
+        foreach (var invalid in new[] { "", "a\0b", "\ud800", PastTheLimit })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => queue.EnqueueAsync("work", 1, new EnqueueOptions { HandlerVersion = invalid }, Token));
+            Assert.Throws<ArgumentException>(() => worker.HandleVersioned<int>("work", invalid, (_, _) => Task.CompletedTask));
+        }
+
+        worker.HandleVersioned<int, int>("work", AtTheLimit, (_, value) => Task.FromResult(value));
+        var batch = new BatchOptions { MaxSize = 1, Linger = TimeSpan.Zero };
+        worker.HandleBatchVersioned<int>("work", AtTheLimit, batch, (_, _) => Task.FromResult<IReadOnlyList<BatchHandlerOutcome>>([]));
+        Assert.Throws<ArgumentException>(() => worker.HandleVersioned<int>("work", "other", (_, _) => Task.CompletedTask));
+        Assert.Throws<ArgumentException>(() => worker.Handle<int>("work", (_, _) => Task.CompletedTask));
+        worker.Handle<int>("legacy", (_, _) => Task.CompletedTask);
+        Assert.Throws<ArgumentException>(() => worker.HandleBatchVersioned<int>("legacy", "v1", batch, (_, _) => throw new InvalidOperationException()));
+    }
+
+    [Fact]
+    public async Task AWorkerCountsDistinctVersionedTypesAcrossSingleAndBatchHandlers()
+    {
+        await using var worker = new Worker(_unreachable, new WorkerOptions());
+        var batch = new BatchOptions { MaxSize = 1, Linger = TimeSpan.Zero };
+        worker.Handle<int>("legacy", (_, _) => Task.CompletedTask);
+        for (var index = 1; index < 100; index++)
+        {
+            worker.HandleVersioned<int>($"type-{index}", "v1", (_, _) => Task.CompletedTask);
+        }
+
+        worker.HandleBatchVersioned<int>("last", "v1", batch, (_, _) => Task.FromResult<IReadOnlyList<BatchHandlerOutcome>>([]));
+        worker.HandleVersioned<int>("last", "v1", (_, _) => Task.CompletedTask);
+        Assert.Throws<ArgumentException>(() => worker.HandleVersioned<int>("extra", "v1", (_, _) => Task.CompletedTask));
+        Assert.Throws<ArgumentException>(() => worker.HandleBatchVersioned<int>("extra", "v1", batch, (_, _) => throw new InvalidOperationException()));
+        worker.Handle<int>("extra", (_, _) => Task.CompletedTask);
+    }
+
+    [Fact]
+    public async Task UnsupportedRequestsRefuseHandlerVersionsBeforeAnyStatement()
+    {
+        var queue = new Queue(_unreachable);
+        var options = new EnqueueOptions { HandlerVersion = AtTheLimit };
+        var request = new EnqueueRequest { TaskType = "work", Options = options };
+        var window = TimeSpan.FromSeconds(1);
+        foreach (var invalid in new[]
+        {
+            options with { Debounce = new Debounce { Key = "key", Window = window } },
+            options with { Throttle = new Throttle { Key = "key", Window = window } },
+        })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => queue.EnqueueManyAsync([request, request with { Options = invalid }], Token));
+        }
+
+        await Assert.ThrowsAsync<ArgumentException>(() => queue.CreateTaskGroupAsync(new TaskGroupCallbacks { OnFinish = request }, Token));
+        await Assert.ThrowsAsync<ArgumentException>(() => queue.TaskGroupAsync(new TaskGroupCallbacks(), group => group.Add(request), Token));
+        await Assert.ThrowsAsync<ArgumentException>(() => queue.AddToTaskGroupAsync(Guid.NewGuid(), [request], Token));
+        var parent = new ClaimedTask
+        {
+            Id = Guid.NewGuid(),
+            Queue = "default",
+            Type = "parent",
+            Priority = 0,
+            Payload = default,
+            RedactErrorDetails = false,
+            Attempt = 1,
+            MaxAttempts = 1,
+            FenceToken = 1,
+        };
+        Assert.Throws<ArgumentException>(() => queue.ChildInput(parent, "work", "null", options, null));
+    }
+
+    [Fact]
     public async Task AnEnqueueRefusesATaskTypeOrAQueueNameOf257Bytes()
     {
         var queue = new Queue(_unreachable);

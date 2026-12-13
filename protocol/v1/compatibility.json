@@ -1,7 +1,7 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 127,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
@@ -11,12 +11,13 @@
     "installedSchemaVersion": 123,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
-    "compatible": true,
-    "note": "The dashboard can read task details without claimBudget. No SDK requires the new fields in a claimed event."
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "The dashboard can read task details without claimBudget, but mutations require handler versions."
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 125,
+    "installedSchemaVersion": 128,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -24,11 +25,20 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 127,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
     "note": "A schema that declares no served protocol has made no statement to enforce."
+  },
+  {
+    "id": "schema-before-handler-versions",
+    "installedSchemaVersion": 126,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Refuse every mutation until the schema supports handler versions."
   },
   {
     "id": "schema-before-checkpoint-permits",
@@ -273,7 +283,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 127,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -292,7 +302,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 127,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -301,7 +311,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 127,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -311,7 +321,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 127,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,
