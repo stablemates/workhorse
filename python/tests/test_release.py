@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,24 @@ def _application_lines(stdout: str) -> list[str]:
         if not (isinstance(record, dict) and record.get("scope") == {"name": "workhorse"}):
             lines.append(line)
     return lines
+
+
+def test_sdist_excludes_framework_examples(built_distributions: dict[str, Path]) -> None:
+    with tarfile.open(built_distributions["sdist"]) as archive:
+        paths = [name.partition("/")[2] for name in archive.getnames()]
+    assert "examples/quickstart.py" in paths
+    assert not any(
+        path.startswith(
+            (
+                "frameworks/",
+                "tests/frameworks/",
+                "examples/langgraph_",
+                "examples/pydanticai_",
+                "examples/sqlalchemy_",
+            )
+        )
+        for path in paths
+    )
 
 
 def test_built_distributions_run_the_documented_examples(

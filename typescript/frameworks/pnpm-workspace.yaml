@@ -1,0 +1,6 @@
+packages:
+  - mikroorm-example
+  - objection-example
+  - stripe-example
+
+autoInstallPeers: false

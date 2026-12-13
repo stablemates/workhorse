@@ -1,6 +1,7 @@
-import { access, readdir, readFile } from "node:fs/promises";
+import { glob, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 // Both images install dependencies from the manifests alone, before copying the checkout, so the
 // install layer survives a commit that changes no dependency (SM-858). A workspace package missing
@@ -9,27 +10,20 @@ const repositoryRoot = resolve(import.meta.dirname, "..");
 
 async function workspaceManifests(): Promise<string[]> {
   const workspace = await readFile(resolve(repositoryRoot, "pnpm-workspace.yaml"), "utf8");
-  const globs = [...workspace.matchAll(/^\s+-\s+(\S+)\s*$/gm)].map((match) => match[1]!);
-  const directories: string[] = [];
-  for (const glob of globs) {
-    if (!glob.endsWith("/*")) {
-      directories.push(glob);
-      continue;
-    }
-    const parent = glob.slice(0, -2);
-    const entries = await readdir(resolve(repositoryRoot, parent), { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) directories.push(`${parent}/${entry.name}`);
-    }
-  }
+  const { packages } = parse(workspace) as { packages: string[] };
+  const include = packages.filter((pattern) => !pattern.startsWith("!"));
+  const exclude = packages
+    .filter((pattern) => pattern.startsWith("!"))
+    .map((pattern) => pattern.slice(1));
   const manifests: string[] = [];
-  for (const directory of directories) {
-    const manifest = `${directory}/package.json`;
-    const exists = await access(resolve(repositoryRoot, manifest)).then(
-      () => true,
-      () => false,
-    );
-    if (exists) manifests.push(manifest);
+  for await (const manifest of glob(
+    include.map((pattern) => `${pattern}/package.json`),
+    {
+      cwd: repositoryRoot,
+      exclude,
+    },
+  )) {
+    manifests.push(manifest);
   }
   return manifests.toSorted();
 }

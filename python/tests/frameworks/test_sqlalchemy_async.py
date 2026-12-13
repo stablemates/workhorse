@@ -276,7 +276,7 @@ async def test_cancel_in_flight_enqueue_recovers_pool(
 
 
 async def test_runnable_session_example(database_url: str) -> None:
-    path = Path(__file__).parents[1] / "examples" / "sqlalchemy_async_enqueue.py"
+    path = Path(__file__).parents[2] / "examples" / "sqlalchemy_async_enqueue.py"
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         str(path),

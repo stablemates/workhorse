@@ -14,8 +14,8 @@ import {
   TASK_TYPE,
   verifyInvoice,
   verifyOffline,
-} from "../../examples/stripe-invoice-paid.js";
-import { createDatabaseTestHarness } from "./support/db.js";
+} from "../examples/stripe-invoice-paid.js";
+import { createDatabaseTestHarness } from "../../../core/test/support/db.js";
 import { invoiceEvent, signedFixture, stripeScope } from "./support/stripe-invoice-fixture.js";
 
 const database = createDatabaseTestHarness(import.meta.url, {

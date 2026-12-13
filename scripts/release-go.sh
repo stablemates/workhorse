@@ -145,6 +145,7 @@ if [ -n "$full_check" ]; then
 else
   pnpm db:reset:test
   pnpm go:test
+  pnpm go:test:frameworks
   pnpm go:vuln
 fi
 

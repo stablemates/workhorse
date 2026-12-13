@@ -28,6 +28,7 @@ import {
   readJudgedReport,
 } from "./audit-npm-dependencies.js";
 import { releaseConsumers } from "./jvm-verification-metadata.js";
+import { pythonFrameworkProjects } from "./python-frameworks.js";
 
 /**
  * Dependency advisory scanning for the build and publication tooling.
@@ -629,8 +630,9 @@ export function requireReadablePipAuditReport(output: string, diagnostics: strin
 async function auditPython(
   directory: string,
   scope: "production" | "tooling",
+  project = "python",
 ): Promise<PipAuditReport> {
-  const requirements = path.join(directory, `${scope}.txt`);
+  const requirements = path.join(directory, `${path.basename(project)}-${scope}.txt`);
   const environment = { ...process.env };
   delete environment.UV_LOCKED;
   const exported = await capture(
@@ -638,11 +640,13 @@ async function auditPython(
     [
       "export",
       "--project",
-      "python",
+      project,
       "--frozen",
       "--all-extras",
       scope === "production" ? "--no-dev" : "--all-groups",
       "--no-emit-project",
+      "--no-emit-package",
+      "stablemates-workhorse",
       "--quiet",
       "--output-file",
       requirements,
@@ -651,7 +655,7 @@ async function auditPython(
   );
   if (exported.exitCode !== 0) {
     throw new Error(
-      `uv export exited with ${String(exported.exitCode)}: ${exported.stderr.trim()}`,
+      `uv export for ${project} exited with ${String(exported.exitCode)}: ${exported.stderr.trim()}`,
     );
   }
   return runPipAudit(requirements);
@@ -790,9 +794,16 @@ function toolingScanners(
       npmProductionAcceptances: parseNpmAcceptances(
         await readFile(path.join(repositoryRoot, npmAcceptanceFileName), "utf8"),
       ),
-      npmAll: collectFindings(
-        await readAuditReport(repositoryRoot, "all", toolingAcceptanceFileName),
-      ),
+      npmAll: [
+        ...collectFindings(await readAuditReport(repositoryRoot, "all", toolingAcceptanceFileName)),
+        ...collectFindings(
+          await readAuditReport(
+            path.join(repositoryRoot, "typescript/frameworks"),
+            "all",
+            toolingAcceptanceFileName,
+          ),
+        ),
+      ],
       npmProduction: collectFindings(
         npmProductionReport === undefined
           ? await readAuditReport(repositoryRoot, "prod", toolingAcceptanceFileName)
@@ -801,13 +812,19 @@ function toolingScanners(
     }),
     // The build backend runs in an isolated environment, so it may pin a distribution the
     // development export also pins at another version. One pip-audit run refuses that.
-    python: async () => ({
-      pythonAll: collectPythonFindings(
+    python: async () => {
+      const reports = [
         await auditPython(directory, "tooling"),
         await runPipAudit(buildConstraints),
-      ),
-      pythonProduction: collectPythonFindings(await auditPython(directory, "production")),
-    }),
+      ];
+      for (const project of pythonFrameworkProjects) {
+        reports.push(await auditPython(directory, "tooling", project));
+      }
+      return {
+        pythonAll: collectPythonFindings(...reports),
+        pythonProduction: collectPythonFindings(await auditPython(directory, "production")),
+      };
+    },
     jvm: async () => {
       const metadata = await Promise.all(
         jvmMetadataFiles.map(async (file) => ({

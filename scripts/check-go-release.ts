@@ -17,6 +17,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkRelease } from "./check-release.js";
+import { goFrameworkModules } from "./go-frameworks.js";
 import { verifyRelease } from "./verify-release.js";
 import { withoutDirectoryEntries } from "./zip-directory-entries.js";
 
@@ -65,6 +66,8 @@ async function stageProxy(proxy: string, version: string): Promise<void> {
     "--output",
     archive,
     "HEAD:go",
+    ".",
+    ...goFrameworkModules.map((module) => `:(exclude)${module.slice("go/".length)}`),
   ]);
   await writeFile(archive, withoutDirectoryEntries(await readFile(archive)));
 }

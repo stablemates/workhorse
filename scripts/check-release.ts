@@ -1,6 +1,8 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { publishedPackages, repositoryRoot } from "./packages.js";
+import { pythonFrameworkProjects } from "./python-frameworks.js";
+import { rubyFrameworkLockfiles } from "./ruby-frameworks.js";
 
 /**
  * The release check that every release tag runs before anything publishes.
@@ -204,6 +206,7 @@ async function rubyLockfiles(root: string): Promise<string[]> {
   }
   return [
     "ruby/Gemfile.lock",
+    ...(await rubyFrameworkLockfiles(path.join(root, "ruby"))).map((file) => `ruby/${file}`),
     ...entries
       .filter((entry) => entry.endsWith(".lock"))
       .toSorted()
@@ -240,12 +243,14 @@ async function checkOtherLines(files: ReleaseFiles, version: TrainVersion): Prom
     /^WORKHORSE_VERSION = "([^"]+)"$/m,
     version.pep440,
   );
-  await files.requireVersion(
-    "python/uv.lock",
-    /^name = "stablemates-workhorse"\nversion = "([^"]+)"$/m,
-    version.pep440,
-    "stablemates-workhorse version",
-  );
+  for (const project of ["python", ...pythonFrameworkProjects]) {
+    await files.requireVersion(
+      `${project}/uv.lock`,
+      /^name = "stablemates-workhorse"\nversion = "([^"]+)"$/m,
+      version.pep440,
+      "stablemates-workhorse version",
+    );
+  }
   await files.requireVersion("go/version.go", /^const Version = "([^"]+)"$/m, version.semver);
   for (const manifest of ["rust/Cargo.toml", "Cargo.lock"]) {
     await files.requireVersion(

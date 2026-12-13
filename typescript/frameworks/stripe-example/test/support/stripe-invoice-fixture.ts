@@ -1,5 +1,5 @@
 import { Stripe } from "stripe";
-import { STRIPE_API_VERSION, type StripeScope } from "../../../examples/stripe-invoice-paid.js";
+import { STRIPE_API_VERSION, type StripeScope } from "../../examples/stripe-invoice-paid.js";
 
 const signingSecret = "whsec_local_fixture_only";
 export const stripeScope: StripeScope = {

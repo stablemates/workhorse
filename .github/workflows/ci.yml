@@ -401,12 +401,13 @@ jobs:
       - run: pnpm test:database:typescript
         env:
           WORKHORSE_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      - run: pnpm typescript:test:frameworks
       - name: Stop the pooling fixture
         if: always()
         run: pnpm pooling:down
 
   python:
-    name: Python ${{ matrix.python }} (postgres ${{ matrix.postgres }})
+    name: Python ${{ matrix.python }} ${{ matrix.suite }} (postgres ${{ matrix.postgres }})
     needs: plan
     if: fromJSON(needs.plan.outputs.lanes)['python']
     runs-on: depot-ubuntu-24.04
@@ -449,16 +450,21 @@ jobs:
         with:
           version: 0.13.6 # Pinned to the uv version in mise.toml.
           enable-cache: true
-          cache-suffix: python-${{ matrix.python }}
+          cache-suffix: python-${{ matrix.python }}-${{ matrix.suite }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:runtime:dev
       - run: pnpm db:reset:test
       - run: pnpm python:test
+        if: matrix.suite == 'sdk'
       # The enqueue helpers of workhorse.django also support Django 5.2 LTS and Django 6.0, and
       # uv.lock pins Django 6.1. These steps run their tests again with Django 5.2 and with Django
       # 6.0 in place of the locked Django.
       - run: pnpm python:test:django-5.2
+        if: matrix.suite == 'sdk'
       - run: pnpm python:test:django-6.0
+        if: matrix.suite == 'sdk'
+      - run: pnpm python:test:frameworks
+        if: matrix.suite == 'frameworks'
 
   go:
     name: Go ${{ matrix.go }} (postgres ${{ matrix.postgres }})
@@ -522,6 +528,7 @@ jobs:
       - run: pnpm build:runtime:dev
       - run: pnpm db:reset:test
       - run: pnpm go:test
+      - run: pnpm go:test:frameworks
       - run: pnpm go:test:race
         if: github.event.schedule == '17 4 * * 0'
       - run: pnpm go:package-check
@@ -726,7 +733,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:reset:test
       - run: pnpm ruby:gates
-      # Dependabot updates only ruby/Gemfile.lock, and the weekly `ruby-rails` job is the only job
+      - run: pnpm ruby:test:sequel
+      # Dependabot does not update the Rails floor, and the weekly `ruby-rails` job is the only job
       # that installs the Active Job floor lockfile. This step finds a stale one on the pull request
       # that makes it stale. See SM-1230.
       - run: pnpm ruby:lockfile-check

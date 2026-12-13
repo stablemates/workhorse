@@ -1,6 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { goFrameworkModules } from "./go-frameworks.js";
+import { pythonFrameworkProjects } from "./python-frameworks.js";
+import { rubyFrameworkLockfiles } from "./ruby-frameworks.js";
 
 /**
  * The files that decide what CI and the release jobs run must have a code owner (SM-1965).
@@ -29,8 +32,16 @@ const ciPlanFiles = [
   "Dockerfile.site",
   "typescript/demo/DEPLOYMENT.md",
   "pnpm-lock.yaml",
+  "typescript/frameworks/pnpm-lock.yaml",
   "python/uv.lock",
+  ...pythonFrameworkProjects.map((project) => `${project}/uv.lock`),
+  "scripts/python-frameworks.ts",
+  "scripts/test-python-frameworks.sh",
   "go/go.sum",
+  ...goFrameworkModules.map((module) => `${module}/go.sum`),
+  "scripts/go-frameworks.ts",
+  "scripts/ruby-frameworks.ts",
+  ...(await rubyFrameworkLockfiles(path.join(repository, "ruby"))).map((file) => `ruby/${file}`),
 ];
 
 /** The directories whose every file needs an owner. */

@@ -25,8 +25,8 @@ Workhorse supports SQLAlchemy's synchronous Psycopg dialect through
 An integration test names the complete accessor chain. It proves a business row and task become
 visible together after commit and remain absent together after rollback.
 
-SQLAlchemy remains a Python development dependency. It is absent from the package's runtime
-dependencies and optional dependencies, so applications that do not use it install nothing extra.
+Only the example environment in `python/frameworks/sqlalchemy` needs SQLAlchemy.
+The SDK does not install it as a runtime, optional, or development dependency.
 
 The result is published only on `/docs/enqueue`, including its generated Markdown twin. The agent
 playbook already links there for exact transaction guidance, so repeating the snippet would create

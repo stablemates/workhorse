@@ -312,7 +312,17 @@ describe("example scenario coverage", () => {
     const exampleFiles: Record<string, string[]> = {};
     const existingFiles = new Set<string>();
     for (const language of languages) {
-      const files = (await listFiles(path.join(repositoryRoot, language, "examples")))
+      const programs = await listFiles(path.join(repositoryRoot, language, "examples"));
+      if (language === "typescript") {
+        for (const project of ["objection-example", "stripe-example"]) {
+          programs.push(
+            ...(await listFiles(
+              path.join(repositoryRoot, "typescript/frameworks", project, "examples"),
+            )),
+          );
+        }
+      }
+      const files = programs
         .map((file) => path.relative(repositoryRoot, file))
         .filter((file) => isExampleFile(language, file))
         .toSorted();

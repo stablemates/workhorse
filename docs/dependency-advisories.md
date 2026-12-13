@@ -49,9 +49,11 @@ cargo-deny exits non-zero both on an advisory and on an advisory database it cou
 writes. Without that record, the scan reports the unreachable database and names no acceptance
 entry as stale.
 
-`pnpm ruby:vuln` runs bundler-audit, locked in the gem's own bundle, against `ruby/Gemfile.lock` and
-every locked Rails gemfile under `ruby/gemfiles/`. Dependabot updates only the first of those, so the
-scan is what catches an advisory in a Rails lockfile. The scan fails on every advisory that reaches a
+`pnpm go:vuln` checks the SDK module and each of the Bun, GORM and sqlx example modules.
+
+`pnpm ruby:vuln` runs bundler-audit, locked in the gem's own bundle, against `ruby/Gemfile.lock`,
+`ruby/frameworks/sequel/Gemfile.lock` and every locked Rails gemfile under `ruby/gemfiles/`.
+Dependabot does not update the Rails lockfiles. The scan fails on every advisory that reaches a
 lockfile, whatever its criticality, and on a gem source fetched without TLS. A reported advisory
 passes only when `scripts/ruby-advisory-acceptances.json` states a reason and a review date for it.
 The check fails once that date passes, and when an entry stops matching anything in any lockfile.
@@ -114,9 +116,11 @@ the listing reports. It also refuses a listing that did not read the advisories 
 production gates. [ADR 0058](decisions/0058-fix-the-current-line-and-gate-floors-on-upstream-end-of-life.md)
 records why. `pnpm tooling:vuln` runs three scans:
 
-- The npm scan runs `pnpm audit` over the whole workspace, development dependencies included.
-- The Python scan runs `pip-audit` over the uv export with every dependency group. It runs
-  `pip-audit` again over `python/build-constraints.txt`, which pins the Python build backend.
+- The npm scan runs `pnpm audit` in the main workspace and in `typescript/frameworks/`,
+  with development dependencies included.
+- The Python scan runs `pip-audit` on the SDK lockfile and each lockfile under `python/frameworks/`.
+  Each uv export includes every dependency group. The scan also checks `python/build-constraints.txt`,
+  which pins the Python build backend.
 - The JVM scan asks the OSV database about each component of
   `jvm/gradle/verification-metadata.xml`. It also asks about each component of the verification
   metadata of the three release consumers, in `jvm/release-consumer/`. These files hold each
@@ -173,8 +177,8 @@ its entries do not read as stale.
 pip-audit exits non-zero both on an advisory and on a scan it could not finish. The script refuses a
 run whose report lists no dependencies, and names no acceptance entry as stale. It also refuses a
 report in which pip-audit skipped a dependency. A skipped dependency has no advisories, and would
-otherwise read as clean. The development export and the build backend are separate environments.
-Thus each gets its own pip-audit run, and they may pin different versions.
+otherwise read as clean. The SDK, each framework example, and the build backend use separate
+environments. Each has its own pip-audit run because they can pin different versions.
 
 Without `--npm-production-report`, the npm scan asks the advisory service for a second production
 report. CI and `pnpm check` use this form. The second report can differ from the report that

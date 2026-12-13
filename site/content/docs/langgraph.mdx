@@ -14,8 +14,8 @@ tool. It calls no model provider, and it does no external action.
 
 The source is
 [`python/examples/langgraph_approval.py`](https://github.com/stablemates/workhorse/blob/main/python/examples/langgraph_approval.py).
-It uses the released `langgraph==1.2.16` and `langgraph-checkpoint-postgres==3.2.0`. These are
-development dependencies. They are not dependencies of the Workhorse Python distribution.
+It uses `langgraph==1.2.24` and `langgraph-checkpoint-postgres==3.2.1` in a separate environment.
+The command reads `python/frameworks/langgraph/uv.lock`. The Python SDK does not install these packages.
 
 Use a local development database that has the Workhorse schema. In a configured checkout of the
 repository, do these steps:
@@ -24,7 +24,6 @@ repository, do these steps:
 2. Run the example.
 
 ```sh
-uv sync --project python --locked
 pnpm example:langgraph-approval
 ```
 
@@ -198,9 +197,8 @@ cancellation.
 
 ## Run the recipe tests
 
-`python/tests/test_langgraph_approval.py` tests the real PostgreSQL saver and Workhorse workers in
-scratch databases. The existing Python CI suite collects these tests one time. The tests cover these
-cases:
+`pnpm python:test:frameworks` runs `python/tests/frameworks/test_langgraph_approval.py`.
+It tests the PostgreSQL saver and Workhorse workers in scratch databases. The tests cover these cases:
 
 - the graph saves before the bridge saves
 - the graph resumes before the Workhorse checkpoint

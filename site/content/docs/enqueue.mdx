@@ -1163,24 +1163,24 @@ schema, use this command:
 
 ```bash
 pnpm exec tsx scripts/with-env.ts sh -c \
-  'uv run --project python python python/examples/sqlalchemy_async_enqueue.py "$DATABASE_URL_TEST"'
+  'uv run --locked --project python/frameworks/sqlalchemy python python/examples/sqlalchemy_async_enqueue.py "$DATABASE_URL_TEST"'
 ```
 
-The Python CI suite of the repository collects `python/tests/test_sqlalchemy_async.py`. This test
-proves these properties:
+`pnpm python:test:frameworks` runs the synchronous and asynchronous SQLAlchemy tests in
+`python/tests/frameworks/`. These tests verify these properties:
 
 - backend and transaction identity, and both statement orders;
 - invisibility to independent connections, and joint commit and rollback;
 - session flush, savepoints, and structured idempotency errors;
 - cancellation and pool reuse.
 
-The fixture tests locked SQLAlchemy `2.1.1`, Psycopg `3.3.6`, and greenlet `3.5.6`. SQLAlchemy is
-only a development dependency. Applications install their own ORM and driver.
+The example uses SQLAlchemy `2.1.1`, Psycopg `3.3.9`, and greenlet `3.5.6` in a separate environment.
+The Python SDK does not install SQLAlchemy. Applications install their own ORM and driver.
 
 ### Do not use the asyncpg dialect of SQLAlchemy
 
 Workhorse does not support the asyncpg dialect of SQLAlchemy. A test, the discriminator, shows two
-separate problems. It uses SQLAlchemy `2.1.1` and asyncpg `0.31.0`.
+separate problems. It uses SQLAlchemy `2.1.1` and asyncpg `0.32.0`.
 
 The first problem is the transaction. A logical `connection.begin()` does not start the physical
 transaction of asyncpg. If you get the driver connection before an ORM statement,

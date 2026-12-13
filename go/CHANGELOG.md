@@ -28,6 +28,15 @@ Migration 0131 adds named joins at schema version 130. Migration 0132 checks the
 version 131. The SDK requires version 130 or later.
 Run `workhorse schema migrate` before you deploy this release.
 
+### Run the ORM examples from a checkout
+
+The Go SDK module no longer ships the Bun, GORM or sqlx example commands. Each example now has
+its own module, so applications that use the SDK do not need those dependencies. `go run` with a
+versioned SDK example path no longer works for these commands. From a checkout, use
+`go -C go/examples/bun run .`, `go -C go/examples/gorm run . ORDER_ID EMAIL` or
+`go -C go/examples/sqlx run .` with the database setup in each guide. No importable SDK package
+changed as part of this move.
+
 ### Handler versions
 
 Set `HandlerVersion` on a direct enqueue to require an exact version on either tier. Register

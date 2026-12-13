@@ -40,7 +40,7 @@ refusal off; it names the `mise` command that repairs the toolchain instead. Run
 
 The repository has three levels of local check. Each one covers more suites than the one before it.
 
-- `pnpm test:unit` runs the Vitest unit tests and the Python and Go unit tests.
+- `pnpm test:unit` runs the Vitest, Python and Go unit tests outside the separate framework suites.
 - `pnpm test` runs all the Vitest tests and the Python, Go, Ruby, JVM, and .NET suites. It does not
   run the Rust suite. It needs the build outputs of `pnpm build:runtime`, and it stops before a test
   runs if one is missing.
@@ -49,6 +49,23 @@ The repository has three levels of local check. Each one covers more suites than
 
 If you change Rust code, run `pnpm rust:gates`, because `pnpm test` does not run the Rust suite. It
 runs the Rust format check, clippy, `pnpm rust:test`, and the Rust conformance check.
+
+`pnpm python:test` tests the Python SDK without LangGraph, PydanticAI, or SQLAlchemy.
+`pnpm python:test:frameworks` checks the types and runs the tests of those examples.
+Each example uses its own environment and lockfile under `python/frameworks/` and the SDK in this checkout.
+The full `pnpm test` command runs both suites. CI runs them in separate jobs.
+
+The following suites also run in `pnpm test` and as separate steps in their language's CI job:
+
+- `pnpm go:test:frameworks` tests Bun, GORM and sqlx. Each example has a Go module under
+  `go/examples/` that uses the SDK in this checkout. `pnpm go:test` tests the SDK module.
+  After you change a Go dependency, run `pnpm go:tidy` to update all four modules.
+- `pnpm ruby:test:sequel` installs the frozen bundle in `ruby/frameworks/sequel/` and runs its specs.
+  `pnpm ruby:test` runs the SDK specs without Sequel.
+- `pnpm typescript:test:frameworks` installs the separate pnpm workspace in `typescript/frameworks/`,
+  checks the types and runs the MikroORM, Objection.js and Stripe tests. The main workspace still
+  tests the published Knex and Kysely adapters. Run `pnpm typescript:install:frameworks` before
+  you run an example directly.
 
 ## Tests
 

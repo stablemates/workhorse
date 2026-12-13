@@ -27,6 +27,7 @@ export const databaseTestFiles = [
   "scripts/*-integration.test.ts",
   "typescript/demo/test/*.integration.test.ts",
   "typescript/*/test/*-integration.test.ts",
+  "typescript/frameworks/*/test/*-integration.test.ts",
   "typescript/*/test/*conformance.test.ts",
   "typescript/*/test/integration.test.ts",
   "typescript/core/test/benchmark-conventional.test.ts",
@@ -93,7 +94,7 @@ export default defineConfig({
     // re-enabling. Tests within one file still run serially — a file shares one pool and one
     // schema-installed database across its cases.
     // Vitest 4 no longer excludes dist by default; compiled output must not be collected twice.
-    exclude: ["**/node_modules/**", "**/.git/**", "**/dist/**"],
+    exclude: ["**/node_modules/**", "**/.git/**", "**/dist/**", "typescript/frameworks/**"],
     // Stated rather than inferred: the default derives from the core count, so a two-core runner
     // silently serializes the whole suite while the note above still claims parallelism. SM-835.
     maxWorkers,

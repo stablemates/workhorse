@@ -23,8 +23,16 @@
 
 # The lockfiles. They are the only record of what a machine installs before any test runs.
 /pnpm-lock.yaml @skyeagle @leoisadev1
+/typescript/frameworks/pnpm-lock.yaml @skyeagle @leoisadev1
 /python/uv.lock @skyeagle @leoisadev1
+/python/frameworks/*/uv.lock @skyeagle @leoisadev1
+/scripts/python-frameworks.ts @skyeagle @leoisadev1
+/scripts/test-python-frameworks.sh @skyeagle @leoisadev1
 /go/go.sum @skyeagle @leoisadev1
+/go/examples/*/go.sum @skyeagle @leoisadev1
+/ruby/frameworks/*/Gemfile.lock @skyeagle @leoisadev1
+/scripts/ruby-frameworks.ts @skyeagle @leoisadev1
+/scripts/go-frameworks.ts @skyeagle @leoisadev1
 
 # The CI plan. These files decide which lanes a change runs, the test matrix, the check before each
 # publish step, and the scripts that a workflow runs by path. A change to one of them can make CI

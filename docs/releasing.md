@@ -152,7 +152,7 @@ tag do not start the `maven-central` and `nuget` jobs. `pnpm release:check
 
 1. A file does not carry the release version. The files are every published `package.json`,
    `typescript/core/src/version.ts`, `python/pyproject.toml`, `python/src/workhorse/_version.py`,
-   `python/uv.lock`, `go/version.go`, `rust/Cargo.toml`, `Cargo.lock`,
+   `python/uv.lock`, each `python/frameworks/*/uv.lock`, `go/version.go`, `rust/Cargo.toml`, `Cargo.lock`,
    `ruby/lib/stablemates/workhorse/version.rb`, each Ruby lockfile, `jvm/gradle.properties`, and
    `dotnet/Directory.Build.props`.
 2. A peer range on a published package does not cover the release. For a `0.x` release, the range
@@ -267,7 +267,8 @@ For the first release, the candidate also removes `unpublished` from the .NET li
    requires a [main CI run that planned every CI lane](#main-ci-run-that-planned-every-ci-lane) for
    that commit. It refuses a tag that fails the [release check](#release-train) for any line.
 3. `pnpm npm:release-check` validates generated package assets, lint, dependencies, types, and unit
-   behavior. It builds every tarball once, then installs and exercises those exact files in clean
+   behavior. Main CI runs the MikroORM, Objection, and Stripe example suites separately.
+   The release check builds every tarball once, then installs and exercises those exact files in clean
    consumers against PostgreSQL. It then runs `pnpm release:verify npm` against those tarballs, so
    a post-publish check the packages cannot satisfy fails before anything is published.
 4. The build job uploads the unchanged tarballs without publication credentials. It runs on Depot
@@ -292,12 +293,19 @@ pipeline.
 ## Python distribution
 
 1. Update `python/pyproject.toml` and add the same version to `python/CHANGELOG.md`.
+   Each framework lockfile records the version of the local SDK. Update all four lockfiles:
+
+   ```sh
+   for project in python python/frameworks/*; do uv lock --project "$project"; done
+   ```
+
 2. Tag the candidate SHA with `git tag --annotate python/vX.Y.Z <sha>`, then push the tag. The
    workflow requires a [main CI run that planned every CI lane](#main-ci-run-that-planned-every-ci-lane)
    for that commit.
 3. `pnpm python:release-check` runs the [release check](#release-train). It rebuilds the embedded
-   dashboard bundle, checks Python format, lint, types, and dependencies, then runs every Python
-   test against PostgreSQL. It uses uv to build the universal wheel and source distribution once.
+   dashboard bundle, checks Python format, lint, types, and dependencies, then tests the SDK
+   against PostgreSQL. Main CI tests the framework examples separately.
+   The release check uses uv to build the universal wheel and source distribution once.
    It tests those exact files.
    It then runs `pnpm release:verify python` against that wheel, so a post-publish check the
    package cannot satisfy fails the rehearsal before `python/vX.Y.Z` is tagged.
@@ -329,7 +337,8 @@ starts these programs:
 - `git`. The script reads the tags of origin, and the release check writes the module zip with
   `git archive`.
 - `pnpm` and Node.js at the `mise.toml` pins. The script runs each check through `pnpm`.
-- `go` at the `mise.toml` pin. The rehearsal, `pnpm go:test`, and `pnpm go:vuln` use it.
+- `go` at the `mise.toml` pin. The rehearsal, `pnpm go:test`, `pnpm go:test:frameworks`, and
+  `pnpm go:vuln` use it.
 - A PostgreSQL server at `DATABASE_URL_TEST`. The script resets that database before the checks.
 - `gh`, logged in to github.com. This program is optional. Without it, the script runs the full
   `pnpm check`.
@@ -365,7 +374,8 @@ If the script runs the full `pnpm check`, the machine also needs these programs 
       its commit.
    6. `go/vX.Y.Z` already exists locally or on origin.
 4. The script runs `pnpm go:release-check X.Y.Z`, which runs the [release check](#release-train).
-   Next, it stages a file module proxy that serves `HEAD:go` as `vX.Y.Z`. It then runs
+   Next, it stages a file module proxy that serves `HEAD:go` as `vX.Y.Z` without the separate
+   Bun, GORM, and sqlx modules. It then runs
    `pnpm release:verify go` against that proxy, so a post-publish check the module cannot satisfy
    fails before the tag.
 5. The script asks GitHub with `gh api` for a successful run of the `CI` workflow on `main` for
@@ -373,7 +383,7 @@ If the script runs the full `pnpm check`, the machine also needs these programs 
    query names the github.com repository of the `origin` URL, so `GH_REPO` cannot change it.
    1. If such a run exists, the script runs `scripts/check-main-ci-plan.ts`. If a successful run
       [planned every CI lane](#main-ci-run-that-planned-every-ci-lane), the script runs only
-      `pnpm go:test` and `pnpm go:vuln`.
+      `pnpm go:test`, `pnpm go:test:frameworks` and `pnpm go:vuln`.
    2. If no such run exists, or no run planned every CI lane, the script runs the full
       `pnpm check`. A canceled, failed, or unfinished run does not count. The script also runs the
       full check in these conditions: `gh` is missing or fails, `origin` is not one github.com URL,
@@ -432,12 +442,20 @@ crate, it has no tag of its own and publishes from the npm `v*` tag. It joined t
 0.6.0, its first release.
 
 1. Set `VERSION` in `ruby/lib/stablemates/workhorse/version.rb` to the release version. Move the
-   `## Unreleased` entries of `ruby/CHANGELOG.md` under a `## X.Y.Z` heading, and commit both with
-   the candidate.
+   `## Unreleased` entries of `ruby/CHANGELOG.md` under a `## X.Y.Z` heading. Update the SDK,
+   Rails, and Sequel lockfiles and include all three in the candidate:
+
+   ```sh
+   cd ruby
+   for gemfile in Gemfile gemfiles/rails_8_1.gemfile frameworks/sequel/Gemfile; do
+     BUNDLE_GEMFILE="$PWD/$gemfile" bundle lock
+   done
+   ```
+
 2. Use the `vX.Y.Z` tag that the [npm packages](#npm-packages) step creates on the candidate SHA.
    Do not create another tag. The build job of `.github/workflows/release.yml` runs
-   `pnpm ruby:release-check`.
-   It runs the Ruby gates, then builds the `.gem` once with `gem build --strict`. It installs that
+   `pnpm ruby:release-check`. Main CI runs the Sequel example tests separately.
+   The release check runs the Ruby gates, then builds the `.gem` once with `gem build --strict`. It installs that
    archive into an empty gem home and runs a clean consumer project without Bundler. With PostgreSQL
    available, that consumer enqueues one task and runs it through a worker.
 3. After npm publishes, the `rubygems` job compares the gem version with the tag. A mismatch writes a

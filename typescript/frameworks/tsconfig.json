@@ -1,0 +1,19 @@
+{
+  "extends": [
+    "../../tsconfig.json",
+    "../../tsconfig.source-paths.json",
+    "../../tsconfig.typecheck-base.json"
+  ],
+  "include": ["*/examples/**/*.ts", "*/test/**/*.ts"],
+  "compilerOptions": {
+    "outDir": "../../.build/typecheck/frameworks",
+    "rootDir": "../..",
+    "tsBuildInfoFile": "../../.build/typecheck/frameworks.tsbuildinfo"
+  },
+  "references": [
+    { "path": "../core/tsconfig.source.json" },
+    { "path": "../core/tsconfig.typecheck.json" },
+    { "path": "../kysely/tsconfig.typecheck.json" },
+    { "path": "../knex/tsconfig.typecheck.json" }
+  ]
+}

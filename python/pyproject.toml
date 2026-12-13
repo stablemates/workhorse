@@ -44,18 +44,14 @@ dev = [
   "build>=1.3,<2",
   "django==6.1.4",
   "django-stubs==6.1.2",
-  "langgraph==1.2.24",
-  "langgraph-checkpoint-postgres==3.2.1",
   "mypy>=1.18,<3",
   "opentelemetry-sdk>=1.44,<2",
   "pip-audit>=2.9,<3",
   "psycopg[binary]==3.3.9",
-  "pydantic-ai-slim==2.75.0",
   "pytest>=8.4,<10",
   "pytest-asyncio>=1.2,<2",
   "pytest-xdist>=3.8,<4",
   "ruff>=0.12,<1",
-  "sqlalchemy[asyncio]>=2,<3",
   "tomli>=2.2,<3",
   "types-jsonschema>=4.25,<5",
 ]
@@ -66,11 +62,19 @@ packages = ["src/workhorse"]
 # The connection budget probe is repository tooling for one benchmark (SM-1566). Users of the
 # source distribution do not need it.
 [tool.hatch.build.targets.sdist]
-exclude = ["tools/connection_budget_probe.py"]
+exclude = [
+  "tools/connection_budget_probe.py",
+  "/frameworks",
+  "/tests/frameworks",
+  "/examples/langgraph_approval.*",
+  "/examples/pydanticai_approval.py",
+  "/examples/sqlalchemy_async_enqueue.py",
+]
 
 [tool.pytest.ini_options]
 addopts = "-ra"
 testpaths = ["tests"]
+norecursedirs = ["frameworks", ".*", "build", "dist"]
 asyncio_mode = "auto"
 markers = [
   "integration: requires the worktree's local PostgreSQL test database",
@@ -80,6 +84,7 @@ markers = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
+exclude = ["examples/(langgraph_approval|pydanticai_approval|sqlalchemy_async_enqueue)\\.py$"]
 packages = ["workhorse"]
 
 [tool.ruff]

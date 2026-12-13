@@ -62,7 +62,7 @@ Use Workhorse core's `Queue` and `defineWorkerProcess` for the separate worker p
 
 [Workhorse core](https://workhorse.run/docs/installation) owns schema installation and changes.
 See the [Knex guide](https://workhorse.run/docs/knex), [Objection recipe](https://workhorse.run/docs/objection),
-and [maintained example](https://github.com/stablemates/workhorse/blob/main/typescript/examples/objection.ts).
+and [maintained example](https://github.com/stablemates/workhorse/blob/main/typescript/frameworks/objection-example/examples/objection.ts).
 Upstream source: [Knex PostgreSQL execution](https://github.com/knex/knex/blob/3.3.0/lib/dialects/postgres/index.js)
 and [transaction completion guards](https://github.com/knex/knex/blob/3.3.0/lib/execution/transaction.js).
 

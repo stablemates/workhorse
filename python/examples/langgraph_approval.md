@@ -11,12 +11,11 @@ This is an application recipe, not a Workhorse checkpointer or an SDK adapter.
 
 ## Verified interface
 
-[`python/examples/langgraph_approval.py`](langgraph_approval.py) uses these released development dependencies:
+[`python/examples/langgraph_approval.py`](langgraph_approval.py) uses a separate [lockfile](../frameworks/langgraph/uv.lock):
 
-- `langgraph==1.2.16`, upstream tag `1.2.16` at `41c9c22fdc83d68a2859d0c9a2b627c8615a792f`.
-- `langgraph-checkpoint-postgres==3.2.0`, tag `checkpointpostgres==3.2.0` at
-  `d4149cc1f5384364d1a21092b4c2f582a6e7af8f`.
-- `langgraph-checkpoint==4.3.0`, resolved in `python/uv.lock`.
+- `langgraph==1.2.24`
+- `langgraph-checkpoint-postgres==3.2.1`
+- `langgraph-checkpoint==4.3.0`
 
 The recipe uses `StateGraph.compile(checkpointer=...)`, `PostgresSaver.setup()`, `interrupt`,
 `StateSnapshot.interrupts`, `Interrupt.id`, and `Command(resume={interrupt_id: decision})`.
@@ -166,14 +165,14 @@ The driver disables LangSmith tracing rather than exporting approval context thr
 
 ## Evidence
 
-[`python/tests/test_langgraph_approval.py`](../tests/test_langgraph_approval.py) uses the existing `database_url` scratch-database fixture.
+[`python/tests/frameworks/test_langgraph_approval.py`](../tests/frameworks/test_langgraph_approval.py) uses the `database_url` fixture.
 Each database test creates and drops its own local PostgreSQL database.
 The tests exercise the real saver, real Workhorse worker, committed waits, crash boundaries,
 stale fences, session loss, cancellation, timeout, schema mismatch, and retained-context recovery.
-The existing `pnpm python:test` CI lane collects this file once; no duplicate integration lane is added.
+CI runs this file with `pnpm python:test:frameworks`.
 The catalog tier is `documented`: this is a tested recipe, not a published adapter or live-provider proof.
 
 Official interface references:
 [persistence](https://docs.langchain.com/oss/python/langgraph/persistence),
 [interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts), and
-[PostgreSQL checkpointer](https://pypi.org/project/langgraph-checkpoint-postgres/3.2.0/).
+[PostgreSQL checkpointer](https://pypi.org/project/langgraph-checkpoint-postgres/3.2.1/).

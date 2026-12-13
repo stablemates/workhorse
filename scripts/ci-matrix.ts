@@ -45,9 +45,16 @@ function dotnetReleases(
   }));
 }
 
+function pythonSuites(python: string, postgres: number) {
+  return [
+    { python, postgres, suite: "sdk" },
+    { python, postgres, suite: "frameworks" },
+  ] as const;
+}
+
 export interface CiMatrices {
   readonly typescript: Matrix<{ readonly node: number; readonly postgres: number }>;
-  readonly python: Matrix<{ readonly python: string; readonly postgres: number }>;
+  readonly python: Matrix<ReturnType<typeof pythonSuites>[number]>;
   readonly go: Matrix<{ readonly go: string; readonly postgres: number }>;
   readonly rust: Matrix<{ readonly postgres: number }>;
   readonly ruby: Matrix<{ readonly ruby: string; readonly postgres: number }>;
@@ -116,7 +123,7 @@ export function buildCiMatrices(
         include: [{ node: newestNode, postgres: newestPostgres }],
       },
       python: {
-        include: [{ python: newestPython, postgres: newestPostgres }],
+        include: pythonSuites(newestPython, newestPostgres),
       },
       go: {
         include: [{ go: goFloor, postgres: newestPostgres }],
@@ -140,7 +147,9 @@ export function buildCiMatrices(
       include: crossProduct("node", support.node.tested, "postgres", support.postgres.tested),
     },
     python: {
-      include: crossProduct("python", support.python.tested, "postgres", support.postgres.tested),
+      include: support.python.tested.flatMap((python) =>
+        support.postgres.tested.flatMap((postgres) => pythonSuites(python, postgres)),
+      ),
     },
     // The floor against every PostgreSQL, and the development compiler against the newest.
     go: {

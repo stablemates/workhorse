@@ -238,7 +238,7 @@ export default defineWorkerProcess({
 
 From a configured checkout, run `pnpm test:integration:mikroorm`. The command creates and drops a
 scratch database through the repository harness. It never resets an application database. The
-TypeScript CI lane finds the fixture in its database suite and runs it one time for each change.
+TypeScript CI job runs the fixture with `pnpm typescript:test:frameworks`.
 
 The fixture imports and runs the business write and enqueue function of the runnable example. It
 also runs the example CLI. Then it checks the committed entity and task after the application
@@ -246,14 +246,14 @@ closes its ORM.
 
 To run the example CLI yourself:
 
-1. Build the runtime with `pnpm build:runtime:dev`.
+1. Run `pnpm build:runtime:dev` and `pnpm typescript:install:frameworks`.
 2. Use a disposable database that already has the Workhorse schema and no `public.mikro_order`
    table.
 3. Run the CLI:
 
 ```bash
 DATABASE_URL="$DISPOSABLE_DATABASE_URL" pnpm exec tsx scripts/with-env.ts \
-  tsx typescript/adapter-conformance/examples/mikroorm.ts
+  tsx typescript/frameworks/mikroorm-example/examples/mikroorm.ts
 ```
 
 The CLI creates the example table. It is not an application migration command.

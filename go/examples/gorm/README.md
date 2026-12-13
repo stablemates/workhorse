@@ -1,7 +1,7 @@
 # GORM transactional enqueue
 
 Use the application's GORM transaction to accept a task beside its business row.
-This is a recipe using Workhorse's existing `NewSQLExecutor` and `NewQueue`, not another adapter or Go module.
+This example module uses Workhorse's existing `NewSQLExecutor` and `NewQueue`. It is not a published adapter.
 
 ## Run the example
 
@@ -19,7 +19,7 @@ From the repository root, supply that database URL and a new order ID:
 
 ```sh
 WORKHORSE_DATABASE_URL=postgres://localhost/application \
-  pnpm exec tsx scripts/with-env.ts go -C go run ./examples/gorm order-42 person@example.com
+  pnpm exec tsx scripts/with-env.ts go -C go/examples/gorm run . order-42 person@example.com
 ```
 
 The command prints the committed task ID. Reusing the order ID fails on the primary key.
@@ -28,7 +28,7 @@ In a configured development checkout, use your checkout's database explicitly:
 
 ```sh
 pnpm exec tsx scripts/with-env.ts sh -c \
-  'WORKHORSE_DATABASE_URL="$DATABASE_URL_PRIMARY" go -C go run ./examples/gorm order-42 person@example.com'
+  'WORKHORSE_DATABASE_URL="$DATABASE_URL_PRIMARY" go -C go/examples/gorm run . order-42 person@example.com'
 ```
 
 The development database also needs the `orders` table and Workhorse schema first.
@@ -66,13 +66,13 @@ Atomicity covers business data and durable task acceptance, not a later handler'
 
 ```sh
 WORKHORSE_REQUIRE_DATABASE=1 pnpm exec tsx scripts/with-env.ts \
-  go -C go test -count=1 -v ./examples/gorm
+  go -C go/examples/gorm test -count=1 -v .
 ```
 
 The test refuses non-loopback targets and creates a per-process scratch database derived from `DATABASE_URL_TEST`.
 It installs `sql/schema/current.sql` there and drops that database during cleanup.
 It never resets or writes application data in the checkout's test database.
-CI sets `WORKHORSE_REQUIRE_DATABASE=1` for `pnpm go:test`, which includes the example in its Go/PostgreSQL lane.
+CI sets `WORKHORSE_REQUIRE_DATABASE=1` for `pnpm go:test:frameworks`, which includes the example in its Go/PostgreSQL lane.
 
 For both prepared-statement settings, the tests prove:
 
