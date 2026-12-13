@@ -19,7 +19,7 @@ import {
 import { BUDGET_EXAMPLES_SEED_NAME, seedBudgetExamples } from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
-import { WORKFLOW_SEED_NAME } from "../src/workflow-seeds.js";
+import { WORKFLOW_SEED_NAMES } from "../src/workflow-seeds.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { database, pool, createTestApplication, dashboardClient, taskResult } =
@@ -59,7 +59,7 @@ describe("demo budget examples", () => {
         RUBY_SEED_NAME,
         JVM_DOTNET_SEED_NAME,
         TASK_GROUP_SEED_NAME,
-        WORKFLOW_SEED_NAME,
+        ...WORKFLOW_SEED_NAMES,
       ],
     ]);
     const seeded = await seedDemoData(database);

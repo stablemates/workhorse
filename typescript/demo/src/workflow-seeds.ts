@@ -4,9 +4,9 @@ import { sql } from "drizzle-orm";
 import { DEMO_QUEUE } from "./constants.js";
 import { DEMO_QUEUE_OPTIONS } from "./contracts.js";
 import type { DemoDatabase } from "./database.js";
-import { workflowScenarios } from "./workflow-scenarios.js";
+import { workflowScenarios, workflowSeeds } from "./workflow-scenarios.js";
 
-export const WORKFLOW_SEED_NAME = "durable-workflows-v1";
+export const WORKFLOW_SEED_NAMES = Object.keys(workflowSeeds);
 
 function workflowTask(
   example: (typeof workflowScenarios)[number],
@@ -22,29 +22,44 @@ function workflowTask(
 
 export function workflowSchedules(enabled: boolean): ScheduleDefinition[] {
   if (!enabled) return [];
-  return workflowScenarios.map((example, index) => ({
+  return workflowScenarios.map((example) => ({
     name: `workflow.${example.key}`,
-    schedule: `${3 + index * 8} * * * *`,
+    schedule: `${example.minute} * * * *`,
     catchupPolicy: "skip",
-    task: workflowTask(example, "workflow-recurring"),
+    task: {
+      ...workflowTask(example, "workflow-recurring"),
+      type: "scheduleType" in example ? example.scheduleType : example.type,
+    },
   }));
 }
 
 export async function seedWorkflows(database: DemoDatabase): Promise<string[]> {
   return database.transaction(async (transaction) => {
-    const marker = await transaction.execute(sql`
-      INSERT INTO public.workhorse_demo_seed (name) VALUES (${WORKFLOW_SEED_NAME})
-      ON CONFLICT (name) DO NOTHING RETURNING name
-    `);
-    if (marker.rows.length === 0) return [];
+    const pending: (typeof workflowScenarios)[number][] = [];
+    for (const [name, examples] of Object.entries(workflowSeeds)) {
+      const marker = await transaction.execute(sql`
+        INSERT INTO public.workhorse_demo_seed (name) VALUES (${name})
+        ON CONFLICT (name) DO NOTHING RETURNING name
+      `);
+      if (marker.rows.length > 0) pending.push(...examples);
+    }
+    if (pending.length === 0) return [];
     const { queue } = createDrizzleAdapter(transaction, {
       defaultQueue: DEMO_QUEUE,
       queueOptions: DEMO_QUEUE_OPTIONS,
     });
     return queue.enqueueMany(
-      workflowScenarios.map((example) => {
+      pending.map((example) => {
         const { type, payload, ...options } = workflowTask(example, "workflow-seed");
-        return { type, payload, options: { ...options, tags: ["workflow", example.key] } };
+        return {
+          type,
+          payload,
+          options: {
+            ...options,
+            tags: ["workflow", example.key],
+            ...("handlerVersion" in example ? { handlerVersion: example.handlerVersion } : {}),
+          },
+        };
       }),
     );
   });
@@ -63,6 +78,7 @@ export async function enqueueWorkflowExample(
     queue: task.queue,
     maxAttempts: task.maxAttempts,
     priority,
+    ...("handlerVersion" in example ? { handlerVersion: example.handlerVersion } : {}),
     tags: ["workflow", example.key],
     idempotency: { scope: "demo.workflow", key: requestId },
   });
