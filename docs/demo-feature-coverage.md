@@ -38,10 +38,15 @@ runs the handlers in `typescript/demo/src/budget-examples.ts` without external r
 
 | Tag                 | Budget            | What to check                                                                                                |
 | ------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------ |
-| `claim-spacing`     | `catalog-pages`   | Each of three `demo.spaced-catalog-page` claims uses one token. Refill takes 15 seconds.                     |
+| `claim-spacing`     | `catalog-pages`   | Compare **Claimed** for three `demo.spaced-catalog-page` tasks. Each claim uses the only token.              |
 | `weighted-cost`     | `contact-imports` | Each `demo.weighted-import` claim needs its full cost of two or four tokens.                                 |
 | `shared-cooldown`   | `provider-429`    | A simulated 429 in `demo.provider-429` holds `demo.provider-follow-up` tasks on `demo` and `report-exports`. |
 | `checkpoint-permit` | `inventory-calls` | `demo.permitted-sync` suspends at `publish-stock` and reuses `read-stock` on the same attempt.               |
+
+For `claim-spacing`, select tasks with the same `run` in **Input**. In **Task history**, **Claimed**
+shows a burst of one token and a refill rate of one token every 15 seconds. The third task can
+spend about 30 seconds ready. The last refill can confirm that the budget lacked tokens for
+at least 15 seconds of that wait. **Succeeded** shows execution time separately.
 
 In **All tasks**, select `budget-demo` in **Any tag**. See the
 [demo instructions](../typescript/demo/README.md#inspect-the-four-budget-examples) for the results

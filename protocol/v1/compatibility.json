@@ -1,14 +1,22 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 123,
+    "installedSchemaVersion": 124,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
+    "id": "schema-before-claim-budget-details",
+    "installedSchemaVersion": 123,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": true,
+    "note": "The dashboard can read task details without claimBudget. No SDK requires the new fields in a claimed event."
+  },
+  {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 124,
+    "installedSchemaVersion": 125,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -16,7 +24,7 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 123,
+    "installedSchemaVersion": 124,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
@@ -265,7 +273,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 123,
+    "installedSchemaVersion": 124,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -284,7 +292,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 123,
+    "installedSchemaVersion": 124,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -293,7 +301,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 123,
+    "installedSchemaVersion": 124,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -303,7 +311,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 123,
+    "installedSchemaVersion": 124,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

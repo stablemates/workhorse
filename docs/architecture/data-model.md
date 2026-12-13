@@ -3001,6 +3001,10 @@ On the full tier, `claim_one_v1(queue, worker, lease_ms, wait_for_budgets)` call
 `claim_policy_batch_v2`. It checks each budget in the batch instead of calling
 `budget_admission_v1`, which tests for only one token.
 
+For a task that names a budget, the `claimed` event records the name, cost and wait in
+`details.claim_budget`. See [Claim budget](dashboard.md#claim-budget) for the limits on this record
+and the estimate for the full cost in task detail.
+
 Before it reads the clock, the claim samples up to 100 ready rows in priority order. For each
 distinct budget name in the sample, it takes the exclusive transaction advisory lock
 `workhorse:budget:<budget_name>` in name order. It cannot admit a task whose budget it did not lock.

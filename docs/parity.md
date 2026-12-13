@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 123. It owns one question: which language can use which capability today. What each
+version 124. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1273,6 +1273,14 @@ remain after [SM-2131](https://linear.app/stablemates/issue/SM-2131).
 | A request envelope that is not an object                                 | TypeScript can report an input validation error. The other six hosts require an object before input validation.                                                                    | The TypeScript host uses the oRPC codec to extract the input. The others check the envelope themselves.                                                                                                                                                                                                                                                                      |
 | Original delivery on a signal conflict error                             | TypeScript and .NET queues only                                                                                                                                                    | These two hosts call the queue and get the delivery from its exception. The other five hosts read the SQL result directly. All seven hosts return the same delivery.                                                                                                                                                                                                         |
 | A repeated human wait key with a different result                        | TypeScript and .NET can give 500. The other hosts give 200 with `conflict`.                                                                                                        | The first two hosts use queue methods that throw exceptions. The other five return the SQL status. The rule for `signalTask` does not change `completeHumanWait`.                                                                                                                                                                                                            |
+
+**Claim budget in task detail.** If a task names a claim budget, all hosts return its name and
+cost in `claimBudget`. Only a `ready` task includes `claimBudget.current`. Earlier schemas omit
+`claimBudget`. TypeScript and Python mark both fields as optional. In Go, use
+`DashboardTaskDetailWithClaimBudget` to read them. `DashboardTaskDetail`, `TaskDetailOutput` and
+`DashboardTaskDetailWithPermit` keep their fields so that existing positional literals still compile.
+The Rust, Ruby, JVM and .NET hosts return the raw JSON document from PostgreSQL without mapping
+the fields to a task detail type.
 
 ## Integral float text
 

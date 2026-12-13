@@ -732,7 +732,7 @@ The version 1 views expose these exact columns:
 | `dashboard_task_progress_v1`       | `task_id`, `progress_value`, `revision`, `attempt`, `fence_token`, `worker_id`, `created_at`, `updated_at`                                                                                                                                                                                                    |
 | `dashboard_task_query_v1`          | `task_id`, `queue_name`, `task_type`, `created_at`                                                                                                                                                                                                                                                            |
 | `dashboard_task_runtime_v1`        | `task_id`, `queue_name`, `state`, `current_attempt`, `fence_token`, `run_at`, `ready_at`, `worker_id`, `acquired_at`, `heartbeat_at`, `expires_at`, `attempt_timeout_at`, `wait_name`, `attempt_started_at`, `cancel_requested_at`, `cancel_requested_by`, `cancel_reason`, `error`, `updated_at`, `priority` |
-| `dashboard_task_v1`                | `id`, `queue_name`, `task_type`, `concurrency_key`, `payload`, `payload_redact_keys`, `result_redact_keys`, `tags`, `max_attempts`, `retry_policy`, `deadline_at`, `execution_timeout_ms`, `created_at`, `priority`                                                                                           |
+| `dashboard_task_v1`                | `id`, `queue_name`, `task_type`, `concurrency_key`, `payload`, `payload_redact_keys`, `result_redact_keys`, `tags`, `max_attempts`, `retry_policy`, `deadline_at`, `execution_timeout_ms`, `created_at`, `priority`, `budget_name`, `budget_cost`                                                             |
 | `dashboard_task_wait_v1`           | `task_id`, `wait_name`, `mode`, `duration_ms`, `requested_wake_at`, `wake_at`, `attempt`, `fence_token`, `worker_id`, `created_at`                                                                                                                                                                            |
 | `dashboard_maintenance_policy_v1`  | `singleton`, `timezone`, `partition_preparation_interval_ms`, `terminal_cleanup_interval_ms`, `history_retention_local_time`, `statistics_rollup_interval_ms`, `statistics_group_limit`, `statistics_recompute_buckets`, `updated_at`                                                                         |
 | `dashboard_maintenance_run_v1`     | `run_id`, `routine_name`, `started_at`, `completed_at`, `outcome`, `rows_affected`, `phases`                                                                                                                                                                                                                  |
@@ -1885,6 +1885,60 @@ caller supplied none, it comes from `queue_health_v1()`.
 
 TypeScript replaces the returned `durability: null` with `DashboardDurabilityProjector`. Python,
 Go, Rust, Ruby, the JVM, and .NET leave it null.
+
+#### Claim budget
+
+Schema version 124 adds `claimBudget` to `dashboard_task_detail_v1` only when the task names a
+budget. `name` comes from `dashboard_task_v1.budget_name`. `cost` comes from `budget_cost` and
+defaults to 1. A [checkpoint permit](data-model.md#checkpoint-permits) does not set these fields.
+
+Only a `ready` task has `claimBudget.current`. The `current_budget` CTE reads the named budget at
+one `clock_timestamp()` value. It does not reserve tokens or capacity.
+
+- `defined` is false if no `budget` row exists. The name then adds no limit.
+- `rateLimit`, `rateIntervalMs` and `burst` describe the rate. `availableTokens` counts whole
+  tokens after refill, up to the burst. Without a rate, all four fields are null.
+- `cooldownUntil` gives the future `budget_bucket.refilled_at` when the bucket holds zero tokens.
+  Otherwise it is null. If the balance is below `cost` and `cost` fits the burst, `tokensReadyAt`
+  estimates when the full cost fits. The calculation includes any cooldown and rounds the refill
+  delay up to whole milliseconds. Otherwise the estimate is null. Earlier tasks can consume the
+  tokens. Unlike `tokensReadyAt`, `nextEligibleAt` in budget status and health refers to one token
+  ([ADR 0138](../decisions/0138-explain-named-budget-waits-at-claim.md)). Neither predicts a claim.
+- `maxActive` gives the concurrency limit. With a limit, the read checks at most 101 active rows
+  for this budget in `task_id` order. `atCapacity` is true if the unexpired lease count reaches the
+  limit. Below the limit, it is false for fewer than 101 rows and null for 101 rows. Without a
+  limit, both fields are null.
+
+`dashboard_budget_at_capacity_v1(text, integer, timestamptz)` reads the sample in one scan of
+`task_runtime_active_budget_expiry_idx` on `(budget_name, task_id)`. It checks expiry after the
+limit. Only this helper sets `enable_sort` to `off`. A sort could read all matches before the limit
+applies. PostgreSQL can still use bitmap scans for both directions of dependency and child lineage.
+The helper uses the privileges of the caller. The [dashboard roles](operations.md#database-roles)
+already have access to `task_runtime` and the default `EXECUTE` privilege on functions.
+
+For a task that names a budget, `claim_policy_batch_v2` adds `details.claim_budget` to the
+`claimed` event. It records `name`, `cost`, `rate_limit`, `rate_interval_ms` and `burst` at claim
+time. If [debounce](data-model.md#definition-replacement-under-debounce) replaced the pending task
+definition, the claim uses the final definition. **Task history** uses the event, not the current
+policy. It does not reconstruct older events or assign a cause to gaps between claims.
+
+- `ready_wait_ms` measures the time from the last entry into `ready` (`task_runtime.ready_at`) to
+  lease acquisition, not the lifetime of the task. It includes all causes of delay during that
+  interval. Workhorse rounds down to whole milliseconds and limits
+  the value to the range 0 through 9,007,199,254,740,991.
+- `rate_wait_ms` measures only the overlap with the last interval when the bucket could not cover
+  the cost at claim time. It starts at the later of `ready_at` and `budget_bucket.refilled_at`.
+  It ends when refill covers that cost, no later than lease acquisition. If Workhorse cannot
+  establish a positive overlap in whole milliseconds, it records null. It does not count refused
+  claims or reconstruct earlier refills.
+- **Succeeded** shows `executionMs` from the final claim to completion when the successful
+  attempt and its matching budget claim remain available. The event match uses the attempt and
+  fence token. Execution excludes the time in `ready`.
+
+The claim requires `budget.updated_at <= budget_bucket.refilled_at` to report the overlap. Even a
+change to `maxActive` alone updates `budget.updated_at`. The latest bucket write must also precede
+the claim statement (`budget_bucket.refilled_at < statement_timestamp()`). If another transaction
+updates the bucket while the claim waits for a lock, the event can omit a real shortage.
 
 #### Current state and result
 

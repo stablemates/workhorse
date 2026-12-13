@@ -611,6 +611,9 @@ More detail: [Data model: Failed definitions](https://github.com/stablemates/wor
 The Schedules page shows each application schedule and each Workhorse routine. Use it to find
 schedules that no worker evaluates.
 
+On the [Schedules page in the demo](https://demo.workhorse.run/production/cron), find `showcase.retry-policies`.
+Open its run count to see tasks of that type in the same queue.
+
 The page lists `invoice-run` with its queue, its evaluator count, and a Pause action. The evaluator
 count is the number of live workers that can evaluate the namespace. To see the tasks of that type
 in that queue, open the run count. The task list opens in a new browser tab. The run count stops at

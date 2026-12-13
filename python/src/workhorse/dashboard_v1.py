@@ -1286,6 +1286,24 @@ class DashboardTaskDetailRedriveLineage(TypedDict, total=False):
     truncated: Required[bool]
 
 
+class DashboardTaskDetailClaimBudgetCurrent(TypedDict, total=False):
+    defined: Required[bool]
+    rateLimit: Required[float | None]
+    rateIntervalMs: Required[float | None]
+    burst: Required[float | None]
+    availableTokens: Required[float | None]
+    cooldownUntil: Required[str | None]
+    tokensReadyAt: Required[str | None]
+    maxActive: Required[float | None]
+    atCapacity: Required[bool | None]
+
+
+class DashboardTaskDetailClaimBudget(TypedDict, total=False):
+    name: Required[str]
+    cost: Required[float]
+    current: NotRequired[DashboardTaskDetailClaimBudgetCurrent]
+
+
 class DashboardTaskDetailProgress(TypedDict, total=False):
     value: Required[object]
     revision: Required[str]
@@ -1415,6 +1433,7 @@ class DashboardTaskDetail(TypedDict, total=False):
     childLineage: Required[DashboardTaskDetailChildLineage]
     redriveLineage: Required[DashboardTaskDetailRedriveLineage]
     concurrencyPolicy: Required[DashboardConcurrencyPolicySummary | None]
+    claimBudget: NotRequired[DashboardTaskDetailClaimBudget]
     signalWait: Required[DashboardSignalWaitSummary | None]
     canSignal: Required[bool]
     payload: Required[object]
@@ -2800,6 +2819,8 @@ __all__ = [
     "DashboardTaskDetailCheckpointsItem",
     "DashboardTaskDetailChildLineage",
     "DashboardTaskDetailChildLineageRecordsItem",
+    "DashboardTaskDetailClaimBudget",
+    "DashboardTaskDetailClaimBudgetCurrent",
     "DashboardTaskDetailCurrent",
     "DashboardTaskDetailCurrentOutcome",
     "DashboardTaskDetailCurrentRuntime",

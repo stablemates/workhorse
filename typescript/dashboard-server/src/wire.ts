@@ -1281,6 +1281,21 @@ export interface DashboardTaskDetail {
    * current queue context. Null when the queue has no policy.
    */
   concurrencyPolicy: DashboardConcurrencyPolicySummary | null;
+  claimBudget?: {
+    name: string;
+    cost: number;
+    current?: {
+      defined: boolean;
+      rateLimit: number | null;
+      rateIntervalMs: number | null;
+      burst: number | null;
+      availableTokens: number | null;
+      cooldownUntil: string | null;
+      tokensReadyAt: string | null;
+      maxActive: number | null;
+      atCapacity: boolean | null;
+    };
+  };
   /** The actionable signal boundary which currently owns this task's suspension. */
   signalWait: DashboardSignalWaitSummary | null;
   canSignal: boolean;

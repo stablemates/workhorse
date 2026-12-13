@@ -192,11 +192,14 @@ def answering_versions(versions: Iterator[int]) -> Callable[[str], list[dict[str
 def test_each_step_query_gets_the_lock_timeout_in_place_of_the_placeholder(
     recording: RecordingConnection,
 ) -> None:
-    recording.answer = answering_versions(iter([121, 122, 123]))
+    current = PLAN["currentVersion"]
+    recording.answer = answering_versions(iter([current - 2, current - 1, current]))
     connection = cast(psycopg.Connection[Any], recording)
     result = _runner.migrate(connection, PLAN, 250)
 
-    assert result == SchemaMigration(start_version=121, finished_version=123, contract_stop=None)
+    assert result == SchemaMigration(
+        start_version=current - 2, finished_version=current, contract_stop=None
+    )
     placeholder = PLAN["migrate"]["lockTimeout"]["placeholder"]
     steps = [query for query in recording.sent if query.startswith("BEGIN")]
     assert len(steps) == 2
@@ -204,14 +207,17 @@ def test_each_step_query_gets_the_lock_timeout_in_place_of_the_placeholder(
         assert placeholder not in query
         assert "SET LOCAL lock_timeout = 250;" in query
     assert [query.count("lock_timeout = 250") for query in steps] == [
-        query.count(placeholder) for query in step_from(121)["queries"] + step_from(122)["queries"]
+        query.count(placeholder)
+        for version in (current - 2, current - 1)
+        for query in step_from(version)["queries"]
     ]
 
 
 def test_the_default_lock_timeout_is_the_default_of_the_plan(
     recording: RecordingConnection,
 ) -> None:
-    recording.answer = answering_versions(iter([122, 123]))
+    current = PLAN["currentVersion"]
+    recording.answer = answering_versions(iter([current - 1, current]))
     _runner.migrate(cast(psycopg.Connection[Any], recording), PLAN, None)
     default = PLAN["migrate"]["lockTimeout"]["defaultMs"]
     assert default == 5000
@@ -222,7 +228,8 @@ def test_a_lock_timeout_of_zero_sends_no_limit(
     monkeypatch: pytest.MonkeyPatch, recording: RecordingConnection
 ) -> None:
     # 0 is not the default: as `lockTimeoutMs: 0` of TypeScript, it sets no limit.
-    recording.answer = answering_versions(iter([122, 123]))
+    current = PLAN["currentVersion"]
+    recording.answer = answering_versions(iter([current - 1, current]))
     monkeypatch.setattr(workhorse.schema, "_check_connection", lambda _connection: None)
     migrate_schema(cast(psycopg.Connection[Any], recording), lock_timeout_ms=0)
     steps = [query for query in recording.sent if query.startswith("BEGIN")]

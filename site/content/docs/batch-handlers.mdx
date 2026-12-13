@@ -13,6 +13,9 @@ cancellation. Register a batch handler with `Worker.handleBatch` in TypeScript,
 `Worker#handle_batch` in Ruby. In Java, use `Worker.Builder.handleBatch`. In Kotlin, call
 `handleBatch` in the `workhorseWorker` block. In C#, call `Worker.HandleBatch`.
 
+Open a [digest task in the demo](https://demo.workhorse.run/production/tasks?type=demo.batch-digest).
+**Batch execution** shows the batch size and the outcome of each other task in the batch.
+
 ## Send several tasks to one handler call
 
 **Example.** Your app sends a welcome email to each of 27 new users. The email provider accepts up

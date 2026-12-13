@@ -1337,6 +1337,201 @@ type DashboardTaskDetailWithPermit struct {
 	} `json:"truncated"`
 }
 
+type DashboardTaskDetailWithClaimBudget struct {
+	Tags                 []string                      `json:"tags"`
+	HumanWait            *DashboardHumanWaitSummary    `json:"humanWait"`
+	CanCompleteHumanWait bool                          `json:"canCompleteHumanWait"`
+	Group                *DashboardTaskGroupMembership `json:"group,omitempty"`
+	Identity             struct {
+		ID                  string   `json:"id"`
+		Queue               string   `json:"queue"`
+		Type                string   `json:"type"`
+		Priority            float64  `json:"priority"`
+		State               string   `json:"state"`
+		CreatedAt           string   `json:"createdAt"`
+		RetryPolicy         any      `json:"retryPolicy"`
+		MaxAttempts         float64  `json:"maxAttempts"`
+		DeadlineAt          *string  `json:"deadlineAt,omitempty"`
+		ExecutionTimeoutMs  *float64 `json:"executionTimeoutMs,omitempty"`
+		ConcurrencyKey      *string  `json:"concurrencyKey"`
+		PrerequisiteTaskID  *string  `json:"prerequisiteTaskId"`
+		PrerequisiteTaskIDs []string `json:"prerequisiteTaskIds"`
+		DependencyPolicy    *struct {
+			OnSuccess      string `json:"onSuccess"`
+			OnFailure      string `json:"onFailure"`
+			OnCancellation string `json:"onCancellation"`
+		} `json:"dependencyPolicy"`
+		DependencyReleasedAt *string `json:"dependencyReleasedAt"`
+		BlockedReason        *string `json:"blockedReason"`
+	} `json:"identity"`
+	DependencyLineage struct {
+		Records []struct {
+			DependentTaskID    string  `json:"dependentTaskId"`
+			PrerequisiteTaskID string  `json:"prerequisiteTaskId"`
+			OnSuccess          string  `json:"onSuccess"`
+			OnFailure          string  `json:"onFailure"`
+			OnCancellation     string  `json:"onCancellation"`
+			CreatedAt          string  `json:"createdAt"`
+			ReleasedAt         *string `json:"releasedAt"`
+			Resolution         any     `json:"resolution"`
+		} `json:"records"`
+		Truncated bool `json:"truncated"`
+	} `json:"dependencyLineage"`
+	ChildLineage struct {
+		Records []struct {
+			ParentTaskID string  `json:"parentTaskId"`
+			ChildTaskID  string  `json:"childTaskId"`
+			Name         string  `json:"name"`
+			Type         string  `json:"type"`
+			CreatedAt    string  `json:"createdAt"`
+			JoinedAt     *string `json:"joinedAt"`
+			OutcomeState any     `json:"outcomeState"`
+			Error        any     `json:"error"`
+		} `json:"records"`
+		Truncated bool `json:"truncated"`
+	} `json:"childLineage"`
+	RedriveLineage struct {
+		Records []struct {
+			SourceTaskID       string  `json:"sourceTaskId"`
+			TargetTaskID       string  `json:"targetTaskId"`
+			RequestedBy        string  `json:"requestedBy"`
+			Reason             string  `json:"reason"`
+			RequestIDPreview   string  `json:"requestIdPreview"`
+			RequestIDDigest    string  `json:"requestIdDigest"`
+			RequestIDLength    float64 `json:"requestIdLength"`
+			SourceState        string  `json:"sourceState"`
+			TargetInitialState string  `json:"targetInitialState"`
+			RequestedAt        string  `json:"requestedAt"`
+		} `json:"records"`
+		Truncated bool `json:"truncated"`
+	} `json:"redriveLineage"`
+	ConcurrencyPolicy *DashboardConcurrencyPolicySummary `json:"concurrencyPolicy"`
+	ClaimBudget       *struct {
+		Name    string  `json:"name"`
+		Cost    float64 `json:"cost"`
+		Current *struct {
+			Defined         bool     `json:"defined"`
+			RateLimit       *float64 `json:"rateLimit"`
+			RateIntervalMs  *float64 `json:"rateIntervalMs"`
+			Burst           *float64 `json:"burst"`
+			AvailableTokens *float64 `json:"availableTokens"`
+			CooldownUntil   *string  `json:"cooldownUntil"`
+			TokensReadyAt   *string  `json:"tokensReadyAt"`
+			MaxActive       *float64 `json:"maxActive"`
+			AtCapacity      *bool    `json:"atCapacity"`
+		} `json:"current,omitempty"`
+	} `json:"claimBudget,omitempty"`
+	SignalWait     *DashboardSignalWaitSummary `json:"signalWait"`
+	CanSignal      bool                        `json:"canSignal"`
+	Payload        any                         `json:"payload"`
+	PayloadBytes   float64                     `json:"payloadBytes"`
+	PayloadOmitted bool                        `json:"payloadOmitted"`
+	Progress       *struct {
+		Value      any     `json:"value"`
+		Revision   string  `json:"revision"`
+		Attempt    float64 `json:"attempt"`
+		FenceToken string  `json:"fenceToken"`
+		WorkerID   string  `json:"workerId"`
+		CreatedAt  string  `json:"createdAt"`
+		UpdatedAt  string  `json:"updatedAt"`
+	} `json:"progress"`
+	Durability *DashboardDurabilityPlan `json:"durability"`
+	Current    struct {
+		Runtime *struct {
+			State            string  `json:"state"`
+			Attempt          float64 `json:"attempt"`
+			RunAt            string  `json:"runAt"`
+			ReadyAt          *string `json:"readyAt"`
+			WorkerID         *string `json:"workerId"`
+			FenceToken       string  `json:"fenceToken"`
+			AcquiredAt       *string `json:"acquiredAt"`
+			HeartbeatAt      *string `json:"heartbeatAt"`
+			ExpiresAt        *string `json:"expiresAt"`
+			WaitName         *string `json:"waitName"`
+			CheckpointPermit *struct {
+				Name        string  `json:"name"`
+				Budget      string  `json:"budget"`
+				Cost        float64 `json:"cost"`
+				DenialCount float64 `json:"denialCount"`
+				WakeAt      string  `json:"wakeAt"`
+			} `json:"checkpointPermit,omitempty"`
+			AttemptStartedAt *string                       `json:"attemptStartedAt"`
+			AttemptTimeoutAt *string                       `json:"attemptTimeoutAt,omitempty"`
+			Cancellation     *DashboardCancellationRequest `json:"cancellation"`
+			Error            any                           `json:"error"`
+		} `json:"runtime"`
+		Outcome *struct {
+			State         string  `json:"state"`
+			Attempt       float64 `json:"attempt"`
+			FinishedAt    string  `json:"finishedAt"`
+			Result        any     `json:"result"`
+			ResultBytes   float64 `json:"resultBytes"`
+			ResultOmitted bool    `json:"resultOmitted"`
+			Error         any     `json:"error"`
+		} `json:"outcome"`
+		Error any `json:"error"`
+	} `json:"current"`
+	BatchExecutions []struct {
+		ID               string  `json:"id"`
+		Attempt          float64 `json:"attempt"`
+		DispatchedAt     string  `json:"dispatchedAt"`
+		BatchWideFailure bool    `json:"batchWideFailure"`
+		Members          []struct {
+			ID      string  `json:"id"`
+			Type    string  `json:"type"`
+			Attempt float64 `json:"attempt"`
+			Outcome *string `json:"outcome"`
+			Error   any     `json:"error"`
+		} `json:"members"`
+	} `json:"batchExecutions"`
+	Attempts []struct {
+		Attempt     float64 `json:"attempt"`
+		WorkerID    string  `json:"workerId"`
+		Outcome     string  `json:"outcome"`
+		StartedAt   string  `json:"startedAt"`
+		ClaimedAt   string  `json:"claimedAt"`
+		FinishedAt  string  `json:"finishedAt"`
+		DurationMs  float64 `json:"durationMs"`
+		ExecutionMs float64 `json:"executionMs"`
+		ElapsedMs   float64 `json:"elapsedMs"`
+		Error       any     `json:"error"`
+	} `json:"attempts"`
+	Checkpoints []struct {
+		Name         string  `json:"name"`
+		Value        any     `json:"value"`
+		ValueBytes   float64 `json:"valueBytes"`
+		ValueOmitted bool    `json:"valueOmitted"`
+		Attempt      float64 `json:"attempt"`
+		FenceToken   string  `json:"fenceToken"`
+		WorkerID     string  `json:"workerId"`
+		CreatedAt    string  `json:"createdAt"`
+	} `json:"checkpoints"`
+	Waits []struct {
+		Name            string   `json:"name"`
+		Mode            string   `json:"mode"`
+		DurationMs      *float64 `json:"durationMs"`
+		RequestedWakeAt *string  `json:"requestedWakeAt"`
+		WakeAt          string   `json:"wakeAt"`
+		Attempt         float64  `json:"attempt"`
+		FenceToken      string   `json:"fenceToken"`
+		WorkerID        string   `json:"workerId"`
+		CreatedAt       string   `json:"createdAt"`
+	} `json:"waits"`
+	Events []struct {
+		ID         string   `json:"id"`
+		Attempt    *float64 `json:"attempt"`
+		Type       string   `json:"type"`
+		Details    any      `json:"details"`
+		OccurredAt string   `json:"occurredAt"`
+	} `json:"events"`
+	Truncated struct {
+		Attempts    bool `json:"attempts"`
+		Checkpoints bool `json:"checkpoints"`
+		Waits       bool `json:"waits"`
+		Events      bool `json:"events"`
+	} `json:"truncated"`
+}
+
 type DashboardTaskFacets struct {
 	Queues    []string `json:"queues"`
 	Workers   []string `json:"workers"`

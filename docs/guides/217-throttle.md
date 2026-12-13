@@ -6,6 +6,9 @@ Many requests can ask for the same summary email. Keyed throttle accepts the fir
 key. Each equivalent request returns the same task until the window closes. Throttle limits which
 requests create tasks, not when workers start them. [Compare enqueue and start limits](235-choosing-limits.md).
 
+Open a [throttled task in the demo](https://demo.workhorse.run/production/tasks?type=demo.keyed-throttle&tags=recurring).
+Under **Throttle**, **Submissions** shows how many repeat requests returned the same task.
+
 ## Accept one task in each window
 
 **Example.** Your app sends each account a summary email of recent changes. Each change in account

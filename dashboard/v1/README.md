@@ -72,6 +72,16 @@ In Go, decode the detail into `DashboardTaskDetailWithPermit` to read the option
 Adding a field to that struct would break assignments in existing Go programs. The Go host
 returns the SQL document directly, so it serves the complete response.
 
+Since schema 124, `taskDetail` includes `claimBudget` with `name` and `cost` if the task names a
+budget. Only a ready task includes `claimBudget.current`. It reports `defined`, `rateLimit`,
+`rateIntervalMs`, `burst`, `availableTokens`, `cooldownUntil`, `tokensReadyAt`, `maxActive` and
+`atCapacity`. `tokensReadyAt` estimates refill for the full cost. A null `atCapacity` does not
+confirm free capacity. For historical values, use `details.claim_budget` on the `claimed` event
+when present. See [Claim budget](../../docs/architecture/dashboard.md#claim-budget).
+
+In Go, decode both optional fields with `DashboardTaskDetailWithClaimBudget`. A new type preserves
+unkeyed struct literals for `DashboardTaskDetail`, `TaskDetailOutput` and `DashboardTaskDetailWithPermit`.
+
 `pnpm dashboard-bundle:generate` rebuilds the application, writes the deterministic tracked
 archive, and fetches it into the Go module and Python package. `pnpm dashboard-bundle:check`
 rebuilds and compares all three copies. `pnpm dashboard-bundle:fetch` materializes the committed

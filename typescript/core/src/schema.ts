@@ -891,6 +891,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "charge a named budget before a checkpoint operation",
     kind: "additive",
   },
+  {
+    fromVersion: 123,
+    toVersion: 124,
+    file: "0125-explain-named-budget-waits.sql",
+    description: "explain named budget waits",
+    kind: "additive",
+  },
 ];
 
 /**

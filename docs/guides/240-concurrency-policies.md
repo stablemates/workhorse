@@ -11,6 +11,9 @@ If you add workers, the limit stays the same. [Compare worker slots, concurrency
 An active task is a task that a worker holds with a valid lease. Workhorse admits a task when it
 lets a worker claim the task. A concurrency key names the group of a task, such as a tenant.
 
+Open a [report export in the demo](https://demo.workhorse.run/production/tasks?type=demo.report-export).
+**Concurrency** shows the customer key and the current limits for the queue and the key.
+
 ## Limit the active tasks of a queue and of each key
 
 **Example.** The queue `mail` sends email through a provider. The provider allows twenty open

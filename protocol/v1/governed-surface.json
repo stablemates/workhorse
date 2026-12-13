@@ -3473,6 +3473,8 @@
     "dashboard_task_v1": {
       "kind": "view",
       "columns": {
+        "budget_cost": "integer",
+        "budget_name": "text",
         "concurrency_key": "text",
         "created_at": "timestamptz",
         "deadline_at": "timestamptz",
@@ -3967,6 +3969,7 @@
       "create_single_child_v2",
       "cron_field_values_v1",
       "cron_occurrences_v1",
+      "dashboard_budget_at_capacity_v1",
       "dashboard_budgets_v1",
       "dashboard_details_without_stack_v1",
       "dashboard_error_without_stack_v1",

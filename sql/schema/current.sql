@@ -12934,6 +12934,7 @@ DECLARE
   v_mixed boolean;
   v_fit integer;
   v_picked uuid[];
+  v_ready_at timestamptz[];
   v_fences bigint[];
   v_ids uuid[];
   v_keys text[];
@@ -13447,7 +13448,7 @@ BEGIN
          WHERE (ranked.budget_room IS NULL OR ranked.budget_rank <= ranked.budget_room)
            AND (ranked.tokens IS NULL OR ranked.token_cost <= ranked.tokens)
       ), picked AS (
-        SELECT runtime.task_id, fits.priority, fits.sequence
+        SELECT runtime.task_id, runtime.ready_at, fits.priority, fits.sequence
           FROM fits
           JOIN workhorse.task_runtime runtime ON runtime.task_id = fits.task_id
          WHERE runtime.state = 'ready'
@@ -13462,6 +13463,11 @@ BEGIN
       SELECT (SELECT array_agg(picked.task_id ORDER BY picked.priority DESC, picked.sequence,
                                picked.task_id)
                 FROM picked),
+             CASE WHEN cardinality(v_budget_names) > 0 THEN
+               (SELECT array_agg(picked.ready_at ORDER BY picked.priority DESC, picked.sequence,
+                                 picked.task_id)
+                  FROM picked)
+             END,
              (SELECT count(*)::integer FROM ready_window),
              (SELECT COALESCE(bool_or(eligible.key_room IS NOT NULL
                                       AND (eligible.budget_room IS NOT NULL
@@ -13470,7 +13476,7 @@ BEGIN
              (SELECT count(*)::integer FROM fits),
              (SELECT count(*)::integer FROM ready_head),
              v_waiting_budgets || (SELECT waiting_budgets FROM key_order ORDER BY position DESC LIMIT 1)
-        INTO v_picked, v_window, v_mixed, v_fit, v_scanned, v_waiting_budgets;
+        INTO v_picked, v_ready_at, v_window, v_mixed, v_fit, v_scanned, v_waiting_budgets;
     END IF;
     v_claimed := COALESCE(cardinality(v_picked), 0);
     EXIT WHEN v_claimed = 0;
@@ -13531,11 +13537,41 @@ BEGIN
     ), events AS (
       INSERT INTO workhorse.task_event(task_id, attempt, event_type, details)
       SELECT activated.task_id, activated.current_attempt, 'claimed',
-             jsonb_build_object(
-               'worker_id', p_worker_id, 'fence_token', activated.fence_token::text,
-               'expires_at', v_expires
-             )
+             CASE WHEN activated.budget_name IS NULL THEN event.details
+             ELSE event.details || (
+               SELECT jsonb_build_object('claim_budget', jsonb_build_object(
+                 'name', activated.budget_name, 'cost', picked.cost,
+                 'rate_limit', budget.rate_limit, 'rate_interval_ms', budget.rate_interval_ms,
+                 'burst', budget.rate_burst,
+                 'ready_wait_ms', LEAST(9007199254740991, GREATEST(0,
+                   floor(extract(epoch FROM v_lease_at - picked.ready_at) * 1000))),
+                 'rate_wait_ms', CASE WHEN budget.rate_limit IS NOT NULL
+                     AND bucket.tokens < picked.cost AND budget.updated_at <= bucket.refilled_at
+                     AND bucket.refilled_at < statement_timestamp() AND bucket.refilled_at <= v_now
+                     AND v_now <= v_lease_at AND picked.ready_at < v_lease_at THEN
+                   NULLIF(GREATEST(0, LEAST(
+                     floor(extract(epoch FROM v_lease_at - shortage.start_at) * 1000),
+                     div((picked.cost - bucket.tokens) * budget.rate_interval_ms
+                         - extract(epoch FROM shortage.start_at - bucket.refilled_at) * 1000
+                           * budget.rate_limit, budget.rate_limit)
+                   )), 0)
+                 END
+               ))
+                 FROM (SELECT v_ready_at[array_position(v_picked, activated.task_id)] AS ready_at,
+                              COALESCE(activated.budget_cost, 1) AS cost) picked
+                 LEFT JOIN workhorse.budget budget ON budget.budget_name = activated.budget_name
+                 LEFT JOIN workhorse.budget_bucket bucket ON bucket.budget_name = budget.budget_name
+                 CROSS JOIN LATERAL (
+                   SELECT GREATEST(picked.ready_at, bucket.refilled_at) AS start_at
+                 ) shortage
+             ) END
         FROM activated
+        CROSS JOIN LATERAL (
+          SELECT jsonb_build_object(
+            'worker_id', p_worker_id, 'fence_token', activated.fence_token::text,
+            'expires_at', v_expires
+          ) AS details
+        ) event
        ORDER BY activated.fence_token
     )
     SELECT array_agg(activated.task_id ORDER BY activated.fence_token),
@@ -24210,7 +24246,7 @@ CREATE OR REPLACE VIEW workhorse.dashboard_task_v1 AS
          workhorse.redact_top_level_keys_v1(payload, payload_redact_keys) AS payload,
          payload_redact_keys,
          result_redact_keys, tags, max_attempts, retry_policy, deadline_at, execution_timeout_ms,
-         created_at, priority FROM workhorse.task;
+         created_at, priority, budget_name, budget_cost FROM workhorse.task;
 CREATE OR REPLACE VIEW workhorse.dashboard_task_wait_v1 AS
   SELECT task_id, wait_name, mode, duration_ms, requested_wake_at, wake_at, attempt, fence_token,
          worker_id, created_at FROM workhorse.task_wait;
@@ -25803,6 +25839,26 @@ AS $$
     FROM parameters CROSS JOIN diagnostics CROSS JOIN waits CROSS JOIN signal_waits;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.dashboard_budget_at_capacity_v1(
+  p_budget_name text,
+  p_max_active integer,
+  p_now timestamptz
+) RETURNS boolean
+LANGUAGE sql
+STABLE STRICT
+SECURITY INVOKER
+SET enable_sort = off
+AS $$
+  SELECT CASE WHEN count(*) FILTER (WHERE lease.expires_at > p_now) >= p_max_active THEN true
+              WHEN count(*) < 101 THEN false END
+    FROM (
+      SELECT active.expires_at
+        FROM workhorse.task_runtime active
+       WHERE active.state = 'active' AND active.budget_name = p_budget_name
+       ORDER BY active.budget_name, active.task_id LIMIT 101
+    ) lease;
+$$;
+
 -- The final select cross joins every section CTE with the task row, so any row estimate above one
 -- for the task multiplies through every join. The LIMIT 1 on the task CTE is a planner fact, not
 -- semantics: the identity is a primary key, and each joined view holds at most one row for it.
@@ -25822,6 +25878,7 @@ AS $$
     SELECT j.id, j.queue_name AS queue, j.task_type AS type, j.priority, j.payload,
            j.max_attempts, j.retry_policy, j.deadline_at, j.execution_timeout_ms,
            j.concurrency_key, j.created_at, j.tags,
+           j.budget_name, COALESCE(j.budget_cost, 1) AS budget_cost,
            runtime.state AS runtime_state, runtime.current_attempt AS runtime_attempt,
            runtime.run_at, runtime.ready_at, runtime.worker_id,
            runtime.fence_token::text AS fence_token, runtime.acquired_at,
@@ -25852,6 +25909,35 @@ AS $$
       LEFT JOIN workhorse.dashboard_signal_wait_v1 signal_wait
         ON signal_wait.task_id = j.id AND signal_wait.signal_name = runtime.wait_name
      LIMIT 1
+  ), current_budget AS (
+    SELECT jsonb_build_object(
+      'defined', budget.budget_name IS NOT NULL,
+      'rateLimit', budget.rate_limit, 'rateIntervalMs', budget.rate_interval_ms,
+      'burst', budget.rate_burst, 'availableTokens', floor(balance.tokens),
+      'cooldownUntil', CASE WHEN bucket.tokens = 0 AND bucket.refilled_at > observed.now
+        THEN workhorse.dashboard_iso_v1(bucket.refilled_at) END,
+      'tokensReadyAt', CASE WHEN balance.tokens < task.budget_cost
+          AND task.budget_cost <= budget.rate_burst THEN
+        workhorse.dashboard_iso_v1(GREATEST(observed.now, bucket.refilled_at) + make_interval(
+          secs => ceil((task.budget_cost - balance.tokens) * budget.rate_interval_ms
+                       / budget.rate_limit)::double precision / 1000
+        )) END,
+      'maxActive', budget.max_active,
+      'atCapacity', workhorse.dashboard_budget_at_capacity_v1(
+        budget.budget_name, budget.max_active, observed.now)
+    ) AS value
+      FROM task CROSS JOIN (SELECT clock_timestamp() AS now) observed
+      LEFT JOIN workhorse.budget budget ON budget.budget_name = task.budget_name
+      LEFT JOIN workhorse.budget_bucket bucket
+        ON budget.rate_limit IS NOT NULL AND bucket.budget_name = budget.budget_name
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN budget.rate_limit IS NOT NULL THEN LEAST(
+          budget.rate_burst::numeric,
+          bucket.tokens + GREATEST(0::numeric, extract(epoch FROM observed.now - bucket.refilled_at)
+            * 1000) * budget.rate_limit / budget.rate_interval_ms
+        ) END AS tokens
+      ) balance
+     WHERE task.budget_name IS NOT NULL AND task.runtime_state = 'ready'
   ), task_values AS (
     -- The payload and the result are measured once here, because both the outcome and the document
     -- below decide on the same two sizes and re-measuring a megabyte twice is the cost this bound
@@ -26193,7 +26279,13 @@ AS $$
     'truncated', jsonb_build_object(
       'attempts', attempts.truncated, 'checkpoints', checkpoints.truncated,
       'waits', waits.truncated, 'events', events.truncated)
-  )
+  ) || CASE WHEN task.budget_name IS NULL THEN '{}'::jsonb ELSE
+    jsonb_build_object('claimBudget', jsonb_build_object(
+      'name', task.budget_name, 'cost', task.budget_cost
+    ) || CASE WHEN task.runtime_state = 'ready' THEN
+      jsonb_build_object('current', (SELECT value FROM current_budget))
+    ELSE '{}'::jsonb END)
+  END
     FROM parameters
     JOIN task ON true
     JOIN task_values ON true
@@ -29795,10 +29887,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (120, 'validate the budget cost of each task'),
   (121, 'add worker names to registration and dashboard reads'),
   (122, 'validate worker names'),
-  (123, 'charge a named budget before a checkpoint operation')
+  (123, 'charge a named budget before a checkpoint operation'),
+  (124, 'explain named budget waits')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (123) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (124) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

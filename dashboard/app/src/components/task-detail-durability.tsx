@@ -22,6 +22,7 @@ import {
   DrawerSection,
   DurableWait,
   MetaRow,
+  type TaskEvent,
   boundaryEventPresentation,
   eventDetail,
   genericEventLabel,
@@ -31,6 +32,7 @@ import {
   waitReplayWording,
 } from "./task-detail-overview.js";
 import { HelpButton } from "./help-button.js";
+import { budgetEventDescription } from "./task-detail-budget.js";
 import { eventDetailSummary } from "../event-presentation.js";
 import { formatCount } from "../count-format.js";
 
@@ -340,6 +342,13 @@ export function CheckpointPermitLine({ task }: { task: DashboardTaskDetail }) {
     </MetaRow>
   );
 }
+function fallbackEventSummary({ type, details }: TaskEvent) {
+  if (type === "claimed" && details && typeof details === "object" && "claim_budget" in details) {
+    const { claim_budget: _budget, ...otherDetails } = details;
+    return eventDetailSummary(otherDetails);
+  }
+  return eventDetailSummary(details);
+}
 /**
  * Compact ordered view of the recorded boundary events for this task. Repeated
  * claims inside one attempt are called out, because a durable wait releases
@@ -388,7 +397,7 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
           const permit =
             event.type === "checkpoint_permit_scheduled" ||
             event.type === "checkpoint_permit_elapsed";
-          const knownParts = [
+          const parts = [
             name,
             ...(permit
               ? [
@@ -405,10 +414,11 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
             retry?.text ?? null,
             cancel?.text ?? null,
           ].filter((part): part is string => part !== null);
-          const parts =
-            knownParts.length > 0
-              ? knownParts
-              : [eventDetailSummary(event.details)].filter((part): part is string => part !== null);
+          const budget = budgetEventDescription(task, event);
+          if (parts.length === 0 && !budget) {
+            const fallback = fallbackEventSummary(event);
+            if (fallback !== null) parts.push(fallback);
+          }
           const eventLabel =
             boundaryEventPresentation[event.type]?.label ?? genericEventLabel(event.type);
           const summary = [
@@ -419,7 +429,7 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
           const hoverDetails = [summary, cancel?.title ?? retry?.title]
             .filter(Boolean)
             .join("\n\n");
-          return (
+          const row = (
             <Group key={event.id} gap="xs" wrap="nowrap" align="flex-start">
               <Badge
                 size="xs"
@@ -448,6 +458,23 @@ export function BoundaryTimeline({ task }: { task: DashboardTaskDetail }) {
                 {formatClock(event.occurredAt)}
               </Text>
             </Group>
+          );
+          return budget ? (
+            <Stack key={event.id} gap={2} mb={4}>
+              {row}
+              {budget.summary ? (
+                <Text size="xs" className="task-drawer__evidence-value">
+                  {budget.summary}
+                </Text>
+              ) : null}
+              {budget.policy ? (
+                <Text size="xs" c="dimmed" className="task-drawer__evidence-value">
+                  {budget.policy}
+                </Text>
+              ) : null}
+            </Stack>
+          ) : (
+            row
           );
         })}
       </Stack>

@@ -18,6 +18,41 @@ const storedValues = `{
 
 type storedValueExecutor struct{}
 
+func TestTaskDetailWithClaimBudget(t *testing.T) {
+	for _, legacy := range []any{DashboardTaskDetail{}, TaskDetailOutput{}, DashboardTaskDetailWithPermit{}} {
+		if _, added := reflect.TypeOf(legacy).FieldByName("ClaimBudget"); added {
+			t.Fatalf("a new field breaks positional literals of %T", legacy)
+		}
+	}
+	decode := func(data string) DashboardTaskDetailWithClaimBudget {
+		t.Helper()
+		var detail DashboardTaskDetailWithClaimBudget
+		if err := json.Unmarshal([]byte(data), &detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail
+	}
+	if decode(`{}`).ClaimBudget != nil {
+		t.Fatal("an earlier schema has no claim budget data")
+	}
+	budget := decode(`{"claimBudget":{"name":"provider","cost":3}}`).ClaimBudget
+	if budget == nil || budget.Name != "provider" || budget.Cost != 3 || budget.Current != nil {
+		t.Fatalf("unexpected budget for a task that is not ready: %+v", budget)
+	}
+	ready := decode(`{"claimBudget":{"name":"provider","cost":3,"current":{
+		"defined":true,"rateLimit":1,"rateIntervalMs":1000,"burst":3,"availableTokens":0,
+		"cooldownUntil":null,"tokensReadyAt":"2026-12-12T10:00:00Z","maxActive":4,"atCapacity":false
+	}}}`).ClaimBudget
+	if ready == nil || ready.Current == nil {
+		t.Fatal("missing current budget for a ready task")
+	}
+	current := ready.Current
+	if !current.Defined || current.AvailableTokens == nil || *current.AvailableTokens != 0 ||
+		current.CooldownUntil != nil || current.AtCapacity == nil || *current.AtCapacity {
+		t.Fatalf("unexpected current budget: %+v", current)
+	}
+}
+
 func TestTaskDetailWithPermit(t *testing.T) {
 	data := []byte(`{"current":{"runtime":{"state":"scheduled","waitName":"permit:9","checkpointPermit":{"name":"translate","budget":"provider","cost":3,"denialCount":2,"wakeAt":"2026-12-12T10:00:00Z"}}}}`)
 	var legacy TaskDetailOutput
