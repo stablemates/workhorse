@@ -390,7 +390,7 @@ module Stablemates
       # queue of +parent+. Internal to the SDK.
       def serialize_child_request(parent, task_type, payload, options, contracts = {}, version: :current, # :nodoc:
         stored_queue: nil)
-        request, input = child_input(parent, task_type, payload, options, stored_queue)
+        request, input = child_input(parent, task_type, payload, stored_queue, **options)
         key = (version == :current) ? request.task_type : [request.task_type, version]
         contract = contracts.fetch(key) do
           contracts[key] = if version != :current
@@ -408,14 +408,14 @@ module Stablemates
       # Checks a child request with no round trip. A child set checks every child with this before
       # its first contract read. Internal to the SDK.
       def check_child_request(parent, task_type, payload, options) # :nodoc:
-        child_input(parent, task_type, payload, options, nil)
+        child_input(parent, task_type, payload, nil, **options)
         nil
       end
 
       private
 
       # The request and the input of a child, without its contract stamp.
-      def child_input(parent, task_type, payload, options, stored_queue)
+      def child_input(parent, task_type, payload, stored_queue, cancel_with_parent: false, **options)
         request = PositionalRequest.build(task_type, payload, **options)
         raise ArgumentError, "child tasks cannot specify a handler version" unless request.handler_version.nil?
         if request.idempotency || request.debounce || request.throttle || request.dependencies
@@ -427,6 +427,7 @@ module Stablemates
         # earlier release started must get its stored child, and PostgreSQL refuses a new child with
         # a longer type (ADR 0133).
         input = task_input(request, check_type: false)
+        input["cancelWithParent"] = true if boolean(cancel_with_parent, "cancel_with_parent")
         input["queue"] = stored_queue || parent.queue if request.queue.nil? || request.queue.empty?
         input["deadline"] = request.deadline && Values.timestamp(request.deadline, "deadline")
         apply_budget(input, request)

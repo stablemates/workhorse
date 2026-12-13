@@ -96,7 +96,7 @@ def test_child_fan_out_joins_results_by_stable_name(database_url: str) -> None:
                         "first",
                         "fan-out-child",
                         {"value": 1},
-                        EnqueueOptions(queue="fan-out-children"),
+                        EnqueueOptions(queue="fan-out-children", cancel_with_parent=True),
                     ),
                     ChildTaskRequest(
                         "second",
@@ -122,6 +122,14 @@ def test_child_fan_out_joins_results_by_stable_name(database_url: str) -> None:
         )
 
         assert parent_worker.run_once() is True
+        policies = parent_connection.execute(
+            "SELECT child_name, cancel_with_parent, request_fingerprint FROM workhorse.task_child "
+            "WHERE parent_task_id = %s ORDER BY child_name",
+            (parent_id,),
+        ).fetchall()
+        assert [row[:2] for row in policies] == [("first", True), ("second", False)]
+        assert policies[0][2]["cancelWithParent"] is True
+        assert "cancelWithParent" not in policies[1][2]
         assert child_worker.run_once() is True
         assert parent_worker.run_once() is True
         assert activations == 2
@@ -360,8 +368,10 @@ def test_child_fan_out_all_success_propagates_failure(database_url: str) -> None
         ).fetchone() == ("failed",)
 
 
-def test_changed_child_request_replays_as_a_typed_conflict(database_url: str) -> None:
+@pytest.mark.parametrize("change", ["payload", "policy"])
+def test_changed_child_request_replays_as_a_typed_conflict(database_url: str, change: str) -> None:
     version = 1
+    cancel_with_parent = False
     conflicts: list[ChildConflictError] = []
 
     with (
@@ -382,7 +392,9 @@ def test_changed_child_request_replays_as_a_typed_conflict(database_url: str) ->
                     "child",
                     "conflicting-child",
                     {"version": version},
-                    EnqueueOptions(queue="conflicting-children"),
+                    EnqueueOptions(
+                        queue="conflicting-children", cancel_with_parent=cancel_with_parent
+                    ),
                 )
             except ChildConflictError as error:
                 conflicts.append(error)
@@ -401,7 +413,10 @@ def test_changed_child_request_replays_as_a_typed_conflict(database_url: str) ->
 
         assert parent_worker.run_once() is True
         assert child_worker.run_once() is True
-        version = 2
+        if change == "payload":
+            version = 2
+        else:
+            cancel_with_parent = True
         assert parent_worker.run_once() is True
         assert len(conflicts) == 1
         assert conflicts[0].parent_task_id == parent_id

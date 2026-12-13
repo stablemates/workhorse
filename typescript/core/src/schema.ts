@@ -927,6 +927,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "add dashboard task feature hints",
     kind: "additive",
   },
+  {
+    fromVersion: 128,
+    toVersion: 129,
+    file: "0130-cancel-children-that-opt-in.sql",
+    description: "cancel children that opt in when the parent is canceled",
+    kind: "additive",
+  },
 ];
 
 /**

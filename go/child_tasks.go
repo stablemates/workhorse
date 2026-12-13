@@ -110,6 +110,7 @@ type childEnqueueInput struct {
 	PrerequisiteTaskID   any      `json:"prerequisiteTaskId"`
 	Dependencies         any      `json:"dependencies"`
 	Tags                 []string `json:"tags"`
+	CancelWithParent     bool     `json:"cancelWithParent,omitempty"`
 }
 
 // ChildLeaseLostError identifies child creation rejected under a stale parent fence.
@@ -658,6 +659,7 @@ func (handler *HandlerContext) serializeChildRequest(
 		BudgetCost:         wireBudgetCost(options.BudgetCost),
 		ExecutionTimeoutMS: nilIfZero(options.ExecutionTimeoutMS), MaxAttempts: maxAttempts,
 		RetryPolicy: options.RetryPolicy, Tags: append([]string{}, options.Tags...),
+		CancelWithParent: options.CancelWithParent,
 	}
 	if options.RunAt != nil {
 		formatted := formatTimestamp(*options.RunAt)
@@ -695,7 +697,7 @@ func validateChildOptions(options EnqueueOptions) error {
 	if err := checkQueueName(options.Queue); err != nil {
 		return err
 	}
-	if err := validateEnqueueOptions(options); err != nil {
+	if err := validateCommonEnqueueOptions(options); err != nil {
 		return err
 	}
 	if options.Idempotency != nil || options.Debounce != nil || options.Throttle != nil || options.Dependencies != nil {

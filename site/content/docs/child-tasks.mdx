@@ -555,7 +555,17 @@ Thus, the join mode of the parent decides what a canceled child does to the pare
 has already ended, the cancellation returns its terminal state. The link between parent and child
 does not change.
 
-If an operator cancels a blocked parent, the parent ends, but its child continues to run. A later
+By default, a child keeps running when an operator cancels its parent. To stop work that only
+the parent needs, set the child option to `true`. Use `cancelWithParent` in TypeScript, Java
+and Kotlin, `CancelWithParent` in Go and C#, or `cancel_with_parent` in Python, Rust and Ruby.
+
+For a set, put the option in `options` on each child you select. The same rule applies to both
+join modes. Keep the option the same on replay. If a child also has children, select each link
+that must pass on the request. A failed join does not stop siblings. If a child reaches its
+deadline before delivery, it does not pass the request to its own children.
+
+The parent ends first. A maintenance tick delivers the request. Until then, a child can start,
+resume on a signal, or finish. An active child gets a request, not an immediate stop. A later
 outcome of the child cannot return that parent to the queue. [Cancellation](/docs/cancellation)
 explains how a cancellation request reaches a handler.
 
@@ -564,7 +574,7 @@ explains how a cancellation request reaches a handler.
 
 | Canceled task           | Effect                                                                |
 | ----------------------- | --------------------------------------------------------------------- |
-| Blocked parent          | The parent ends `canceled`. The child is not canceled.                |
+| Blocked parent          | The parent ends `canceled`. Only selected children get a request.     |
 | Active child            | `cancel_requested`, then `acknowledge_cancel_v1` creates the outcome. |
 | Child that has finished | Returns the existing terminal state. Nothing else changes.            |
 

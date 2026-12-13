@@ -898,12 +898,41 @@ CREATE TABLE IF NOT EXISTS workhorse.task_child (
   joined_at timestamptz,
   created_as_set boolean NOT NULL DEFAULT false,
   last_seen_fence_token bigint,
+  cancel_with_parent boolean NOT NULL DEFAULT false,
   PRIMARY KEY (parent_task_id, child_name),
   CHECK (parent_task_id <> child_task_id),
   CHECK (joined_at IS NULL OR joined_at >= created_at)
 );
 CREATE INDEX IF NOT EXISTS task_child_unjoined_idx
   ON workhorse.task_child (parent_task_id, child_task_id) WHERE joined_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS workhorse.pending_child_cancellation (
+  child_task_id uuid PRIMARY KEY,
+  requested_by text,
+  reason text,
+  queued_at timestamptz NOT NULL DEFAULT statement_timestamp()
+);
+CREATE INDEX IF NOT EXISTS pending_child_cancellation_order_idx
+  ON workhorse.pending_child_cancellation (queued_at, child_task_id);
+
+CREATE OR REPLACE FUNCTION workhorse.store_child_cancellation_policy_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.request_fingerprint ? 'cancelWithParent'
+     AND jsonb_typeof(NEW.request_fingerprint->'cancelWithParent') <> 'boolean' THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'cancelWithParent must be a boolean';
+  END IF;
+  NEW.cancel_with_parent := COALESCE((NEW.request_fingerprint->>'cancelWithParent')::boolean, false);
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER task_child_store_cancellation_policy
+  BEFORE INSERT ON workhorse.task_child
+  FOR EACH ROW EXECUTE FUNCTION workhorse.store_child_cancellation_policy_v1();
+
 CREATE OR REPLACE FUNCTION workhorse.reject_self_task_dependency_v1()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -18765,6 +18794,90 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.queue_child_cancellations_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM workhorse.task_child
+     WHERE parent_task_id = NEW.task_id AND joined_at IS NULL AND cancel_with_parent
+  ) THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO workhorse.pending_child_cancellation(child_task_id, requested_by, reason)
+    SELECT edge.child_task_id, NEW.error->>'requested_by', NEW.error->>'reason'
+      FROM workhorse.task_child edge
+      JOIN workhorse.task_runtime child ON child.task_id = edge.child_task_id
+     WHERE edge.parent_task_id = NEW.task_id AND edge.joined_at IS NULL AND edge.cancel_with_parent
+     ORDER BY edge.child_task_id
+    ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER task_outcome_queue_child_cancellations
+  AFTER INSERT ON workhorse.task_outcome
+  FOR EACH ROW WHEN (NEW.state = 'canceled' AND NEW.error->>'name' = 'CancellationRequested')
+  EXECUTE FUNCTION workhorse.queue_child_cancellations_v1();
+
+CREATE OR REPLACE FUNCTION workhorse.queue_purged_parent_cancellation_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM workhorse.task WHERE id = OLD.parent_task_id)
+     AND EXISTS (SELECT 1 FROM workhorse.task_runtime WHERE task_id = OLD.child_task_id) THEN
+    INSERT INTO workhorse.pending_child_cancellation(child_task_id, reason)
+      VALUES (OLD.child_task_id, 'queue purge') ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER task_child_queue_purged_parent_cancellation
+  AFTER DELETE ON workhorse.task_child
+  FOR EACH ROW WHEN (OLD.cancel_with_parent AND OLD.joined_at IS NULL)
+  EXECUTE FUNCTION workhorse.queue_purged_parent_cancellation_v1();
+
+CREATE OR REPLACE FUNCTION workhorse.deliver_child_cancellations_internal_v1(p_limit integer)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET lock_timeout = '50ms'
+AS $$
+DECLARE
+  v_request workhorse.pending_child_cancellation%ROWTYPE;
+  v_deadline timestamptz;
+  v_error jsonb;
+BEGIN
+  FOR v_request IN
+    SELECT * FROM workhorse.pending_child_cancellation
+     ORDER BY queued_at, child_task_id LIMIT LEAST(32, GREATEST(1, p_limit))
+     FOR UPDATE SKIP LOCKED
+  LOOP
+    SELECT deadline_at INTO v_deadline FROM workhorse.task_runtime
+     WHERE task_id = v_request.child_task_id FOR UPDATE SKIP LOCKED;
+    IF FOUND AND (v_deadline IS NULL OR v_deadline > clock_timestamp()) THEN
+      BEGIN
+        PERFORM workhorse.cancel_v1(v_request.child_task_id, v_request.requested_by, v_request.reason);
+        DELETE FROM workhorse.pending_child_cancellation WHERE child_task_id = v_request.child_task_id;
+        CONTINUE;
+      EXCEPTION
+        WHEN lock_not_available THEN NULL;
+        WHEN OTHERS THEN
+          v_error := COALESCE(v_error, jsonb_build_object('code', SQLSTATE, 'message', SQLERRM));
+      END;
+    ELSIF NOT EXISTS (SELECT 1 FROM workhorse.task_runtime WHERE task_id = v_request.child_task_id) THEN
+      DELETE FROM workhorse.pending_child_cancellation WHERE child_task_id = v_request.child_task_id;
+      CONTINUE;
+    END IF;
+    UPDATE workhorse.pending_child_cancellation SET queued_at = clock_timestamp()
+     WHERE child_task_id = v_request.child_task_id;
+  END LOOP;
+  RETURN v_error;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION workhorse.tick_v1(
   p_promote_limit integer DEFAULT 1000, p_recover_limit integer DEFAULT 1000
 ) RETURNS TABLE (
@@ -18783,6 +18896,7 @@ DECLARE
   v_gate_ms integer;
   v_lease_recovery_started_at timestamptz;
   v_scan_leases boolean;
+  v_delivery_error jsonb;
 BEGIN
   IF NOT pg_try_advisory_xact_lock(hashtextextended('workhorse:tick', 0)) THEN
     RETURN QUERY VALUES
@@ -18874,6 +18988,11 @@ BEGIN
        SET lease_recovery_started_at = v_tick_started_at
      WHERE routine_name = 'tick';
   END IF;
+  BEGIN
+    v_delivery_error := workhorse.deliver_child_cancellations_internal_v1(p_recover_limit);
+  EXCEPTION WHEN OTHERS THEN
+    v_delivery_error := jsonb_build_object('code', SQLSTATE, 'message', SQLERRM);
+  END;
   duration_ms := GREATEST(
     0, round(extract(epoch FROM clock_timestamp() - v_started_at) * 1000)::integer
   );
@@ -18882,6 +19001,10 @@ BEGIN
     'phase', phase, 'rowsAffected', rows_affected, 'durationMs', duration_ms,
     'error', error, 'expiredLeases', expired_leases, 'retried', retried
   ));
+  IF v_delivery_error IS NOT NULL THEN
+    v_had_error := true;
+    v_phases := jsonb_set(v_phases, '{-1,deliveryError}', v_delivery_error);
+  END IF;
   RETURN NEXT;
 
   v_tick_completed_at := clock_timestamp();
@@ -30406,10 +30529,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (125, 'add handler routes to tasks'),
   (126, 'index ready handler routes'),
   (127, 'route tasks by handler version'),
-  (128, 'add dashboard task feature hints')
+  (128, 'add dashboard task feature hints'),
+  (129, 'cancel children that opt in when the parent is canceled')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (128) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (129) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

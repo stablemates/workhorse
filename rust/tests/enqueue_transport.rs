@@ -233,6 +233,12 @@ async fn invalid_options_and_empty_or_oversized_batches_never_touch_transport() 
             assert!(error.to_string().contains("requires a named budget"));
         }
     }
+    let mut child_only = EnqueueOptions::default();
+    child_only.cancel_with_parent = true;
+    assert!(matches!(
+        client.enqueue(&mut transport, "task", &json!({}), child_only).await,
+        Err(Error::InvalidArgument(message)) if message.contains("cancel_with_parent")
+    ));
     for max_attempts in [-1, 101] {
         let mut options = EnqueueOptions::default();
         options.max_attempts = max_attempts;

@@ -12,7 +12,7 @@ use crate::context::{status, validate_name};
 use crate::contracts::{load_contract, load_contract_version, PayloadContract};
 use crate::names::check_queue_name;
 use crate::queue::Rows as _;
-use crate::queue::{insert_budget, stamp_contract, task_input, timestamp, validate_options};
+use crate::queue::{insert_budget, stamp_contract, task_input, timestamp, validate_common_options};
 use crate::sql_catalogue_generated as sql;
 use crate::{ClaimedTask, EnqueueOptions, Error, HandlerContext, Operation};
 
@@ -415,7 +415,7 @@ fn validate_child_options(options: &EnqueueOptions) -> Result<(), Error> {
     if options.handler_version.is_some() {
         return Err(Error::invalid("child tasks cannot use a handler version"));
     }
-    validate_options(options)
+    validate_common_options(options)
         .map_err(|message| Error::invalid(format!("invalid child options: {message}")))?;
     if options.idempotency.is_some()
         || options.debounce.is_some()
@@ -458,6 +458,9 @@ fn child_request(
     input.insert("prerequisiteTaskId".into(), Value::Null);
     input.insert("dependencies".into(), Value::Null);
     input.insert("tags".into(), json!(options.tags));
+    if options.cancel_with_parent {
+        input.insert("cancelWithParent".into(), Value::Bool(true));
+    }
     if let Some(trace) = &parent.trace_context {
         input.insert("traceContext".into(), trace.clone());
     }

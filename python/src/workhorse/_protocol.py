@@ -219,6 +219,8 @@ def serialize_request(
     check_task_type(request.type)
     check_queue_name(options.queue or default_queue)
     _validate_options(options)
+    if options.cancel_with_parent:
+        raise ValueError("only child tasks can use cancel_with_parent")
     dependencies = _dependencies(options.dependencies)
     value: dict[str, Json] = {
         "queue": options.queue or default_queue,
@@ -295,6 +297,8 @@ def serialize_child_request(
         "tags": list(options.tags),
     }
     _add_budget_cost(value, options)
+    if options.cancel_with_parent:
+        value["cancelWithParent"] = True
     if parent.trace_context is not None:
         value["traceContext"] = parent.trace_context
     if options.run_at is not None:
@@ -316,6 +320,8 @@ def _add_budget_cost(value: dict[str, Json], options: EnqueueOptions) -> None:
 
 
 def _validate_options(options: EnqueueOptions) -> None:
+    if not isinstance(options.cancel_with_parent, bool):
+        raise TypeError("cancel_with_parent must be a boolean")
     keyed_modes = (options.idempotency, options.debounce, options.throttle)
     modes = sum(mode is not None for mode in keyed_modes)
     if modes > 1:

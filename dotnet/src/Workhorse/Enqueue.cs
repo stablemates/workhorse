@@ -68,6 +68,12 @@ public sealed record EnqueueOptions
 
     /// <summary>The prerequisite tasks, or <c>null</c>.</summary>
     public Dependencies? Dependencies { get; init; }
+
+    /// <summary>
+    /// Whether to request cancellation when the parent is explicitly cancelled.
+    /// Only child requests accept <c>true</c>.
+    /// </summary>
+    public bool CancelWithParent { get; init; }
 }
 
 /// <summary>One task to enqueue.</summary>

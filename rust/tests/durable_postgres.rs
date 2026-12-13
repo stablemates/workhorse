@@ -356,6 +356,64 @@ async fn a_child_without_a_queue_goes_to_the_queue_of_its_parent() {
 }
 
 #[tokio::test]
+async fn cancel_with_parent_is_part_of_each_child_fingerprint() {
+    let Some(harness) = harness("durable_child_cancel_policy").await else { return };
+    harness.worker.handle("child", |_: Value, _| async { Ok(Value::Null) });
+    let runs = AtomicUsize::new(0);
+    harness.worker.handle("single", move |_: Value, context: HandlerContext| {
+        let mut options = children_options();
+        options.cancel_with_parent = runs.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            match context.run_child::<_, Value>("single", "child", &Value::Null, options).await {
+                Err(Error::Conflict { operation: Operation::RunChild, .. }) => {
+                    Ok(json!("conflict"))
+                }
+                result => Ok(result?),
+            }
+        }
+    });
+    harness.worker.handle("set", |all: bool, context: HandlerContext| async move {
+        let mut linked = child("linked", "child", Value::Null);
+        linked.options.cancel_with_parent = true;
+        let children = vec![linked, child("independent", "child", Value::Null)];
+        if all {
+            context.run_children_all(children).await?;
+        } else {
+            context.run_children(children).await?;
+        }
+        Ok(json!("joined"))
+    });
+    let client = harness.database.connect().await;
+    for (task_type, payload, count, result) in [
+        ("single", Value::Null, 1, "conflict"),
+        ("set", json!(true), 2, "joined"),
+        ("set", json!(false), 2, "joined"),
+    ] {
+        let parent = harness.enqueue(task_type, payload).await;
+        harness.run_once().await;
+        let rows = client
+            .query(
+                "SELECT child_name, request_fingerprint, cancel_with_parent
+                   FROM workhorse.task_child WHERE parent_task_id = $1",
+                &[&parent],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), count);
+        for row in rows {
+            let linked = row.get::<_, &str>(0) != "independent";
+            let request: Value = row.get(1);
+            assert_eq!(request.get("cancelWithParent"), linked.then_some(&Value::Bool(true)));
+            assert_eq!(row.get::<_, bool>(2), linked);
+        }
+        for _ in 0..=count {
+            harness.run_once().await;
+        }
+        assert_eq!(harness.result(parent).await, Some(json!(result)));
+    }
+}
+
+#[tokio::test]
 async fn a_replay_without_a_queue_keeps_the_queue_of_the_stored_child() {
     for set in [false, true] {
         let name = format!("durable_child_stored_queue_{set}");

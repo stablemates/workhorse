@@ -211,6 +211,14 @@ class BatchOptionOrderTest {
     assertEquals(7, pinned.budgetCost());
     assertEquals("v1", pinned.handlerVersion());
     assertEquals(weighted, pinned.toBuilder().handlerVersion(null).build());
+    EnqueueOptions earlier =
+        new EnqueueOptions(
+            null, null, null, "vendor", null, null, null, null, null, List.of(), null, null, null,
+            null, 7, "v1");
+    assertEquals(pinned, earlier);
+    assertFalse(earlier.cancelWithParent());
+    assertEquals(
+        weighted, earlier.toBuilder().handlerVersion(null).cancelWithParent(false).build());
   }
 
   @Test

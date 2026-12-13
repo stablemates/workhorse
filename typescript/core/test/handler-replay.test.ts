@@ -114,11 +114,12 @@ const overlapsTwoApprovalContexts: Handler<Order> = async (payload, ctx) =>
     ctx.waitForHuman("approve", { amount: 20 }),
   ]);
 
-// A live handler compares the cloned child arrays, so omitted options differ from empty options.
 const overlapsTwoLabelSets: Handler<Order> = async (payload, ctx) =>
   Promise.all([
     ctx.runChildren([{ name: "label", type: "label.print", payload: null }]),
-    ctx.runChildren([{ name: "label", type: "label.print", payload: null, options: {} }]),
+    ctx.runChildren([
+      { name: "label", type: "label.print", payload: null, options: { priority: 5 } },
+    ]),
   ]);
 
 const readsTheLookupFingerprint: Handler<Order> = async (payload, ctx) =>
@@ -455,14 +456,54 @@ describe("replayHandler", () => {
     },
   );
 
-  it("joins overlapping child sets when one request omits the unit cost", async () => {
+  describe.each(["runChildren", "runChildrenAll"] as const)("overlapping %s calls", (method) => {
+    const child = { name: "label", type: "label.print", payload: null };
+    it.each([false, true])("joins default child options (false first: %s)", async (falseFirst) => {
+      const explicit = { ...child, options: { cancelWithParent: false } };
+      const report = await replayHandler(
+        async (_, context) =>
+          Promise.all([
+            context[method]([falseFirst ? explicit : child]),
+            context[method]([falseFirst ? child : explicit]),
+            context[method]([{ ...child, options: {} }]),
+          ]),
+        null,
+        storedLabel(method === "runChildren" ? "settled" : "all_success"),
+      );
+      const label =
+        method === "runChildren" ? { status: "succeeded", result: "label-1" } : "label-1";
+      expect(report.outcome).toEqual({
+        status: "completed",
+        result: [{ label }, { label }, { label }],
+      });
+    });
+
+    it("rejects a change from omitted options to cancellation with the parent", async () => {
+      const error = await replayError(
+        replayHandler(
+          async (_, context) =>
+            Promise.all([
+              context[method]([child]),
+              context[method]([{ ...child, options: { cancelWithParent: true } }]),
+            ]),
+          null,
+          {},
+        ),
+      );
+      expect(error.problem).toEqual({ reason: "conflict", at: { kind: "child", name: "label" } });
+    });
+  });
+
+  it("joins overlapping child sets when one request omits the unit cost and false policy", async () => {
     const child = { name: "label", type: "label.print", payload: null };
     const options = { budget: "vendor" };
     const report = await replayHandler(
       async (_, context) =>
         Promise.all([
           context.runChildrenAll([{ ...child, options }]),
-          context.runChildrenAll([{ ...child, options: { ...options, budgetCost: 1 } }]),
+          context.runChildrenAll([
+            { ...child, options: { ...options, budgetCost: 1, cancelWithParent: false } },
+          ]),
         ]),
       null,
       {
@@ -611,6 +652,26 @@ describe("replayHandler", () => {
     );
 
     expect(report.outcome).toEqual({ status: "completed", result: fingerprint });
+  });
+
+  it("accepts an explicit false for an old child but detects a new cancellation policy", async () => {
+    for (const set of [undefined, "all_success"] as const) {
+      const handler =
+        (cancelWithParent: boolean): Handler<Order> =>
+        async (payload, ctx) => {
+          const options = { cancelWithParent };
+          return set === undefined
+            ? ctx.runChild("label", "label.print", null, options)
+            : ctx.runChildrenAll([{ name: "label", type: "label.print", payload: null, options }]);
+        };
+      const replay = (policy: boolean) =>
+        replayHandler(handler(policy), { orderId: "o-1" }, storedLabel(set));
+      expect((await replay(false)).outcome.status).toBe("completed");
+      expect((await replayError(replay(true))).problem).toEqual({
+        reason: "conflict",
+        at: { kind: "child", name: "label" },
+      });
+    }
   });
 
   it("fails when a child set changes its join mode or its call", async () => {

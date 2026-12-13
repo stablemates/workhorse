@@ -19,7 +19,7 @@ from workhorse import (
     Worker,
 )
 
-CHILD_OPTIONS = EnqueueOptions(queue="contract-children")
+CHILD_OPTIONS = EnqueueOptions(queue="contract-children", cancel_with_parent=True)
 PARENT_TYPES = ("python.single-parent", "python.settled-parent", "python.all-parent")
 
 
@@ -58,7 +58,8 @@ def child_rows(database_url: str, parent_id: str) -> list[tuple[object, ...]]:
     with psycopg.connect(database_url) as connection:
         return connection.execute(
             """
-            SELECT task.contract_version, task.payload_max_bytes, task.payload_redact_keys
+            SELECT task.contract_version, task.payload_max_bytes, task.payload_redact_keys,
+                   child.request_fingerprint -> 'cancelWithParent'
             FROM workhorse.task_child child
             JOIN workhorse.task task ON task.id = child.child_task_id
             WHERE child.parent_task_id = %s
@@ -95,7 +96,7 @@ def setup_contracted_child(database_url: str) -> dict[str, str]:
 
 def assert_contracted_children(database_url: str, parent_ids: dict[str, str]) -> None:
     for parent_type, parent_id in parent_ids.items():
-        assert child_rows(database_url, parent_id) == [("v1", 4096, ["secret"])], parent_type
+        assert child_rows(database_url, parent_id) == [("v1", 4096, ["secret"], True)], parent_type
         assert parent_state(database_url, parent_id) == "succeeded", parent_type
 
 

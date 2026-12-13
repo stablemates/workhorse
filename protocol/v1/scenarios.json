@@ -2368,6 +2368,66 @@
         }
       },
       {
+        "id": "claim-canceling-parent",
+        "sql": "WITH enqueued AS (SELECT workhorse.enqueue_v1($1, $2, '{}'::jsonb) AS task_id), claimed AS (SELECT claim.* FROM enqueued CROSS JOIN LATERAL workhorse.claim_v1($1, $3, 30000) claim) SELECT jsonb_build_object('taskId', task_id, 'fenceToken', fence_token) AS value FROM claimed",
+        "parameters": ["protocol-tree", "protocol.tree", "tree-worker"],
+        "expect": {
+          "rows": [
+            { "value": { "taskId": { "$type": "uuid" }, "fenceToken": { "$type": "integer" } } }
+          ]
+        },
+        "capture": { "treeTask": "0.value.taskId", "treeFence": "0.value.fenceToken" }
+      },
+      {
+        "id": "create-mixed-policy-set",
+        "covers": ["children", "cancellation"],
+        "sql": "SELECT status FROM workhorse.create_children_v2($1::uuid, $2, $3::bigint, $4::jsonb, 'settled')",
+        "parameters": [
+          { "$ref": "treeTask" },
+          "tree-worker",
+          { "$ref": "treeFence" },
+          [
+            {
+              "name": "stop",
+              "request": {
+                "queue": "protocol-stop",
+                "type": "tree.child",
+                "payload": null,
+                "cancelWithParent": true
+              }
+            },
+            {
+              "name": "keep",
+              "request": { "queue": "protocol-keep", "type": "tree.child", "payload": null }
+            }
+          ]
+        ],
+        "expect": { "rows": [{ "status": "created" }] }
+      },
+      {
+        "id": "cancel-blocked-parent",
+        "sql": "SELECT status FROM workhorse.cancel_v1($1::uuid, 'operator', 'stop')",
+        "parameters": [{ "$ref": "treeTask" }],
+        "expect": { "rows": [{ "status": "canceled" }] }
+      },
+      {
+        "id": "deliver-child-cancellation",
+        "sql": "SELECT phase FROM workhorse.tick_v1(10, 10) WHERE error IS NULL AND NOT skipped_lock ORDER BY phase",
+        "parameters": [],
+        "expect": { "rows": [{ "phase": "promote" }, { "phase": "recover" }] }
+      },
+      {
+        "id": "check-child-policies",
+        "sql": "SELECT edge.child_name, coalesce(runtime.state, outcome.state) AS state FROM workhorse.task_child edge LEFT JOIN workhorse.task_runtime runtime ON runtime.task_id = edge.child_task_id LEFT JOIN workhorse.task_outcome outcome ON outcome.task_id = edge.child_task_id WHERE edge.parent_task_id = $1::uuid ORDER BY edge.child_name",
+        "parameters": [{ "$ref": "treeTask" }],
+        "expect": {
+          "rows": [
+            { "child_name": "keep", "state": "ready" },
+            { "child_name": "stop", "state": "canceled" }
+          ]
+        }
+      },
+      {
         "id": "enqueue-and-claim-single-parent",
         "sql": "WITH enqueued AS (SELECT workhorse.enqueue_v1($1, $2, '{}'::jsonb) AS task_id), claimed AS (SELECT claim.* FROM enqueued CROSS JOIN LATERAL workhorse.claim_v1($1, $3, 30000) claim) SELECT jsonb_build_object('taskId', task_id, 'fenceToken', fence_token) AS value FROM claimed",
         "parameters": [
@@ -2517,6 +2577,23 @@
             }
           ]
         }
+      },
+      {
+        "id": "explicit-false-changes-the-raw-child-request",
+        "sql": "SELECT status FROM workhorse.create_child_v2($1::uuid, $2, $3::bigint, $4, $5::jsonb)",
+        "parameters": [
+          { "$ref": "singleParentTask" },
+          "protocol-single-parent-worker",
+          { "$ref": "singleReplayFence" },
+          "only",
+          {
+            "queue": "protocol-single-child",
+            "type": "protocol.single-child",
+            "payload": { "value": 8 },
+            "cancelWithParent": false
+          }
+        ],
+        "expect": { "rows": [{ "status": "conflict" }] }
       },
       {
         "id": "replay-original-single-child",
@@ -2993,7 +3070,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 128,
+                "schemaVersion": 129,
                 "terminalCleanupBacklogMs": 21600000
               }
             }

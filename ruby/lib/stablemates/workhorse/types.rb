@@ -156,8 +156,8 @@ module Stablemates
       end
     end
 
-    # One child of +HandlerContext#run_children+. +options+ holds the keywords +Queue#enqueue+
-    # takes, less the coalescing and dependency options.
+    # One child of +HandlerContext#run_children+. +options+ holds the keywords
+    # +HandlerContext#run_child+ takes, including +cancel_with_parent+.
     ChildTaskRequest = Data.define(:name, :task_type, :payload, :options) do
       def initialize(name:, task_type:, payload:, options: {}) = super
     end

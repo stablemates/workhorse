@@ -566,6 +566,30 @@ function workerQueue(queue: Queue): WorkerQueueApi {
   return queue as unknown as WorkerQueueApi;
 }
 
+describe.each(["runChildren", "runChildrenAll"] as const)("overlapping %s calls", (method) => {
+  it.each([false, true])("joins default child options (false first: %s)", async (falseFirst) => {
+    let calls = 0;
+    const results = {
+      label: method === "runChildren" ? { status: "succeeded", result: "ok" } : "ok",
+    };
+    const join = async () => {
+      calls += 1;
+      return { status: "completed", results };
+    };
+    const queue = { createChildren: join, createChildrenAll: join } as unknown as WorkerQueueApi;
+    const context = createHandlerContext(queue, "worker", parent, attempt);
+    const child = Object.freeze({ name: "label", type: "label.print", payload: null });
+    const explicit = { ...child, options: Object.freeze({ cancelWithParent: false }) };
+    const first = context[method]([falseFirst ? explicit : child]);
+    const second = context[method]([falseFirst ? child : explicit]);
+    const empty = context[method]([{ ...child, options: {} }]);
+    const changed = context[method]([{ ...child, options: { cancelWithParent: true } }]);
+    await expect(changed).rejects.toMatchObject({ name: "ChildConflictError" });
+    await expect(Promise.all([first, second, empty])).resolves.toEqual([results, results, results]);
+    expect(calls).toBe(1);
+  });
+});
+
 // A handler context on a queue of an unknown tier reads the tier before an operation that a fast
 // tier refuses. That read is a statement, so each value is checked before it.
 describe("the value check of a handler context before its tier read", () => {

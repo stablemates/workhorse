@@ -243,6 +243,8 @@ pub struct EnqueueOptions {
     pub debounce: Option<Debounce>,
     pub throttle: Option<Throttle>,
     pub dependencies: Option<Dependencies>,
+    /// Request cancellation of this child when its parent is explicitly canceled. Only for child tasks.
+    pub cancel_with_parent: bool,
 }
 
 impl Default for EnqueueOptions {
@@ -264,6 +266,7 @@ impl Default for EnqueueOptions {
             debounce: None,
             throttle: None,
             dependencies: None,
+            cancel_with_parent: false,
         }
     }
 }

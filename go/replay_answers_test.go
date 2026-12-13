@@ -22,6 +22,7 @@ func TestChildLimitRefusalsAndAChangedSet(t *testing.T) {
 		{"second-single", "failed", 1, "ChildLimitExceededError"},
 		{"large-set", "failed", 1, "ChildLimitExceededError"},
 		{"changed-set", "failed", 1, "ChildConflictError"},
+		{"changed-policy", "failed", 1, "ChildConflictError"},
 	}
 	for _, entry := range cases {
 		t.Run(entry.shape, func(t *testing.T) {
@@ -45,6 +46,8 @@ func TestChildLimitRefusalsAndAChangedSet(t *testing.T) {
 			value := 1
 			parent.Handle("agent.loop", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
 				switch entry.shape {
+				case "changed-policy":
+					return handler.RunChildrenAll([]workhorse.ChildTaskRequest{{Name: "research", Type: "tool", Payload: value, Options: options}})
 				case "large-set":
 					children := make([]workhorse.ChildTaskRequest, 101)
 					for index := range children {
@@ -82,6 +85,9 @@ func TestChildLimitRefusalsAndAChangedSet(t *testing.T) {
 			for index, worker := range runs {
 				if index == 2 && entry.shape == "changed-set" {
 					value = 2
+				}
+				if index == 2 && entry.shape == "changed-policy" {
+					options.CancelWithParent = true
 				}
 				if processed, err := worker.RunOnce(ctx); err != nil || !processed {
 					t.Fatalf("run %d: processed=%t err=%v", index, processed, err)

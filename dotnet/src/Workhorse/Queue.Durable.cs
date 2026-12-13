@@ -143,6 +143,11 @@ public sealed partial class Queue
         input["prerequisiteTaskId"] = null;
         input["dependencies"] = null;
         input["tags"] = Tags(options.Tags);
+        if (options.CancelWithParent)
+        {
+            input["cancelWithParent"] = true;
+        }
+
         if (parent.TraceContext is { } traceContext)
         {
             input["traceContext"] = JsonNode.Parse(traceContext.GetRawText());

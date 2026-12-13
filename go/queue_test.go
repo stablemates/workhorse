@@ -576,6 +576,7 @@ func TestQueueRejectsInvalidOptionCombinationsBeforeQuery(t *testing.T) {
 		{name: "negative cost", options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: new(-1)}},
 		{name: "zero cost", options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: new(0)}},
 		{name: "cost above range", options: workhorse.EnqueueOptions{Budget: "vendor", BudgetCost: new(1_000_001)}},
+		{name: "cancel with parent", options: workhorse.EnqueueOptions{CancelWithParent: true}},
 		{name: "negative max attempts", options: workhorse.EnqueueOptions{MaxAttempts: -1}},
 		{name: "max attempts above range", options: workhorse.EnqueueOptions{MaxAttempts: 101}},
 		{

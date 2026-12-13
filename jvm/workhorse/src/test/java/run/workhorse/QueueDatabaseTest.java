@@ -476,6 +476,7 @@ class QueueDatabaseTest {
     String name = unique("invalid");
     List<EnqueueOptions> invalid =
         List.of(
+            queueOptions(name).cancelWithParent(true).build(),
             queueOptions(name).priority(101).build(),
             queueOptions(name).maxAttempts(101).build(),
             queueOptions(name).tags(List.of("")).build(),

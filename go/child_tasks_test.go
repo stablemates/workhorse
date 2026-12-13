@@ -102,7 +102,7 @@ func TestGoParentReceivesMixedSettledOutcomes(t *testing.T) {
 	var joined []workhorse.ChildResult
 	parent.Handle("go.settled-parent", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
 		results, err := handler.RunChildren([]workhorse.ChildTaskRequest{
-			{Name: "accepted", Type: "go.settled-success", Options: workhorse.EnqueueOptions{Queue: "go-settled-success", MaxAttempts: 1}},
+			{Name: "accepted", Type: "go.settled-success", Options: workhorse.EnqueueOptions{Queue: "go-settled-success", MaxAttempts: 1, CancelWithParent: true}},
 			{Name: "rejected", Type: "go.settled-failure", Options: workhorse.EnqueueOptions{Queue: "go-settled-failure", MaxAttempts: 1}},
 			{Name: "skipped", Type: "go.settled-canceled", Options: workhorse.EnqueueOptions{Queue: "go-settled-canceled", MaxAttempts: 1}},
 		})
@@ -114,6 +114,9 @@ func TestGoParentReceivesMixedSettledOutcomes(t *testing.T) {
 	if processed, err := parent.RunOnce(ctx); err != nil || !processed {
 		t.Fatalf("create children: processed=%t err=%v", processed, err)
 	}
+
+	assertChildCancellationPolicy(t, pool, parentID, "accepted", true)
+	assertChildCancellationPolicy(t, pool, parentID, "rejected", false)
 
 	success, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-settled-success", WorkerName: new("go-settled-success-worker")})
 	if err != nil {
@@ -331,7 +334,7 @@ func TestGoParentCreatesAndJoinsOneChild(t *testing.T) {
 	parent.Handle("go.single-parent", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
 		return handler.RunChild(
 			"only", "go.single-child", map[string]any{"value": 4},
-			workhorse.EnqueueOptions{Queue: "go-single-child"},
+			workhorse.EnqueueOptions{Queue: "go-single-child", CancelWithParent: true},
 		)
 	})
 	child, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{
@@ -354,6 +357,7 @@ func TestGoParentCreatesAndJoinsOneChild(t *testing.T) {
 		t.Fatalf("join child: processed=%t err=%v", processed, err)
 	}
 	assertChildCount(t, pool, parentID, 1)
+	assertChildCancellationPolicy(t, pool, parentID, "only", true)
 
 	var result any
 	if err := pool.QueryRow(ctx, "SELECT result FROM workhorse.task_outcome WHERE task_id = $1", parentID).Scan(&result); err != nil {
@@ -361,6 +365,22 @@ func TestGoParentCreatesAndJoinsOneChild(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result, map[string]any{"value": float64(4)}) {
 		t.Fatalf("unexpected single-child result: %#v", result)
+	}
+}
+
+func assertChildCancellationPolicy(t *testing.T, pool *pgxpool.Pool, parentID, name string, enabled bool) {
+	t.Helper()
+	var fingerprint map[string]any
+	var cancelWithParent bool
+	if err := pool.QueryRow(context.Background(), `SELECT request_fingerprint, cancel_with_parent FROM workhorse.task_child
+		WHERE parent_task_id = $1 AND child_name = $2`, parentID, name).Scan(&fingerprint, &cancelWithParent); err != nil {
+		t.Fatal(err)
+	}
+	if cancelWithParent != enabled {
+		t.Fatalf("%s: cancel_with_parent = %t, want %t", name, cancelWithParent, enabled)
+	}
+	if value, present := fingerprint["cancelWithParent"]; present != enabled || (present && value != true) {
+		t.Fatalf("%s: cancelWithParent = %#v, present = %t, want enabled = %t", name, value, present, enabled)
 	}
 }
 

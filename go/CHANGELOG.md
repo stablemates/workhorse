@@ -15,7 +15,7 @@ migrations, and inside a major line a migration only adds.
 
 Set `HandlerVersion` on a direct enqueue to require an exact version on either tier. Register
 `HandleVersioned` or use `HandleBatchVersioned` for a batch. The worker also accepts tasks without a
-version. Apply migrations 0126 through 0128 before deployment. The SDK requires schema 127 and
+version. Apply migrations 0126 through 0130 before deployment. The SDK requires schema 129 and
 SQL protocol 5. See [the rollout steps](../docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 127. Migration 0123 validates the constraint at schema 122.
+require schema 129. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -52,6 +52,16 @@ The dashboard now refuses a number token longer than 1,000 characters after an o
 It also refuses a duplicate key in any request object, including a payload. **Requests that the
 host accepted before can now give 400 `BAD_REQUEST`.** Use one key per object member and shorter
 numbers. The host does not return JSON parser details.
+
+### Request cancellation of a child when the parent is canceled
+
+Set `CancelWithParent` to true on a single child or on each child you select in a set.
+Use keyed `EnqueueOptions` literals to allow for the new field.
+By default the child keeps running. A tick delivers the request. A child can finish before
+delivery. An active child keeps its lease until it stops or the lease expires.
+
+Migration 0130 adds this policy. The SDK requires schema version 129 and SQL protocol 5.
+Run `workhorse schema migrate` before you deploy this release.
 
 ### A meter error cannot stop worker construction
 
@@ -106,7 +116,7 @@ The `time.Duration` must round to 1 through 86,400,000 milliseconds, half up. Th
 the `*time.Time` when refill starts again, or `nil` if the budget does not exist or has no rate limit.
 
 Migration 0118 adds cooldown. Migrations 0120 and 0121 add and validate the cost of a named budget.
-Migration 0124 adds checkpoint permits. The SDK requires schema version 127.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 129.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Set the cost of a task for a named budget

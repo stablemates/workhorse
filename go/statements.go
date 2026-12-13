@@ -331,6 +331,7 @@ const (
 	scheduleCatchupAllValue            = "all"
 	enqueueRequestErrorFormat          = "enqueue request %d: %w"
 	keyedModesCombinedMessage          = "%w: cannot combine idempotency, debounce, or throttle"
+	cancelWithParentOnlyMessage        = "%w: only child tasks can use CancelWithParent"
 	priorityRangeMessage               = "%w: priority must be between 0 and 100"
 	budgetCostRequiresBudgetMessage    = "%w: budget cost requires a named budget"
 	budgetCostRangeMessage             = "%w: budget cost must be between 1 and %d"

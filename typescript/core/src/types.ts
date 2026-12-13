@@ -762,7 +762,9 @@ export interface ChildTask<TResult extends Json = Json> {
 export type ChildTaskOptions = Omit<
   EnqueueOptions,
   "idempotency" | "debounce" | "throttle" | "prerequisiteTaskId" | "dependencies" | "handlerVersion"
->;
+> & {
+  cancelWithParent?: boolean;
+};
 
 /** One named child request in a bounded fan-out created by a fenced parent activation. */
 export interface ChildTaskRequest<TPayload extends Json = Json> {
