@@ -237,6 +237,21 @@ class WorkerLogsDatabaseTest {
   }
 
   @Test
+  void anInboxSignalLogsTheStatusButNotAConflict() {
+    UUID taskId = enqueue("inbox", EnqueueOptions.builder().handlerVersion("inbox-v1"));
+    queue.sendInboxSignal(taskId, "updates", "private", "key", "test", "inbox-v1");
+    assertThrows(
+        SignalIdempotencyConflictException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", "changed", "key", "test", "inbox-v1"));
+    LogRecordData signal = only("workhorse.task.signal_processed");
+    assertEquals(taskId.toString(), value(signal, Names.TASK_ID));
+    assertEquals("updates", value(signal, Names.SIGNAL_NAME));
+    assertEquals("accepted", value(signal, Names.SIGNAL_STATUS));
+    assertEquals(Severity.INFO, signal.getSeverity());
+    assertEquals(null, value(signal, "workhorse.signal.payload"));
+  }
+
+  @Test
   void emitsTheSignalAndHumanWaitLogs() throws InterruptedException {
     UUID taskId = enqueue("approval", EnqueueOptions.builder());
     CountDownLatch finished = new CountDownLatch(1);

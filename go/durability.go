@@ -200,7 +200,7 @@ type HandlerContext struct {
 	progressValue *TaskProgress
 	progressError error
 	signal        sync.Mutex
-	signals       map[string]*externalWaitCall
+	signals       map[signalCallKey]*signalWaitCall
 	human         sync.Mutex
 	humanWaits    map[string]*humanWaitCall
 	child         sync.Mutex

@@ -310,6 +310,10 @@ func TestFastTaskContextRejectsDurableFeatures(t *testing.T) {
 			_, err := handler.WaitForSignal("go")
 			return err
 		}},
+		{"signal waits", func(handler *workhorse.HandlerContext) error {
+			_, err := handler.ReceiveSignal("go", "first")
+			return err
+		}},
 		{"human waits", func(handler *workhorse.HandlerContext) error {
 			_, err := handler.WaitForHuman("approve", map[string]any{})
 			return err

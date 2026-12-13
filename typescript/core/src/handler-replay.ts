@@ -24,7 +24,7 @@ import type {
 import type { Handler, HandlerContext } from "./worker.js";
 
 /** The kind of a named durable boundary. Each kind has its own names. */
-export type DurableKind = "checkpoint" | "wait" | "signal" | "humanWait" | "child";
+export type DurableKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
 
 /** One named durable boundary of a task. */
 export interface DurableName {
@@ -80,6 +80,7 @@ export interface DurableState {
   checkpoints?: Record<string, DurableStateCheckpoint>;
   waits?: Record<string, DurableStateWait>;
   signals?: Record<string, DurableStateSignal>;
+  receives?: Record<string, DurableStateSignal & { mailbox: string }>;
   humanWaits?: Record<string, DurableStateHumanWait>;
   children?: Record<string, DurableStateChild>;
   childJoins?: readonly { joinName: string; children: Record<string, DurableStateChild> }[];
@@ -144,11 +145,19 @@ class ReplaySuspension {
   constructor(readonly at: DurableName) {}
 }
 
-const KINDS: readonly DurableKind[] = ["checkpoint", "wait", "signal", "humanWait", "child"];
+const KINDS: readonly DurableKind[] = [
+  "checkpoint",
+  "wait",
+  "signal",
+  "receive",
+  "humanWait",
+  "child",
+];
 const STATE_FIELDS = {
   checkpoint: "checkpoints",
   wait: "waits",
   signal: "signals",
+  receive: "receives",
   humanWait: "humanWaits",
   child: "children",
 } as const satisfies Record<DurableKind, keyof DurableState>;
@@ -218,6 +227,7 @@ class Replay {
   private pendingEmptySet: ChildJoinMode | undefined;
   private childCount = 0;
   private readonly humanContexts = new Map<string, string>();
+  private readonly receiveMailboxes = new Map<string, string>();
   private progress: TaskProgress | null = null;
   private problem: { problem: HandlerReplayProblem; detail: string } | undefined;
   suspendedAt: DurableName | undefined;
@@ -480,8 +490,31 @@ class Replay {
       sleepUntil: async (name: string, wakeAt: Date) => this.timer(name, "absolute", wakeAt),
       waitForSignal: async <TSignal extends Json>(name: string): Promise<TSignal> => {
         const at: DurableName = { kind: "signal", name };
+        if (Object.values(this.state.receives ?? {}).some((entry) => entry.mailbox === name)) {
+          this.fail("conflict", at, "the name belongs to a signal inbox");
+        }
         if (!this.ask("signal", name)) return this.suspend(at);
         const stored = this.stored("signal", name) as DurableStateSignal;
+        if ("pending" in stored) return this.suspend(at);
+        return stored.payload as TSignal;
+      },
+      receiveSignal: async <TSignal extends Json>(
+        mailbox: string,
+        name: string,
+      ): Promise<TSignal> => {
+        const at: DurableName = { kind: "receive", name };
+        this.throwProblem();
+        const first = this.receiveMailboxes.get(name);
+        if (first === undefined) {
+          this.receiveMailboxes.set(name, mailbox);
+        } else if (first !== mailbox) {
+          this.fail("conflict", at, "the mailbox differs from an earlier receive");
+        }
+        if (this.stored("signal", mailbox))
+          this.fail("conflict", at, "the name belongs to a signal wait");
+        if (!this.ask("receive", name)) return this.suspend(at);
+        const stored = this.stored("receive", name)!;
+        if (stored.mailbox !== mailbox) this.fail("conflict", at, "the stored mailbox differs");
         if ("pending" in stored) return this.suspend(at);
         return stored.payload as TSignal;
       },

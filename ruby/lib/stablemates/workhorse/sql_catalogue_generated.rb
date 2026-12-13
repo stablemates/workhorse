@@ -10,8 +10,8 @@ module Stablemates
       CLIENT_PROTOCOL_VERSION = 5
       MINIMUM_PROTOCOL_VERSION = 5
       MAXIMUM_PROTOCOL_VERSION = 5
-      MINIMUM_SCHEMA_VERSION = 130
-      MAXIMUM_SCHEMA_VERSION = 131
+      MINIMUM_SCHEMA_VERSION = 132
+      MAXIMUM_SCHEMA_VERSION = 132
       # PostgreSQL's atomic enqueue batch limit.
       MAX_ENQUEUE_BATCH_SIZE = 1000
       DEFAULT_TASK_VALUE_MAX_BYTES = 1048576
@@ -326,6 +326,12 @@ module Stablemates
 
       # `schema_version` (internal)
       SCHEMA_VERSION = 'SELECT version FROM workhorse.schema_version ORDER BY version'
+
+      # `receive_signal_v1` (protocol)
+      RECEIVE_SIGNAL_V1 = 'SELECT status, payload FROM workhorse.receive_signal_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::bigint)'
+
+      # `send_inbox_signal_v1` (protocol)
+      SEND_INBOX_SIGNAL_V1 = 'SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text, $6::text)'
 
       # `send_signal_v1` (protocol)
       SEND_SIGNAL_V1 = 'SELECT status, payload, delivered_at, delivered_by FROM workhorse.send_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text)'
@@ -976,11 +982,11 @@ module Stablemates
           CROSS JOIN LATERAL (
             SELECT
               (SELECT count(*)::text FROM (
-                SELECT 1 FROM workhorse.task_signal_wait signal
+                SELECT 1 FROM workhorse.pending_signal_internal_v1 signal
                  JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id
                 WHERE runtime.queue_name = depth.queue_name
                   AND runtime.state = \'scheduled\' AND runtime.wait_name = signal.signal_name
-                  AND runtime.current_attempt = signal.attempt AND signal.delivered_at IS NULL
+                  AND runtime.current_attempt = signal.attempt
                 LIMIT 10001
               ) sampled) AS pending_signal_waits,
               (SELECT count(*)::text FROM (
@@ -993,11 +999,11 @@ module Stablemates
                 LIMIT 10001
               ) sampled) AS pending_human_waits,
               (SELECT count(*)::text FROM (
-                SELECT 1 FROM workhorse.task_signal_wait signal
+                SELECT 1 FROM workhorse.pending_signal_internal_v1 signal
                  JOIN workhorse.task_runtime runtime ON runtime.task_id = signal.task_id
                 WHERE runtime.queue_name = depth.queue_name
                   AND runtime.state = \'scheduled\' AND runtime.wait_name = signal.signal_name
-                  AND runtime.current_attempt = signal.attempt AND signal.delivered_at IS NULL
+                  AND runtime.current_attempt = signal.attempt
                   AND runtime.deadline_at <= clock_timestamp()
                 LIMIT 10001
               ) sampled) AS overdue_signal_waits,

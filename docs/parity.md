@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 131. It owns one question: which language can use which capability today. What each
+version 132. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -141,6 +141,7 @@ telemetry, and graceful shutdown.
 | Checkpoint input check                                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Durable timers (`sleep` / `sleepUntil`)                     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Signal and human-decision waits                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Durable signal inbox                                        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Linked child fan-out and result join                        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Sequential named child joins                                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task group reads and adds from a handler                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -564,6 +565,62 @@ panic value, such as `string`. A Rust worker gives `panic`, because a panic payl
 name. A Rust panic also goes to the panic hook of the process, which writes each panic to standard
 error by default.
 
+## Signal inbox differences
+
+All seven SDKs use the handler version checks of their own enqueue API. A missing or different
+version on the task gives the sender `stale`, even for a key the task accepted earlier.
+With a valid lease, a receive on a task without a handler version is a conflict, not a lost lease.
+This includes an old task that a worker with a version claims. Framework adapters do not set a
+version for the caller. See [Handler versions](#handler-versions).
+
+An uncaught receive conflict fails the task without a retry. TypeScript, Go and Python use
+`SignalReceiveConflictError`. Rust uses `Error::Conflict` with `Operation::ReceiveSignal` and
+records `SignalReceiveConflictError` in the task error. Ruby uses `ConflictError`. The JVM and
+.NET use `ConflictException`. These three SDKs keep their general conflict names in the task
+error. The receive conflict identifies the receive ID. TypeScript also gives the mailbox name.
+
+On a legacy send conflict, TypeScript and .NET can report the retained delivery. An inbox send
+conflict does not return the retained delivery in any SDK. It reports only a key conflict.
+
+A legacy signal wait on a mailbox uses the normal retry policy in all seven SDKs. TypeScript,
+Python and Go use `SignalWaitConflictError`, Rust uses `Error::AlreadyWaiting`, Ruby uses
+`AlreadyWaitingError`, and the JVM and .NET use `AlreadyWaitingException`. The same errors
+identify the mailbox when a receive is already waiting. At the inbox limit, TypeScript, Python
+and Go identify the task. Rust, Ruby, the JVM and .NET name the mailbox.
+
+For a stale receive, TypeScript, Python and Go give `SignalWaitLeaseLostError` with the mailbox
+name. Ruby, the JVM and .NET identify the receive operation in their lease errors. Rust uses
+its standard lease error. Send status values are the same in all seven SDKs. TypeScript, Go
+and Python use strings, Ruby uses symbols, and Rust, the JVM and .NET use enums.
+
+Each SDK uses its own argument errors. If several arguments are invalid, do not rely on which
+one the SDK reports first. Go, Rust, the JVM and .NET check the expected handler version before
+the delivery arguments. TypeScript, Python and Ruby check the delivery arguments first.
+As for legacy waits, TypeScript, Python, Go and Rust refuse a fast task before they check the names.
+Ruby, the JVM and .NET check the names first. These checks precede the SQL call.
+Do not put whitespace at either end of a mailbox name or receive ID. TypeScript, Python,
+Go and Rust use the whitespace rules of their language. Ruby uses `String#strip`. The JVM
+and .NET check the same ASCII characters as Ruby. SQL `btrim` checks ordinary spaces.
+Rust checks only ordinary spaces for a legacy wait. A name that one SDK accepts can fail in another.
+Overlapping receives with one ID and mailbox share the first call, including its timeout.
+TypeScript and Python use milliseconds. Ruby uses seconds. Go uses `time.Duration`, Rust and
+the JVM use `Duration`, and .NET uses `TimeSpan`.
+
+Use each SDK's normal queue or transaction binding for a send. Python and Ruby take the expected
+version by keyword. Java has a `Connection` overload and Kotlin has a `connection` parameter.
+The isolation error `0A000` uses the driver's SQL error type. A custom TypeScript worker queue
+or Python handler context without receive support gives `TypeError`. The Java default method
+gives `UnsupportedOperationException`. The other SDKs have no equivalent fallback.
+
+Rust `receive_signal` returns the payload `T`, not the `SignalOutcome<T>` of `wait_for_signal`.
+In Kotlin, use a nullable type to receive JSON `null`. Only TypeScript has the `replayHandler`
+helper. It reports a `conflict` if overlapping calls use one receive ID for different mailboxes,
+even if the first call suspends or the handler catches the error. It also reports a change
+between a stored mailbox and a legacy wait, or the reverse, as a replay `conflict`.
+That report identifies incompatible handler code. It does not predict worker retries
+or check a database route.
+All seven SDKs replay a [signal inbox](architecture/data-model.md#signal-inbox) by receive ID.
+
 ## Worker log differences
 
 A worker log record is one log event that a worker writes about a task or about itself. The seven
@@ -983,6 +1040,7 @@ and carries one JSON `Hash`, so any SDK can enqueue or handle it.
 | Checkpoint permits                           | Native only | Native only             |
 | Durable timers (`sleep` / `sleepUntil`)      | Native only | Native only             |
 | Signal and human-decision waits              | Native only | Native only             |
+| Durable signal inbox                         | Native only | Native only             |
 | Linked child fan-out and result join         | Native only | Native only             |
 | Sequential named child joins                 | Native only | Native only             |
 | Shared cooldown for a named budget           | Native only | Native only             |

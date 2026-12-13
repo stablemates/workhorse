@@ -431,6 +431,7 @@ Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.DateTimeOffs
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions options, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions? options, Workhorse.CheckpointPermit permit, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> ReceiveSignalAsync<T>(string name, string receiveId, System.TimeSpan? timeout)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RunChildAsync<TPayload, T>(string name, string taskType, TPayload payload, Workhorse.EnqueueOptions options)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RunChildInAsync<TPayload, T>(string joinName, string name, string taskType, TPayload payload, Workhorse.EnqueueOptions options)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> WaitForHumanAsync<TContext, T>(string name, TContext context, System.TimeSpan? timeout)
@@ -499,6 +500,13 @@ Workhorse.Idempotency: public System.TimeSpan Ttl { get; init; }
 Workhorse.Idempotency: public required string Key { get; init; }
 Workhorse.Idempotency: public string Scope { get; init; }
 
+public enum Workhorse.InboxSignalStatus
+Workhorse.InboxSignalStatus: Accepted = 0
+Workhorse.InboxSignalStatus: Duplicate = 1
+Workhorse.InboxSignalStatus: LimitExceeded = 4
+Workhorse.InboxSignalStatus: NotFound = 3
+Workhorse.InboxSignalStatus: Stale = 2
+
 public sealed class Workhorse.IsolationLevelException : Workhorse.DatabaseException
 Workhorse.IsolationLevelException: public IsolationLevelException(string isolationLevel, string message, System.Exception? innerException)
 Workhorse.IsolationLevelException: public string IsolationLevel { get; }
@@ -555,6 +563,7 @@ Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.CancelResult> Canc
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.EnqueueResult> EnqueueAsync<TPayload>(string taskType, TPayload payload, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.EnqueueResult> EnqueueAsync<TPayload>(string taskType, TPayload payload, Workhorse.EnqueueOptions options, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.HumanWaitCompletionResult> CompleteHumanWaitAsync<TResult>(System.Guid taskId, string name, TResult result, string idempotencyKey, string requestedBy, System.Threading.CancellationToken cancellationToken = default)
+Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.InboxSignalStatus> SendInboxSignalAsync<TPayload>(System.Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, string expectedHandlerVersion, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.QueueHealth> HealthAsync(System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.SignalDeliveryResult> SendSignalAsync<TPayload>(System.Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskGroup> CreateTaskGroupAsync(Workhorse.TaskGroupCallbacks callbacks, System.Threading.CancellationToken cancellationToken = default)

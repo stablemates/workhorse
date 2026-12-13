@@ -83,6 +83,16 @@ Its budget-admission fixture pins that `max_active` holds across queues. A claim
 queue's token-bucket row after it samples its ready rows. A budgeted task then commits on that
 queue, and a claim of the same budget on another queue stays open until the parked claim either
 returns or waits for the budget's lock.
+
+The `receiveSignal` operation of a `durable-script` uses `name` as the mailbox and `key` as
+both the receive ID and the result field. When a fixture sets `handlerVersion`, use it for
+the root task at enqueue and register the same version on the worker in each phase.
+The inbox fixture sends before and during a wait.
+It checks that replay preserves the first two assignments, including a JSON null. A second
+fixture changes the mailbox for a stored receive ID. The first attempt must fail without retry.
+A third fixture receives on a task without a version. It must fail on the first attempt and
+leave no inbox row.
+
 All seven SDKs execute every runtime fixture through their own worker, with two deliberate
 exceptions. The Python async worker runs only the fixture kinds in `ASYNC_RUNTIME_FIXTURE_KINDS`,
 and the Python sync worker runs every kind. Rust runs the `trace-propagation` fixture only with the

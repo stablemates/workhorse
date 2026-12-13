@@ -122,6 +122,20 @@ public sealed class LogEventTests(ScratchDatabase database) : IClassFixture<Scra
     }
 
     [Fact]
+    public async Task AnInboxSignalLogsTheStatusButNotAConflict()
+    {
+        var queue = Queue();
+        var taskId = (await queue.EnqueueAsync("inbox", 1, new EnqueueOptions { HandlerVersion = "inbox-v1" }, Token)).TaskId;
+        await queue.SendInboxSignalAsync(taskId, "updates", "private", "key", "test", "inbox-v1", Token);
+        await Assert.ThrowsAsync<SignalIdempotencyConflictException>(() => queue.SendInboxSignalAsync(taskId, "updates", "changed", "key", "test", "inbox-v1", Token));
+        var signal = _log.Single("workhorse.task.signal_processed");
+        AssertRecord(signal, LogLevel.Information, "workhorse.signal.name", "workhorse.signal.status", "workhorse.task.id");
+        Assert.Equal(taskId, signal["workhorse.task.id"]);
+        Assert.Equal("updates", signal["workhorse.signal.name"]);
+        Assert.Equal("accepted", signal["workhorse.signal.status"]);
+    }
+
+    [Fact]
     public async Task ASignalAndAHumanDecisionWriteTheirInfoRecords()
     {
         var queue = Queue();

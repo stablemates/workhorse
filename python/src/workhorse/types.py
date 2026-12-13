@@ -31,6 +31,7 @@ The name stays through the 1.x line. It can go at the first contract step of the
 type SignalDeliveryStatus = Literal[
     "delivered", "duplicate", "not_waiting", "already_delivered", "stale", "not_found"
 ]
+type InboxSignalStatus = Literal["accepted", "duplicate", "stale", "not_found", "limit_exceeded"]
 type HumanWaitCompletionStatus = Literal[
     "completed", "duplicate", "not_waiting", "already_completed", "stale", "not_found"
 ]
@@ -698,6 +699,10 @@ def _validate_join_name(join_name: str) -> None:
         raise ValueError("Join name must be valid Unicode") from None
 
 
+def _receive_signal_unsupported(*_arguments: object) -> Never:
+    raise TypeError("This handler context does not support the signal inbox")
+
+
 @dataclass(frozen=True)
 class HandlerContext:
     task: ClaimedTask
@@ -733,6 +738,9 @@ class HandlerContext:
     )
     _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, Json]] = field(
         default=_named_joins_unsupported, repr=False
+    )
+    _receive_signal: Callable[[str, str, int | None], Json] = field(
+        default=_receive_signal_unsupported, repr=False
     )
 
     @property
@@ -788,6 +796,9 @@ class HandlerContext:
 
     def wait_for_signal(self, name: str, *, timeout_ms: int | None = None) -> Json:
         return self._wait_for_signal(name, timeout_ms)
+
+    def receive_signal(self, name: str, receive_id: str, *, timeout_ms: int | None = None) -> Json:
+        return self._receive_signal(name, receive_id, timeout_ms)
 
     def wait_for_human(self, name: str, context: Json, *, timeout_ms: int | None = None) -> Json:
         return self._wait_for_human(name, context, timeout_ms)
@@ -886,6 +897,9 @@ class AsyncHandlerContext:
     _run_children_all_in: Callable[
         [str, Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]
     ] = field(default=_named_joins_unsupported, repr=False)
+    _receive_signal: Callable[[str, str, int | None], Awaitable[Json]] = field(
+        default=_receive_signal_unsupported, repr=False
+    )
 
     @property
     def task_group(self) -> AsyncTaskGroupContext:
@@ -940,6 +954,11 @@ class AsyncHandlerContext:
 
     async def wait_for_signal(self, name: str, *, timeout_ms: int | None = None) -> Json:
         return await self._wait_for_signal(name, timeout_ms)
+
+    async def receive_signal(
+        self, name: str, receive_id: str, *, timeout_ms: int | None = None
+    ) -> Json:
+        return await self._receive_signal(name, receive_id, timeout_ms)
 
     async def wait_for_human(
         self, name: str, context: Json, *, timeout_ms: int | None = None
@@ -1180,6 +1199,7 @@ __all__ = [
     "HumanWaitCompletionResult",
     "HumanWaitCompletionStatus",
     "Idempotency",
+    "InboxSignalStatus",
     "Json",
     "NonReplaceableReason",
     "QueueHealth",

@@ -39,7 +39,8 @@ struct Counters {
 }
 
 /// The operations that can suspend the task.
-const SUSPENDING: &[&str] = &["sleep", "sleepUntil", "waitForSignal", "waitForHuman", "runChild"];
+const SUSPENDING: &[&str] =
+    &["sleep", "sleepUntil", "waitForSignal", "receiveSignal", "waitForHuman", "runChild"];
 
 fn text<'a>(value: &'a Value, field: &str) -> Checked<&'a str> {
     value[field].as_str().ok_or_else(|| format!("the field {field} is not text"))
@@ -356,6 +357,9 @@ async fn run_operation_once(
             Ok(Value::Null)
         }
         "waitForSignal" => Ok(context.wait_for_signal::<Value>(name, None).await?.payload),
+        "receiveSignal" => Ok(context
+            .receive_signal(name, text(operation, "key").unwrap_or_default(), None)
+            .await?),
         "waitForHuman" => Ok(context
             .wait_for_human::<Value, Value>(name, &operation["context"], None)
             .await?

@@ -218,6 +218,7 @@ impl<E: std::error::Error + 'static> From<E> for HandlerError {
                         Some("ChildConflictError")
                     }
                     crate::Operation::WaitForHuman => Some("HumanWaitConflictError"),
+                    crate::Operation::ReceiveSignal => Some("SignalReceiveConflictError"),
                     _ => None,
                 };
                 if let Some(name) = name {

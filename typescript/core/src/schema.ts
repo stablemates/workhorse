@@ -948,6 +948,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "validate named child joins",
     kind: "additive",
   },
+  {
+    fromVersion: 131,
+    toVersion: 132,
+    file: "0133-add-a-durable-signal-inbox.sql",
+    description: "add a durable signal inbox to a task",
+    kind: "additive",
+  },
 ];
 
 /**

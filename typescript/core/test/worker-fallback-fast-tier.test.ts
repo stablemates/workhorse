@@ -150,6 +150,11 @@ describe("worker fallback claims from a queue that became fast-tier", () => {
       (context: HandlerContext) => context.sleepUntil("nap", new Date(Date.now() + 1_000)),
     ],
     ["waitForSignal", "signal waits", (context: HandlerContext) => context.waitForSignal("go")],
+    [
+      "receiveSignal",
+      "signal waits",
+      (context: HandlerContext) => context.receiveSignal("go", "first"),
+    ],
     ["waitForHuman", "human waits", (context: HandlerContext) => context.waitForHuman("ok", {})],
     ["runChild", "child tasks", (context: HandlerContext) => context.runChild("c", "effect", null)],
     [

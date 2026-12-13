@@ -99,6 +99,92 @@ func TestSignalWaitSuspendsAndReplaysDeliveredPayload(t *testing.T) {
 	}
 }
 
+func TestInboxSignalSuspendsAndReplaysByReceiveID(t *testing.T) {
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, createConformanceDatabase(t, testDatabaseURL(t), "worker-inbox"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	var logs lockedBuffer
+	executor := workhorse.NewPGXExecutor(pool)
+	queue := workhorse.NewQueue(executor, "go-inbox").WithLogger(debugJSONLogger(&logs))
+	admin := workhorse.NewAdmin(executor)
+	const version = "inbox-v1"
+	taskID, err := queue.Enqueue(ctx, "inbox", nil, workhorse.EnqueueOptions{HandlerVersion: new(version)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(id, key string, payload any, want workhorse.InboxSignalStatus) {
+		t.Helper()
+		delivery := workhorse.ExternalWaitDelivery{IdempotencyKey: key, RequestedBy: "ops"}
+		status, err := queue.SendInboxSignal(ctx, id, "approval", payload, delivery, version)
+		if err != nil || status != want {
+			t.Fatalf("send %s: got %q, %v; want %q", key, status, err, want)
+		}
+	}
+	send("00000000-0000-4000-8000-000000000001", "missing", nil, workhorse.InboxSignalNotFound)
+	send(taskID, "one", "early", workhorse.InboxSignalAccepted)
+	send(taskID, "one", "early", workhorse.InboxSignalDuplicate)
+	delivery := workhorse.ExternalWaitDelivery{IdempotencyKey: "one", RequestedBy: "ops"}
+	_, err = queue.SendInboxSignal(ctx, taskID, "approval", "changed", delivery, version)
+	var conflict *workhorse.SignalIdempotencyConflictError
+	if !errors.As(err, &conflict) || conflict.TaskID != taskID || conflict.WaitName != "approval" {
+		t.Fatalf("wrong delivery conflict: %v", err)
+	}
+	const event = "workhorse.task.signal_processed"
+	if records := jsonLogRecords(t, logs.String(), event); len(records) != 3 {
+		t.Fatalf("expected one record per non-conflict send, got %v", records)
+	}
+	requireLogRecord(t, logs.String(), event, map[string]any{
+		"workhorse.task.id": taskID, "workhorse.signal.name": "approval", "workhorse.signal.status": "accepted",
+	})
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "go-inbox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.HandleVersioned("inbox", version, func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		first, err := handler.ReceiveSignal("approval", "first")
+		if err != nil {
+			return nil, err
+		}
+		replay, err := handler.ReceiveSignal("approval", "first")
+		if err != nil {
+			return nil, err
+		}
+		_, err = handler.ReceiveSignal("other", "first")
+		var mismatch *workhorse.SignalReceiveConflictError
+		if !errors.As(err, &mismatch) || mismatch.ReceiveID != "first" || mismatch.TaskID != taskID {
+			return nil, errors.New("expected a receive ID conflict")
+		}
+		second, err := handler.ReceiveSignal("approval", "second", workhorse.ExternalWaitOptions{Timeout: time.Minute})
+		if err != nil {
+			return nil, err
+		}
+		return []any{first, replay, second}, nil
+	})
+	for _, state := range []workhorse.TaskState{workhorse.TaskScheduled, workhorse.TaskSucceeded} {
+		if processed, err := worker.RunOnce(ctx); err != nil || !processed {
+			t.Fatalf("inbox activation: processed=%t err=%v", processed, err)
+		}
+		task, err := admin.GetTask(ctx, taskID)
+		if err != nil || task == nil || task.State != state {
+			t.Fatalf("expected %s: task=%#v err=%v", state, task, err)
+		}
+		if state == workhorse.TaskScheduled {
+			delivery := workhorse.ExternalWaitDelivery{IdempotencyKey: "two", RequestedBy: "ops"}
+			status, err := queue.SendInboxSignal(ctx, taskID, "approval", "wrong version", delivery, "INBOX-v1")
+			if err != nil || status != workhorse.InboxSignalStale {
+				t.Fatalf("mismatched handler version: got %q, %v; want stale", status, err)
+			}
+			send(taskID, "two", nil, workhorse.InboxSignalAccepted)
+		} else if !reflect.DeepEqual(task.Result, []any{"early", "early", nil}) {
+			t.Fatalf("unexpected inbox result: %#v", task.Result)
+		}
+	}
+	send(taskID, "three", nil, workhorse.InboxSignalStale)
+}
+
 func deliverSignalFromTypeScript(t *testing.T, databaseURL, taskID string) {
 	t.Helper()
 	command := exec.Command(
@@ -225,13 +311,21 @@ func completeHumanWaitFromDashboard(t *testing.T, databaseURL, taskID string) {
 
 func TestExternalWaitDeadlinesProduceDurableDeadlineOutcome(t *testing.T) {
 	tests := []struct {
-		name string
-		wait func(*workhorse.HandlerContext) (any, error)
+		name           string
+		handlerVersion *string
+		wait           func(*workhorse.HandlerContext) (any, error)
 	}{
 		{
 			name: "signal",
 			wait: func(handler *workhorse.HandlerContext) (any, error) {
 				return handler.WaitForSignal("approval", workhorse.ExternalWaitOptions{Timeout: 40 * time.Millisecond})
+			},
+		},
+		{
+			name:           "inbox",
+			handlerVersion: new("inbox-v1"),
+			wait: func(handler *workhorse.HandlerContext) (any, error) {
+				return handler.ReceiveSignal("approval", "first", workhorse.ExternalWaitOptions{Timeout: 40 * time.Millisecond})
 			},
 		},
 		{
@@ -258,7 +352,8 @@ func TestExternalWaitDeadlinesProduceDurableDeadlineOutcome(t *testing.T) {
 
 			queueName := "go-" + test.name + "-timeout"
 			queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), queueName)
-			taskID, err := queue.Enqueue(ctx, test.name+".timeout", nil)
+			taskType := test.name + ".timeout"
+			taskID, err := queue.Enqueue(ctx, taskType, nil, workhorse.EnqueueOptions{HandlerVersion: test.handlerVersion})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,13 +363,14 @@ func TestExternalWaitDeadlinesProduceDurableDeadlineOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			worker.Handle(test.name+".timeout", func(
-				_ context.Context,
-				_ any,
-				handler *workhorse.HandlerContext,
-			) (any, error) {
+			run := func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
 				return test.wait(handler)
-			})
+			}
+			if test.handlerVersion == nil {
+				worker.Handle(taskType, run)
+			} else {
+				worker.HandleVersioned(taskType, *test.handlerVersion, run)
+			}
 
 			if processed, err := worker.RunOnce(ctx); err != nil || !processed {
 				t.Fatalf("suspend external wait: processed=%t err=%v", processed, err)

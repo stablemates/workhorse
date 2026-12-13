@@ -3171,7 +3171,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 131,
+                "schemaVersion": 132,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -5856,7 +5856,7 @@
       },
       {
         "id": "exact-match-full",
-        "sql": "SELECT task_type FROM workhorse.claim_many_v3($1, 'new', 1, 30000, '{ship}', $2::jsonb)",
+        "sql": "SELECT jsonb_build_object('taskId',task_id,'fence',fence_token,'type',task_type) AS value FROM workhorse.claim_many_v3($1, 'new', 1, 30000, '{ship}', $2::jsonb)",
         "parameters": [
           "route-full",
           {
@@ -5866,10 +5866,41 @@
         "expect": {
           "rows": [
             {
-              "task_type": "ship"
+              "value": {
+                "type": "ship",
+                "taskId": { "$type": "uuid" },
+                "fence": { "$type": "integer" }
+              }
             }
           ]
-        }
+        },
+        "capture": { "inboxTask": "0.value.taskId", "inboxFence": "0.value.fence" }
+      },
+      {
+        "id": "send-before-receive",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2, $3::jsonb, $4, $5, $6)",
+        "parameters": [
+          { "$ref": "inboxTask" },
+          "progress",
+          { "step": 1 },
+          "one",
+          "fixture",
+          "release-β"
+        ],
+        "expect": { "rows": [{ "status": "accepted" }] }
+      },
+      {
+        "id": "receive-buffered-signal",
+        "sql": "SELECT jsonb_build_object('status', status, 'payload', payload) AS value FROM workhorse.receive_signal_v1($1::uuid, $2, $3::bigint, $4, $5, $6::bigint)",
+        "parameters": [
+          { "$ref": "inboxTask" },
+          "new",
+          { "$ref": "inboxFence" },
+          "progress",
+          "first",
+          null
+        ],
+        "expect": { "rows": [{ "value": { "status": "delivered", "payload": { "step": 1 } } }] }
       },
       {
         "id": "legacy-refill-skips-fast",

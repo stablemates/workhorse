@@ -11,6 +11,14 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Receive signals in order
+
+Use `send_inbox_signal` to send a signal before or during a wait on a full-tier task.
+Set a handler version at enqueue. Pass that exact version on every inbox send.
+Give `receive_signal` a stable ID for each signal. A retry returns the same payload
+for that ID. A send to a legacy signal wait still requires an open wait.
+Migration 0133 adds the inbox. The SDK requires schema version 132 and SQL protocol 5.
+
 ### Named child joins
 
 Set a handler version on the parent. A parent without one fails on a named join. Each child
@@ -26,14 +34,14 @@ Set `cancel_with_parent` to true for each child that needs a cancellation reques
 A tick delivers the request. Do not change this option on replay.
 
 Migration 0131 adds named joins at schema version 130. Migration 0132 checks the stored rows at
-version 131. The SDK requires version 130 or later.
+version 131. The SDK requires version 132 or later.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### Handler versions
 
 Set `handler_version` on a direct enqueue to require an exact version on either tier. Register
 `handle_versioned` or use `handle_batch_versioned` for a batch. The worker also accepts tasks without a
-version. Apply migrations 0126 through 0132 before deployment. The SDK requires schema 130 and
+version. Apply migrations 0126 through 0133 before deployment. The SDK requires schema 132 and
 SQL protocol 5. See [the rollout steps](../docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
@@ -59,7 +67,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 130. Migration 0123 validates the constraint at schema 122.
+require schema 132. Migration 0123 validates the constraint at schema 122.
 Old callers can still use `register_worker_v1`, which writes a null name.
 
 ### Breaking: stricter dashboard requests
@@ -78,7 +86,7 @@ Set `cancel_with_parent` to true on a single child or on each child you select i
 By default the child keeps running. A tick delivers the request. A child can finish before
 delivery. An active child keeps its lease until it stops or the lease expires.
 
-Migration 0130 adds this policy. The SDK requires schema version 130 and SQL protocol 5.
+Migration 0130 adds this policy. The SDK requires schema version 132 and SQL protocol 5.
 Run `workhorse schema migrate` before you deploy this release.
 
 ### A meter cannot stop an import or provider registration
@@ -102,7 +110,7 @@ not the worker's `retry_delay_ms`. A task cannot charge its own budget for a new
 If a permit decision or the save after a grant reports a stale lease, the worker starts no more
 checkpoint operations under that fence, even for calls without a permit.
 
-Migration 0124 adds checkpoint permits. The SDK requires schema version 130.
+Migration 0124 adds checkpoint permits. The SDK requires schema version 132.
 
 ### Identify a failed task that blocks redrive (SM-2135)
 

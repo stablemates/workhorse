@@ -12,12 +12,16 @@ import psycopg
 import pytest
 
 from workhorse import (
+    AsyncHandlerContext,
+    AsyncQueue,
+    AsyncWorker,
     EnqueueOptions,
     HandlerContext,
     HumanWaitConflictError,
     HumanWaitIdempotencyConflictError,
     Queue,
     SignalIdempotencyConflictError,
+    SignalReceiveConflictError,
     SignalWaitLeaseLostError,
     Worker,
 )
@@ -78,6 +82,112 @@ def test_signal_wait_suspends_and_replays_the_delivered_payload(database_url: st
             "SELECT state, current_attempt, result FROM workhorse.task_outcome WHERE task_id = %s",
             (task_id,),
         ).fetchone() == ("succeeded", 1, {"approval": {"approved": True}})
+
+
+@pytest.mark.parametrize("version", [None, "inbox-V1"])
+def test_signal_inbox_rejects_a_task_without_the_exact_version(
+    database_url: str, version: str | None
+) -> None:
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        queue = Queue(connection)
+        task_id = queue.enqueue("signal.inbox", {}, EnqueueOptions(handler_version=version))
+        status = queue.send_inbox_signal(
+            task_id,
+            "updates",
+            "ready",
+            idempotency_key="one",
+            requested_by="service",
+            expected_handler_version="inbox-v1",
+        )
+        assert status == "stale"
+        cursor = connection.execute(
+            "SELECT 1 FROM workhorse.task_signal_inbox WHERE task_id = %s", (task_id,)
+        )
+        assert cursor.fetchone() is None
+
+
+def test_signal_inbox_replays_by_receive_id_across_suspension(
+    database_url: str, worker_pool
+) -> None:
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        queue = Queue(connection)
+        task_id = queue.enqueue("signal.inbox", {}, EnqueueOptions(handler_version="inbox-v1"))
+
+        def send(key: str, value: int) -> str:
+            return queue.send_inbox_signal(
+                task_id,
+                "updates",
+                {"value": value},
+                idempotency_key=key,
+                requested_by="service",
+                expected_handler_version="inbox-v1",
+            )
+
+        assert send("one", 1) == "accepted"
+        assert send("one", 1) == "duplicate"
+        with pytest.raises(SignalIdempotencyConflictError):
+            send("one", 9)
+        assert send("two", 2) == "accepted"
+
+        def handle(_payload: object, context: HandlerContext) -> list[object]:
+            with pytest.raises(ValueError, match="receive ID"):
+                context.receive_signal("updates", " bad")
+            with pytest.raises(ValueError, match="timeout_ms"):
+                context.receive_signal("updates", "first", timeout_ms=0)
+            return [
+                context.receive_signal("updates", "first"),
+                context.receive_signal("updates", "first"),
+                context.receive_signal("updates", "second"),
+                context.receive_signal("updates", "third", timeout_ms=60_000),
+            ]
+
+        worker = Worker(worker_pool).handle_versioned("signal.inbox", "inbox-v1", handle)
+        assert worker.run_once()
+        assert connection.execute(
+            "SELECT state, current_attempt, wait_name FROM workhorse.task_runtime WHERE task_id = %s",
+            (task_id,),
+        ).fetchone() == ("scheduled", 1, "third")
+        assert send("three", 3) == "accepted"
+        assert worker.run_once()
+        assert connection.execute(
+            "SELECT state, current_attempt, result FROM workhorse.task_outcome WHERE task_id = %s",
+            (task_id,),
+        ).fetchone() == ("succeeded", 1, [{"value": index} for index in (1, 1, 2, 3)])
+        assert send("four", 4) == "stale"
+
+
+@pytest.mark.asyncio
+async def test_async_signal_inbox_rejects_reuse_for_another_mailbox(
+    database_url: str, async_psycopg_pool
+) -> None:
+    async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as connection:
+        queue = AsyncQueue.from_psycopg(connection)
+        task_id = await queue.enqueue(
+            "async.inbox", {}, EnqueueOptions(max_attempts=3, handler_version="inbox-v1")
+        )
+
+        async def handle(_payload: object, context: AsyncHandlerContext) -> object:
+            assert await context.receive_signal("updates", "first", timeout_ms=60_000) == "ready"
+            assert await context.receive_signal("updates", "first") == "ready"
+            return await context.receive_signal("other", "first")
+
+        worker = AsyncWorker.from_psycopg(async_psycopg_pool).handle_versioned(
+            "async.inbox", "inbox-v1", handle
+        )
+        assert await worker.run_once()
+        request = dict(
+            idempotency_key="one", requested_by="service", expected_handler_version="inbox-v1"
+        )
+        assert await queue.send_inbox_signal(task_id, "updates", "ready", **request) == "accepted"
+        assert await queue.send_inbox_signal(task_id, "updates", "ready", **request) == "duplicate"
+        with pytest.raises(SignalIdempotencyConflictError):
+            await queue.send_inbox_signal(task_id, "updates", "changed", **request)
+        assert await worker.run_once()
+        cursor = await connection.execute(
+            "SELECT state, current_attempt, error->>'name' FROM workhorse.task_outcome WHERE task_id = %s",
+            (task_id,),
+        )
+        assert await cursor.fetchone() == ("failed", 1, SignalReceiveConflictError.__name__)
 
 
 def test_human_wait_replays_only_for_equal_context(database_url: str) -> None:

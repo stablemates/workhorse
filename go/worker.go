@@ -4766,6 +4766,7 @@ func durableReplayConflictName(err error) string {
 	var childLimit *ChildLimitExceededError
 	var childResultLimit *ChildResultLimitExceededError
 	var human *HumanWaitConflictError
+	var receive *SignalReceiveConflictError
 	switch {
 	case errors.As(err, &checkpointValue):
 		return checkpointValueSizeLimitErrorName
@@ -4785,6 +4786,8 @@ func durableReplayConflictName(err error) string {
 		return childResultLimitExceededErrorName
 	case errors.As(err, &human):
 		return humanWaitConflictErrorName
+	case errors.As(err, &receive):
+		return signalReceiveConflictErrorName
 	default:
 		return emptyString
 	}

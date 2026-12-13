@@ -635,38 +635,50 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
   @SuppressWarnings("TypeParameterUnusedInFormals")
   public <T extends @Nullable Object> T waitForSignal(
       String name, Type type, @Nullable Duration timeout) {
+    return decode(signalPayload(name, null, type, timeout), type);
+  }
+
+  @Override
+  @SuppressWarnings("TypeParameterUnusedInFormals")
+  public <T extends @Nullable Object> T receiveSignal(
+      String name, String receiveId, Type type, @Nullable Duration timeout) {
+    externalName(receiveId, "receive ID");
+    return decode(signalPayload(name, receiveId, type, timeout), type);
+  }
+
+  private @Nullable String signalPayload(
+      String name, @Nullable String receiveId, Type type, @Nullable Duration timeout) {
     externalName(name, "signal");
     durable("signal waits");
     Objects.requireNonNull(type, "type");
     Long timeoutMs = externalTimeout(timeout, "signal");
-    String text =
-        (String)
-            once(
-                "waitForSignal",
-                name,
-                null,
-                name,
-                () -> {
-                  live("waitForSignal");
-                  Row row =
-                      worker.fencedRow(
-                          SqlCatalogue.WAIT_FOR_SIGNAL_V1,
-                          task,
-                          name,
-                          timeoutMs == null ? null : Long.toString(timeoutMs));
-                  String status = row.text("status");
-                  return switch (status == null ? "" : status) {
-                    case "stale" -> throw new LeaseLostException(task.id(), "waitForSignal");
-                    case "already_waiting" ->
-                        throw new AlreadyWaitingException("waitForSignal", name);
-                    case "limit_exceeded" ->
-                        throw new LimitExceededException("waitForSignal", name);
-                    case "waiting" -> throw suspend(Worker.Outcome.SUSPENDED_FOR_WAIT);
-                    case "delivered" -> jsonText(row, "payload");
-                    default -> throw new UnexpectedStatusException("waitForSignal", status);
-                  };
-                });
-    return decode(text, type);
+    String operation = receiveId == null ? "waitForSignal" : "receiveSignal";
+    String identity = receiveId == null ? name : receiveId;
+    String timeoutText = timeoutMs == null ? null : Long.toString(timeoutMs);
+    return (String)
+        once(
+            operation,
+            identity,
+            name,
+            identity,
+            () -> {
+              live(operation);
+              Row row =
+                  receiveId == null
+                      ? worker.fencedRow(SqlCatalogue.WAIT_FOR_SIGNAL_V1, task, name, timeoutText)
+                      : worker.fencedRow(
+                          SqlCatalogue.RECEIVE_SIGNAL_V1, task, name, receiveId, timeoutText);
+              String status = row.text("status");
+              return switch (status == null ? "" : status) {
+                case "stale" -> throw new LeaseLostException(task.id(), operation);
+                case "already_waiting" -> throw new AlreadyWaitingException(operation, name);
+                case "limit_exceeded" -> throw new LimitExceededException(operation, name);
+                case "conflict" -> throw new ConflictException(operation, identity);
+                case "waiting" -> throw suspend(Worker.Outcome.SUSPENDED_FOR_WAIT);
+                case "delivered" -> jsonText(row, "payload");
+                default -> throw new UnexpectedStatusException(operation, status);
+              };
+            });
   }
 
   /**

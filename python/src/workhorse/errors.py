@@ -237,6 +237,16 @@ class SignalWaitConflictError(WorkhorseError):
         super().__init__(f"Signal wait {wait_name} for task {task_id} is already waiting")
 
 
+class SignalReceiveConflictError(WorkhorseError):
+    def __init__(self, task_id: str, receive_id: str) -> None:
+        self.task_id = task_id
+        self.receive_id = receive_id
+        super().__init__(
+            f"Signal receive ID {receive_id} for task {task_id} conflicts with "
+            "the handler version or a prior signal call"
+        )
+
+
 class SignalWaitLimitExceededError(WorkhorseError):
     def __init__(self, task_id: str) -> None:
         self.task_id = task_id
@@ -533,6 +543,7 @@ __all__ = [
     "PurgeIdempotencyConflictError",
     "RedriveIdempotencyConflictError",
     "SignalIdempotencyConflictError",
+    "SignalReceiveConflictError",
     "SignalWaitConflictError",
     "SignalWaitLeaseLostError",
     "SignalWaitLimitExceededError",

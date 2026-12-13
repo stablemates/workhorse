@@ -29,6 +29,8 @@ export interface WaitForSignalResult<TPayload extends Json = Json> {
 
 export type SendSignalRequest = ExternalWaitDeliveryRequest;
 
+export type InboxSignalStatus = "accepted" | "duplicate" | "stale" | "not_found" | "limit_exceeded";
+
 export type SignalDeliveryStatus =
   | "delivered"
   | "duplicate"
@@ -121,6 +123,19 @@ export class SignalIdempotencyConflictError extends WorkhorseError {
   }
 }
 
+export class SignalReceiveConflictError extends WorkhorseError {
+  constructor(
+    readonly taskId: string,
+    readonly mailbox: string,
+    readonly receiveId: string,
+  ) {
+    super(
+      `Signal receive ${receiveId} conflicts with the handler version, signal mode or mailbox ${mailbox} for task ${taskId}`,
+    );
+    this.name = "SignalReceiveConflictError";
+  }
+}
+
 /** Owns durable named signal waits and idempotent external delivery. */
 export class SignalsModule extends QueueModule {
   async listSignalWaits(options: ExternalWaitQuery = {}): Promise<SignalWaitPage> {
@@ -142,17 +157,27 @@ export class SignalsModule extends QueueModule {
     workerId: string,
     name: string,
     options: ExternalWaitOptions = {},
+    receiveId?: string,
   ): Promise<WaitForSignalResult<TPayload>> {
     validateExternalWaitName(name, "Signal");
     if (typeof workerId !== "string" || workerId.length === 0) {
       throw new TypeError("Worker ID must be a non-empty string");
     }
-    const result = await queryFencedWrite<WaitForSignalRow>(
+    const statement = receiveId === undefined ? "wait_for_signal_v1" : "receive_signal_v1";
+    const result = await queryFencedWrite<WaitForSignalRow | { status: "conflict" }>(
       this.context.database,
-      SQL_STATEMENTS["wait_for_signal_v1"],
-      [task.id, workerId, task.fenceToken.toString(), name, validateExternalWaitOptions(options)],
+      SQL_STATEMENTS[statement],
+      [
+        task.id,
+        workerId,
+        task.fenceToken.toString(),
+        name,
+        ...(receiveId === undefined ? [] : [receiveId]),
+        validateExternalWaitOptions(options),
+      ],
     );
-    const row = expectOneRow(result, "workhorse.wait_for_signal_v1");
+    const row = expectOneRow(result, `workhorse.${statement}`);
+    if (row.status === "conflict") throw new SignalReceiveConflictError(task.id, name, receiveId!);
     if (row.status === "already_waiting") throw new SignalWaitConflictError(task.id, name);
     if (row.status === "stale") throw new SignalWaitLeaseLostError(task.id, name);
     if (row.status === "limit_exceeded") throw new SignalWaitLimitExceededError(task.id);
@@ -167,6 +192,37 @@ export class SignalsModule extends QueueModule {
     validateExternalWaitName(name, "Signal");
     validateExternalWaitDeliveryRequest(request, "Signal");
     return encodeExternalWaitValue(payload, "Signal payload", `task ${taskId}`);
+  }
+
+  async sendInboxSignal(
+    taskId: string,
+    name: string,
+    encodedPayload: string,
+    request: SendSignalRequest,
+    expectedHandlerVersion: string,
+  ): Promise<InboxSignalStatus> {
+    const result = await this.context.database.query<{ status: InboxSignalStatus | "conflict" }>(
+      SQL_STATEMENTS["send_inbox_signal_v1"],
+      [
+        taskId,
+        name,
+        encodedPayload,
+        request.idempotencyKey,
+        request.requestedBy,
+        expectedHandlerVersion,
+      ],
+    );
+    const { status } = expectOneRow(result, "workhorse.send_inbox_signal_v1");
+    if (status === "conflict") throw new SignalIdempotencyConflictError(taskId, name);
+    if (!["accepted", "duplicate", "stale", "not_found", "limit_exceeded"].includes(status)) {
+      throw new WorkhorseError(`Unexpected inbox signal status: ${status}`);
+    }
+    logInfo("workhorse.task.signal_processed", "Task signal processed", {
+      "workhorse.task.id": taskId,
+      "workhorse.signal.name": name,
+      "workhorse.signal.status": status,
+    });
+    return status;
   }
 
   /** Send a signal whose payload {@link encodeSignal} checked and encoded. */

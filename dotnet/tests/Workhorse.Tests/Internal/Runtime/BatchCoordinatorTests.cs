@@ -44,7 +44,7 @@ public sealed class BatchCoordinatorTests
 
         private protected override Task SleepCoreAsync(string name, TimeSpan? duration, DateTimeOffset? time) => throw new NotSupportedException();
 
-        private protected override Task<T> WaitForSignalCoreAsync<T>(string name, TimeSpan? timeout) => throw new NotSupportedException();
+        private protected override Task<T> WaitForSignalCoreAsync<T>(string name, string? receiveId, TimeSpan? timeout) => throw new NotSupportedException();
 
         private protected override Task<T> WaitForHumanCoreAsync<TContext, T>(string name, TContext context, TimeSpan? timeout) =>
             throw new NotSupportedException();

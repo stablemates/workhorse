@@ -975,7 +975,24 @@ notifies workers.
 - A delivered row stays replayable through later handler retries. It follows the retention of the
   parent task.
 
+#### Inbox delivery and cancellation
+
+An [inbox send](data-model.md#signal-inbox) and cancellation take the same runtime row lock.
+An inbox send can win the lock before an asynchronous cancellation reaches the task.
+The signal then stays on the task until task removal. Once the task has a cancellation request,
+a new key gives `stale`. An accepted key still gives `duplicate` for the same request while the
+task is live and before its deadline. After the task ends, every send gives `stale` until removal.
+A redrive copies the handler version but not the inbox. A child does not inherit a handler
+version. A named child can use its own version and inbox. A legacy child cannot set a version.
+For a child with `cancelWithParent`, a cancellation in `pending_child_cancellation` does not
+change the child's inbox until a tick delivers the request. Delivery skips a locked runtime.
+If a send wakes the child first, the next delivery acts on the child's new state.
+
 #### External wait health
+
+`pending_signal_internal_v1` combines legacy waits and pending [inbox receives](data-model.md#signal-inbox).
+Health and queue metrics count both as signals. They do not count buffered signals as waits.
+The rejection count covers only delivery attempts that write rejection events, not inbox refusals.
 
 `QueueHealth.externalWaits` reports `pendingSignals`, `pendingHumanDecisions`, `overdue`,
 `oldestPendingAgeMs`, `rejectedDeliveries`, and `capped`. `rejectedDeliveries` counts rejection
@@ -1560,7 +1577,7 @@ selected task aborts, the callback gets the task. The callback can read the abor
 context.
 
 Every `BatchHandlerItem` keeps its payload and a `BatchHandlerContext`. This context omits `sleep`,
-`sleepUntil`, `waitForSignal`, `waitForHuman`, `runChild`, and `runChildren`. A task in the batch
+`sleepUntil`, `waitForSignal`, `receiveSignal`, `waitForHuman`, `runChild`, and `runChildren`. A task in the batch
 cannot suspend while the shared callback owes an outcome for every task in the batch. The context
 keeps the task, abort signal, checkpoint reads and writes, wait reads, and progress reads and
 writes.

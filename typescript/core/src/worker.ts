@@ -265,6 +265,11 @@ export interface HandlerContext<TPayload extends Json = Json> {
     name: string,
     options?: ExternalWaitOptions,
   ): Promise<TPayload>;
+  receiveSignal<TPayload extends Json = Json>(
+    name: string,
+    receiveId: string,
+    options?: ExternalWaitOptions,
+  ): Promise<TPayload>;
   /** Suspend until an operator completes this named human decision with a bounded result. */
   waitForHuman<TContext extends Json, TResult extends Json = Json>(
     name: string,
@@ -344,6 +349,7 @@ export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   | "sleep"
   | "sleepUntil"
   | "waitForSignal"
+  | "receiveSignal"
   | "waitForHuman"
   | "runChild"
   | "runChildren"
@@ -481,6 +487,13 @@ export interface WorkerQueueApi {
     task: ClaimedTask,
     workerId: string,
     name: string,
+    options?: ExternalWaitOptions,
+  ): Promise<WaitForSignalResult<TPayload>>;
+  receiveSignal?<TPayload extends Json = Json>(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    receiveId: string,
     options?: ExternalWaitOptions,
   ): Promise<WaitForSignalResult<TPayload>>;
   waitForHuman<TContext extends Json, TResult extends Json = Json>(

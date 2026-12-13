@@ -746,6 +746,7 @@ export type DurableScriptOperation =
   | { op: "sleep"; name: string; durationMs: number }
   | { op: "sleepUntil"; name: string; wakeAtField: string }
   | { op: "waitForSignal"; key: string; name: string }
+  | { op: "receiveSignal"; key: string; name: string }
   | { op: "waitForHuman"; key: string; name: string; context: JsonValue }
   | {
       op: "runChild";

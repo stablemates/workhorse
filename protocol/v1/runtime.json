@@ -1016,6 +1016,107 @@
     }
   },
   {
+    "id": "durable-signal-inbox-replays-the-assigned-message",
+    "kind": "durable-script",
+    "covers": ["signal-inbox-replay"],
+    "taskType": "protocol.durable-script.inbox",
+    "handlerVersion": "inbox-v1",
+    "script": [
+      { "op": "receiveSignal", "key": "first", "name": "progress" },
+      { "op": "receiveSignal", "key": "second", "name": "progress" },
+      { "op": "receiveSignal", "key": "last", "name": "progress" }
+    ],
+    "observe": "SELECT jsonb_build_object('state', coalesce(r.state, o.state), 'attempt', coalesce(r.current_attempt, o.current_attempt), 'result', o.result, 'receives', (SELECT jsonb_agg(i.receive_id ORDER BY i.position) FROM workhorse.task_signal_inbox i WHERE i.task_id = t.id))::text AS observed FROM workhorse.task t LEFT JOIN workhorse.task_runtime r ON r.task_id = t.id LEFT JOIN workhorse.task_outcome o ON o.task_id = t.id WHERE t.id = $1::uuid",
+    "steps": [
+      {
+        "action": "sql",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, 'progress', '{\"step\":1}', 'one', 'fixture', 'inbox-v1')"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, 'progress', '{\"step\":1}', 'one', 'fixture', 'inbox-v1')"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, 'progress', 'null', 'two', 'fixture', 'inbox-v1')"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 2,
+        "observed": {
+          "state": "scheduled",
+          "attempt": 1,
+          "result": null,
+          "receives": ["first", "second", "last"]
+        }
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, 'progress', '{\"step\":3}', 'three', 'fixture', 'inbox-v1')"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 2,
+        "completedScripts": 1,
+        "returnedSuspendingCalls": 5,
+        "observed": {
+          "state": "succeeded",
+          "attempt": 1,
+          "result": { "first": { "step": 1 }, "second": null, "last": { "step": 3 } },
+          "receives": ["first", "second", "last"]
+        }
+      }
+    ]
+  },
+  {
+    "id": "durable-signal-inbox-rejects-a-changed-mailbox-without-retry",
+    "kind": "durable-script",
+    "covers": ["signal-inbox-conflict"],
+    "taskType": "protocol.durable-script.inbox-conflict",
+    "handlerVersion": "inbox-v1",
+    "script": [
+      { "op": "receiveSignal", "key": "first", "name": "progress" },
+      { "op": "receiveSignal", "key": "first", "name": "result" }
+    ],
+    "observe": "SELECT jsonb_build_object('state', coalesce(r.state, o.state), 'attempt', coalesce(r.current_attempt, o.current_attempt), 'rows', (SELECT count(*) FROM workhorse.task_signal_inbox i WHERE i.task_id = t.id))::text AS observed FROM workhorse.task t LEFT JOIN workhorse.task_runtime r ON r.task_id = t.id LEFT JOIN workhorse.task_outcome o ON o.task_id = t.id WHERE t.id = $1::uuid",
+    "steps": [
+      {
+        "action": "sql",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, 'progress', '1', 'one', 'fixture', 'inbox-v1')"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 1,
+        "observed": { "state": "failed", "attempt": 1, "rows": 1 }
+      }
+    ]
+  },
+  {
+    "id": "durable-signal-inbox-refuses-an-unversioned-task-without-retry",
+    "kind": "durable-script",
+    "covers": ["signal-inbox-conflict"],
+    "taskType": "protocol.durable-script.inbox-unversioned",
+    "script": [{ "op": "receiveSignal", "key": "first", "name": "progress" }],
+    "observe": "SELECT jsonb_build_object('state', o.state, 'attempt', o.current_attempt, 'rows', (SELECT count(*) FROM workhorse.task_signal_inbox i WHERE i.task_id = t.id))::text AS observed FROM workhorse.task t LEFT JOIN workhorse.task_outcome o ON o.task_id = t.id WHERE t.id = $1::uuid",
+    "steps": [
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 0,
+        "observed": { "state": "failed", "attempt": 1, "rows": 0 }
+      }
+    ]
+  },
+  {
     "id": "durable-signal-wait-replays-the-delivered-payload",
     "kind": "durable-script",
     "covers": ["signal-wait-replay"],

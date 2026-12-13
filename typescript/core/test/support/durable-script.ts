@@ -26,7 +26,14 @@ interface Counters {
 }
 
 /** The operations that can suspend the task. */
-const SUSPENDING = new Set(["sleep", "sleepUntil", "waitForSignal", "waitForHuman", "runChild"]);
+const SUSPENDING = new Set([
+  "sleep",
+  "sleepUntil",
+  "waitForSignal",
+  "receiveSignal",
+  "waitForHuman",
+  "runChild",
+]);
 
 /** The SDK name of this runner in the worker names of a cross-SDK run. */
 const SDK = "typescript";
@@ -280,6 +287,8 @@ async function runOperationOnce(options: {
       return null;
     case "waitForSignal":
       return context.waitForSignal(operation.name);
+    case "receiveSignal":
+      return context.receiveSignal(operation.name, operation.key);
     case "waitForHuman":
       return context.waitForHuman(operation.name, operation.context);
     case "runChild": {

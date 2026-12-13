@@ -114,6 +114,26 @@ async def test_asyncpg_refuses_invalid_enqueue_results(task_ids: list[str | None
 
 
 @pytest.mark.asyncio
+async def test_asyncpg_refuses_an_unknown_inbox_status() -> None:
+    class InvalidAnswer(AsyncpgConnection):
+        async def fetch(self, sql: str, *parameters: object) -> Sequence[Mapping[str, object]]:
+            if "send_inbox_signal_v1" in sql:
+                return [{"status": "delivered"}]
+            return await super().fetch(sql, *parameters)
+
+    queue = AsyncQueue.from_asyncpg(InvalidAnswer())
+    with pytest.raises(RuntimeError, match="unknown inbox signal status"):
+        await queue.send_inbox_signal(
+            "task",
+            "review",
+            None,
+            idempotency_key="one",
+            requested_by="api",
+            expected_handler_version="v1",
+        )
+
+
+@pytest.mark.asyncio
 async def test_asyncpg_uses_native_parameters_without_owning_the_transaction() -> None:
     connection = AsyncpgConnection()
 

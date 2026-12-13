@@ -990,6 +990,7 @@ the task's queue:
 | `checkpoint`                                | `checkpoints`   |
 | `sleep`, `sleepUntil`                       | `durable waits` |
 | `waitForSignal`                             | `signal waits`  |
+| `receiveSignal`                             | `signal waits`  |
 | `waitForHuman`                              | `human waits`   |
 | `runChild`, `runChildren`, `runChildrenAll` | `child tasks`   |
 

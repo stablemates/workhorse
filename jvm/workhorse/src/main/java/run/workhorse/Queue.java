@@ -987,23 +987,105 @@ public final class Queue {
       @Nullable Object payload,
       String idempotencyKey,
       String requestedBy) {
+    Row row = sendSignalRow(call, taskId, name, payload, idempotencyKey, requestedBy, null);
+    signalProcessed(taskId, name, row);
+    return new SignalDeliveryResult(
+        Rows.constant(SignalStatus.class, "send_signal", row.requiredText("status")),
+        taskId,
+        name,
+        decode(row.text("payload")),
+        row.instant("delivered_at"),
+        row.text("delivered_by"));
+  }
+
+  /**
+   * Sends a signal to the task inbox, even before the task waits for it.
+   *
+   * @param expectedHandlerVersion the handler version for the task, 1 to 256 UTF-8 bytes
+   * @throws SignalIdempotencyConflictException if the key identifies a different request
+   */
+  public InboxSignalStatus sendInboxSignal(
+      UUID taskId,
+      String name,
+      @Nullable Object payload,
+      String idempotencyKey,
+      String requestedBy,
+      String expectedHandlerVersion) {
+    return run(
+        null,
+        call ->
+            sendInboxSignal(
+                call, taskId, name, payload, idempotencyKey, requestedBy, expectedHandlerVersion));
+  }
+
+  /** Sends a signal to the task inbox inside the caller's transaction. */
+  public InboxSignalStatus sendInboxSignal(
+      Connection connection,
+      UUID taskId,
+      String name,
+      @Nullable Object payload,
+      String idempotencyKey,
+      String requestedBy,
+      String expectedHandlerVersion) {
+    return run(
+        connection,
+        call ->
+            sendInboxSignal(
+                call, taskId, name, payload, idempotencyKey, requestedBy, expectedHandlerVersion));
+  }
+
+  private InboxSignalStatus sendInboxSignal(
+      Call call,
+      UUID taskId,
+      String name,
+      @Nullable Object payload,
+      String idempotencyKey,
+      String requestedBy,
+      String expectedHandlerVersion) {
+    Row row =
+        sendSignalRow(
+            call,
+            taskId,
+            name,
+            payload,
+            idempotencyKey,
+            requestedBy,
+            EnqueueOptions.requireHandlerVersion(expectedHandlerVersion));
+    InboxSignalStatus status =
+        Rows.constant(InboxSignalStatus.class, "send_inbox_signal", row.requiredText("status"));
+    signalProcessed(taskId, name, row);
+    return status;
+  }
+
+  private Row sendSignalRow(
+      Call call,
+      UUID taskId,
+      String name,
+      @Nullable Object payload,
+      String idempotencyKey,
+      String requestedBy,
+      @Nullable String expectedHandlerVersion) {
     String document =
         validateDelivery("signal", "signal payload", name, payload, idempotencyKey, requestedBy);
     assertCompatible(call);
-    Row row =
-        Rows.exactlyOne(
-            Sql.rows(
-                call.connection,
-                SqlCatalogue.SEND_SIGNAL_V2,
-                taskId.toString(),
-                name,
-                document,
-                idempotencyKey,
-                requestedBy),
-            "send_signal_v2");
+    SqlCatalogue.Statement statement =
+        expectedHandlerVersion == null
+            ? SqlCatalogue.SEND_SIGNAL_V2
+            : SqlCatalogue.SEND_INBOX_SIGNAL_V1;
+    Object[] parameters =
+        expectedHandlerVersion == null
+            ? new Object[] {taskId.toString(), name, document, idempotencyKey, requestedBy}
+            : new Object[] {
+              taskId.toString(), name, document, idempotencyKey, requestedBy, expectedHandlerVersion
+            };
+    Row row = Rows.exactlyOne(Sql.rows(call.connection, statement, parameters), statement.name());
     if ("conflict".equals(row.text("status"))) {
       throw new SignalIdempotencyConflictException(taskId, name);
     }
+    return row;
+  }
+
+  private void signalProcessed(UUID taskId, String name, Row row) {
     processed(
         "workhorse.task.signal_processed",
         "Task signal processed",
@@ -1012,13 +1094,6 @@ public final class Queue {
         name,
         Names.SIGNAL_STATUS,
         row.text("status"));
-    return new SignalDeliveryResult(
-        Rows.constant(SignalStatus.class, "send_signal", row.requiredText("status")),
-        taskId,
-        name,
-        decode(row.text("payload")),
-        row.instant("delivered_at"),
-        row.text("delivered_by"));
   }
 
   /**

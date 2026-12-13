@@ -2,6 +2,7 @@
 
 require "bigdecimal"
 require "spec_helper"
+require "timeout"
 
 RSpec.describe W::HandlerContext do
   let(:task) do
@@ -260,6 +261,7 @@ RSpec.describe W::HandlerContext do
       }
     end
     expect { fast.sleep_until("s", Time.now + 1) }.to raise_error(W::FastTierUnsupportedError, /durable waits/)
+    expect { fast.receive_signal("s", "first") }.to raise_error(W::FastTierUnsupportedError, /signal waits/)
     expect { fast.run_children([child]) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
     expect { fast.run_children_all([child]) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
     expect { fast.run_child_in("first", "c", "t", {}) }.to raise_error(W::FastTierUnsupportedError, /child tasks/)
@@ -311,6 +313,9 @@ RSpec.describe W::HandlerContext do
     expect { context(executor).wait_for_signal(" s") }.to raise_error(ArgumentError)
     expect { context(executor).wait_for_signal("s", timeout: 0) }.to raise_error(ArgumentError)
     expect { context(executor).wait_for_signal("s", timeout: false) }.to raise_error(ArgumentError)
+    expect { context(executor).receive_signal(" s", "first") }.to raise_error(ArgumentError)
+    expect { context(executor).receive_signal("s", " first") }.to raise_error(ArgumentError)
+    expect { context(executor).receive_signal("s", "first", timeout: 0) }.to raise_error(ArgumentError)
     expect { context(executor).wait_for_human("h", {}, timeout: false) }.to raise_error(ArgumentError)
     expect { context(executor).wait_for_human("h", Object.new) }.to raise_error(ArgumentError)
     expect(executor.statements).to be_empty
@@ -334,6 +339,7 @@ RSpec.describe W::HandlerContext do
      "stale" => W::LeaseLostError}.each do |status, error|
       executor = FakeExecutor.new { [{"status" => status}] }
       expect { context(executor).wait_for_signal("s") }.to raise_error(error)
+      expect { context(executor).receive_signal("s", "first") }.to raise_error(error)
     end
   end
 
@@ -607,6 +613,28 @@ RSpec.describe W::HandlerContext do
     second = Thread.new { ctx.wait_for_signal("s") }
     Thread.pass until second.status == "sleep"
     release.set
+    expect([first.value, second.value]).to eq([1, 1])
+    expect(executor.statements.length).to eq(1)
+  end
+
+  it "shares an inbox receive by ID and refuses a different mailbox before another write" do
+    entered = Concurrent::Event.new
+    release = Concurrent::Event.new
+    executor = FakeExecutor.new do
+      entered.set
+      release.wait(5)
+      [{"status" => "delivered", "payload" => "1"}]
+    end
+    ctx = context(executor)
+    first = Thread.new { ctx.receive_signal("updates", "first", timeout: 30) }
+    begin
+      expect(entered.wait(2)).to be(true)
+      expect { ctx.receive_signal("other", "first") }.to raise_error(W::ConflictError)
+      second = Thread.new { ctx.receive_signal("updates", "first", timeout: 60) }
+      Timeout.timeout(2) { Thread.pass until second.status == "sleep" }
+    ensure
+      release.set
+    end
     expect([first.value, second.value]).to eq([1, 1])
     expect(executor.statements.length).to eq(1)
   end

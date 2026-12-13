@@ -139,6 +139,7 @@ from .errors import (
     HumanWaitLimitExceededError,
     ProgressLeaseLostError,
     ProgressRateLimitError,
+    SignalReceiveConflictError,
     SignalWaitConflictError,
     SignalWaitLeaseLostError,
     SignalWaitLimitExceededError,
@@ -796,7 +797,7 @@ class _HandlerDurability:
         # Each running wait call keeps its normalized target, so an overlapping call with the same
         # name compares its target before it shares the result.
         self._wait_calls: dict[str, tuple[tuple[str, object], Future[None]]] = {}
-        self._signal_calls: dict[str, Future[Json]] = {}
+        self._signal_calls: dict[tuple[bool, str], tuple[str, Future[Json]]] = {}
         self._human_calls: dict[str, tuple[str, Future[Json]]] = {}
         self._child_calls: dict[tuple[str, str | None], tuple[str, Future[Json]]] = {}
 
@@ -832,6 +833,7 @@ class _HandlerDurability:
             self.run_child_in,
             self.run_children_in,
             self.run_children_all_in,
+            self.receive_signal,
         )
 
     def _fast_tier_context(self) -> HandlerContext:
@@ -871,6 +873,7 @@ class _HandlerDurability:
             reject("child tasks"),
             reject("child tasks"),
             reject("child tasks"),
+            reject("signal waits"),
         )
 
     def _load_checkpoints(self) -> dict[str, TaskCheckpoint]:
@@ -1297,36 +1300,45 @@ class _HandlerDurability:
                     del self._wait_calls[name]
 
     def wait_for_signal(self, name: str, timeout_ms: int | None = None) -> Json:
+        return self._signal_wait(name, None, timeout_ms)
+
+    def receive_signal(self, name: str, receive_id: str, timeout_ms: int | None = None) -> Json:
+        _validate_wait_name(receive_id, "Signal receive ID")
+        return self._signal_wait(name, receive_id, timeout_ms)
+
+    def _signal_wait(self, name: str, receive_id: str | None, timeout_ms: int | None) -> Json:
         _validate_wait_name(name, "Signal")
         _validate_wait_timeout(timeout_ms, "Signal")
+        key = (receive_id is not None, receive_id or name)
         with self._lock:
-            pending = self._signal_calls.get(name)
-            if pending is None:
-                pending = Future()
-                self._signal_calls[name] = pending
+            current = self._signal_calls.get(key)
+            if current is None:
+                pending: Future[Json] = Future()
+                self._signal_calls[key] = (name, pending)
                 owns_call = True
             else:
+                mailbox, pending = current
+                if receive_id is not None and mailbox != name:
+                    raise SignalReceiveConflictError(self._task.id, receive_id)
                 owns_call = False
         if not owns_call:
             return pending.result()
         try:
             self._cancellation.raise_if_cancelled()
-            row = _require_lifecycle_row(
-                _fenced_write_rows(
-                    self._executor,
-                    _STATEMENTS.wait_for_signal,
-                    (
-                        self._task.id,
-                        self._worker_id,
-                        self._task.fence_token,
-                        name,
-                        timeout_ms,
-                    ),
-                )
-            )
+            parameters = (self._task.id, self._worker_id, self._task.fence_token, name)
+            arguments: tuple[object, ...]
+            if receive_id is None:
+                statement = _STATEMENTS.wait_for_signal
+                arguments = (*parameters, timeout_ms)
+            else:
+                statement = _STATEMENTS.receive_signal
+                arguments = (*parameters, receive_id, timeout_ms)
+            row = _require_lifecycle_row(_fenced_write_rows(self._executor, statement, arguments))
             status = row["status"]
             if status == "stale":
                 raise SignalWaitLeaseLostError(self._task.id, name)
+            if status == "conflict" and receive_id is not None:
+                raise SignalReceiveConflictError(self._task.id, receive_id)
             if status == "already_waiting":
                 raise SignalWaitConflictError(self._task.id, name)
             if status == "limit_exceeded":
@@ -1343,8 +1355,9 @@ class _HandlerDurability:
             raise
         finally:
             with self._lock:
-                if self._signal_calls.get(name) is pending:
-                    del self._signal_calls[name]
+                current = self._signal_calls.get(key)
+                if current is not None and current[1] is pending:
+                    del self._signal_calls[key]
 
     def wait_for_human(self, name: str, context: Json, timeout_ms: int | None = None) -> Json:
         _validate_wait_name(name, "Human wait")
@@ -5596,6 +5609,7 @@ def _durable_replay_conflict(error: BaseException) -> BaseException | None:
                 WaitConflictError,
                 ChildConflictError,
                 HumanWaitConflictError,
+                SignalReceiveConflictError,
                 # Not a replay conflict, but terminal for the same reason: a retry runs the
                 # operation of the checkpoint again and still cannot store its value (SM-1982).
                 CheckpointValueSizeLimitError,

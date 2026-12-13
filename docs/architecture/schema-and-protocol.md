@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 131 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 132 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 131 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 132 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0132`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0133`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 131.
+- An installed version below the baseline 6 or above the current 132.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -140,15 +140,16 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 130 and newer inside the major line, and client protocol 5 only. Version 131
-validates the child join constraint. Version 130 is the floor because all SDKs call `create_child_v3`
-and `create_children_v3` for [named joins](data-model.md#named-child-joins).
+schema versions 132 and newer inside the major line, and client protocol 5 only. Version 132
+is the floor because all SDKs call `send_inbox_signal_v1` and `receive_signal_v1` for the
+[signal inbox](data-model.md#signal-inbox). Version 131 validates the child join constraint.
+Version 130 adds `create_child_v3` and `create_children_v3` for [named joins](data-model.md#named-child-joins).
 
 Migration 0130 adds the child [cancellation policy](data-model.md#cancellation-and-errors).
 
 Migration 0129 adds optional `featureHints` to the results of `dashboard_tasks_v1`,
 `dashboard_tasks_cursor_v1`, and `dashboard_task_detail_v1`. The dashboard can display results
-without this field from an older host. The host in this release requires schema 130.
+without this field from an older host. The host in this release requires schema 132.
 
 Migrations 0126 through 0128 add handler versions. The SDKs
 use `enqueue_many_v2`, `claim_many_v3` and `complete_many_and_claim_v3` for requests with versions.
@@ -365,7 +366,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 130, includes it.
+Thus workers require schema version 54 or newer. The current floor, 132, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -380,7 +381,7 @@ The retry-delay argument has these other meanings:
 #### Conflict classes
 
 The terminal classes are `CheckpointConflictError`, `CheckpointInputConflictError`,
-`CheckpointPermitConflictError`, `WaitConflictError`, `ChildConflictError`, and
+`CheckpointPermitConflictError`, `WaitConflictError`, `ChildConflictError`, `SignalReceiveConflictError`, and
 `HumanWaitConflictError`. `ChildConflictError`
 includes a changed child set. `CheckpointInputConflictError` occurs when a checkpoint name is stored
 with the fingerprint of a different input
@@ -395,7 +396,7 @@ an `AggregateException`. Go uses `errors.As`, which reads the whole chain. The f
 records the name of the conflict. Its fields `message` and `stack` stay those of the outer error.
 
 - Go identifies wrapped conflicts with `errors.As` and keeps their class names.
-- Rust converts `Error::Conflict` for `Operation::Checkpoint`, `Sleep`, `RunChild`, `RunChildren`,
+- Rust converts `Error::Conflict` for `Operation::Checkpoint`, `Sleep`, `RunChild`, `RunChildren`, `ReceiveSignal`,
   and `WaitForHuman` into those named `HandlerError` values. Its generic error conversion requires
   an owned (`'static`) error, so that it can examine the error chain. The conversion examines at
   most 16 errors, including the root. Thus a cyclic source chain cannot block the settlement.
@@ -566,15 +567,16 @@ task, before a deployment. It uses no database, no worker, and no SQL function. 
 no equivalent.
 
 `state` is a `DurableState`, a plain JSON value with one optional record for each kind of name.
-Each record is keyed by name. Dates are ISO 8601 strings, so a fixture file can hold the state.
+The key is the receive ID for `receives` and the name for each other record. Dates are ISO 8601 strings, so a fixture file can hold the state.
 
-| Field         | Entry type               | Entry fields                                                                           |
-| ------------- | ------------------------ | -------------------------------------------------------------------------------------- |
-| `checkpoints` | `DurableStateCheckpoint` | `value`, optional `inputFingerprint`                                                   |
-| `waits`       | `DurableStateWait`       | `mode`, `wakeAt`, `durationMs` for `relative`, optional `pending`                      |
-| `signals`     | `DurableStateSignal`     | `payload`, or `pending: true`                                                          |
-| `humanWaits`  | `DurableStateHumanWait`  | `context` and `result`, or `context` and `pending: true`                               |
-| `children`    | `DurableStateChild`      | `type`, `payload`, optional `options` in JSON form, optional `set`, optional `outcome` |
+| Field         | Entry type                          | Entry fields                                                                           |
+| ------------- | ----------------------------------- | -------------------------------------------------------------------------------------- |
+| `checkpoints` | `DurableStateCheckpoint`            | `value`, optional `inputFingerprint`                                                   |
+| `waits`       | `DurableStateWait`                  | `mode`, `wakeAt`, `durationMs` for `relative`, optional `pending`                      |
+| `signals`     | `DurableStateSignal`                | `payload`, or `pending: true`                                                          |
+| `receives`    | `DurableStateSignal` with `mailbox` | `mailbox` and either `payload` or `pending: true`                                      |
+| `humanWaits`  | `DurableStateHumanWait`             | `context` and `result`, or `context` and `pending: true`                               |
+| `children`    | `DurableStateChild`                 | `type`, `payload`, optional `options` in JSON form, optional `set`, optional `outcome` |
 
 A checkpoint entry is an object, so a later field can join `value` without a change to the other
 fields. `inputFingerprint` holds the stored fingerprint that `TaskCheckpoint.inputFingerprint`
@@ -986,6 +988,7 @@ Both clients expose these methods:
 | `sync_schedules`                                                              | `sync_schedule_definitions_v2` |
 | `cancel`                                                                      | `cancel_v1`                    |
 | `send_signal`                                                                 | `send_signal_v2`               |
+| `send_inbox_signal`                                                           | `send_inbox_signal_v1`         |
 | `complete_human_wait`                                                         | `complete_human_wait_v1`       |
 
 #### Row factories
@@ -1015,6 +1018,9 @@ caller.
 `SignalDeliveryResult` contains its `status`, `task_id`, `name`, the retained `payload`,
 `delivered_at`, and `delivered_by`. A changed request under one retained idempotency key raises
 `SignalIdempotencyConflictError`.
+
+`Queue.send_inbox_signal(task_id, name, payload, *, idempotency_key, requested_by, expected_handler_version)`
+returns the `InboxSignalStatus` of an [inbox send](data-model.md#signal-inbox).
 
 `HumanWaitCompletionResult` contains its `status`, `task_id`, `name`, the retained result as
 `payload`, `completed_at`, and `completed_by`. A changed completion under one retained idempotency
@@ -1075,7 +1081,7 @@ through a cached check for each queue instead. Thus a warm enqueue sends only `e
 `serialize_request` in `_protocol.py` refuses an option, the call raises `ValueError` and sends no
 statement. PostgreSQL checks the other limits.
 
-`python/src/workhorse/_protocol.py` accepts schema version 130 or newer and client protocol 5. Before
+`python/src/workhorse/_protocol.py` accepts schema version 132 or newer and client protocol 5. Before
 the mutating statement, it refuses an unreadable, missing or older schema.
 
 `python/src/workhorse/_statements.py` owns each statement in `STATEMENTS`, with explicit Psycopg and
@@ -1498,6 +1504,8 @@ Status `elapsed` returns normally. The methods raise `WaitLeaseLostError`, `Wait
 #### Signal waits
 
 `HandlerContext.wait_for_signal(name, *, timeout_ms=None)` calls `wait_for_signal_v1`.
+`HandlerContext.receive_signal(name, receive_id, *, timeout_ms=None)` calls `receive_signal_v1`.
+It shares a call by receive ID and raises `SignalReceiveConflictError` on `conflict`.
 
 - Status `waiting` sends `suspended_for_wait` through the same private sentinel and lifecycle
   arbiter as a timer.
@@ -1876,7 +1884,7 @@ caller-owned transaction, connection, pool, or database.
 
 The Go module exports `NewQueue(executor, defaultQueue)`, `Queue.Enqueue`,
 `Queue.EnqueueWithResult`, `Queue.EnqueueMany`, `Queue.EnqueueManyWithResults`, and
-`Queue.SyncSchedules`. It also exports `Queue.Cancel`, `Queue.SendSignal`, and
+`Queue.SyncSchedules`. It also exports `Queue.Cancel`, `Queue.SendSignal`, `Queue.SendInboxSignal`, and
 `Queue.CompleteHumanWait` for application-driven lifecycle input.
 
 The single-item enqueue methods accept zero or one variadic `EnqueueOptions` value.
@@ -2991,7 +2999,7 @@ opens a `tokio_postgres::Client` without TLS.
 `Queue` runs `Queue::assert_compatible` before its first mutation. The check caches a refusal. It
 retries after a driver error.
 
-`Queue` exposes `enqueue`, `enqueue_many`, `cancel`, `send_signal`, `complete_human_wait`, `health`,
+`Queue` exposes `enqueue`, `enqueue_many`, `cancel`, `send_signal`, `send_inbox_signal`, `complete_human_wait`, `health`,
 `sync_schedules`, `sync_contracts`, `sync_concurrency_policies`, `sync_rate_limit_policies`,
 `sync_budgets`, and the matching policy and budget list methods.
 
@@ -3387,7 +3395,7 @@ hyphens, such as `schema-too-old`.
 ### JVM queue
 
 `new Queue(ConnectionSource)` and `new Queue(ConnectionSource, QueueOptions)` build a queue. Its
-methods are `enqueue`, `enqueueMany`, `cancel`, `sendSignal`, `completeHumanWait`, `health`, the
+methods are `enqueue`, `enqueueMany`, `cancel`, `sendSignal`, `sendInboxSignal`, `completeHumanWait`, `health`, the
 task group calls, the `sync` calls, and the `list` calls for policies and budgets.
 `completeHumanWait(taskId, name, result, idempotencyKey, requestedBy)` throws
 `HumanWaitIdempotencyConflictException` for a changed request under a stored key.
@@ -3912,7 +3920,7 @@ same fast-tier refusals.
 the Java context.
 
 - A reified type parameter replaces the `Type` argument, as in `checkpoint<T>(name) { … }`,
-  `waitForSignal<T>(name)`, `waitForHuman<T>(name, context)`, and `runChild<T>(name, taskType)`.
+  `waitForSignal<T>(name)`, `receiveSignal<T>(name, receiveId)`, `waitForHuman<T>(name, context)`, and `runChild<T>(name, taskType)`.
 - A Java `Optional` result is a nullable type.
 - `taskGroup` returns a `SuspendTaskGroupContext`.
 - The defaults are `timeout = null`, `context = null`, `payload = null`, `options = null` for a

@@ -1464,6 +1464,57 @@ CREATE INDEX IF NOT EXISTS task_signal_wait_pending_idx
   ON workhorse.task_signal_wait(created_at, task_id, signal_name)
   WHERE delivered_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS workhorse.task_signal_inbox (
+  task_id uuid NOT NULL REFERENCES workhorse.task(id) ON DELETE CASCADE,
+  position bigint GENERATED ALWAYS AS IDENTITY,
+  mailbox text NOT NULL CHECK (char_length(mailbox) BETWEEN 1 AND 200 AND mailbox = btrim(mailbox)),
+  idempotency_key_hash bytea CHECK (octet_length(idempotency_key_hash) = 32),
+  payload jsonb CHECK (octet_length(payload::text) <= 65536),
+  requested_by text CHECK (char_length(requested_by) BETWEEN 1 AND 200),
+  sent_at timestamptz,
+  receive_id text CHECK (char_length(receive_id) BETWEEN 1 AND 200 AND receive_id = btrim(receive_id)),
+  consumed_at timestamptz,
+  waiting_at timestamptz,
+  attempt integer CHECK (attempt >= 1),
+  worker_id text CHECK (worker_id <> ''),
+  fence_token bigint CHECK (fence_token > 0),
+  claimed_at timestamptz,
+  PRIMARY KEY (task_id, position),
+  UNIQUE (task_id, mailbox, idempotency_key_hash),
+  UNIQUE (task_id, receive_id),
+  CHECK (num_nonnulls(idempotency_key_hash, payload, requested_by, sent_at) IN (0, 4)),
+  CHECK (num_nonnulls(waiting_at, attempt, worker_id, fence_token, claimed_at) IN (0, 5)),
+  CHECK (sent_at IS NOT NULL OR waiting_at IS NOT NULL),
+  CHECK (waiting_at IS NULL OR receive_id IS NOT NULL),
+  CHECK ((consumed_at IS NOT NULL) = (receive_id IS NOT NULL AND sent_at IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS task_signal_inbox_pending_idx
+  ON workhorse.task_signal_inbox(task_id) WHERE sent_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS task_signal_inbox_fifo_idx
+  ON workhorse.task_signal_inbox(task_id, mailbox, position) WHERE receive_id IS NULL;
+
+CREATE INDEX IF NOT EXISTS task_signal_inbox_waiting_idx
+  ON workhorse.task_signal_inbox(waiting_at, task_id, receive_id) WHERE sent_at IS NULL;
+
+CREATE OR REPLACE VIEW workhorse.pending_signal_internal_v1 AS
+  SELECT task_id, signal_name, attempt, created_at FROM workhorse.task_signal_wait
+   WHERE delivered_at IS NULL
+  UNION ALL
+  SELECT task_id, receive_id, attempt, waiting_at FROM workhorse.task_signal_inbox
+   WHERE sent_at IS NULL;
+
+CREATE OR REPLACE FUNCTION workhorse.non_inbox_wait_name_internal_v1(p_task_id uuid, p_wait_name text)
+RETURNS text
+LANGUAGE sql STABLE STRICT
+AS $$
+  SELECT p_wait_name WHERE NOT EXISTS (
+    SELECT FROM workhorse.task_signal_inbox inbox
+     WHERE inbox.task_id = p_task_id AND inbox.sent_at IS NULL AND inbox.receive_id = p_wait_name
+  );
+$$;
+
 -- One named human decision per stable task. Context tells an operator what they are deciding;
 -- completion retains the first bounded result and trusted actor for deterministic replay.
 CREATE TABLE IF NOT EXISTS workhorse.task_human_wait (
@@ -1593,6 +1644,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task_runtime (
   ),
   handler_route text[] COLLATE "C",
   claimed_handler_version text COLLATE "C",
+  child_wait_attempt integer,
   CONSTRAINT task_runtime_handler_route_check CHECK (
     claimed_handler_version IS NULL AND (handler_route IS NULL OR (
       array_ndims(handler_route) = 1 AND array_lower(handler_route, 1) = 1
@@ -1645,6 +1697,21 @@ CREATE INDEX IF NOT EXISTS task_runtime_deadline_idx
 CREATE INDEX IF NOT EXISTS task_runtime_timeout_idx
   ON workhorse.task_runtime (attempt_timeout_at, task_id)
   WHERE state = 'active' AND attempt_timeout_at IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION workhorse.record_child_wait_attempt_internal_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.child_wait_attempt := NEW.current_attempt;
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER task_runtime_record_child_wait_attempt
+  BEFORE UPDATE OF state ON workhorse.task_runtime
+  FOR EACH ROW WHEN (OLD.state = 'active' AND NEW.state = 'blocked'
+                     AND NEW.handler_route IS NOT NULL AND NEW.current_attempt = OLD.current_attempt)
+  EXECUTE FUNCTION workhorse.record_child_wait_attempt_internal_v1();
 
 -- Wake a worker when a release can unblock a claim that a concurrency cap held back. A claim
 -- admits only against the admission shards it holds (ADR 0082), so a release frees room in the
@@ -4553,8 +4620,9 @@ BEGIN
              WHERE runtime.state = 'active' AND runtime.attempt_timeout_at <= v_now
            )::text AS overdue_execution_timeouts
             FROM (
-              SELECT task_id, state, run_at, ready_at, wait_name, expires_at, deadline_at,
-                     attempt_timeout_at
+              SELECT task_id, state, run_at, ready_at,
+                     workhorse.non_inbox_wait_name_internal_v1(task_id, wait_name) AS wait_name,
+                     expires_at, deadline_at, attempt_timeout_at
                 FROM workhorse.task_runtime
               UNION ALL
               -- A fast-tier row has no scheduled state; a ready row with a future run time is one.
@@ -4910,13 +4978,12 @@ BEGIN
         ), external_waits AS (
           WITH pending AS (
             SELECT 'signal'::text AS kind, signal.created_at, runtime.deadline_at
-              FROM workhorse.task_signal_wait signal
+              FROM workhorse.pending_signal_internal_v1 signal
               JOIN workhorse.task_runtime runtime
                 ON runtime.task_id = signal.task_id
                AND runtime.state = 'scheduled'
                AND runtime.wait_name = signal.signal_name
                AND runtime.current_attempt = signal.attempt
-             WHERE signal.delivered_at IS NULL
              ORDER BY signal.created_at, signal.task_id, signal.signal_name
              LIMIT 10001
           ), pending_human AS (
@@ -4934,13 +5001,13 @@ BEGIN
             SELECT * FROM pending UNION ALL SELECT * FROM pending_human
           ), overdue_signals AS (
             SELECT 1
-              FROM workhorse.task_signal_wait signal
+              FROM workhorse.pending_signal_internal_v1 signal
               JOIN workhorse.task_runtime runtime
                 ON runtime.task_id = signal.task_id
                AND runtime.state = 'scheduled'
                AND runtime.wait_name = signal.signal_name
                AND runtime.current_attempt = signal.attempt
-             WHERE signal.delivered_at IS NULL AND runtime.deadline_at <= v_now
+             WHERE runtime.deadline_at <= v_now
              ORDER BY runtime.deadline_at, signal.task_id, signal.signal_name
              LIMIT 10001
           ), overdue_humans AS (
@@ -15834,6 +15901,216 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.send_inbox_signal_v1(
+  p_task_id uuid, p_mailbox text, p_payload jsonb, p_idempotency_key text, p_requested_by text,
+  p_expected_handler_version text
+) RETURNS TABLE (status text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_runtime workhorse.task_runtime%ROWTYPE;
+  v_message workhorse.task_signal_inbox%ROWTYPE;
+  v_key_hash bytea;
+  v_route_matches boolean;
+  v_now timestamptz;
+  v_deadline timestamptz;
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Workhorse signal inbox requires read committed isolation';
+  END IF;
+  IF p_mailbox IS NULL OR char_length(p_mailbox) NOT BETWEEN 1 AND 200 OR p_mailbox <> btrim(p_mailbox) THEN
+    RAISE EXCEPTION 'invalid signal mailbox';
+  END IF;
+  IF p_payload IS NULL OR octet_length(p_payload::text) > 65536 THEN
+    RAISE EXCEPTION 'signal payload must be JSON of at most 65536 bytes';
+  END IF;
+  IF p_idempotency_key IS NULL OR octet_length(p_idempotency_key) NOT BETWEEN 1 AND 512 THEN
+    RAISE EXCEPTION 'signal idempotency key must contain between 1 and 512 UTF-8 bytes';
+  END IF;
+  IF p_requested_by IS NULL OR char_length(p_requested_by) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'signal requested_by must contain between 1 and 200 characters';
+  END IF;
+  IF p_expected_handler_version IS NULL OR octet_length(p_expected_handler_version) NOT BETWEEN 1 AND 256 THEN
+    RAISE EXCEPTION 'expected handler version must contain between 1 and 256 UTF-8 bytes';
+  END IF;
+
+  SELECT * INTO v_runtime FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id FOR UPDATE;
+  SELECT task.deadline_at, task.handler_version = p_expected_handler_version COLLATE "C"
+         AND v_runtime.handler_route IS NOT DISTINCT FROM ARRAY[task.task_type, task.handler_version] COLLATE "C"
+    INTO v_deadline, v_route_matches FROM workhorse.task task
+   WHERE task.id = p_task_id FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RETURN QUERY VALUES ('not_found'::text);
+    RETURN;
+  END IF;
+  IF v_route_matches IS NOT TRUE
+     OR v_runtime.deadline_at <= clock_timestamp() OR EXISTS (
+       SELECT FROM workhorse.task_signal_wait legacy
+        WHERE legacy.task_id = p_task_id AND legacy.signal_name = p_mailbox
+     ) THEN
+    RETURN QUERY VALUES ('stale'::text);
+    RETURN;
+  END IF;
+  v_key_hash := workhorse.idempotency_key_hash_v1('inbox:' || p_task_id::text || ':' || p_mailbox, p_idempotency_key);
+  SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
+   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox
+     AND stored.idempotency_key_hash = v_key_hash;
+  IF FOUND THEN
+    RETURN QUERY SELECT CASE WHEN v_message.payload = p_payload AND v_message.requested_by = p_requested_by
+                             THEN 'duplicate' ELSE 'conflict' END;
+    RETURN;
+  END IF;
+
+  SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
+   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.sent_at IS NULL;
+  v_now := clock_timestamp();
+  IF v_runtime.cancel_requested_at IS NOT NULL OR v_runtime.deadline_at <= v_now THEN
+    RETURN QUERY VALUES ('stale'::text);
+    RETURN;
+  END IF;
+  IF v_message.receive_id IS NOT NULL THEN
+    IF v_runtime.state <> 'scheduled' OR v_runtime.wait_name IS DISTINCT FROM v_message.receive_id
+       OR v_runtime.current_attempt <> v_message.attempt THEN
+      RETURN QUERY VALUES ('stale'::text);
+      RETURN;
+    END IF;
+    UPDATE workhorse.task_signal_inbox stored
+       SET idempotency_key_hash = v_key_hash, payload = p_payload, requested_by = p_requested_by,
+           sent_at = v_now, consumed_at = v_now
+     WHERE stored.task_id = p_task_id AND stored.position = v_message.position;
+    UPDATE workhorse.task_runtime runtime
+       SET state = 'ready', run_at = v_now, ready_at = v_now,
+           sequence = nextval('workhorse.ready_sequence_seq'), wait_name = NULL,
+           deadline_at = v_deadline, updated_at = v_now
+     WHERE runtime.task_id = p_task_id;
+    PERFORM pg_notify('workhorse_tasks', v_runtime.queue_name);
+  ELSE
+    IF (SELECT count(*) FROM workhorse.task_signal_inbox stored WHERE stored.task_id = p_task_id) >= 1000 THEN
+      RETURN QUERY VALUES ('limit_exceeded'::text);
+      RETURN;
+    END IF;
+    INSERT INTO workhorse.task_signal_inbox(task_id, mailbox, idempotency_key_hash, payload, requested_by, sent_at)
+      VALUES (p_task_id, p_mailbox, v_key_hash, p_payload, p_requested_by, v_now);
+    UPDATE workhorse.task_runtime SET updated_at = v_now WHERE task_id = p_task_id;
+  END IF;
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+    VALUES (p_task_id, CASE WHEN v_runtime.attempt_started_at IS NOT NULL
+                              OR v_runtime.child_wait_attempt = v_runtime.current_attempt
+                            THEN v_runtime.current_attempt END,
+            'signal_received',
+            jsonb_build_object('mode', 'inbox', 'name', p_mailbox, 'requested_by', p_requested_by,
+              'receive_id', v_message.receive_id, 'idempotency_key_digest', left(encode(v_key_hash, 'hex'), 12)), v_now);
+  RETURN QUERY VALUES ('accepted'::text);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.receive_signal_v1(
+  p_task_id uuid, p_worker_id text, p_fence_token bigint, p_mailbox text,
+  p_receive_id text, p_timeout_ms bigint DEFAULT NULL
+) RETURNS TABLE (status text, payload jsonb)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_runtime workhorse.task_runtime%ROWTYPE;
+  v_message workhorse.task_signal_inbox%ROWTYPE;
+  v_pinned boolean;
+  v_now timestamptz;
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Workhorse signal inbox requires read committed isolation';
+  END IF;
+  IF p_mailbox IS NULL OR char_length(p_mailbox) NOT BETWEEN 1 AND 200 OR p_mailbox <> btrim(p_mailbox) THEN
+    RAISE EXCEPTION 'invalid signal mailbox';
+  END IF;
+  IF p_receive_id IS NULL OR char_length(p_receive_id) NOT BETWEEN 1 AND 200 OR p_receive_id <> btrim(p_receive_id) THEN
+    RAISE EXCEPTION 'invalid signal receive id';
+  END IF;
+  IF p_worker_id IS NULL OR p_worker_id = '' THEN
+    RAISE EXCEPTION 'worker_id must not be empty';
+  END IF;
+  IF p_timeout_ms NOT BETWEEN 1 AND 604800000 THEN
+    RAISE EXCEPTION 'signal timeout_ms must be between 1 and 604800000';
+  END IF;
+
+  SELECT * INTO v_runtime FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id FOR UPDATE;
+  SELECT task.handler_version IS NOT NULL
+         AND v_runtime.handler_route IS NOT DISTINCT FROM ARRAY[task.task_type, task.handler_version] COLLATE "C"
+    INTO v_pinned FROM workhorse.task task
+   WHERE task.id = p_task_id FOR KEY SHARE;
+  SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
+   WHERE stored.task_id = p_task_id AND stored.receive_id = p_receive_id;
+  v_now := clock_timestamp();
+  IF v_runtime.state = 'scheduled' AND v_runtime.wait_name = p_receive_id
+     AND v_pinned
+     AND v_runtime.deadline_at > v_now AND v_message.sent_at IS NULL
+     AND v_message.worker_id = p_worker_id AND v_message.fence_token = p_fence_token THEN
+    RETURN QUERY SELECT CASE WHEN v_message.mailbox = p_mailbox THEN 'already_waiting' ELSE 'conflict' END, NULL::jsonb;
+    RETURN;
+  END IF;
+  IF v_runtime.state IS DISTINCT FROM 'active' OR v_runtime.worker_id IS DISTINCT FROM p_worker_id
+     OR v_runtime.fence_token IS DISTINCT FROM p_fence_token OR v_runtime.cancel_requested_at IS NOT NULL
+     OR v_runtime.expires_at <= v_now OR v_runtime.deadline_at <= v_now OR v_runtime.attempt_timeout_at <= v_now THEN
+    RETURN QUERY VALUES ('stale'::text, NULL::jsonb);
+    RETURN;
+  END IF;
+  IF v_pinned IS NOT TRUE
+     OR EXISTS (SELECT FROM workhorse.task_signal_wait legacy
+                 WHERE legacy.task_id = p_task_id AND legacy.signal_name = p_mailbox) THEN
+    RETURN QUERY VALUES ('conflict'::text, NULL::jsonb);
+    RETURN;
+  END IF;
+  IF v_message.receive_id IS NOT NULL THEN
+    IF v_message.mailbox <> p_mailbox THEN
+      RETURN QUERY VALUES ('conflict'::text, NULL::jsonb);
+    ELSIF v_message.sent_at IS NULL THEN
+      RETURN QUERY VALUES ('stale'::text, NULL::jsonb);
+    ELSE
+      INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+        VALUES (p_task_id, v_runtime.current_attempt, 'signal_replayed',
+                jsonb_build_object('mode', 'inbox', 'name', p_mailbox, 'receive_id', p_receive_id), v_now);
+      RETURN QUERY VALUES ('delivered'::text, v_message.payload);
+    END IF;
+    RETURN;
+  END IF;
+
+  SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
+   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.receive_id IS NULL
+   ORDER BY stored.position LIMIT 1;
+  IF FOUND THEN
+    UPDATE workhorse.task_signal_inbox stored SET receive_id = p_receive_id, consumed_at = v_now
+     WHERE stored.task_id = p_task_id AND stored.position = v_message.position;
+    RETURN QUERY VALUES ('delivered'::text, v_message.payload);
+    RETURN;
+  END IF;
+  IF (SELECT count(*) FROM workhorse.task_signal_inbox stored WHERE stored.task_id = p_task_id) >= 1000 THEN
+    RETURN QUERY VALUES ('limit_exceeded'::text, NULL::jsonb);
+    RETURN;
+  END IF;
+  UPDATE workhorse.task_runtime runtime
+     SET state = 'scheduled', run_at = '9999-12-31 00:00:00+00'::timestamptz,
+         fence_token = 0, ready_at = NULL, sequence = NULL, worker_id = NULL,
+         acquired_at = NULL, heartbeat_at = NULL, expires_at = NULL,
+         wait_name = p_receive_id,
+         execution_used_ms = LEAST(31536000000, runtime.execution_used_ms +
+           GREATEST(0, floor(extract(epoch FROM v_now - runtime.acquired_at) * 1000)::bigint)),
+         attempt_timeout_at = NULL, deadline_at = LEAST(runtime.deadline_at,
+           v_now + COALESCE(p_timeout_ms, 604800000) * interval '1 millisecond'),
+         error = NULL, updated_at = v_now
+   WHERE runtime.task_id = p_task_id;
+  INSERT INTO workhorse.task_signal_inbox(
+    task_id, mailbox, receive_id, waiting_at, attempt, worker_id, fence_token, claimed_at
+  ) VALUES (
+    p_task_id, p_mailbox, p_receive_id, v_now, v_runtime.current_attempt, p_worker_id, p_fence_token, v_runtime.acquired_at
+  );
+  INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+    VALUES (p_task_id, v_runtime.current_attempt, 'signal_waiting',
+            jsonb_build_object('mode', 'inbox', 'name', p_mailbox, 'receive_id', p_receive_id), v_now);
+  RETURN QUERY VALUES ('waiting'::text, NULL::jsonb);
+END;
+$$;
+
 -- Declare or replay one named signal wait while the caller owns the exact active generation.
 -- A first declaration releases the lease and preserves the logical attempt for handler replay.
 CREATE OR REPLACE FUNCTION workhorse.wait_for_signal_v1(
@@ -15912,6 +16189,11 @@ BEGIN
     RETURN;
   END IF;
 
+  IF EXISTS (SELECT FROM workhorse.task_signal_inbox inbox
+              WHERE inbox.task_id = p_task_id AND inbox.mailbox = p_signal_name) THEN
+    RETURN QUERY VALUES ('already_waiting'::text, NULL::jsonb);
+    RETURN;
+  END IF;
   IF (SELECT count(*) FROM workhorse.task_signal_wait stored WHERE stored.task_id = p_task_id) >= 1000 THEN
     RETURN QUERY VALUES ('limit_exceeded'::text, NULL::jsonb);
     RETURN;
@@ -22481,6 +22763,10 @@ AS $$
       FROM workhorse.task_human_wait human_wait
      WHERE human_wait.task_id = p_task_id AND human_wait.attempt = p_attempt
     UNION ALL
+    SELECT inbox.worker_id, inbox.fence_token, inbox.claimed_at, inbox.waiting_at,
+           inbox.receive_id, false
+      FROM workhorse.task_signal_inbox inbox WHERE inbox.task_id = p_task_id AND inbox.attempt = p_attempt
+    UNION ALL
     SELECT permit.worker_id, permit.fence_token, permit.claimed_at, permit.created_at,
            permit.wait_name, permit.fence_token = p_permit_wait_fence AND permit.wait_name = p_wait_name
       FROM permit
@@ -24672,7 +24958,8 @@ CREATE OR REPLACE VIEW workhorse.dashboard_task_query_v1 AS
   SELECT task_id, queue_name, task_type, created_at FROM workhorse.task_query;
 CREATE OR REPLACE VIEW workhorse.dashboard_task_runtime_v1 AS
   SELECT task_id, queue_name, state, current_attempt, fence_token, run_at, ready_at, worker_id,
-         acquired_at, heartbeat_at, expires_at, attempt_timeout_at, wait_name, attempt_started_at,
+         acquired_at, heartbeat_at, expires_at, attempt_timeout_at,
+         workhorse.non_inbox_wait_name_internal_v1(task_id, wait_name) AS wait_name, attempt_started_at,
          cancel_requested_at, cancel_requested_by, cancel_reason, error, updated_at, priority
     FROM workhorse.task_runtime
   UNION ALL
@@ -30480,10 +30767,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (128, 'add dashboard task feature hints'),
   (129, 'cancel children that opt in when the parent is canceled'),
   (130, 'join named children in sequence'),
-  (131, 'validate named child joins')
+  (131, 'validate named child joins'),
+  (132, 'add a durable signal inbox to a task')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (131) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (132) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

@@ -194,6 +194,32 @@ internal constructor(
     }
 
   /**
+   * Returns the next payload from mailbox [name]. An empty mailbox suspends the task. Calls with
+   * the same [receiveId] on this task return the same payload.
+   */
+  public suspend inline fun <reified T> receiveSignal(
+    name: String,
+    receiveId: String,
+    timeout: Duration? = null,
+  ): T {
+    val value: T = receiveSignal(name, receiveId, javaTypeOf<T>(), timeout)
+    if (value == null && null !is T) {
+      throw IllegalArgumentException(
+        "The signal $name has a null payload, and its type is not nullable",
+      )
+    }
+    return value
+  }
+
+  @PublishedApi
+  internal suspend fun <T> receiveSignal(
+    name: String,
+    receiveId: String,
+    type: Type,
+    timeout: Duration?,
+  ): T = durable { java.receiveSignal(name, receiveId, type, timeout) }
+
+  /**
    * Returns the decision that a person recorded for the wait [name], decoded as [T]. [context] is
    * the JSON value that person sees. The task suspends until a decision arrives, or until [timeout]
    * passes.

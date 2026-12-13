@@ -135,6 +135,19 @@ The feature family that lets a handler survive a crash: named checkpoints, durab
 signals replayed from PostgreSQL. It is not a workflow runtime and persists no program stack.
 _Avoid as the product category_: Durable workflows, durable functions
 
+**Signal inbox**:
+The bounded set of signals and pending receives that PostgreSQL keeps for one full-tier task
+with a handler version.
+A sender can put a signal in the inbox before the handler asks for it.
+
+**Mailbox**:
+A named part of a task's signal inbox. Each new receive takes the oldest unassigned signal in
+that mailbox. A mailbox and a legacy signal wait cannot share a name on the same task.
+
+**Receive ID**:
+The name of one receive within a task. It identifies the same mailbox and signal on each replay,
+even when the attempt or worker changes. It is not the sender's idempotency key.
+
 **Public beta**:
 A usable 0.x Workhorse release for evaluation and early production adoption. A minor release may
 change behaviour, but it upgrades an installed database rather than replacing it. The label retired

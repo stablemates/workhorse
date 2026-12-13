@@ -467,6 +467,7 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
             partial(self._call, self._context.run_child_in),
             partial(self._call, self._context.run_children_in),
             partial(self._call, self._context.run_children_all_in),
+            self.receive_signal,
         )
 
     async def get_task_group(self) -> TaskGroupLink | None:
@@ -486,6 +487,11 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
 
     async def wait_for_signal(self, name: str, timeout_ms: int | None) -> Json:
         return await self._call(partial(self._context.wait_for_signal, name, timeout_ms=timeout_ms))
+
+    async def receive_signal(self, name: str, receive_id: str, timeout_ms: int | None) -> Json:
+        return await self._call(
+            partial(self._context.receive_signal, name, receive_id, timeout_ms=timeout_ms)
+        )
 
     async def wait_for_human(self, name: str, context: Json, timeout_ms: int | None) -> Json:
         return await self._call(

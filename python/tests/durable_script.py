@@ -46,7 +46,9 @@ CHILD_WORKERS = (
 
 
 # The operations that can suspend the task.
-SUSPENDING = frozenset({"sleep", "sleepUntil", "waitForSignal", "waitForHuman", "runChild"})
+SUSPENDING = frozenset(
+    {"sleep", "sleepUntil", "waitForSignal", "receiveSignal", "waitForHuman", "runChild"}
+)
 
 
 class Counters:
@@ -385,6 +387,8 @@ def run_operation_once(
         return None
     if op == "waitForSignal":
         return context.wait_for_signal(operation["name"])
+    if op == "receiveSignal":
+        return context.receive_signal(operation["name"], operation["key"])
     if op == "waitForHuman":
         return context.wait_for_human(operation["name"], operation["context"])
     if op == "runChild":
@@ -538,6 +542,8 @@ async def run_async_operation_once(
         return None
     if op == "waitForSignal":
         return await context.wait_for_signal(operation["name"])
+    if op == "receiveSignal":
+        return await context.receive_signal(operation["name"], operation["key"])
     if op == "waitForHuman":
         return await context.wait_for_human(operation["name"], operation["context"])
     if op == "runChild":

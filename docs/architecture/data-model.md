@@ -805,7 +805,7 @@ Each SDK sends these fenced writes through its helper:
 - `complete_many_and_claim_v2`, `record_batch_dispatch_v1`, `record_batch_failure_v1`
 - `create_child_v2`, `create_children_v2`
 - `save_checkpoint_v3`, `update_progress_v1`
-- `schedule_wait_v2`, `wait_for_signal_v1`, `wait_for_human_v1`
+- `schedule_wait_v2`, `wait_for_signal_v1`, `receive_signal_v1`, `wait_for_human_v1`
 
 The TypeScript heartbeat methods of `Queue` also send `heartbeat_v1`, `heartbeat_v2`, and
 `heartbeat_many_v2` through the helper. The heartbeat round of a worker has its own rule for
@@ -825,7 +825,7 @@ The TypeScript heartbeat methods of `Queue` also send `heartbeat_v1`, `heartbeat
   The helper then raises the original `40P01` instead.
 - The helper raises any other error after one send.
 
-Every SDK sends a statement without a fence once. `enqueue_batch_v1`, `cancel_v1`, `send_signal_v1`,
+Every SDK sends a statement without a fence once. `enqueue_batch_v1`, `cancel_v1`, `send_signal_v1`, `send_inbox_signal_v1`,
 `complete_human_wait_v1`, `claim_many_v2`, `recover_expired_v1`, and every administrative statement
 raise `40P01` to their caller.
 
@@ -1730,6 +1730,7 @@ The columns of `task_runtime`, with their PostgreSQL types and keys:
 | `wait_name`               | `text`        |             |
 | `permit_wait_fence`       | `bigint`      |             |
 | `attempt_started_at`      | `timestamptz` |             |
+| `child_wait_attempt`      | `int`         |             |
 | `cancel_requested_at`     | `timestamptz` |             |
 | `cancel_requested_by`     | `text`        |             |
 | `cancel_reason`           | `text`        |             |
@@ -2306,6 +2307,112 @@ The columns of `task_wait`, with their PostgreSQL types and keys:
 | `fence_token`       | `bigint`      |             |
 | `worker_id`         | `text`        |             |
 | `created_at`        | `timestamptz` |             |
+
+### Signal inbox
+
+A mailbox holds signals for one full-tier task. The sender and the handler opt in with
+`send_inbox_signal_v1` and `receive_signal_v1`. Neither call changes a human decision.
+Set a dedicated `handlerVersion` on a direct enqueue or a named child request. A child does
+not inherit its parent's version. Register that version only on workers
+that can replay the inbox. PostgreSQL checks the immutable `task.handler_version` and the
+full-tier runtime route. A worker without the matching version cannot claim the task, even
+after a wake or a retry. A worker with a version can also claim tasks without a version.
+It must not call `receiveSignal` on those tasks. See [ADR 0139](../decisions/0139-route-tasks-by-handler-version.md)
+and [ADR 0143](../decisions/0143-replay-signal-inbox-deliveries-by-receive-id.md).
+
+The sender passes the expected handler version as the last argument, with 1 to 256 UTF-8
+bytes and no NUL. PostgreSQL compares it exactly, without case conversion or Unicode
+normalization, before it looks up the key. Check the sender's authority before the call.
+Set `requested_by` from the authenticated caller, not from the payload. It records an actor.
+It does not give permission.
+
+`task_signal_inbox` has one row per signal or pending receive. The key is `(task_id, position)`.
+The `task_id` foreign key removes every row when Workhorse removes the task. A redrive copies none.
+Workhorse keeps at most 1,000 rows per task across all mailboxes, including assigned signals.
+Each payload uses at most 65,536 bytes in PostgreSQL JSON text. JSON `null` is a valid payload.
+SQL `NULL` in `sent_at` marks the one reserved slot of a pending receive.
+
+Both functions require read committed isolation. They lock the `task_runtime` row for the task
+with `FOR UPDATE`. They then lock the `task` row with `FOR KEY SHARE` before they read the mailbox.
+An application can call the send function in the same transaction as its own write. Rollback
+removes both writes, including a wake and the key reservation. Keep the transaction short:
+the runtime lock can block a heartbeat or completion until commit. Take locks in the same order.
+Under that runtime lock, use a separate statement. The predicate
+`task_id = p_task_id AND sent_at IS NOT NULL AND receive_id IS NULL`
+selects unread signals. It excludes pending receives and assigned signals.
+The first accepted inbox send, inbox receive or legacy wait reserves the name for that mode.
+A rejected legacy send does not reserve it. A legacy wait on a mailbox returns `already_waiting`.
+In TypeScript this raises `SignalWaitConflictError` with the text `already waiting for delivery`.
+If the handler does not catch the error, the worker uses the normal retry policy up to `maxAttempts`.
+In contrast, an uncaught receive conflict fails the task without a retry.
+`send_signal_v2` still reports `not_waiting` if there is no legacy wait on a live task.
+
+1. A send supplies `mailbox`, `payload`, an idempotency key of 1 to 512 UTF-8 bytes and
+   `requested_by` of 1 to 200 characters. The key hash has a separate scope per task and mailbox,
+   distinct from a legacy signal. Workhorse stores `idempotency_key_hash`, not the key.
+2. A missing task gives `not_found`. A terminal task, an expired deadline,
+   a fast task, a missing or different task version or a legacy wait of that name gives `stale`.
+   A version mismatch does not reserve a name, reveal a duplicate or wake a receive.
+   A repeat of the same key on a live task with the correct version
+   gives `duplicate` if the JSON payload and actor match. Otherwise `conflict` raises a
+   signal idempotency error. Neither result changes the queue. A cancellation request on a live
+   task makes a new key stale. It does not remove a stored key. A request on a selected child
+   edge takes effect on the child only when a tick delivers it. Delivery skips a locked runtime.
+3. A new key fills a matching reservation or appends a signal and returns `accepted`.
+   If no slot is available, an append gives `limit_exceeded`. Filling a reservation needs no new slot.
+   A send to another mailbox cannot wake the task. A successful wake restores the task deadline.
+4. A receive supplies the active worker and fence, the mailbox and a task-wide `receive_id`.
+   Each name has 1 to 200 characters without leading or trailing whitespace. A stale lease or
+   cancellation gives `stale`. With a valid lease, a task without a handler version, a different
+   mailbox for a stored ID or a legacy name gives `conflict`.
+   A receive conflict ends the task without a retry if the handler does not catch the error.
+   Workhorse returns the assigned payload on replay, also on a later attempt.
+5. For a new ID, Workhorse assigns the unassigned signal with the smallest `position` in that
+   mailbox and sets `consumed_at`. The runtime lock orders concurrent sends. Each distinct key
+   gives a distinct signal, even if the payloads are equal. A receive returns `delivered` and the payload.
+6. If no signal is available, Workhorse reserves a slot or returns `limit_exceeded`. A reservation
+   records `waiting_at`, `attempt`, `worker_id`, `fence_token` and `claimed_at`. It returns `waiting`
+   and suspends the task. A second declaration by the same owner gives `already_waiting`.
+   The timeout is 1 to 604,800,000 ms. The default is 604,800,000 ms. An earlier task deadline
+   takes precedence. A timeout fails the task. Cancellation and timeout retain the worker in attempt history.
+
+The SDKs expose `sendInboxSignal` and `receiveSignal` in TypeScript and Java, and `sendInboxSignalSuspend`
+and `receiveSignal` in Kotlin. Python, Rust and Ruby use `send_inbox_signal` and `receive_signal`.
+Go uses `SendInboxSignal` and `ReceiveSignal`. C# uses `SendInboxSignalAsync` and `ReceiveSignalAsync`.
+TypeScript and Python take the timeout in milliseconds. Ruby takes it in seconds. Go uses
+`ExternalWaitOptions.Timeout` of type `time.Duration`. Rust, Java and Kotlin use `Duration`.
+C# uses `TimeSpan`.
+The TypeScript replay helper reads `receives` by receive ID. Each entry holds `mailbox` and
+either `payload` or `pending: true`. Use a stable ID for each position in the handler, not the attempt number.
+
+`signal_waiting`, `signal_received` and `signal_replayed` events identify `mode: inbox`.
+All three give the mailbox as `name` and the receive ID as `receive_id`. On a buffered send
+the ID is null. Before the first claim or between a retry decision and the next claim, the
+attempt is null. The event stays outside the timeline's attempt groups. Suspension and wake
+keep the current attempt. A child join clears `attempt_started_at`. When a parent with a handler
+version goes from `active` to `blocked` in the same attempt, `task_runtime_record_child_wait_attempt`
+calls `record_child_wait_attempt_internal_v1`. It copies `current_attempt` to `child_wait_attempt`.
+The send uses that number only if it still matches `current_attempt`. A retry advances the number.
+An enqueue prerequisite sets no marker. The marker does not depend on retained events or elapsed time.
+
+Migration 0133 leaves this column null on existing rows. If the parent already entered a child wait
+on schema 131, sends have no attempt until the next claim, even after the child releases the parent.
+
+The send event records the actor and a short key digest, not the payload or its size. The wait
+event omits the fence. A refusal adds no event.
+When a receive takes a stored signal, Workhorse records the assignment in the inbox row.
+It does not write a second delivery event.
+The SDKs log `workhorse.task.signal_processed` with task ID, name and status for each known
+result except a conflict. They reject an unknown inbox status before they log a result.
+The record does not identify the mode or handler version. A `stale` record alone does not
+tell you whether the sender used the wrong version.
+The dashboard and `listSignalWaits` expose only actionable legacy waits. They cannot send inbox signals.
+An inbox wait appears as scheduled, not in the waiting filter. The signal event remains in history.
+The dashboard can show the reserved run time in year 9999 and offer **Run now**. The database
+returns `waiting`. Neither that action nor promotion releases the task before delivery.
+`non_inbox_wait_name_internal_v1` returns SQL `NULL` for a pending receive ID and keeps all other
+wait names. `queue_health_v1` and `dashboard_task_runtime_v1` use it so a receive ID that matches
+an earlier timer does not show the task as asleep or give it the timer's wake time.
 
 ### `task_signal_wait`
 

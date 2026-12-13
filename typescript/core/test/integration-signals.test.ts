@@ -4,6 +4,8 @@ import {
   MAX_EXTERNAL_WAIT_ACTOR_CHARACTERS,
   MAX_EXTERNAL_WAIT_NAME_CHARACTERS,
   SignalIdempotencyConflictError,
+  SignalReceiveConflictError,
+  SignalWaitLimitExceededError,
   SignalWaitConflictError,
   SignalWaitLeaseLostError,
   type Queryable,
@@ -605,6 +607,798 @@ const waitForLock = (pid: number) =>
     );
     return rows[0]?.waiting === true;
   });
+
+describe("signal inbox", () => {
+  const handlerVersion = "inbox-v1";
+  const request = { idempotencyKey: "first-key", requestedBy: "reviewer" };
+  const post = (id: string, key: string, name = "review") =>
+    queue.sendInboxSignal(id, name, { key }, { ...request, idempotencyKey: key }, "inbox-v1");
+
+  it("refuses absent and unversioned routes without reserving a name", async () => {
+    const id = await queue.enqueue("legacy", {});
+    await expect(post("00000000-0000-4000-8000-000000000000", "first")).resolves.toBe("not_found");
+    await expect(post(id, "first")).resolves.toBe("stale");
+    const task = (await queue.claim("compatible", {
+      handlerVersions: { legacy: handlerVersion },
+    }))!;
+    await expect(queue.receiveSignal(task, "wrong", "review", "first")).rejects.toBeInstanceOf(
+      SignalWaitLeaseLostError,
+    );
+    await expect(queue.receiveSignal(task, "compatible", "review", "first")).rejects.toBeInstanceOf(
+      SignalReceiveConflictError,
+    );
+    expect(
+      (await pool.query("SELECT FROM workhorse.task_signal_inbox WHERE task_id=$1", [id])).rowCount,
+    ).toBe(0);
+    await expect(queue.waitForSignal(task, "compatible", "review")).resolves.toMatchObject({
+      status: "waiting",
+    });
+    await expect(post(id, "first")).resolves.toBe("stale");
+    expect((await queue.sendSignal(id, "review", 1, request)).status).toBe("delivered");
+  });
+
+  it("fails an unpinned receive on the first attempt instead of losing the lease", async () => {
+    const id = await queue.enqueue("old", {}, { maxAttempts: 3 });
+    const worker = new Worker(queue).handleVersioned("old", handlerVersion, (_, context) =>
+      context.receiveSignal("review", "first"),
+    );
+    expect(await worker.runOnce()).toBe(true);
+    await expect(admin.getTask(id)).resolves.toMatchObject({
+      state: "failed",
+      currentAttempt: 1,
+      error: { name: "SignalReceiveConflictError" },
+    });
+  });
+
+  it("checks the exact route before admission, duplicate detection and wake", async () => {
+    const version = "Café";
+    const id = await queue.enqueue("routed", {}, { handlerVersion: version });
+    const sendVersion = (expected: string, key = "early") =>
+      queue.sendInboxSignal(id, "review", key, { ...request, idempotencyKey: key }, expected);
+    await expect(
+      pool.query(
+        "SELECT * FROM workhorse.send_inbox_signal_v1($1,'review','1','key','sender',NULL)",
+        [id],
+      ),
+    ).rejects.toThrow(/expected handler version/);
+    for (const wrong of ["café", "Cafe\u0301", "Café "])
+      expect(await sendVersion(wrong)).toBe("stale");
+    const rows = () =>
+      pool.query(
+        "SELECT receive_id, payload FROM workhorse.task_signal_inbox WHERE task_id=$1 ORDER BY position",
+        [id],
+      );
+    expect((await rows()).rows).toEqual([]);
+    expect(await sendVersion(version)).toBe("accepted");
+    expect(await sendVersion("café")).toBe("stale");
+    expect(await sendVersion(version)).toBe("duplicate");
+    const legacy = () =>
+      pool.query("SELECT task_id FROM workhorse.claim_many_v2('default','old',1,30000,'{routed}')");
+    expect((await legacy()).rows).toEqual([]);
+    const claim = (worker: string, route: string) =>
+      queue.claim(worker, { handlerVersions: { routed: route } });
+    expect(await claim("other", "café")).toBeNull();
+    const first = (await claim("first", version))!;
+    await expect(queue.receiveSignal(first, "other", "review", "a")).rejects.toBeInstanceOf(
+      SignalWaitLeaseLostError,
+    );
+    expect(await queue.receiveSignal(first, "first", "review", "a")).toMatchObject({
+      payload: "early",
+    });
+    await queue.receiveSignal(first, "first", "review", "b");
+    await expect(queue.receiveSignal(first, "first", "review", "b")).rejects.toBeInstanceOf(
+      SignalWaitConflictError,
+    );
+    expect(await sendVersion("café", "late")).toBe("stale");
+    expect(
+      (
+        await pool.query(
+          "SELECT state, (SELECT count(*)::integer FROM workhorse.task_event WHERE task_id=$1 AND event_type='signal_received') AS received FROM workhorse.task_runtime WHERE task_id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ state: "scheduled", received: 1 }]);
+    expect((await rows()).rows).toEqual([
+      { receive_id: "a", payload: "early" },
+      { receive_id: "b", payload: null },
+    ]);
+    expect(await claim("second", version)).toBeNull();
+    expect(await sendVersion(version, "late")).toBe("accepted");
+    expect((await legacy()).rows).toEqual([]);
+    expect(await claim("other", "café")).toBeNull();
+    const resumed = (await claim("second", version))!;
+    await expect(queue.receiveSignal(first, "first", "review", "a")).rejects.toBeInstanceOf(
+      SignalWaitLeaseLostError,
+    );
+    expect(await queue.receiveSignal(resumed, "second", "review", "a")).toMatchObject({
+      payload: "early",
+    });
+    expect(await queue.receiveSignal(resumed, "second", "review", "b")).toMatchObject({
+      payload: "late",
+    });
+  });
+
+  it("rolls back admission and the idempotency key with the caller's transaction", async () => {
+    const id = await queue.enqueue("transactional-inbox", {}, { handlerVersion });
+    const client = await pool.connect();
+    try {
+      await client.query("CREATE TEMP TABLE caller_receipt (task_id uuid PRIMARY KEY)");
+      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await client.query("INSERT INTO caller_receipt VALUES ($1)", [id]);
+      const tx = queue.forDatabase(client);
+      expect(await tx.sendInboxSignal(id, "review", 1, request, "inbox-v1")).toBe("accepted");
+      expect(
+        (
+          await client.query(
+            "SELECT FROM workhorse.task_signal_inbox JOIN caller_receipt USING (task_id) WHERE task_id=$1",
+            [id],
+          )
+        ).rowCount,
+      ).toBe(1);
+      await client.query("ROLLBACK");
+      expect((await client.query("SELECT FROM caller_receipt")).rowCount).toBe(0);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release(true);
+    }
+    expect(await queue.sendInboxSignal(id, "review", 2, request, "inbox-v1")).toBe("accepted");
+  });
+
+  it("rolls back a wake, its assignment and the send event together", async () => {
+    const id = await queue.enqueue("rollback-wake", {}, { handlerVersion });
+    const owner = (await queue.claim("worker", {
+      handlerVersions: { "rollback-wake": handlerVersion },
+    }))!;
+    await queue.receiveSignal(owner, "worker", "review", "first");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const sent = await client.query(
+        "SELECT status FROM workhorse.send_inbox_signal_v1($1,'review','1','one','reviewer','inbox-v1')",
+        [id],
+      );
+      expect(sent.rows).toEqual([{ status: "accepted" }]);
+      expect(
+        (await client.query("SELECT state FROM workhorse.task_runtime WHERE task_id=$1", [id]))
+          .rows,
+      ).toEqual([{ state: "ready" }]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    expect(
+      (
+        await pool.query(
+          `SELECT state, wait_name, sent_at, consumed_at,
+        EXISTS (SELECT FROM workhorse.task_event WHERE task_id=$1 AND event_type='signal_received') AS received
+        FROM workhorse.task_runtime JOIN workhorse.task_signal_inbox USING(task_id) WHERE task_id=$1`,
+          [id],
+        )
+      ).rows,
+    ).toEqual([
+      { state: "scheduled", wait_name: "first", sent_at: null, consumed_at: null, received: false },
+    ]);
+    expect(await post(id, "one")).toBe("accepted");
+  });
+
+  it("refuses a fixed snapshot for admission and assignment", async () => {
+    const id = await queue.enqueue("isolation", {}, { handlerVersion });
+    const task = (await queue.claim("worker", { handlerVersions: { isolation: handlerVersion } }))!;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      await expect(
+        client.query(
+          "SELECT * FROM workhorse.send_inbox_signal_v1($1,'review','1','key','sender','inbox-v1')",
+          [id],
+        ),
+      ).rejects.toMatchObject({ code: "0A000" });
+      await client.query("ROLLBACK");
+      await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+      await expect(
+        client.query("SELECT * FROM workhorse.receive_signal_v1($1,'worker',$2,'review','first')", [
+          id,
+          task.fenceToken,
+        ]),
+      ).rejects.toMatchObject({ code: "0A000" });
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("records an inbox delivery with an attempt only while that attempt is open", async () => {
+    const id = await queue.enqueue("history", {}, { handlerVersion, maxAttempts: 2 });
+    const claim = () => queue.claim("worker", { handlerVersions: { history: handlerVersion } });
+    const sendAt = async (stage: string) => expect(await post(id, stage, stage)).toBe("accepted");
+    await sendAt("before-claim");
+    const first = (await claim())!;
+    await sendAt("active");
+    expect(await queue.receiveSignal(first, "worker", "wake", "answer")).toMatchObject({
+      status: "waiting",
+    });
+    await sendAt("suspended");
+    await sendAt("wake");
+    await sendAt("ready-to-resume");
+    const resumed = (await claim())!;
+    expect(resumed.attempt).toBe(1);
+    expect(await queue.fail(resumed, "worker", new Error("retry"), 0)).toBe("ready");
+    await sendAt("before-retry");
+    expect((await claim())?.attempt).toBe(2);
+    await sendAt("retried");
+
+    const timeline = await admin.getTaskTimeline(id);
+    expect(
+      timeline.items.filter(
+        (item) => item.kind === "event" && item.eventType === "signal_received",
+      ),
+    ).toMatchObject([
+      { attempt: 2, details: { name: "retried" } },
+      { attempt: null, details: { name: "before-retry" } },
+      { attempt: 1, details: { name: "ready-to-resume" } },
+      { attempt: 1, details: { name: "wake", receive_id: "answer" } },
+      { attempt: 1, details: { name: "suspended" } },
+      { attempt: 1, details: { name: "active" } },
+      { attempt: null, details: { name: "before-claim" } },
+    ]);
+  });
+
+  it("sees a committed send after acquiring the runtime lock", async () => {
+    const id = await queue.enqueue("inbox-lock", {}, { handlerVersion });
+    const task = (await queue.claim("worker", {
+      handlerVersions: { "inbox-lock": handlerVersion },
+    }))!;
+    expect(task.id).toBe(id);
+    const sender = await pool.connect();
+    const reader = await pool.connect();
+    try {
+      const pid = (await reader.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await sender.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await reader.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await reader.query("SET LOCAL statement_timeout = '5s'");
+      expect(
+        await queue.forDatabase(sender).sendInboxSignal(id, "review", 1, request, handlerVersion),
+      ).toBe("accepted");
+      const [received, committed] = await Promise.allSettled([
+        reader.query("SELECT * FROM workhorse.receive_signal_v1($1,'worker',$2,'review','first')", [
+          id,
+          task.fenceToken,
+        ]),
+        waitForLock(pid).then(async () => {
+          const blockers = await sender.query(
+            "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked",
+            [pid],
+          );
+          expect(blockers.rows).toEqual([{ blocked: true }]);
+          await sender.query("COMMIT");
+        }),
+      ]);
+      if (committed.status === "rejected") throw committed.reason;
+      if (received.status === "rejected") throw received.reason;
+      expect(received.value.rows).toEqual([{ status: "delivered", payload: 1 }]);
+      await reader.query("COMMIT");
+    } finally {
+      await sender.query("ROLLBACK");
+      await reader.query("ROLLBACK");
+      sender.release();
+      reader.release();
+    }
+    const result = await pool.query(
+      `SELECT state, wait_name, receive_id, consumed_at IS NOT NULL AS assigned,
+              EXISTS (SELECT FROM workhorse.task_event WHERE task_id=$1 AND event_type='signal_waiting') AS suspended
+         FROM workhorse.task_runtime JOIN workhorse.task_signal_inbox USING (task_id) WHERE task_id=$1`,
+      [id],
+    );
+    expect(result.rows).toEqual([
+      { state: "active", wait_name: null, receive_id: "first", assigned: true, suspended: false },
+    ]);
+  });
+
+  it("orders distinct sends, scopes keys by mailbox and preserves the first actor", async () => {
+    const id = await queue.enqueue("inbox", {}, { handlerVersion });
+    expect((await queue.sendSignal(id, "review", null, request)).status).toBe("not_waiting");
+    expect(await Promise.all([post(id, "one"), post(id, "one")])).toEqual(
+      expect.arrayContaining(["accepted", "duplicate"]),
+    );
+    await expect(post(id, "two")).resolves.toBe("accepted");
+    await expect(post(id, "one", "other")).resolves.toBe("accepted");
+    await expect(
+      queue.sendInboxSignal(
+        id,
+        "review",
+        { key: "one" },
+        { idempotencyKey: "one", requestedBy: "other" },
+        "inbox-v1",
+      ),
+    ).rejects.toBeInstanceOf(SignalIdempotencyConflictError);
+    const task = (await queue.claim("worker", { handlerVersions: { inbox: handlerVersion } }))!;
+    await expect(queue.waitForSignal(task, "worker", "review")).rejects.toBeInstanceOf(
+      SignalWaitConflictError,
+    );
+    const read = (key: string) => queue.receiveSignal(task, "worker", "review", key);
+    expect(await Promise.all([read("a"), read("a")])).toEqual(
+      Array.from({ length: 2 }, () => ({ status: "delivered", payload: { key: "one" } })),
+    );
+    await expect(queue.receiveSignal(task, "worker", "other", "a")).rejects.toBeInstanceOf(
+      SignalReceiveConflictError,
+    );
+    await expect(read("b")).resolves.toEqual({ status: "delivered", payload: { key: "two" } });
+    const events = await pool.query(
+      `SELECT details FROM workhorse.task_event WHERE task_id = $1 AND event_type = 'signal_replayed'`,
+      [id],
+    );
+    expect(events.rows).toEqual([{ details: { mode: "inbox", name: "review", receive_id: "a" } }]);
+    const { rows } = await pool.query(
+      "SELECT requested_by, receive_id FROM workhorse.task_signal_inbox WHERE task_id = $1 ORDER BY position",
+      [id],
+    );
+    expect(rows).toEqual(
+      ["a", "b", null].map((receive_id) => ({ requested_by: "reviewer", receive_id })),
+    );
+  });
+
+  it("serializes the first inbox send against a legacy wait for the same name", async () => {
+    const id = await queue.enqueue("modes", {}, { handlerVersion });
+    const task = (await queue.claim("worker", { handlerVersions: { modes: handlerVersion } }))!;
+    const [sent, wait] = await Promise.all([
+      post(id, "first"),
+      queue.waitForSignal(task, "worker", "review").catch((error: unknown) => {
+        if (!(error instanceof SignalWaitConflictError)) throw error;
+        return { status: "conflict" };
+      }),
+    ]);
+    expect([
+      ["accepted", "conflict"],
+      ["stale", "waiting"],
+    ]).toContainEqual([sent, wait.status]);
+    expect((await queue.sendSignal(id, "review", null, request)).status).toBe(
+      sent === "accepted" ? "not_waiting" : "delivered",
+    );
+  });
+
+  it("keeps the legacy retry policy for a wait on an inbox name", async () => {
+    const id = await queue.enqueue("legacy-retry", {}, { handlerVersion, maxAttempts: 2 });
+    expect(await post(id, "first")).toBe("accepted");
+    const worker = new Worker(queue, { retryDelayMs: 0 }).handleVersioned(
+      "legacy-retry",
+      handlerVersion,
+      async (_, context) => context.waitForSignal("review"),
+    );
+    await worker.runOnce();
+    await expect(admin.getTask(id)).resolves.toMatchObject({ state: "ready", currentAttempt: 2 });
+    await worker.runOnce();
+    await expect(admin.getTask(id)).resolves.toMatchObject({
+      state: "failed",
+      currentAttempt: 2,
+      error: {
+        name: "SignalWaitConflictError",
+        message: expect.stringContaining("already waiting for delivery"),
+      },
+    });
+  });
+
+  it("suspends on the empty mailbox when the handler catches an overlapping conflict", async () => {
+    const id = await queue.enqueue("overlap", {}, { handlerVersion });
+    let conflict: unknown;
+    const worker = new Worker(queue).handleVersioned(
+      "overlap",
+      handlerVersion,
+      async (_, context) => {
+        const first = context.receiveSignal("a", "r");
+        await context.receiveSignal("b", "r").catch((error: unknown) => {
+          conflict = error;
+        });
+        return first;
+      },
+    );
+    await worker.runOnce();
+    expect(conflict).toBeInstanceOf(SignalReceiveConflictError);
+    const pending = await pool.query(
+      `SELECT state, mailbox, receive_id FROM workhorse.task_runtime
+         JOIN workhorse.task_signal_inbox USING (task_id) WHERE task_id=$1 AND sent_at IS NULL`,
+      [id],
+    );
+    expect(pending.rows).toEqual([{ state: "scheduled", mailbox: "a", receive_id: "r" }]);
+  });
+
+  it("shares overlapping reads by ID and rejects a different mailbox before issuing SQL", async () => {
+    const id = await queue.enqueue("overlap", {}, { handlerVersion });
+    await post(id, "one");
+    const worker = new Worker(queue).handleVersioned(
+      "overlap",
+      handlerVersion,
+      async (_, context) => {
+        const first = context.receiveSignal("review", "same");
+        const second = context.receiveSignal("review", "same");
+        await expect(context.receiveSignal("other", "same")).rejects.toBeInstanceOf(
+          SignalReceiveConflictError,
+        );
+        return Promise.all([first, second]);
+      },
+    );
+    await worker.runOnce();
+    await expect(admin.getTask(id)).resolves.toMatchObject({
+      state: "succeeded",
+      result: [{ key: "one" }, { key: "one" }],
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT FROM workhorse.task_event WHERE task_id=$1 AND event_type='signal_replayed'",
+          [id],
+        )
+      ).rowCount,
+    ).toBe(0);
+  });
+
+  it("does not count an inbox receive as a timer with the same name", async () => {
+    await queue.enqueue("timer", {}, { handlerVersion });
+    const task = (await queue.claim("worker", { handlerVersions: { timer: handlerVersion } }))!;
+    await queue.scheduleWait(task, "worker", "first", { wakeAt: new Date(0) });
+    await queue.receiveSignal(task, "worker", "review", "first");
+    await expect(queue.health()).resolves.toMatchObject({
+      sleepingTasks: 0,
+      externalWaits: { pendingSignals: 1 },
+    });
+    const pages = await pool.query(`
+      SELECT workhorse.dashboard_tasks_v1('{}')->'tasks'->0 AS task
+      UNION ALL
+      SELECT workhorse.dashboard_tasks_cursor_v1('{}')->'tasks'->0 AS task`);
+    for (const { task: item } of pages.rows) {
+      expect(item).toMatchObject({ id: task.id, wakeAt: null, wait: null, signalWait: null });
+    }
+    const filtered = await pool.query(`
+      SELECT workhorse.dashboard_tasks_v1('{"filter":"waiting"}')->'tasks' AS tasks
+      UNION ALL
+      SELECT workhorse.dashboard_tasks_cursor_v1('{"filter":"waiting"}')->'tasks' AS tasks`);
+    expect(filtered.rows).toEqual([{ tasks: [] }, { tasks: [] }]);
+  });
+
+  it("keeps the reservation through promotion and run now until the matching send", async () => {
+    const id = await queue.enqueue("reserved", {}, { handlerVersion });
+    const claim = () => queue.claim("worker", { handlerVersions: { reserved: handlerVersion } });
+    const first = (await claim())!;
+    await queue.receiveSignal(first, "worker", "review", "answer");
+    expect(await post(id, "unrelated", "other")).toBe("accepted");
+    expect((await pool.query("SELECT workhorse.promote_v1() AS promoted")).rows).toEqual([
+      { promoted: 0 },
+    ]);
+    expect(await admin.runTaskNow(id, adminAudit())).toMatchObject({
+      status: "waiting",
+      state: "scheduled",
+    });
+    expect(await claim()).toBeNull();
+    expect(await post(id, "matching")).toBe("accepted");
+    const resumed = (await claim())!;
+    expect(await queue.receiveSignal(resumed, "worker", "review", "answer")).toEqual({
+      status: "delivered",
+      payload: { key: "matching" },
+    });
+    expect(await queue.receiveSignal(resumed, "worker", "review", "next")).toMatchObject({
+      status: "waiting",
+    });
+  });
+
+  it("keeps permit diagnostics and attributes a later inbox wait with the same marker", async () => {
+    await queue.syncBudgets("accounts", [
+      { name: "provider", rate: { limit: 1, intervalMs: 60_000, burst: 2 } },
+    ]);
+    const id = await queue.enqueue(
+      "permit-inbox",
+      {},
+      { handlerVersion, budget: "own", budgetCost: 2 },
+    );
+    const task = (await queue.claim("permit-owner", {
+      handlerVersions: { "permit-inbox": handlerVersion },
+    }))!;
+    expect(
+      (
+        await pool.query(
+          "SELECT details FROM workhorse.task_event WHERE task_id=$1 AND event_type='claimed'",
+          [id],
+        )
+      ).rows[0].details,
+    ).toMatchObject({ claim_budget: { name: "own", cost: 2 } });
+    const marker = `permit:${task.fenceToken}`;
+    await pool.query("SELECT * FROM workhorse.cooldown_v1($1,'permit-owner',$2,'provider',60000)", [
+      id,
+      task.fenceToken,
+    ]);
+    expect(
+      (
+        await pool.query(
+          "SELECT status FROM workhorse.checkpoint_permit_v1($1,'permit-owner',$2,'write',NULL,'provider',2,true)",
+          [id, task.fenceToken],
+        )
+      ).rows,
+    ).toEqual([{ status: "scheduled" }]);
+    expect(await post(id, "early", marker)).toBe("accepted");
+    expect(
+      (
+        await pool.query(
+          `SELECT runtime.wait_name, runtime.budget_cost, permit.worker_id, permit.cost
+      FROM workhorse.dashboard_checkpoint_permit_v1 permit JOIN workhorse.task_runtime runtime USING (task_id)
+      WHERE runtime.task_id=$1 AND runtime.run_at=permit.wake_at`,
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ wait_name: marker, budget_cost: 2, worker_id: "permit-owner", cost: 2 }]);
+    await expect(queue.health()).resolves.toMatchObject({ externalWaits: { pendingSignals: 0 } });
+    await pool.query("UPDATE workhorse.task_runtime SET run_at=now() WHERE task_id=$1", [id]);
+    expect(await queue.promote()).toBe(1);
+    const resumed = (await queue.claim("inbox-owner", {
+      handlerVersions: { "permit-inbox": handlerVersion },
+    }))!;
+    await expect(
+      queue.receiveSignal(resumed, "inbox-owner", marker, "early"),
+    ).resolves.toMatchObject({ payload: { key: "early" } });
+    await queue.receiveSignal(resumed, "inbox-owner", "review", marker);
+    expect(
+      (
+        await pool.query("SELECT FROM workhorse.dashboard_checkpoint_permit_v1 WHERE task_id=$1", [
+          id,
+        ])
+      ).rowCount,
+    ).toBe(0);
+    await expect(queue.health()).resolves.toMatchObject({ externalWaits: { pendingSignals: 1 } });
+    await queue.cancel(id);
+    expect(
+      (
+        await pool.query(
+          "SELECT worker_id, outcome FROM workhorse.attempt_history WHERE task_id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ worker_id: "inbox-owner", outcome: "canceled" }]);
+  });
+
+  it("assigns each buffered signal once when two receive IDs race", async () => {
+    const id = await queue.enqueue("race-buffer", {}, { handlerVersion });
+    await post(id, "one");
+    await post(id, "two");
+    const task = (await queue.claim("worker", {
+      handlerVersions: { "race-buffer": handlerVersion },
+    }))!;
+    const read = (key: string) => queue.receiveSignal(task, "worker", "review", key);
+    const results = await Promise.all([read("a"), read("b")]);
+    expect(results.map((result) => result.payload)).toEqual(
+      expect.arrayContaining([{ key: "one" }, { key: "two" }]),
+    );
+    expect(await Promise.all([read("b"), read("a")])).toEqual([results[1], results[0]]);
+  });
+
+  it("reserves one empty receive and fences the concurrent loser", async () => {
+    const id = await queue.enqueue("two-receives", {}, { handlerVersion });
+    const task = (await queue.claim("worker", {
+      handlerVersions: { "two-receives": handlerVersion },
+    }))!;
+    const results = await Promise.allSettled(
+      ["first", "second"].map((key) => queue.receiveSignal(task, "worker", "review", key)),
+    );
+    expect(results).toEqual(
+      expect.arrayContaining([
+        { status: "fulfilled", value: { status: "waiting", payload: null } },
+        { status: "rejected", reason: expect.any(SignalWaitLeaseLostError) },
+      ]),
+    );
+    const winner = results[0]!.status === "fulfilled" ? "first" : "second";
+    await expect(queue.receiveSignal(task, "worker", "review", winner)).rejects.toBeInstanceOf(
+      SignalWaitConflictError,
+    );
+    const unread = async () =>
+      (
+        await pool.query(
+          `SELECT payload FROM workhorse.task_signal_inbox WHERE task_id = $1 AND sent_at IS NOT NULL AND receive_id IS NULL`,
+          [id],
+        )
+      ).rows;
+    expect(await unread()).toEqual([]);
+    await expect(post(id, "one")).resolves.toBe("accepted");
+    expect(await unread()).toEqual([]);
+    await expect(post(id, "two")).resolves.toBe("accepted");
+    expect(await unread()).toEqual([{ payload: { key: "two" } }]);
+    const resumed = (await queue.claim("next", {
+      handlerVersions: { "two-receives": handlerVersion },
+    }))!;
+    await expect(queue.receiveSignal(resumed, "next", "review", winner)).resolves.toEqual({
+      status: "delivered",
+      payload: { key: "one" },
+    });
+  });
+
+  it("binds a waiting receive only once and replays it after retry", async () => {
+    const deadline = new Date(Date.now() + 3_600_000);
+    const id = await queue.enqueue("retry-inbox", {}, { handlerVersion, maxAttempts: 2, deadline });
+    const worker = new Worker(queue, { retryDelayMs: 0 }).handleVersioned(
+      "retry-inbox",
+      handlerVersion,
+      async (_, context) => {
+        const first = await context.receiveSignal("review", "first", { timeoutMs: 60_000 });
+        if (context.task.attempt === 1) throw new Error("retry after receive");
+        return [first, await context.receiveSignal("review", "second")];
+      },
+    );
+    await worker.runOnce();
+    await expect(queue.health()).resolves.toMatchObject({
+      externalWaits: { pendingSignals: 1 },
+      sleepingTasks: 0,
+    });
+    expect((await queue.sendSignal(id, "first", null, request)).status).toBe("not_waiting");
+    expect(await post(id, "one", "unrelated")).toBe("accepted");
+    expect(await worker.runOnce()).toBe(false);
+    expect(await Promise.all([post(id, "one"), post(id, "two")])).toEqual(["accepted", "accepted"]);
+    expect(
+      (await pool.query("SELECT deadline_at FROM workhorse.task_runtime WHERE task_id=$1", [id]))
+        .rows[0].deadline_at,
+    ).toEqual(deadline);
+    const { rows } = await pool.query(
+      "SELECT payload FROM workhorse.task_signal_inbox WHERE task_id=$1 AND mailbox='review' ORDER BY position",
+      [id],
+    );
+    await worker.runOnce();
+    await worker.runOnce();
+    await expect(admin.getTask(id)).resolves.toMatchObject({
+      state: "succeeded",
+      currentAttempt: 2,
+      result: rows.map((row) => row.payload),
+    });
+    await expect(post(id, "one")).resolves.toBe("stale");
+  });
+
+  it("retains the waiting worker on timeout and excludes a late sender before cleanup", async () => {
+    const id = await queue.enqueue("timeout", {}, { handlerVersion });
+    expect(await post(id, "early", "other")).toBe("accepted");
+    const task = (await queue.claim("worker", { handlerVersions: { timeout: handlerVersion } }))!;
+    await queue.receiveSignal(task, "worker", "review", "first", { timeoutMs: 5 });
+    await waitForDatabaseCondition(async () => (await queue.health()).externalWaits.overdue === 1);
+    await expect(post(id, "early", "other")).resolves.toBe("stale");
+    await expect(post(id, "late")).resolves.toBe("stale");
+    await queue.tick();
+    await expect(admin.getTask(id)).resolves.toMatchObject({
+      state: "failed",
+      error: { name: "DeadlineExceeded" },
+    });
+    expect(
+      (
+        await pool.query(
+          "SELECT worker_id, outcome FROM workhorse.attempt_history WHERE task_id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ worker_id: "worker", outcome: "deadline_exceeded" }]);
+    const redrive = await admin.redrive(id, { actor: "test", reason: "new task", requestId: id });
+    expect(redrive.status).toBe("redriven");
+    expect(
+      (
+        await pool.query("SELECT 1 FROM workhorse.task_signal_inbox WHERE task_id=$1", [
+          redrive.targetTaskId,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
+
+  it("serializes cancellation with delivery and removes the inbox only with the task", async () => {
+    const id = await queue.enqueue("cancel-inbox", {}, { handlerVersion });
+    const task = (await queue.claim("worker", {
+      handlerVersions: { "cancel-inbox": handlerVersion },
+    }))!;
+    await queue.receiveSignal(task, "worker", "review", "first");
+    const [canceled, sent] = await Promise.all([queue.cancel(id), post(id, "cancel")]);
+    expect(canceled.status).toBe("canceled");
+    expect(["accepted", "stale"]).toContain(sent);
+    expect(
+      (
+        await pool.query(
+          "SELECT worker_id, outcome FROM workhorse.attempt_history WHERE task_id=$1",
+          [id],
+        )
+      ).rows,
+    ).toEqual([{ worker_id: "worker", outcome: "canceled" }]);
+    const count = async () =>
+      (await pool.query("SELECT 1 FROM workhorse.task_signal_inbox WHERE task_id=$1", [id]))
+        .rowCount;
+    expect(await count()).toBe(1);
+    await pool.query("SELECT workhorse.prune_terminal_tasks_v1(now(),now(),now(),10)");
+    expect(await count()).toBe(1);
+    await pool.query("DELETE FROM workhorse.task_event WHERE task_id=$1", [id]);
+    await pool.query("DELETE FROM workhorse.attempt_history WHERE task_id=$1", [id]);
+    await pool.query("SELECT workhorse.prune_terminal_tasks_v1(now(),now(),now(),10)");
+    expect(await count()).toBe(0);
+    await expect(post(id, "late")).resolves.toBe("not_found");
+  });
+
+  it("rejects a receive that loses its fence while it waits for the runtime lock", async () => {
+    const id = await queue.enqueue("race", {}, { handlerVersion });
+    const task = (await queue.claim("worker", { handlerVersions: { race: handlerVersion } }))!;
+    await post(id, "one");
+    const owner = await pool.connect();
+    const reader = await pool.connect();
+    try {
+      const pid = (await reader.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await owner.query("BEGIN");
+      await owner.query("SELECT FROM workhorse.task_runtime WHERE task_id = $1 FOR UPDATE", [id]);
+      const pending = reader.query(
+        "SELECT status FROM workhorse.receive_signal_v1($1,'worker',$2,'review','first')",
+        [id, task.fenceToken],
+      );
+      await waitForLock(pid);
+      await owner.query("SELECT * FROM workhorse.cancel_v1($1)", [id]);
+      await owner.query("COMMIT");
+      expect((await pending).rows).toEqual([{ status: "stale" }]);
+    } finally {
+      await owner.query("ROLLBACK");
+      owner.release();
+      reader.release();
+    }
+    expect(
+      (
+        await pool.query("SELECT receive_id FROM workhorse.task_signal_inbox WHERE task_id=$1", [
+          id,
+        ])
+      ).rows,
+    ).toEqual([{ receive_id: null }]);
+    await expect(post(id, "late")).resolves.toBe("stale");
+    await expect(post(id, "one")).resolves.toBe("duplicate");
+  });
+
+  it("reserves the last slot for a pending receive and keeps consumed slots", async () => {
+    const id = await queue.enqueue("capacity", {}, { handlerVersion });
+    await pool.query(
+      `INSERT INTO workhorse.task_signal_inbox(task_id,mailbox,idempotency_key_hash,payload,requested_by,sent_at)
+      SELECT $1,'other',workhorse.idempotency_key_hash_v1('fixture', number::text),'null','fixture',now() FROM generate_series(1,999) number`,
+      [id],
+    );
+    const task = (await queue.claim("worker", { handlerVersions: { capacity: handlerVersion } }))!;
+    await queue.receiveSignal(task, "worker", "review", "first");
+    await expect(post(id, "overflow", "other")).resolves.toBe("limit_exceeded");
+    await expect(post(id, "last")).resolves.toBe("accepted");
+    await expect(post(id, "last")).resolves.toBe("duplicate");
+    const resumed = (await queue.claim("next", { handlerVersions: { capacity: handlerVersion } }))!;
+    await expect(queue.receiveSignal(resumed, "next", "review", "first")).resolves.toMatchObject({
+      status: "delivered",
+    });
+    await expect(queue.receiveSignal(resumed, "next", "review", "second")).rejects.toBeInstanceOf(
+      SignalWaitLimitExceededError,
+    );
+    expect(await queue.complete(resumed, "next", null)).toBe(true);
+    await pool.query("DELETE FROM workhorse.task_event WHERE task_id=$1", [id]);
+    await pool.query("DELETE FROM workhorse.attempt_history WHERE task_id=$1", [id]);
+    await pool.query("SELECT workhorse.prune_terminal_tasks_v1(now(),now(),now(),10)");
+    expect(
+      (await pool.query("SELECT FROM workhorse.task_signal_inbox WHERE task_id=$1", [id])).rowCount,
+    ).toBe(0);
+  });
+
+  it("refuses fast tasks and invalid or oversized requests", async () => {
+    await admin.setQueueTier("fast-inbox", "fast", adminAudit("fast tier"));
+    const id = await queue.enqueue("fast", {}, { handlerVersion, queue: "fast-inbox" });
+    await expect(post(id, "fast")).resolves.toBe("stale");
+    const fast = (await queue.claim("fast", {
+      queue: "fast-inbox",
+      handlerVersions: { fast: handlerVersion },
+    }))!;
+    expect(
+      (
+        await pool.query(
+          "SELECT status FROM workhorse.receive_signal_v1($1,'fast',$2,'review','first')",
+          [id, fast.fenceToken],
+        )
+      ).rows,
+    ).toEqual([{ status: "stale" }]);
+    expect(
+      (await pool.query("SELECT FROM workhorse.task_signal_inbox WHERE task_id=$1", [id])).rowCount,
+    ).toBe(0);
+    for (const version of ["", "v\0", "\ud800", "🔔".repeat(65)]) {
+      await expect(queue.sendInboxSignal(id, "review", null, request, version)).rejects.toThrow(
+        /256/,
+      );
+    }
+    await expect(
+      queue.sendInboxSignal(id, "review", "x".repeat(65_535), request, "inbox-v1"),
+    ).rejects.toThrow(/65536/);
+    await expect(post(id, "key", " padded")).rejects.toThrow(/whitespace/);
+  });
+});
 
 describe("a signal to a terminal task that has no wait", () => {
   it("answers stale and writes no event, while v1 keeps not_waiting", async () => {

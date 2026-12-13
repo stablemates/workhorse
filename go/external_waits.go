@@ -41,6 +41,16 @@ const (
 	SignalNotFound         SignalDeliveryStatus = externalNotFoundValue
 )
 
+type InboxSignalStatus string
+
+const (
+	InboxSignalAccepted      InboxSignalStatus = inboxAcceptedValue
+	InboxSignalDuplicate     InboxSignalStatus = externalDuplicateValue
+	InboxSignalStale         InboxSignalStatus = durableStaleValue
+	InboxSignalNotFound      InboxSignalStatus = externalNotFoundValue
+	InboxSignalLimitExceeded InboxSignalStatus = durableLimitExceededValue
+)
+
 // SignalDeliveryResult contains the accepted or retained signal delivery.
 type SignalDeliveryResult struct {
 	Status      SignalDeliveryStatus
@@ -93,6 +103,15 @@ type SignalWaitConflictError struct {
 
 func (err *SignalWaitConflictError) Error() string {
 	return fmt.Sprintf(signalWaitConflictErrorFormat, err.WaitName, err.TaskID)
+}
+
+type SignalReceiveConflictError struct {
+	TaskID    string
+	ReceiveID string
+}
+
+func (err *SignalReceiveConflictError) Error() string {
+	return fmt.Sprintf(signalReceiveConflictErrorFormat, err.ReceiveID, err.TaskID)
 }
 
 // SignalWaitLimitExceededError identifies a task that owns the supported number of signal waits.
@@ -175,8 +194,26 @@ type humanWaitCall struct {
 	context string
 }
 
+type signalCallKey struct {
+	waitName  string
+	receiveID string
+}
+
+type signalWaitCall struct {
+	externalWaitCall
+	name string
+}
+
 // WaitForSignal suspends the task until a named signal is delivered, then returns its JSON payload.
 func (handler *HandlerContext) WaitForSignal(name string, options ...ExternalWaitOptions) (any, error) {
+	return handler.signalWait(name, signalCallKey{waitName: name}, options)
+}
+
+func (handler *HandlerContext) ReceiveSignal(name, receiveID string, options ...ExternalWaitOptions) (any, error) {
+	return handler.signalWait(name, signalCallKey{receiveID: receiveID}, options)
+}
+
+func (handler *HandlerContext) signalWait(name string, key signalCallKey, options []ExternalWaitOptions) (any, error) {
 	if err := handler.rejectOnFastTier(fastTierSignalWaitsFeature); err != nil {
 		return nil, err
 	}
@@ -184,11 +221,20 @@ func (handler *HandlerContext) WaitForSignal(name string, options ...ExternalWai
 	if err != nil {
 		return nil, err
 	}
+	if key.waitName == emptyString {
+		if err := validateExternalWaitName(key.receiveID, signalReceiveLabelValue); err != nil {
+			return nil, err
+		}
+	}
 	handler.signal.Lock()
 	if handler.signals == nil {
-		handler.signals = make(map[string]*externalWaitCall)
+		handler.signals = make(map[signalCallKey]*signalWaitCall)
 	}
-	if pending := handler.signals[name]; pending != nil {
+	if pending := handler.signals[key]; pending != nil {
+		if pending.name != name {
+			handler.signal.Unlock()
+			return nil, &SignalReceiveConflictError{TaskID: handler.Task.ID, ReceiveID: key.receiveID}
+		}
 		pending.joiners++
 		handler.signal.Unlock()
 		select {
@@ -198,8 +244,8 @@ func (handler *HandlerContext) WaitForSignal(name string, options ...ExternalWai
 			return nil, context.Cause(handler.context)
 		}
 	}
-	pending := &externalWaitCall{done: make(chan struct{})}
-	handler.signals[name] = pending
+	pending := &signalWaitCall{externalWaitCall: externalWaitCall{done: make(chan struct{})}, name: name}
+	handler.signals[key] = pending
 	handler.signal.Unlock()
 
 	// A panic still releases every duplicate and removes the in-flight entry. The duplicates
@@ -210,16 +256,16 @@ func (handler *HandlerContext) WaitForSignal(name string, options ...ExternalWai
 			pending.value, pending.err = nil, fmt.Errorf(durableCallPanickedFormat, signalLabelValue, name)
 		}
 		handler.signal.Lock()
-		delete(handler.signals, name)
+		delete(handler.signals, key)
 		close(pending.done)
 		handler.signal.Unlock()
 	}()
-	pending.value, pending.err = handler.runSignalWait(name, timeoutMS)
+	pending.value, pending.err = handler.runSignalWait(name, key.receiveID, timeoutMS)
 	completed = true
 	return pending.value, pending.err
 }
 
-func (handler *HandlerContext) runSignalWait(name string, timeoutMS *int64) (any, error) {
+func (handler *HandlerContext) runSignalWait(name, receiveID string, timeoutMS *int64) (any, error) {
 	if err := context.Cause(handler.context); err != nil {
 		return nil, err
 	}
@@ -227,16 +273,13 @@ func (handler *HandlerContext) runSignalWait(name string, timeoutMS *int64) (any
 	if timeoutMS != nil {
 		timeoutArgument = *timeoutMS
 	}
-	rows, err := queryFencedWrite(
-		handler.context,
-		handler.executor,
-		protocolStatementRegistry[waitForSignalStatementName],
-		handler.Task.ID,
-		handler.workerID,
-		handler.Task.FenceToken,
-		name,
-		timeoutArgument,
-	)
+	statement := protocolStatementRegistry[waitForSignalStatementName]
+	arguments := []any{handler.Task.ID, handler.workerID, handler.Task.FenceToken, name}
+	if receiveID != emptyString {
+		statement = protocolStatementRegistry[receiveSignalStatementName]
+		arguments = append(arguments, receiveID)
+	}
+	rows, err := queryFencedWrite(handler.context, handler.executor, statement, append(arguments, timeoutArgument)...)
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +297,8 @@ func (handler *HandlerContext) runSignalWait(name string, timeoutMS *int64) (any
 		return nil, &SignalWaitLeaseLostError{TaskID: handler.Task.ID, WaitName: name}
 	case externalAlreadyWaitingValue:
 		return nil, &SignalWaitConflictError{TaskID: handler.Task.ID, WaitName: name}
+	case durableConflictValue:
+		return nil, &SignalReceiveConflictError{TaskID: handler.Task.ID, ReceiveID: receiveID}
 	case durableLimitExceededValue:
 		return nil, &SignalWaitLimitExceededError{TaskID: handler.Task.ID}
 	default:
@@ -374,37 +419,9 @@ func (queue *Queue) SendSignal(
 	payload any,
 	delivery ExternalWaitDelivery,
 ) (SignalDeliveryResult, error) {
-	if err := validateExternalWaitName(name, signalLabelValue); err != nil {
-		return SignalDeliveryResult{}, err
-	}
-	if err := validateExternalWaitDelivery(delivery, signalLabelValue); err != nil {
-		return SignalDeliveryResult{}, err
-	}
-	encoded, err := encodeExternalWaitValue(payload, signalPayloadLabelValue)
+	row, status, err := queue.deliverSignal(ctx, taskID, name, payload, delivery, emptyString)
 	if err != nil {
 		return SignalDeliveryResult{}, err
-	}
-	if err := queue.compatibility.Assert(ctx); err != nil {
-		return SignalDeliveryResult{}, err
-	}
-	rows, err := queue.executor.Query(
-		ctx,
-		protocolStatementRegistry[sendSignalStatementName],
-		taskID,
-		name,
-		encoded,
-		delivery.IdempotencyKey,
-		delivery.RequestedBy,
-	)
-	if err != nil {
-		return SignalDeliveryResult{}, err
-	}
-	if len(rows) != 1 {
-		return SignalDeliveryResult{}, errors.New(invalidSignalDeliveryResultMessage)
-	}
-	status, _ := rows[0][rowStatusField].(string)
-	if status == durableConflictValue {
-		return SignalDeliveryResult{}, &SignalIdempotencyConflictError{TaskID: taskID, WaitName: name}
 	}
 	result := SignalDeliveryResult{Status: SignalDeliveryStatus(status), TaskID: taskID, Name: name}
 	switch result.Status {
@@ -412,6 +429,85 @@ func (queue *Queue) SendSignal(
 	default:
 		return SignalDeliveryResult{}, fmt.Errorf(unknownSignalDeliveryStatusFormat, status)
 	}
+	queue.logSignalProcessed(ctx, taskID, name, status)
+	result.Payload, err = decodedJSON(row[rowPayloadField])
+	if err != nil {
+		return SignalDeliveryResult{}, err
+	}
+	if deliveredAt, ok := row[rowDeliveredAtField].(time.Time); ok {
+		result.DeliveredAt = &deliveredAt
+	}
+	if deliveredBy, ok := row[rowDeliveredByField].(string); ok {
+		result.DeliveredBy = deliveredBy
+	}
+	return result, nil
+}
+
+func (queue *Queue) SendInboxSignal(
+	ctx context.Context,
+	taskID string,
+	name string,
+	payload any,
+	delivery ExternalWaitDelivery,
+	expectedHandlerVersion string,
+) (InboxSignalStatus, error) {
+	if !validHandlerVersion(expectedHandlerVersion) {
+		return emptyString, errors.New(invalidHandlerVersionMessage)
+	}
+	_, status, err := queue.deliverSignal(ctx, taskID, name, payload, delivery, expectedHandlerVersion)
+	if err != nil {
+		return emptyString, err
+	}
+	switch InboxSignalStatus(status) {
+	case InboxSignalAccepted, InboxSignalDuplicate, InboxSignalStale, InboxSignalNotFound, InboxSignalLimitExceeded:
+		queue.logSignalProcessed(ctx, taskID, name, status)
+		return InboxSignalStatus(status), nil
+	default:
+		return emptyString, fmt.Errorf(unknownSignalDeliveryStatusFormat, status)
+	}
+}
+
+func (queue *Queue) deliverSignal(
+	ctx context.Context,
+	taskID, name string,
+	payload any,
+	delivery ExternalWaitDelivery,
+	expectedHandlerVersion string,
+) (Row, string, error) {
+	if err := validateExternalWaitName(name, signalLabelValue); err != nil {
+		return nil, emptyString, err
+	}
+	if err := validateExternalWaitDelivery(delivery, signalLabelValue); err != nil {
+		return nil, emptyString, err
+	}
+	encoded, err := encodeExternalWaitValue(payload, signalPayloadLabelValue)
+	if err != nil {
+		return nil, emptyString, err
+	}
+	if err := queue.compatibility.Assert(ctx); err != nil {
+		return nil, emptyString, err
+	}
+	statement := protocolStatementRegistry[sendSignalStatementName]
+	arguments := []any{taskID, name, encoded, delivery.IdempotencyKey, delivery.RequestedBy}
+	if expectedHandlerVersion != emptyString {
+		statement = protocolStatementRegistry[sendInboxSignalStatementName]
+		arguments = append(arguments, expectedHandlerVersion)
+	}
+	rows, err := queue.executor.Query(ctx, statement, arguments...)
+	if err != nil {
+		return nil, emptyString, err
+	}
+	if len(rows) != 1 {
+		return nil, emptyString, errors.New(invalidSignalDeliveryResultMessage)
+	}
+	status, _ := rows[0][rowStatusField].(string)
+	if status == durableConflictValue {
+		return nil, emptyString, &SignalIdempotencyConflictError{TaskID: taskID, WaitName: name}
+	}
+	return rows[0], status, nil
+}
+
+func (queue *Queue) logSignalProcessed(ctx context.Context, taskID, name, status string) {
 	logWorkerEvent(ctx, sdkLogger(queue.logger), slog.LevelInfo, signalProcessedEvent, signalProcessedLogMessage,
 		func() []any {
 			return []any{
@@ -420,17 +516,6 @@ func (queue *Queue) SendSignal(
 				slog.String(signalStatusAttribute, status),
 			}
 		})
-	result.Payload, err = decodedJSON(rows[0][rowPayloadField])
-	if err != nil {
-		return SignalDeliveryResult{}, err
-	}
-	if deliveredAt, ok := rows[0][rowDeliveredAtField].(time.Time); ok {
-		result.DeliveredAt = &deliveredAt
-	}
-	if deliveredBy, ok := rows[0][rowDeliveredByField].(string); ok {
-		result.DeliveredBy = deliveredBy
-	}
-	return result, nil
 }
 
 // CompleteHumanWait supplies one idempotent JSON result to a named human wait.

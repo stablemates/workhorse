@@ -101,6 +101,18 @@ RSpec.describe Stablemates::Workhorse::Queue do
       .to raise_error(W::UnexpectedStatusError)
   end
 
+  it "checks the expected handler version before sending an inbox signal" do
+    executor = FakeExecutor.new
+    queue = described_class.new(executor)
+    ["", "v\0", "é" * 129].each do |version|
+      expect {
+        queue.send_inbox_signal(task, "updates", {}, idempotency_key: "k", requested_by: "ops",
+          expected_handler_version: version)
+      }.to raise_error(ArgumentError, /handler version/)
+    end
+    expect(executor.statements).to be_empty
+  end
+
   it "measures signal payloads and human wait results as jsonb text before any statement runs" do
     # Compact JSON writes 30,000 zeros in 60,001 bytes. PostgreSQL's jsonb text puts a space after
     # each comma, so it writes the same array in 90,000 bytes, which is above the limit.

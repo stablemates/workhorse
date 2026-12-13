@@ -1089,6 +1089,75 @@ class QueueDatabaseTest {
   }
 
   @Test
+  void inboxSignalsRetainTheRequestBeforeTheTaskWaits() throws SQLException {
+    EnqueueOptions options = queueOptions(unique("inbox")).handlerVersion("inbox-v1").build();
+    UUID taskId = queue.enqueue("inbox", null, options).taskId();
+    assertEquals(
+        InboxSignalStatus.ACCEPTED,
+        queue.sendInboxSignal(taskId, "updates", 1, "key", "ops", "inbox-v1"));
+    try (Connection connection = ScratchDatabase.connect()) {
+      assertEquals(
+          InboxSignalStatus.DUPLICATE,
+          queue.sendInboxSignal(connection, taskId, "updates", 1, "key", "ops", "inbox-v1"));
+    }
+    assertThrows(
+        SignalIdempotencyConflictException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", 2, "key", "ops", "inbox-v1"));
+    assertEquals(
+        InboxSignalStatus.NOT_FOUND,
+        queue.sendInboxSignal(UUID.randomUUID(), "updates", null, "key", "ops", "inbox-v1"));
+    queue.cancel(taskId, "ops", null);
+    assertEquals(
+        InboxSignalStatus.STALE,
+        queue.sendInboxSignal(taskId, "updates", 2, "new-key", "ops", "inbox-v1"));
+  }
+
+  @Test
+  void inboxSignalsRequireAnExactHandlerVersion() throws SQLException {
+    EnqueueOptions options = queueOptions(unique("inbox")).build();
+    UUID unpinned = queue.enqueue("inbox", null, options).taskId();
+    EnqueueOptions pinned = options.toBuilder().handlerVersion("inbox-v1").build();
+    UUID mismatch = queue.enqueue("inbox", null, pinned).taskId();
+    for (UUID taskId : List.of(unpinned, mismatch)) {
+      assertEquals(
+          InboxSignalStatus.STALE,
+          queue.sendInboxSignal(taskId, "updates", 1, "key", "ops", "Inbox-v1"));
+      assertEquals(
+          0,
+          count(
+              "SELECT count(*) FROM workhorse.task_signal_inbox WHERE task_id = ?::uuid",
+              taskId.toString()));
+    }
+  }
+
+  @Test
+  void refusesInvalidInboxSignals() {
+    UUID taskId = UUID.randomUUID();
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.sendInboxSignal(taskId, " padded", 1, "key", "ops", "inbox-v1"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", 1, "", "ops", "inbox-v1"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            queue.sendInboxSignal(taskId, "updates", "x".repeat(65536), "key", "ops", "inbox-v1"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", 1, "key", "ops", ""));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", 1, "key", "ops", "v\0"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", 1, "key", "ops", "\uD800"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> queue.sendInboxSignal(taskId, "updates", 1, "key", "ops", "é".repeat(129)));
+  }
+
+  @Test
   void readsTheQueueHealthSnapshot() {
     QueueHealth health = queue.health();
     assertTrue(health.snapshot().containsKey("status"), health.snapshot().keySet().toString());

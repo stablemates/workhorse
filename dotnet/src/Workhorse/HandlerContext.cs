@@ -146,7 +146,21 @@ public abstract class HandlerContext
     /// <param name="timeout">From 1 millisecond to 7 days, or <c>null</c> for the default of 7 days. A task
     /// deadline that comes first ends the wait at that deadline.</param>
     /// <exception cref="AlreadyWaitingException">The task waits for another external event.</exception>
-    public Task<T> WaitForSignalAsync<T>(string name, TimeSpan? timeout) => WaitForSignalCoreAsync<T>(name, timeout);
+    public Task<T> WaitForSignalAsync<T>(string name, TimeSpan? timeout) => WaitForSignalCoreAsync<T>(name, null, timeout);
+
+    /// <summary>
+    /// Returns the next payload from mailbox <paramref name="name"/>. An empty mailbox suspends the attempt.
+    /// Calls with the same <paramref name="receiveId"/> on this task return the same payload.
+    /// </summary>
+    /// <param name="name">The signal name, of 1 to 200 characters without surrounding whitespace.</param>
+    /// <param name="receiveId">The identity of this receive, with the same limits as the signal name.</param>
+    /// <param name="timeout">From 1 millisecond to 7 days, or <c>null</c> for the default.</param>
+    /// <exception cref="ConflictException">The ID belongs to another mailbox or the name has a signal wait.</exception>
+    public Task<T> ReceiveSignalAsync<T>(string name, string receiveId, TimeSpan? timeout)
+    {
+        ArgumentNullException.ThrowIfNull(receiveId);
+        return WaitForSignalCoreAsync<T>(name, receiveId, timeout);
+    }
 
     /// <summary>
     /// Returns the decision that a person recorded for the wait <paramref name="name"/>. The call
@@ -244,7 +258,7 @@ public abstract class HandlerContext
 
     private protected abstract Task SleepCoreAsync(string name, TimeSpan? duration, DateTimeOffset? time);
 
-    private protected abstract Task<T> WaitForSignalCoreAsync<T>(string name, TimeSpan? timeout);
+    private protected abstract Task<T> WaitForSignalCoreAsync<T>(string name, string? receiveId, TimeSpan? timeout);
 
     private protected abstract Task<T> WaitForHumanCoreAsync<TContext, T>(string name, TContext context, TimeSpan? timeout);
 

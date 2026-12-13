@@ -146,6 +146,7 @@ class HumanWaitLeaseLostError
 class HumanWaitLimitExceededError
 interface HumanWaitPage
 interface Idempotency
+type InboxSignalStatus
 type Json
 const MAXIMUM_PROTOCOL_VERSION
 const MAXIMUM_SCHEMA_VERSION
@@ -273,6 +274,7 @@ type SendSignalStatus
 interface SignalDeliveryResult
 type SignalDeliveryStatus
 class SignalIdempotencyConflictError
+class SignalReceiveConflictError
 type SignalWait
 class SignalWaitConflictError
 class SignalWaitLeaseLostError
@@ -1099,7 +1101,7 @@ interface BatchExecutionRecord {
 
 type BatchHandler<TPayload extends Json = Json, TResult extends Json = Json> = (items: readonly BatchHandlerItem<TPayload>[]) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
-type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
+type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
   checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
   checkpoint(name: string, operation: () => Promise<void> | void, options?: Pick<CheckpointOptions, "input">): Promise<null>;
 };
@@ -3704,7 +3706,7 @@ interface DurableBoundaryDescription {
 
 type DurableBoundaryState = "saved" | "blocked" | "not-reached" | "pending";
 
-type DurableKind = "checkpoint" | "wait" | "signal" | "humanWait" | "child";
+type DurableKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
 
 interface DurableName {
   kind: DurableKind;
@@ -3716,6 +3718,9 @@ interface DurableState {
   checkpoints?: Record<string, DurableStateCheckpoint>;
   waits?: Record<string, DurableStateWait>;
   signals?: Record<string, DurableStateSignal>;
+  receives?: Record<string, DurableStateSignal & {
+    mailbox: string;
+  }>;
   humanWaits?: Record<string, DurableStateHumanWait>;
   children?: Record<string, DurableStateChild>;
   childJoins?: readonly {
@@ -3972,6 +3977,7 @@ interface HandlerContext<TPayload extends Json = Json> {
   sleepUntil(name: string, wakeAt: Date): Promise<void>;
   /** Suspend until one idempotent external delivery supplies this named signal payload. */
   waitForSignal<TPayload extends Json = Json>(name: string, options?: ExternalWaitOptions): Promise<TPayload>;
+  receiveSignal<TPayload extends Json = Json>(name: string, receiveId: string, options?: ExternalWaitOptions): Promise<TPayload>;
   /** Suspend until an operator completes this named human decision with a bounded result. */
   waitForHuman<TContext extends Json, TResult extends Json = Json>(name: string, context: TContext, options?: ExternalWaitOptions): Promise<TResult>;
   /** Create or replay one named child and return its retained successful result after resumption. */
@@ -4102,6 +4108,8 @@ interface IdempotencyDescription {
 
 type IdempotencyEvidence = DashboardIdempotencyEvidence;
 
+type InboxSignalStatus = "accepted" | "duplicate" | "stale" | "not_found" | "limit_exceeded";
+
 type Json = null | boolean | number | string | Json[] | {
   [key: string]: Json;
 };
@@ -4139,7 +4147,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 131;
+const MAXIMUM_SCHEMA_VERSION = 132;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4221,7 +4229,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 130;
+const MINIMUM_SCHEMA_VERSION = 132;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4635,6 +4643,8 @@ class Queue {
   [workerWaitsRead](taskId: string): Promise<TaskWait[]>;
   scheduleWait(task: ClaimedTask, workerId: string, name: string, request: ScheduleWaitRequest): Promise<ScheduleWaitResult>;
   waitForSignal<TPayload extends Json = Json>(task: ClaimedTask, workerId: string, name: string, options?: ExternalWaitOptions): Promise<WaitForSignalResult<TPayload>>;
+  receiveSignal<TPayload extends Json = Json>(task: ClaimedTask, workerId: string, name: string, receiveId: string, options?: ExternalWaitOptions): Promise<WaitForSignalResult<TPayload>>;
+  sendInboxSignal(taskId: string, name: string, payload: Json, request: SendSignalRequest, expectedHandlerVersion: string): Promise<InboxSignalStatus>;
   sendSignal<TPayload extends Json>(taskId: string, name: string, payload: TPayload, request: SendSignalRequest): Promise<SignalDeliveryResult<TPayload>>;
   waitForHuman<TContext extends Json, TResult extends Json = Json>(task: ClaimedTask, workerId: string, name: string, context: TContext, options?: ExternalWaitOptions): Promise<WaitForHumanResult<TResult>>;
   completeHumanWait<TResult extends Json>(taskId: string, name: string, result: TResult, request: CompleteHumanWaitRequest): Promise<HumanWaitCompletionResult<TResult>>;
@@ -5371,6 +5381,13 @@ class SignalIdempotencyConflictError extends WorkhorseError {
   readonly waitName: string;
   constructor(taskId: string, waitName: string);
   static retainedDelivery(error: SignalIdempotencyConflictError): Pick<SignalDeliveryResult<Json>, "payload" | "deliveredAt" | "deliveredBy"> | undefined;
+}
+
+class SignalReceiveConflictError extends WorkhorseError {
+  readonly taskId: string;
+  readonly mailbox: string;
+  readonly receiveId: string;
+  constructor(taskId: string, mailbox: string, receiveId: string);
 }
 
 type SignalWait = ExternalWaitRecord;
@@ -6167,7 +6184,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 131;
+const WORKHORSE_SCHEMA_VERSION = 132;
 
 const WORKHORSE_VERSION = "1.3.0";
 
@@ -6495,6 +6512,7 @@ interface WorkerQueueApi {
   listWaits(taskId: string): Promise<TaskWait[]>;
   scheduleWait(task: ClaimedTask, workerId: string, name: string, request: ScheduleWaitRequest): Promise<ScheduleWaitResult>;
   waitForSignal<TPayload extends Json = Json>(task: ClaimedTask, workerId: string, name: string, options?: ExternalWaitOptions): Promise<WaitForSignalResult<TPayload>>;
+  receiveSignal?<TPayload extends Json = Json>(task: ClaimedTask, workerId: string, name: string, receiveId: string, options?: ExternalWaitOptions): Promise<WaitForSignalResult<TPayload>>;
   waitForHuman<TContext extends Json, TResult extends Json = Json>(task: ClaimedTask, workerId: string, name: string, context: TContext, options?: ExternalWaitOptions): Promise<import("./queue/human-waits.js").WaitForHumanResult<TResult>>;
   createChild<TPayload extends Json, TResult extends Json = Json>(parent: ClaimedTask, workerId: string, name: string, type: string, payload: TPayload, options?: ChildTaskOptions): Promise<CreateChildResult<TResult>>;
   createChildren<TResult extends Record<string, Json> = Record<string, Json>>(parent: ClaimedTask, workerId: string, children: readonly ChildTaskRequest[]): Promise<CreateChildrenResult<ChildOutcomes<TResult>>>;

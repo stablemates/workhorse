@@ -943,6 +943,10 @@ class DurableContextDatabaseTest {
                           () -> ctx.sleepUntil("nap", Instant.now().plus(Duration.ofDays(366))),
                           () -> ctx.waitForSignal(" padded", Object.class, null),
                           () -> ctx.waitForSignal("approved", Object.class, Duration.ofDays(8)),
+                          () -> ctx.receiveSignal(" padded", "first", Object.class, null),
+                          () -> ctx.receiveSignal("updates", " padded", Object.class, null),
+                          () -> ctx.receiveSignal("updates", tooLong, Object.class, null),
+                          () -> ctx.receiveSignal("updates", "first", Object.class, Duration.ZERO),
                           () -> ctx.waitForHuman("review ", null, Object.class, null),
                           () ->
                               ctx.runChild(
@@ -982,7 +986,7 @@ class DurableContextDatabaseTest {
                 })
             .build();
     assertTrue(worker.runOnce());
-    assertEquals(16, thrown.size());
+    assertEquals(20, thrown.size());
     assertEquals("succeeded", state(taskId).state);
     assertEquals(
         0,
@@ -1051,6 +1055,40 @@ class DurableContextDatabaseTest {
     queue.sendSignal(taskId, "approved", object("by", "ops"), "signal-1", "test");
     State done = drive(worker, taskId, "succeeded");
     assertEquals(object("signal", object("by", "ops")), done.result);
+    assertEquals(1, done.attempt);
+  }
+
+  @Test
+  void anInboxReceiveReplaysWithinAndAcrossHandlerRuns() throws SQLException {
+    UUID taskId = enqueue("inbox", null, EnqueueOptions.builder().handlerVersion("inbox-v1"));
+    assertEquals(
+        InboxSignalStatus.ACCEPTED,
+        queue.sendInboxSignal(taskId, "updates", "one", "send-1", "ops", "inbox-v1"));
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "inbox",
+                "inbox-v1",
+                Object.class,
+                (ctx, payload) -> {
+                  String first = ctx.receiveSignal("updates", "first", String.class, null);
+                  String replay =
+                      ctx.receiveSignal("updates", "first", String.class, Duration.ofHours(1));
+                  assertThrows(
+                      ConflictException.class,
+                      () -> ctx.receiveSignal("other", "first", String.class, null));
+                  String second =
+                      ctx.receiveSignal("updates", "second", String.class, Duration.ofHours(1));
+                  return List.of(first, replay, second);
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("scheduled", state(taskId).state);
+    assertEquals(
+        InboxSignalStatus.ACCEPTED,
+        queue.sendInboxSignal(taskId, "updates", "two", "send-2", "ops", "inbox-v1"));
+    State done = drive(worker, taskId, "succeeded");
+    assertEquals(List.of("one", "one", "two"), done.result);
     assertEquals(1, done.attempt);
   }
 
@@ -1809,7 +1847,8 @@ class DurableContextDatabaseTest {
                           () -> ctx.setProgress(1),
                           () -> ctx.cooldown("vendor", Duration.ofSeconds(1)),
                           () -> ctx.sleep("nap", Duration.ofSeconds(1)),
-                          () -> ctx.waitForSignal("approved", Object.class, null));
+                          () -> ctx.waitForSignal("approved", Object.class, null),
+                          () -> ctx.receiveSignal("updates", "first", Object.class, null));
                   for (Runnable call : calls) {
                     try {
                       call.run();
@@ -1823,7 +1862,13 @@ class DurableContextDatabaseTest {
     assertTrue(worker.runOnce());
     assertEquals(
         List.of(
-            "checkpoints", "checkpoints", "progress", "cooldown", "durable waits", "signal waits"),
+            "checkpoints",
+            "checkpoints",
+            "progress",
+            "cooldown",
+            "durable waits",
+            "signal waits",
+            "signal waits"),
         features);
     assertEquals(
         0,
