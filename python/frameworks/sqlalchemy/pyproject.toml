@@ -2,7 +2,7 @@
 name = "workhorse-example-sqlalchemy"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = ["stablemates-workhorse", "sqlalchemy[asyncio]>=2,<3", "psycopg[binary]==3.3.9"]
+dependencies = ["stablemates-workhorse", "sqlalchemy[asyncio]>=2.1.10,<3", "psycopg[binary]==3.3.9"]
 
 [tool.uv.sources]
 stablemates-workhorse = { path = "../..", editable = true }
