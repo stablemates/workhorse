@@ -196,7 +196,7 @@ fn server_end_point(certificate: &CertificateDer<'_>) -> Option<Vec<u8>> {
     use x509_cert::der::Decode;
 
     let parsed = x509_cert::Certificate::from_der(certificate).ok()?;
-    let algorithm = &parsed.signature_algorithm;
+    let algorithm = parsed.signature_algorithm();
     let data = certificate.as_ref();
     let sha256 = || Some(Sha256::digest(data).to_vec());
     let sha384 = || Some(Sha384::digest(data).to_vec());
@@ -740,14 +740,17 @@ tlge0EqIlt4En8Ly6aNORuup36x9Mq0FZphXwxXTldjB6LHRXIHpCXxFSd6qUArQ\n\
     /// verify. A verifier that checks no certificate accepts it.
     pub(crate) fn relabel(der: &[u8], oid: &str, parameters: Option<&[u8]>) -> Vec<u8> {
         use x509_cert::der::{Any, Decode, Encode};
-        let mut parsed = x509_cert::Certificate::from_der(der).expect("a certificate");
+        let mut certificate = Vec::<Any>::from_der(der).expect("a certificate");
+        let mut tbs = certificate[0].decode_as::<Vec<Any>>().expect("tbsCertificate");
         let algorithm = x509_cert::spki::AlgorithmIdentifierOwned {
             oid: oid.parse().expect("an OID"),
             parameters: parameters.map(|bytes| Any::from_der(bytes).expect("DER parameters")),
         };
-        parsed.tbs_certificate.signature = algorithm.clone();
-        parsed.signature_algorithm = algorithm;
-        parsed.to_der().expect("the certificate")
+        let signature = tbs.iter_mut().find(|field| **field == certificate[1]).expect("signature");
+        *signature = Any::encode_from(&algorithm).expect("the algorithm");
+        certificate[1] = signature.clone();
+        certificate[0] = Any::encode_from(&tbs).expect("tbsCertificate");
+        certificate.to_der().expect("the certificate")
     }
 
     #[test]

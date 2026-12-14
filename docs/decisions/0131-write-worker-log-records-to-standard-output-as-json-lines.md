@@ -232,6 +232,7 @@ configurator writes a worker record, or a signal handler writes one while the SD
 the record finds the loading state and goes to standard output. If the logger came after the done
 state, that record would ask the SDK for the logger again and wait for the lock of its own thread.
 
+The sink uses `opentelemetry.logs` from version 1.46 and `opentelemetry._logs` on older versions.
 The proxy is the object that `get_logger_provider()` returns when no provider is set. In
 `opentelemetry-api` 1.45.2, that is the module object `_PROXY_LOGGER_PROVIDER`, an instance of
 `opentelemetry._logs._internal.ProxyLoggerProvider`. The function returns it while

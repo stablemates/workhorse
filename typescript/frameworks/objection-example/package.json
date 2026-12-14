@@ -6,7 +6,7 @@
     "@stablemates/workhorse": "link:../../core",
     "@stablemates/workhorse-knex": "link:../../knex",
     "knex": "3.3.0",
-    "objection": "3.9.4",
+    "objection": "3.9.6",
     "pg": "8.23.1"
   }
 }

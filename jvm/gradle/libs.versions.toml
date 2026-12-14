@@ -55,8 +55,8 @@ dokka = "2.3.0"
 # - Bouncy Castle, which the Kotlin plugin loads at 1.84: GHSA-9pwp-9qqc-pr26, GHSA-qp49-qgx5-5m26.
 # - Guava, which google-java-format and ktfmt load at 32.1.3-jre and 33.5.0-jre:
 #   GHSA-xxph-c9ww-hj94. 33.8.0-jre is the version that the rest of the build resolves.
-floor-jackson2 = "2.22.3"
-floor-bouncycastle = "1.86"
+floor-jackson2 = "2.23.0"
+floor-bouncycastle = "1.87"
 floor-guava = "33.8.0-jre"
 
 [libraries]

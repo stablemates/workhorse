@@ -565,8 +565,8 @@ def test_signal_at_first_use() -> None:
 _PROVIDER_MODULE = """
 import os
 
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
 EXPORTER = InMemoryLogRecordExporter()
 # Each callback runs in the constructor of Loading, after the processor is set.

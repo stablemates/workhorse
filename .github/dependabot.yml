@@ -169,7 +169,12 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: gomod
-    directories: [/go, /go/examples/bun, /go/examples/gorm, /go/examples/sqlx]
+    directories:
+      - /go
+      - /go/examples/bun
+      - /go/examples/gorm
+      - /go/examples/sqlx
+      - /benchmarks/connection-budget/go-probe
     schedule:
       interval: monthly
     cooldown:
@@ -211,6 +216,15 @@ updates:
       cargo:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: deadpool-postgres
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+      - dependency-name: public-api
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
 
   - package-ecosystem: gradle
     directory: /jvm
@@ -237,6 +251,9 @@ updates:
       nuget:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: [version-update:semver-major]
 
   # The base images in Dockerfile, Dockerfile.dashboard and Dockerfile.site. The published image is
   # built from these, so a base image that stops receiving patches is a deployment concern.

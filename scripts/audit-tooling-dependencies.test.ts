@@ -926,7 +926,7 @@ describe("the Gradle verification metadata", () => {
     const bouncyCastle = [...modules.values()].filter(
       ({ module }) => `${module.group}:${module.name}` === "org.bouncycastle:bcprov-jdk18on",
     );
-    expect(bouncyCastle.map(({ module }) => module.version)).toEqual(["1.86"]);
+    expect(bouncyCastle.map(({ module }) => module.version)).toEqual(["1.87"]);
   });
 });
 

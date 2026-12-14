@@ -13,7 +13,7 @@ This is an application recipe, not a Workhorse checkpointer or an SDK adapter.
 
 [`python/examples/langgraph_approval.py`](langgraph_approval.py) uses a separate [lockfile](../frameworks/langgraph/uv.lock):
 
-- `langgraph==1.2.24`
+- `langgraph==1.2.25`
 - `langgraph-checkpoint-postgres==3.2.1`
 - `langgraph-checkpoint==4.3.0`
 
