@@ -294,7 +294,7 @@ dashboard contracts, and exported types describe the same source revision. The
 changes and the schema version that each release needs.
 
 Each release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
-Central, and nuget.org, from one source commit. The current release is `1.3.0`. Earlier 0.x
+Central, and nuget.org, from one source commit. The current release is `1.4.0`. Earlier 0.x
 versions stay on the registries that published them. Maven Central serves the JVM artifacts from
 `0.9.0`, and nuget.org serves the .NET packages from `0.10.0`.
 Each changelog gives their dates and their source commits. [Releases](/docs/releases) shows the
@@ -307,7 +307,9 @@ it](/docs/maintenance#export-history-before-retention-deletes-it) gives the proc
 
 ### Upgrade from 1.3.x
 
-This upgrade includes breaking changes. Four wider unions can stop TypeScript code from compiling.
+For 1.4.0 only, the compatibility exceptions cover four wider TypeScript unions and new required members,
+stricter `dashboard/v1` requests and the TypeScript `countAccuracy` change.
+Four wider unions can stop TypeScript code from compiling.
 Update exhaustive `Record` maps and `switch` statements, then recompile:
 
 - `DurableKind`: handle `receive`.
@@ -334,10 +336,20 @@ Before you migrate:
    Do not change the stored request on replay.
 3. Before migration, [check the grants for restricted callers](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#function-grants-for-restricted-callers).
    Check the default privileges of the role that creates the objects. Pause affected callers if the grants will not cover their calls.
-   Include workers, maintenance processes and writable dashboard hosts, even if you do not plan to fork tasks.
+   Include workers, maintenance processes and both read-only and writable dashboard hosts.
 4. Follow the [upgrade order](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#upgrade-order).
    Verify access as each affected role before you resume it. Check the fork operator's grants separately.
-   All seven SDKs require at least schema 134. SQL protocol 5 does not change.
+   Migration 0138 installs schema 137. All seven SDKs require at least schema 134. SQL protocol 5 does not change.
+
+Migration 0137 records the queue on full-tier outcomes. Check column grants for writers and dashboard readers.
+Migration 0138 commits up to 5,000 outcomes per batch. If it stops, check for invalid indexes before you retry from schema 136.
+Check the three new dashboard function grants before you resume callers.
+
+The [1.4.0 exception](https://github.com/stablemates/workhorse/blob/main/docs/versioning.md) for `countAccuracy` covers TypeScript callers.
+`DashboardTaskCounts` no longer fits `Record<string, number>`. Add `countAccuracy` to exhaustive key maps for `DashboardTaskCounts` and `DashboardManagedQueueRow`.
+Read `dashboardTaskFilters.map(filter => counts[filter])` instead of `Object.values(counts)`.
+In Python, read the named counts instead of all dictionary values.
+In Go, use field names in `DashboardTaskCounts`, `TaskCountsOutput` and `DashboardManagedQueueRow` literals.
 
 Migration 0135 records exclusions from [checkpoint forks](/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork).
 The new triggers and the permit function run with the caller's privileges. `EXECUTE` for `PUBLIC` does not grant table access.
@@ -354,6 +366,10 @@ Existing tasks do not gain fork tracking. Schemas 134 through 137 permit a new f
 The dashboard and core can use different minor or patch releases of one major line. The dashboard
 server reads versioned views and functions that core owns. Thus, a core release stays compatible if
 its migration keeps those contracts.
+
+With core 1.0.x through 1.3.x, the TypeScript dashboard checks that core's minimum schema version.
+Migrate with 1.4.0 before you deploy the dashboard. With an earlier core, a signal conflict or a task type
+that exceeds the size limit during redrive gives HTTP 500.
 
 The shared browser bundle carries no SDK version. The TypeScript, Python, Go, Rust, Ruby, JVM, or .NET
 host supplies its own published version when it renders the application. Thus, the dashboard reports

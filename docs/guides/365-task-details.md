@@ -3,6 +3,9 @@
 An indicator is an icon with a label. It can show a wait, a setting or a past event.
 Use task details to check which one explains a delay.
 
+The drawer and the task page show **Input**, **Latest progress**, **Interim results** and **Outcome** in order.
+Expand an empty row for an explanation. Check the accepted enqueue mode under **Input**.
+
 ## Check a wait and its history
 
 **Example.** A delivery task waits for two child tasks to return quotes.
@@ -51,9 +54,12 @@ The optional server accepts HTTPS sessions only on `127.0.0.1`. Use a trusted ce
 Limit the session to selected queues of one local application.
 Check the server instance, workspace, application, queues and origins before you approve access.
 Confirm the pairing code in the terminal or another trusted interface, never in the inspected page.
-After a restart, approve access again. The package includes no browser extension.
+After a restart, approve access again.
 
-Pairing does not start recording. Start the authenticated metadata stream only after the developer agrees.
+The separate [Chrome DevTools extension](../../typescript/devtools-extension/README.md) is a private development build.
+Select **Read snapshot** to read task metadata for the approved queues. The extension does not record a history.
+
+Pairing does not start recording. In a custom client, start the authenticated metadata stream only after the developer agrees.
 The stream samples task state. It does not record every change. On `gap`, mark the break and replace the view with the next `snapshot`.
 
 <details>

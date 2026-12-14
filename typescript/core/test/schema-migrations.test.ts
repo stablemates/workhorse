@@ -1131,16 +1131,17 @@ describe("schema migrations", () => {
       await migrateThroughContracts(releaseDatabase.pool);
 
       expect(await readSeededRows(releaseDatabase.pool, seeded)).toEqual(seeded);
-      const legacyFork = await releaseDatabase.pool.query(
+      const forkPreview = await releaseDatabase.pool.query(
         `SELECT task.fork_history_tracked, preview.status
            FROM workhorse.task task JOIN workhorse.task_outcome outcome ON outcome.task_id = task.id
            CROSS JOIN LATERAL workhorse.preview_checkpoint_fork_v1(task.id, 'legacy') preview
           WHERE outcome.state = 'failed'`,
       );
-      expect(legacyFork.rows.length).toBeGreaterThan(0);
-      for (const row of legacyFork.rows) {
-        expect(row).toEqual({ fork_history_tracked: null, status: "unsupported_history" });
-      }
+      expect(forkPreview.rows).toEqual([
+        releasedVersion < 134
+          ? { fork_history_tracked: null, status: "unsupported_history" }
+          : { fork_history_tracked: true, status: "unverified_checkpoint" },
+      ]);
       const wrongQueue = await releaseDatabase.pool.query(`
         SELECT outcome.task_id FROM workhorse.task_outcome outcome
         JOIN workhorse.task task ON task.id = outcome.task_id

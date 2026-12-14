@@ -7,16 +7,34 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
-## Upgrade from 1.3.x to the next release
+## Upgrade from 1.3.x to 1.4.0
 
-Go adds `BudgetCost *int` and `HandlerVersion *string` to `EnqueueOptions`. If a literal sets fields by position, name each
-field before you upgrade. Keyed literals still compile.
+Before migration, [check grants for restricted callers](#function-grants-for-restricted-callers).
+Even a 1.3.x process can finish a group without its callback. Follow the [upgrade order](#upgrade-order).
 
-Java adds `budgetCost` and then `handlerVersion` to the end of the `EnqueueOptions` record.
-If you use a record pattern to deconstruct `EnqueueOptions`, add both components before you recompile.
+Go adds `BudgetCost *int`, `HandlerVersion *string` and `CancelWithParent bool` to `EnqueueOptions`.
+If a literal sets fields by position, name each field before you upgrade. Keyed literals still compile.
+
+If you use a Java record pattern to deconstruct `EnqueueOptions`, add three components at the end
+in this order: `budgetCost`, `handlerVersion` and `cancelWithParent`. Then recompile.
 The earlier constructors still work.
 
+### Breaking change: dashboard count values
+
+The `taskCounts` response can now include a `countAccuracy` object alongside the numeric counts.
+For 1.4.0 only, a [compatibility exception](versioning.md) covers this TypeScript change in `@stablemates/workhorse-dashboard-server/wire`.
+`DashboardTaskCounts` no longer fits `Record<string, number>`.
+Add `countAccuracy` to exhaustive key maps for `DashboardTaskCounts` and `DashboardManagedQueueRow`.
+Use `dashboardTaskFilters.map(filter => counts[filter])` instead of `Object.values(counts)` to read only the numbers.
+
+In Python, the new `TypedDict` key is optional. Read the named counts instead of all the dictionary values.
+In Go, `apidiff` permits the new fields, but positional literals can fail to compile.
+Use keyed literals for `DashboardTaskCounts`, `TaskCountsOutput` and `DashboardManagedQueueRow`.
+Rust, Ruby, JVM and .NET hosts pass the JSON through without a new count type.
+
 ### Breaking changes: TypeScript unions and dashboard requests
+
+For 1.4.0 only, the [compatibility exceptions](versioning.md) cover these TypeScript changes and the stricter `dashboard/v1` request checks.
 
 Four public unions now accept more values. This breaks TypeScript source compatibility for exhaustive callers.
 Update each exhaustive `Record` map and `switch` statement, then recompile against the new declarations:
@@ -40,7 +58,7 @@ sets one rule for all seven `dashboard/v1` hosts. The field comparison does not 
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
 
-The next minor release makes an exception to SemVer. There is no deprecation period.
+1.4.0 makes a one-time exception to SemVer. There is no deprecation period.
 Each worker gets a read-only ID at construction, even without registration. Do not parse its suffix.
 
 - Remove the worker ID option or change it to a display name. Rebuild applications that use the
@@ -49,6 +67,8 @@ Each worker gets a read-only ID at construction, even without registration. Do n
   `Workhorse:Worker:WorkerName` in .NET configuration. Shorten labels to 1 through 256 UTF-8 bytes.
 - In Go, use keyed `WorkerRegistryEntry` literals to allow for the new `WorkerName` field.
   Read the generated ID with `worker.WorkerID()`.
+  If you construct the anonymous structs in `dashboard.DashboardSettingsPage.Workers` or `dashboard.SettingsOutput.Workers`,
+  add `WorkerName *string` immediately after `ID` with the tag `json:"workerName,omitempty"`.
 - In Java, add `workerName` after `workerId` in `WorkerInfo` record patterns before you recompile.
   The earlier constructor still works.
 - In Python, pass `worker_name` instead of assigning to `Worker.worker_id`. In Python and Ruby,
@@ -74,9 +94,13 @@ for each SDK input. Migration 0122 keeps SQL protocol 5 and requires no contract
 
 ### Upgrade order
 
-The next release adds the statistics export. It also refuses a task type and each queue name of a
+1.4.0 adds the statistics export. It also refuses a task type and each queue name of a
 worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error.
 Check grants before migration. You can roll out the new processes in stages after migration.
+
+If you deploy the TypeScript dashboard with `@stablemates/workhorse` 1.0.x through 1.3.x, migrate with 1.4.0 first.
+The host checks only the minimum schema version of the installed core. With an earlier core, it returns HTTP 500
+for a signal conflict or a task type that exceeds the size limit during redrive.
 
 1. Stop enqueuing parents that request a child with a task type over 256 UTF-8 bytes.
    If new work must continue, give new parents a different task type. Use the shorter child task
@@ -109,8 +133,8 @@ Check grants before migration. You can roll out the new processes in stages afte
    stop a 1.3.x writer. If the existing defaults do not give each caller the required access,
    pause the affected callers now. Include existing dashboard hosts and maintenance processes.
 
-   Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0138 and leaves the schema at
+   Run `workhorse schema migrate` from the deployment pipeline before any 1.4.0 process starts.
+   The command applies migrations 0114 through 0138 and leaves the schema at
    version 137. The SDK schema floor rises from 112 to 134. SQL protocol 5 does not change.
    The SDKs need `enqueue_many_v2`, versioned claims, named child joins, the signal inbox and
    `continue_as_new_v1`. They refuse every mutation on a schema below version 134.
@@ -124,8 +148,7 @@ Check grants before migration. You can roll out the new processes in stages afte
    With these grants, a 1.3.x process keeps working on schema 137 for each name of at most
    256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
-   with a longer task type. The process gets that plain database error, not the typed error of the
-   next release
+   with a longer task type. The process gets that plain database error, not the typed error of 1.4.0
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
@@ -181,13 +204,12 @@ Migration 0137 takes a short exclusive table lock. It allows checkpoint forks on
 The queue name on an outcome copies the task route. It adds no admission rule or fork exclusion.
 Migration 0138 commits up to 5,000 full-tier
 outcomes per batch before it builds the indexes. Allow space for the updated rows, indexes and
-write-ahead log. The step runs `ANALYZE` on both outcome tables. If a build fails, check for
+write-ahead log. The step runs `ANALYZE` on both outcome tables. If the step stops before it finishes,
+the committed batches stay in the database and the schema version stays at 136. If a build fails, check for
 [invalid indexes](schema-lifecycle.md#non-transactional-steps) before you retry. The step skips
 rows that already have a queue name. Refresh the dashboard bundle to see the `~` and `≥` labels.
 
-The `taskCounts` response can now include a `countAccuracy` object alongside the numeric counts.
-In TypeScript, use `dashboardTaskFilters.map(filter => counts[filter])` instead of `Object.values(counts)`
-to read only the numbers. In Go, use keyed literals for `DashboardTaskCounts` and `DashboardManagedQueueRow`.
+Check the [dashboard count types](#breaking-change-dashboard-count-values) before you recompile clients.
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
@@ -384,6 +406,12 @@ Migration 0133 adds these requirements for restricted callers:
   `non_inbox_wait_name_internal_v1(uuid, text)` and read access to `task_signal_inbox`.
   Give health and metrics readers `SELECT` on `pending_signal_internal_v1`.
 
+Migration 0137 adds requirements for callers that use column grants on full-tier outcomes:
+
+- `complete_v1` writes the queue name. Grant `INSERT (queue_name)` on `workhorse.task_outcome`.
+- For inserts that omit the queue name, the trigger reads the task. Grant `SELECT (id, queue_name)` on `workhorse.task`.
+  Table grants for these operations already cover the columns.
+
 Migration 0138 adds these requirements for restricted callers:
 
 - **Dashboard reads.** Grant each read-only and writable dashboard role `EXECUTE` on these
@@ -392,6 +420,9 @@ Migration 0138 adds these requirements for restricted callers:
   - `workhorse.dashboard_outcome_stats_internal_v1()`
   - `workhorse.dashboard_outcome_estimate_internal_v1(text, text)`
   - `workhorse.dashboard_outcome_counts_internal_v1(text, boolean)`
+- **Column grants.** The dashboard reads both outcome tables directly. Grant `SELECT (state, queue_name, current_attempt)`
+  on `workhorse.task_outcome` and `SELECT (state, queue_name, attempt)` on `workhorse.fast_task_outcome`.
+  Table grants for `SELECT` already cover these columns.
 
 ## Upgrade from 1.2.x to 1.3.0
 

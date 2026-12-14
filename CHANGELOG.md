@@ -17,12 +17,33 @@ The supported Node.js and PostgreSQL versions and the schema compatibility guara
 [`docs/releasing.md`](docs/releasing.md).
 
 Workhorse follows Semantic Versioning from 1.0.0 for [twelve surfaces](docs/versioning.md#governed-surfaces),
-with [breaking changes in the upgrade from 1.3.x](docs/upgrading.md#upgrade-from-13x-to-the-next-release).
+with [breaking changes in the upgrade from 1.3.x](docs/upgrading.md#upgrade-from-13x-to-140).
 The 0.x releases were a public beta, and any 0.x minor release could change behaviour. From `0.1.0` the schema upgrades in
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
-## Unreleased
+## 1.4.0 — 2026-12-14
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v134**, Node.js **22** or newer, and PostgreSQL **15** or newer.
+
+### Upgrade from 1.3.x to 1.4.0
+
+**Check grants before migration.** Follow the [upgrade order](docs/upgrading.md#upgrade-from-13x-to-140).
+Check the default privileges of the role that creates the objects. If grants are missing, pause affected callers before migration.
+Include workers, maintenance processes and both read-only and writable dashboard hosts.
+If you grant access by column, check the queue name grants for outcome writers and dashboard readers.
+
+1. Run `workhorse schema migrate` before you start any 1.4.0 process.
+   Migrations 0114 through 0138 move the schema from version 112 to **137**.
+   Migration 0138 commits batches of up to 5,000 outcomes. If it stops, the schema stays at 136.
+   Check for invalid indexes before you retry. The migration skips completed batches.
+   The SDK requires at least version **134**. SQL protocol 5 does not change.
+2. Grant and verify the required table and function privileges as described in the
+   [upgrade notes](docs/upgrading.md#function-grants-for-restricted-callers).
+3. Resume the affected callers. Then deploy the new processes.
 
 ### Fix dashboard counts for rare states
 
@@ -32,11 +53,18 @@ marks estimates with `~` and lower bounds with `≥`. The All tasks count does n
 or retried tasks twice. Apply migrations 0137 and 0138. If you restrict `EXECUTE`, check the three new
 [dashboard grants](docs/upgrading.md#function-grants-for-restricted-callers) before migration.
 
-`DashboardTaskCounts` can now include a `countAccuracy` object. In TypeScript, iterate over
+**Breaking change for TypeScript callers.** A [compatibility exception](docs/versioning.md) covers this change for 1.4.0 only.
+In `@stablemates/workhorse-dashboard-server/wire`, `DashboardTaskCounts` can now include a `countAccuracy` object.
+It no longer fits `Record<string, number>`. Add `countAccuracy` to exhaustive key maps for
+`DashboardTaskCounts` and `DashboardManagedQueueRow`. To read numeric values, iterate over
 `dashboardTaskFilters` and read `counts[filter]` instead of treating every value as a number.
-Go callers that set dashboard count fields by position must use field names instead.
+In Python, read the named counts instead of all the dictionary values.
+In Go, use field names in `DashboardTaskCounts`, `TaskCountsOutput` and `DashboardManagedQueueRow` literals.
 
 ### Breaking changes: TypeScript callers and dashboard requests
+
+For 1.4.0 only, the [compatibility exceptions](docs/versioning.md) permit the TypeScript changes below
+without a major release and the stricter request checks without introducing `dashboard/v2`.
 
 Four wider unions can stop TypeScript code from compiling. Update exhaustive `Record` maps and `switch` statements, then recompile:
 
@@ -75,12 +103,16 @@ Use `Admin.previewCheckpointFork` before `Admin.forkFromCheckpoint`. The new tas
 source handler version and reuses only one verified checkpoint. Redrive does not change.
 See [checkpoint fork](docs/architecture/data-model.md#checkpoint-fork) for the limits.
 
-Before migration, check the default privileges of the role that creates the tables. Affected
-writers need `INSERT` on `workhorse.task_fork_barrier` even on 1.3.x with `EXECUTE` through
-`PUBLIC`. Group member and callback writers also need `SELECT (id)` on `workhorse.task`.
-If the grants do not cover these calls, pause the writers before migration. Grant and verify
-access after the table exists and before you resume them. See the
-[upgrade grants](docs/upgrading.md#function-grants-for-restricted-callers).
+Check the fork operator's grants separately. A preview can succeed even if the operator cannot write the new task.
+Verify `INSERT`, `UPDATE` and `SELECT (task_id, queue_name, task_type)` on `workhorse.task_query`.
+
+Workers in all seven SDKs can run the new task. If the handler supplies the same input, it reuses the copied result.
+If the input differs, the task fails without a retry. Neither case runs the checkpoint operation or charges its permit budget.
+
+After migration 0135, affected writers need `INSERT` on `workhorse.task_fork_barrier` even on 1.3.x with `EXECUTE` through `PUBLIC`.
+Group member and callback writers also need `SELECT (id)` on `workhorse.task`.
+Without these grants, a group can finish without its callback. Check for a `callback_failed` event with code `42501`.
+A later grant does not retry the callback. Check whether the work is still necessary before you enqueue a replacement.
 
 ### Load the first dashboard task page without a full history scan
 
@@ -97,6 +129,9 @@ for that ID. A send to a legacy signal wait still requires an open wait.
 Migration 0133 adds the inbox. The SDK requires schema version 134 and SQL protocol 5.
 
 ### Read task history by attempt
+
+The task drawer and the task page show **Input**, **Latest progress**, **Interim results** and **Outcome** in order.
+Expand an empty row for an explanation. Check the accepted enqueue mode under **Input**.
 
 The task drawer and the task page show event times, recorded waits and execution times on one timeline.
 For a scheduled retry, the timeline shows the observed time until promotion.
@@ -134,12 +169,12 @@ TypeScript can now check the declarations in `@stablemates/workhorse` with `skip
 
 Set `handlerVersion` on a direct enqueue to require an exact version on either tier. Register
 `handleVersioned` or use `handleBatch` for a batch. The worker also accepts tasks without a
-version. Apply migrations 0126 through 0135 before deployment. The SDK requires schema 134 and
+version. Apply migrations 0126 through 0138 before deployment. The SDK requires schema 134 and
 SQL protocol 5. See [the rollout steps](docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
 
-The next minor release makes an exception to SemVer. There is no deprecation period.
+1.4.0 makes a one-time exception to SemVer. There is no deprecation period.
 Each worker gets a read-only ID at construction, even without registration. Do not parse its suffix.
 
 - Remove the worker ID option or change it to a display name. Rebuild applications that use the
@@ -147,6 +182,8 @@ Each worker gets a read-only ID at construction, even without registration. Do n
   and Rust, and `WorkerName` in Go and .NET. Use `workhorse.worker.worker-name` in Spring Boot and
   `Workhorse:Worker:WorkerName` in .NET configuration. Shorten labels to 1 through 256 UTF-8 bytes.
 - In Go, use keyed `WorkerRegistryEntry` literals to allow for the new `WorkerName` field.
+  In the anonymous structs in `dashboard.DashboardSettingsPage.Workers` and `dashboard.SettingsOutput.Workers`,
+  add `WorkerName *string` immediately after `ID` with the tag `json:"workerName,omitempty"`.
   Read the generated ID with `worker.WorkerID()`.
 - In Java, add `workerName` after `workerId` in `WorkerInfo` record patterns before you recompile.
   The earlier constructor still works.
@@ -194,7 +231,7 @@ The SDK requires schema 134 and SQL protocol 5.
 
 For a full-tier task that names a budget, the dashboard shows the cost and the current limits
 while the task is ready. New `claimed` events record the budget details at claim.
-Migration 0125 adds these details. Run `workhorse schema migrate` to apply all steps through 0135.
+Migration 0125 adds these details. Run `workhorse schema migrate` to apply all steps through 0138.
 If you revoke `EXECUTE` from `PUBLIC`, follow the [upgrade steps](docs/upgrading.md#upgrade-order)
 for `dashboard_budget_at_capacity_v1`.
 The SDK requires schema 134 and SQL protocol 5 for handler versions.

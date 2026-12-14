@@ -1,10 +1,23 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 — 2026-12-14
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit. The peer range on `@stablemates/workhorse` stays `>=1.0.0 <2.0.0`.
 
 - The `exception` event of a span holds only `exception.type` and `exception.escaped`, with no
   message and no stack trace (SM-2116). A span that does not record gets no event. The
-  [Unreleased entry of `CHANGELOG.md`](../../CHANGELOG.md) gives each change.
+  [1.4.0 entry of `CHANGELOG.md`](../../CHANGELOG.md#an-exception-event-of-a-span-holds-only-the-error-type) gives each change.
+
+### Upgrade from 1.3.x to 1.4.0
+
+The adapter alone needs no migration. If you also upgrade the core, it requires **schema v134** and SQL protocol 5.
+Before migration, [check grants for restricted callers](../../docs/upgrading.md#function-grants-for-restricted-callers).
+Pause affected callers if grants are missing. Even a 1.3.x process can finish a group without its callback.
+A later grant does not retry a `callback_failed` event with code `42501`.
+Run `workhorse schema migrate` through migration 0138 (schema 137) before you start the 1.4.0 core.
+If you restrict `EXECUTE`, check the three new dashboard grants for outcome counts.
+Grant and verify access before you resume callers.
 
 ## 1.3.0 — 2026-12-10
 
