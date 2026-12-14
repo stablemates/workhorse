@@ -7,6 +7,7 @@ import {
   verify,
 } from "node:crypto";
 import { z } from "zod";
+import { deadlineAfter, remaining, type Deadline } from "./deadline.js";
 
 interface Scope {
   instance: string;
@@ -35,14 +36,14 @@ type Request = z.infer<typeof challenge>;
 interface Pending {
   request: Request;
   code: string;
-  expires: number;
+  expires: Deadline;
 }
 interface Grant {
   publicKey: string;
   tabOrigin: string;
-  expires: number;
+  expires: Deadline;
   authorization: Buffer;
-  sessionExpires: number;
+  sessionExpires: Deadline;
 }
 
 function validSignature(request: Request, origin: string, nonce: string, signature: string) {
@@ -78,21 +79,27 @@ export function createAccess(
   scope: Scope,
   confirm: (pairing: Pairing) => Promise<boolean>,
   check: () => Promise<void>,
+  endSession: (id: string) => void,
 ) {
   const pending = new Map<string, Pending>();
   const grants = new Map<string, Grant>();
   let confirming: AbortController | undefined;
 
+  function revoke(id: string) {
+    const removed = grants.delete(id);
+    if (removed) endSession(id);
+    return removed;
+  }
+
   function revokeAll() {
     pending.clear();
-    grants.clear();
+    for (const id of grants.keys()) revoke(id);
     confirming?.abort();
   }
 
   function expire() {
-    const now = Date.now();
-    for (const [nonce, item] of pending) if (item.expires <= now) pending.delete(nonce);
-    for (const [id, grant] of grants) if (grant.expires <= now) grants.delete(id);
+    for (const [nonce, item] of pending) if (!remaining(item.expires)) pending.delete(nonce);
+    for (const [id, grant] of grants) if (!remaining(grant.expires)) revoke(id);
   }
 
   function begin(input: unknown) {
@@ -106,7 +113,7 @@ export function createAccess(
       return null;
     const nonce = randomBytes(32).toString("base64url");
     const code = randomInt(1_000_000).toString().padStart(6, "0");
-    pending.set(nonce, { request, code, expires: Date.now() + 60_000 });
+    pending.set(nonce, { request, code, expires: deadlineAfter(60_000) });
     return { nonce, code };
   }
 
@@ -130,7 +137,7 @@ export function createAccess(
     const signal = AbortSignal.any([
       disconnected,
       controller.signal,
-      AbortSignal.timeout(Math.max(0, expires - Date.now())),
+      AbortSignal.timeout(remaining(expires)),
     ]);
     try {
       if (!previous) {
@@ -140,15 +147,15 @@ export function createAccess(
       }
       if (signal.aborted) return null;
       await check();
-      const now = Date.now();
-      if (signal.aborted || now >= expires || (grantId && grants.get(grantId) !== previous))
+      if (signal.aborted || !remaining(expires) || (grantId && grants.get(grantId) !== previous))
         return null;
-      const grantExpires = previous?.expires ?? now + 8 * 60 * 60_000;
-      if (now >= grantExpires) return null;
+      const grantExpires = previous?.expires ?? deadlineAfter(8 * 60 * 60_000);
+      const sessionExpires = deadlineAfter(5 * 60_000, grantExpires);
+      if (!remaining(sessionExpires)) return null;
       const id = grantId ?? randomUUID();
       const token = randomBytes(32).toString("base64url");
-      const sessionExpires = Math.min(grantExpires, now + 5 * 60_000);
       const authorization = Buffer.from(`Bearer ${token}`);
+      if (previous) endSession(id);
       grants.set(id, {
         publicKey,
         tabOrigin,
@@ -156,7 +163,7 @@ export function createAccess(
         authorization,
         sessionExpires,
       });
-      return { grantId: id, token, expiresAt: sessionExpires, instance: scope.instance };
+      return { grantId: id, token, expiresAt: sessionExpires.wall, instance: scope.instance };
     } finally {
       if (confirming === controller) confirming = undefined;
     }
@@ -172,11 +179,18 @@ export function createAccess(
         !timingSafeEqual(candidate, grant.authorization)
       )
         continue;
-      if (grant.tabOrigin !== tabOrigin) grants.delete(id);
-      else if (grant.sessionExpires > Date.now()) return id;
+      if (grant.tabOrigin !== tabOrigin) revoke(id);
+      else if (remaining(grant.sessionExpires)) return id;
     }
     return null;
   }
 
-  return { begin, issue, authorize, revoke: (id: string) => grants.delete(id), revokeAll };
+  return {
+    begin,
+    issue,
+    authorize,
+    revoke,
+    revokeAll,
+    sessionDeadline: (id: string) => grants.get(id)?.sessionExpires,
+  };
 }

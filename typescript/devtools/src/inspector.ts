@@ -1,10 +1,11 @@
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { inspectionDatabase } from "./database.js";
 import { pageCandidates } from "./page.js";
 import type { InspectionProfile } from "./profile.js";
 
 const cursor = z.strictObject({ id: z.uuid(), createdAt: z.iso.datetime({ precision: 6 }) });
-type Cursor = z.infer<typeof cursor>;
+export type Cursor = z.infer<typeof cursor>;
 
 export interface TaskMetadata extends Cursor {
   queue: string;
@@ -44,10 +45,22 @@ const pageQuery = `WITH page AS MATERIALIZED (${pageCandidates}) ${metadata}`;
 const taskQuery = `
   WITH page AS MATERIALIZED (
     SELECT task_id, queue_name, task_type, created_at FROM workhorse.dashboard_task_query_v1
-     WHERE queue_name COLLATE "C" = ANY($1::text[]) AND task_id = $2::uuid
+     WHERE queue_name COLLATE "C" = ANY($1::text[]) AND task_id = ANY($2::uuid[])
   ) ${metadata}`;
 
-export function createTaskInspector(profile: InspectionProfile) {
+async function page(client: PoolClient, queues: string[], position?: Cursor, limit = 200) {
+  const { rows } = await client.query<TaskMetadata>(pageQuery, [
+    queues,
+    position?.createdAt,
+    position?.id,
+    limit + 1,
+  ]);
+  const last = rows[limit - 1];
+  const next = rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null;
+  return { tasks: rows.slice(0, limit), next };
+}
+
+export function inspectionReader(profile: InspectionProfile) {
   const database = inspectionDatabase(profile);
   return {
     check: () => database.read(async () => undefined),
@@ -56,26 +69,30 @@ export function createTaskInspector(profile: InspectionProfile) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !position.success) {
         throw new Error("Invalid DevTools page");
       }
+      return database.read((client, queues) => page(client, queues, position.data, limit));
+    },
+    sample(after: Cursor | undefined, watched: string[]) {
       return database.read(async (client, queues) => {
-        const { rows } = await client.query<TaskMetadata>(pageQuery, [
-          queues,
-          position.data?.createdAt,
-          position.data?.id,
-          limit + 1,
-        ]);
-        const last = rows[limit - 1];
-        const next =
-          rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null;
-        return { tasks: rows.slice(0, limit), next };
+        const head = await page(client, queues);
+        const older = after && head.next ? await page(client, queues, after) : null;
+        const revisited = watched.length
+          ? (await client.query<TaskMetadata>(taskQuery, [queues, watched])).rows
+          : [];
+        return { head, older, revisited };
       });
     },
     async task(id: string) {
       if (!z.uuid().safeParse(id).success) throw new Error("Invalid task ID");
       return database.read(async (client, queues) => {
-        const result = await client.query<TaskMetadata>(taskQuery, [queues, id]);
+        const result = await client.query<TaskMetadata>(taskQuery, [queues, [id]]);
         return result.rows[0] ?? null;
       });
     },
     close: database.close,
   };
+}
+
+export function createTaskInspector(profile: InspectionProfile) {
+  const { check, page: readPage, task, close } = inspectionReader(profile);
+  return { check, page: readPage, task, close };
 }
