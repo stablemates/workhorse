@@ -55,6 +55,18 @@ and `WorkerRegistryEntry.workerName`. Use `null` for no cooldown or no name.
 For custom dashboard clients, check the stricter
 [request rules](docs/architecture/dashboard.md#request-numbers) before you upgrade.
 
+### Use the TypeScript dashboard in a custom React host
+
+The React package now includes the activity chart styles. Without them, a bundler could not load
+the React components. The package also includes the code that writes the statistics export.
+
+### Use the TypeScript dashboard with earlier 1.x releases
+
+The dashboard server, the standalone dashboard and custom React hosts work with `@stablemates/workhorse` 1.0.x through 1.3.x.
+Migrate the database with this release before you deploy the dashboard, even if you keep an earlier core.
+With those earlier versions, the dashboard returns HTTP 500 for a task type size refusal during redrive or a signal conflict.
+It cannot report the source task ID or the original signal delivery.
+
 ### Checkpoint forks
 
 Migration 0135 installs schema version 134. All seven SDKs require it because they share the

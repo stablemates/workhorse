@@ -820,21 +820,11 @@ assert.equal(loggedOut.status, 302);
 `,
   );
   await writeFile(
-    path.join(consumer, "dashboard-development.mjs"),
-    `import assert from "node:assert/strict";
-import { createDashboardDevServer } from "@stablemates/workhorse-dashboard/dev";
-
-const development = await createDashboardDevServer();
-try {
-  const template = await development.readTemplate();
-  assert.match(template, /<div id="root"><\\/div>/);
-  const transformed = await development.transformHtml("/tasks", template);
-  assert.match(transformed, /\\/@vite\\/client/);
-  assert.match(transformed, /\\/src\\/browser.tsx/);
-} finally {
-  await development.close();
-}
-`,
+    path.join(consumer, "dashboard-browser.mjs"),
+    await readFile(
+      path.join(repository, "typescript/core/test/fixtures/packed-dashboard-browser.mjs"),
+      "utf8",
+    ),
   );
   await writeFile(
     path.join(consumer, "dashboard-standalone.mjs"),
@@ -925,7 +915,9 @@ try {
   await run("node", ["otel-smoke.mjs"], consumer, {
     DATABASE_URL_TEST: packedDatabaseUrl,
   });
-  await run("node", ["dashboard-development.mjs"], consumer);
+  await run("node", ["dashboard-browser.mjs"], consumer, {
+    DATABASE_URL_TEST: packedDatabaseUrl,
+  });
   for (const example of typescriptExamples) {
     // Examples are independent published-consumer entry points. Reset between them so a ready task
     // left by one example cannot be claimed by the next example's default-queue worker.

@@ -26,6 +26,9 @@
     },
     "dashboard/app": {
       "entry": ["browser/react-grab.ts", "src/browser.tsx", "vite.config.ts"],
+      "paths": {
+        "#stats-export": ["../../typescript/core/src/stats-export/index.ts"]
+      },
       "vite": {
         "config": []
       }

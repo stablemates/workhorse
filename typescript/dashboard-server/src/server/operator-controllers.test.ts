@@ -1,4 +1,9 @@
-import type { Admin, Queue } from "@stablemates/workhorse";
+import {
+  NameSizeLimitError,
+  SignalIdempotencyConflictError,
+  type Admin,
+  type Queue,
+} from "@stablemates/workhorse";
 import { describe, expect, it, vi } from "vitest";
 import { createDashboardOperatorControllers } from "./operator-controllers.js";
 
@@ -247,6 +252,42 @@ describe("shared dashboard operator controllers", () => {
       limit: 100,
       cursor: { finishedAt: "2026-08-12T12:05:00.000000Z", taskId: "task-5" },
     });
+  });
+
+  it("reports the source ID only for a redrive refusal from core", async () => {
+    const redrive = vi.fn<Admin["redrive"]>();
+    const { taskController } = createDashboardOperatorControllers({
+      run: (_action, operation) =>
+        operation({ queue: {} as Queue, admin: { redrive } as unknown as Admin }),
+    });
+    const audit = { actor: "operator", reason: "retry", requestId: "request-1" };
+    const sourceTaskId = "task-1";
+    redrive.mockRejectedValueOnce(new NameSizeLimitError("task type", 257, 256, sourceTaskId));
+    await expect(taskController.redriveTask?.(sourceTaskId, audit)).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Cannot redrive task task-1: its task type exceeds 256 UTF-8 bytes.",
+    });
+
+    for (const error of [
+      new NameSizeLimitError("task type", 257, 256),
+      Object.assign(new Error("private"), { name: "NameSizeLimitError", sourceTaskId }),
+    ]) {
+      redrive.mockRejectedValueOnce(error);
+      await expect(taskController.redriveTask?.(sourceTaskId, audit)).rejects.toBe(error);
+    }
+  });
+
+  it("keeps a signal conflict error when core has no retained delivery", async () => {
+    const conflict = new SignalIdempotencyConflictError("task-1", "approval");
+    const sendSignal = vi.fn<Queue["sendSignal"]>().mockRejectedValue(conflict);
+    const { taskController } = createDashboardOperatorControllers({
+      run: (_action, operation) =>
+        operation({ queue: { sendSignal } as unknown as Queue, admin: {} as Admin }),
+    });
+    const audit = { actor: "operator", reason: "retry", requestId: "request-1" };
+    await expect(taskController.signalTask?.("task-1", "approval", {}, "key", audit)).rejects.toBe(
+      conflict,
+    );
   });
 
   it("reports a missing worker consistently", async () => {
