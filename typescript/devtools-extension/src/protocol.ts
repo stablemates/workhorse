@@ -52,7 +52,7 @@ const session = z.strictObject({
   expiresAt: z.int().positive(),
 });
 const date = z.iso.datetime({ precision: 6 });
-const task = z.strictObject({
+export const task = z.strictObject({
   id: z.uuid(),
   queue: name,
   type: z.string().max(1024),
@@ -127,10 +127,13 @@ export async function inspect(
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(data),
-      signal: AbortSignal.any([
-        requestSignal,
-        AbortSignal.timeout(path === "session" ? 65_000 : 10_000),
-      ]),
+      signal:
+        path === "events"
+          ? requestSignal
+          : AbortSignal.any([
+              requestSignal,
+              AbortSignal.timeout(path === "session" ? 65_000 : 10_000),
+            ]),
     });
   }
   const describe = async (requestSignal = signal) =>
@@ -140,6 +143,12 @@ export async function inspect(
     throw new Error();
   const { instance } = scope;
   let current: z.infer<typeof session> | undefined;
+  let deadline = 0;
+  let renewing: Promise<void> | undefined;
+
+  function remaining() {
+    return current ? Math.min(current.expiresAt - Date.now(), deadline - performance.now()) : 0;
+  }
 
   async function verifyScope(requestSignal = signal) {
     if (JSON.stringify(await describe(requestSignal)) !== JSON.stringify(scope)) throw new Error();
@@ -194,31 +203,60 @@ export async function inspect(
     return issued;
   }
 
-  async function connect(key: CryptoKeyPair, show: (code: string) => void) {
-    current = await issue(key, signal, undefined, show);
+  function install(issued: z.infer<typeof session>) {
+    signal.throwIfAborted();
+    current = issued;
+    deadline = performance.now() + Math.min(300_000, issued.expiresAt - Date.now());
   }
 
-  async function snapshot(key: CryptoKeyPair) {
+  async function connect(key: CryptoKeyPair, show: (code: string) => void) {
+    install(await issue(key, signal, undefined, show));
+  }
+
+  async function authorize(key: CryptoKeyPair) {
     if (!current) throw new Error();
-    if (current.expiresAt <= Date.now() + 5000) current = await issue(key, signal, current.grantId);
-    else await verifyScope();
+    if (remaining() <= 30_000) {
+      renewing ??= issue(key, signal, current.grantId)
+        .then(install)
+        .finally(() => {
+          renewing = undefined;
+        });
+      await renewing;
+    } else await verifyScope();
     signal.throwIfAborted();
-    const result = page.parse(await json(await post("snapshot", { tabOrigin }, current.token)));
+    if (remaining() <= 0) throw new Error();
+    return current.token;
+  }
+
+  async function snapshot(key: CryptoKeyPair, requestSignal = signal) {
+    const token = await authorize(key);
+    const result = page.parse(
+      await json(await post("snapshot", { tabOrigin }, token, requestSignal)),
+    );
     if (result.tasks.some((row) => !scope.queues.includes(row.queue))) throw new Error();
-    return { result, expiresAt: current.expiresAt };
+    return { result };
+  }
+
+  async function events(
+    key: CryptoKeyPair,
+    requestSignal: AbortSignal,
+    resume?: { epoch: string; sequence: number },
+  ) {
+    const token = await authorize(key);
+    return post("events", { tabOrigin, resume }, token, requestSignal);
   }
 
   async function disconnect(key: CryptoKeyPair | undefined) {
     const previous = current;
-    current = undefined;
     if (!previous) return;
+    const renew = remaining() <= 30_000 || !!renewing;
+    current = undefined;
     const timeout = AbortSignal.timeout(3000);
     let token = previous.token;
-    if (key && previous.expiresAt <= Date.now() + 5000)
-      token = (await issue(key, timeout, previous.grantId)).token;
+    if (key && renew) token = (await issue(key, timeout, previous.grantId)).token;
     else await verifyScope(timeout);
     await post("disconnect", { tabOrigin }, token, timeout);
   }
 
-  return { scope, tabOrigin, connect, snapshot, disconnect };
+  return { scope, tabOrigin, connect, snapshot, events, remaining, disconnect };
 }

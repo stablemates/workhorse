@@ -51,6 +51,16 @@ async function setup() {
   const snapshot = vi.fn<() => Promise<Response>>(async () =>
     Response.json({ tasks: [row], next: null }),
   );
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const events = vi.fn<(options: RequestInit) => Response>((options) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        streams.push(stream);
+        options.signal?.addEventListener("abort", () => stream.error(new Error()), { once: true });
+      },
+    });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+  });
   const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(
     async (url, options) => {
       const route = url.slice(`${address}/devtools/v1/`.length);
@@ -91,6 +101,11 @@ async function setup() {
         });
       }
       if (route === "snapshot") return snapshot();
+      if (route === "events") {
+        if (new Headers(options.headers).get("Authorization") !== live.get(grantId))
+          return new Response(null, { status: 403 });
+        return events(options);
+      }
       if (route === "disconnect") {
         if (new Headers(options.headers).get("Authorization") !== live.get(grantId))
           return new Response(null, { status: 403 });
@@ -122,12 +137,286 @@ async function setup() {
     request,
     connect,
     snapshot,
+    streams,
+    events,
   };
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+function frame(epoch: string, kind: string, data: object = {}) {
+  const value = { kind, epoch, sequence: 0, ...data };
+  return `event: ${kind}\ndata: ${JSON.stringify(value)}\n\n`;
+}
+
+function ready(epoch: string, sequence?: number) {
+  return frame(epoch, "ready", {
+    mode: sequence === undefined ? "snapshot" : "resume",
+    sequence: sequence ?? 0,
+    intervalMs: 1000,
+    coverage: "sampled",
+  });
+}
+
+async function recording() {
+  const test = await setup();
+  const { connect, panel, streams, events, updates } = test;
+  await connect();
+  expect(events).not.toHaveBeenCalled();
+  panel.start();
+  await vi.waitFor(() => expect(streams).toHaveLength(1));
+  const epoch = crypto.randomUUID();
+  function send(text: string) {
+    streams.at(-1)!.enqueue(new TextEncoder().encode(text));
+  }
+  async function live() {
+    const bytes = new TextEncoder().encode(
+      ready(epoch) + frame(epoch, "snapshot", { tasks: [row] }) + ": heartbeat\n\n",
+    );
+    for (const byte of bytes) streams[0]!.enqueue(Uint8Array.of(byte));
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({
+        recording: { status: "live" },
+        snapshot: { tasks: [row] },
+      }),
+    );
+  }
+  return { ...test, epoch, liveStream: live, send };
+}
+
+describe("task recording", () => {
+  it("starts only on request, updates by ID and ignores duplicates across panel switches", async () => {
+    const { panel, events, liveStream, epoch, send, grants } = await recording();
+    await liveStream();
+    expect(JSON.parse(String(events.mock.calls[0]![0].body))).toEqual({ tabOrigin });
+    const changed = { ...row, state: "running" };
+    const states: PanelView[] = [];
+    panel.attach((state) => states.push(state));
+    send(
+      frame(epoch, "upsert", { sequence: 1, task: changed }) +
+        frame(epoch, "upsert", { sequence: 1, task: row }),
+    );
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ snapshot: { tasks: [changed] } }));
+    send(frame(epoch, "remove", { sequence: 2, id: row.id }));
+    await vi.waitFor(() => expect(states.at(-1)).toMatchObject({ snapshot: { tasks: [] } }));
+    expect(JSON.stringify(states)).not.toContain(grants[0]);
+    panel.clear();
+    expect(events.mock.calls[0]![0].signal?.aborted).toBe(true);
+    expect(states.at(-1)).not.toHaveProperty("recording");
+  });
+
+  it("recovers a missing sequence from the last continuous cursor and replaces rows on a gap", async () => {
+    const { panel, events, liveStream, send, epoch, updates } = await recording();
+    await liveStream();
+    send(
+      frame(epoch, "upsert", { sequence: 1, task: row }) +
+        frame(epoch, "remove", { sequence: 3, id: row.id }),
+    );
+    await vi.waitFor(() => expect(events).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(String(events.mock.calls[1]![0].body))).toEqual({
+      tabOrigin,
+      resume: { epoch, sequence: 1 },
+    });
+    const changed = { ...row, attempt: 2 };
+    send(ready(epoch, 1) + frame(epoch, "upsert", { sequence: 2, task: changed }));
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({
+        snapshot: { tasks: [changed] },
+        recording: { gaps: 0 },
+      }),
+    );
+    const next = crypto.randomUUID();
+    send(frame(next, "gap", { reason: "window" }) + frame(next, "snapshot", { tasks: [] }));
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({ snapshot: { tasks: [] }, recording: { gaps: 1 } }),
+    );
+    panel.disconnect();
+  });
+
+  it("renews before expiry and reports unavailable replay after the server drops the feed", async () => {
+    vi.useFakeTimers();
+    const { panel, liveStream, epoch, events, proofs, send, updates } = await recording();
+    await liveStream();
+    for (let seconds = 0; seconds < 285; seconds += 10) {
+      send(": heartbeat\n\n");
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    await vi.waitFor(() => expect(events).toHaveBeenCalledTimes(2));
+    expect(proofs).toEqual([true, true]);
+    expect(JSON.parse(String(events.mock.calls[1]![0].body)).resume).toEqual({
+      epoch,
+      sequence: 0,
+    });
+    const next = crypto.randomUUID();
+    send(
+      ready(next) +
+        frame(next, "gap", { reason: "unavailable" }) +
+        frame(next, "snapshot", { tasks: [] }),
+    );
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({ recording: { status: "live", gaps: 1 } }),
+    );
+    panel.disconnect();
+  });
+
+  it("does not send a token to a replacement instance on reconnect", async () => {
+    const { liveStream, streams, scope, events, updates } = await recording();
+    await liveStream();
+    scope.instance = crypto.randomUUID();
+    streams[0]!.close();
+    await vi.waitFor(() => expect(updates.at(-1)?.phase).toBe("idle"));
+    expect(events).toHaveBeenCalledOnce();
+  });
+
+  it.each(["foreign", "payload", "oversize", "wrong epoch", "before ready", "malformed"])(
+    "fails closed on a %s frame",
+    async (failure) => {
+      const { send, epoch, updates } = await recording();
+      const bad = {
+        ...row,
+        ...(failure === "foreign"
+          ? { queue: "other" }
+          : failure === "payload"
+            ? { payload: "hidden" }
+            : {}),
+      };
+      if (failure === "oversize") send("a".repeat(2_097_153));
+      else if (failure === "malformed") send("event: ready\ndata: {}\n\n");
+      else
+        send(
+          (failure === "before ready" ? "" : ready(epoch)) +
+            frame(failure === "wrong epoch" ? crypto.randomUUID() : epoch, "snapshot", {
+              tasks: [bad],
+            }),
+        );
+      await vi.waitFor(() => expect(updates.at(-1)?.phase).toBe("idle"));
+      expect(JSON.stringify(updates)).not.toContain(row.id);
+    },
+  );
+
+  it("limits recording to 1,000 tasks and shows when it drops a row", async () => {
+    const { panel, epoch, send, liveStream, updates } = await recording();
+    await liveStream();
+    send(
+      Array.from({ length: 1000 }, (_, index) =>
+        frame(epoch, "upsert", { sequence: index + 1, task: { ...row, id: crypto.randomUUID() } }),
+      ).join(""),
+    );
+    await vi.waitFor(() => expect(updates.at(-1)).toMatchObject({ recording: { limited: true } }));
+    const view = updates.at(-1)!;
+    if (view.phase !== "connected") throw new Error();
+    expect(view.snapshot?.tasks).toHaveLength(1000);
+    expect(view.snapshot?.tasks).not.toContainEqual(row);
+    const next = crypto.randomUUID();
+    send(frame(next, "gap", { reason: "window" }) + frame(next, "snapshot", { tasks: [row] }));
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({
+        snapshot: { tasks: [row] },
+        recording: { gaps: 1, limited: false },
+      }),
+    );
+    panel.pause();
+    const save = vi.fn<(json: string) => void>();
+    await panel.exportRows("", save);
+    expect(JSON.parse(save.mock.calls[0]![0])).toMatchObject({ gaps: 1, limited: false });
+    panel.disconnect();
+  });
+
+  it("clears on reload unless explicitly preserved, and never preserves across origins", async () => {
+    const { panel, updates, events, liveStream } = await recording();
+    await liveStream();
+    panel.navigate(`${tabOrigin}/reload`);
+    expect(updates.at(-1)).not.toHaveProperty("snapshot");
+    panel.start();
+    await vi.waitFor(() => expect(events).toHaveBeenCalledTimes(2));
+    panel.preserve(true);
+    panel.navigate(`${tabOrigin}/next`);
+    expect(events.mock.calls[1]![0].signal?.aborted).toBe(false);
+    panel.navigate("http://localhost:3000");
+    expect(events.mock.calls[1]![0].signal?.aborted).toBe(true);
+    expect(updates.at(-1)?.phase).toBe("idle");
+  });
+
+  it("freezes on pause, checks access for filtered export, and resumes without replaying the pause", async () => {
+    const { panel, epoch, send, events, liveStream, snapshot, updates } = await recording();
+    await liveStream();
+    const save = vi.fn<(json: string) => void>();
+    await panel.exportRows("", save);
+    expect(save).not.toHaveBeenCalled();
+    send(
+      frame(epoch, "upsert", {
+        sequence: 1,
+        task: { ...row, id: crypto.randomUUID(), type: "ship" },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({ snapshot: { tasks: [{ type: "ship" }, row] } }),
+    );
+    panel.pause();
+    expect(events.mock.calls[0]![0].signal?.aborted).toBe(true);
+    snapshot.mockResolvedValueOnce(Response.json({ tasks: [], next: null }));
+    await panel.exportRows("RECEIPT", save);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect(JSON.parse(save.mock.calls[0]![0])).toEqual({
+      tasks: [row],
+      coverage: "sampled",
+      limited: false,
+      gaps: 0,
+    });
+    panel.start();
+    await vi.waitFor(() => expect(events).toHaveBeenCalledTimes(2));
+    expect(JSON.parse(String(events.mock.calls[1]![0].body))).toEqual({ tabOrigin });
+    expect(updates.at(-1)).toMatchObject({ recording: { gaps: 1 } });
+    panel.disconnect();
+  });
+
+  it("keeps a navigation preference changed during export", async () => {
+    const { panel, liveStream, updates } = await recording();
+    await liveStream();
+    panel.pause();
+    const pending = panel.exportRows("", vi.fn<(json: string) => void>());
+    panel.preserve(true);
+    await pending;
+    panel.navigate(`${tabOrigin}/reload`);
+    expect(updates.at(-1)).toMatchObject({
+      recording: { status: "paused", preserve: true },
+      snapshot: { tasks: [row] },
+    });
+    panel.disconnect();
+  });
+
+  it.each(["revoked", "expired", "navigation", "clear"])(
+    "cancels a pending export on %s",
+    async (reason) => {
+      vi.useFakeTimers();
+      const { panel, snapshot, liveStream, updates } = await recording();
+      await liveStream();
+      panel.pause();
+      const save = vi.fn<(json: string) => void>();
+      let finish!: (response: Response) => void;
+      snapshot.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const pending = panel.exportRows("", save);
+      await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce());
+      if (reason === "expired") vi.advanceTimersByTime(300_000);
+      if (reason === "navigation") panel.navigate(`${tabOrigin}/next`);
+      if (reason === "clear") panel.clear();
+      finish(
+        reason === "revoked"
+          ? new Response(null, { status: 403 })
+          : Response.json({ tasks: [], next: null }),
+      );
+      await pending;
+      expect(save).not.toHaveBeenCalled();
+      expect(updates.at(-1)).not.toHaveProperty("snapshot");
+    },
+  );
 });
 
 describe("Workhorse panel", () => {

@@ -2,28 +2,90 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Panel, PanelView } from "../../src/controller.js";
 import type { Snapshot } from "../../src/protocol.js";
+import { filtered, type Recording } from "../../src/recording.js";
 
-function Tasks({ snapshot }: { snapshot?: Snapshot }) {
+function download(json: string) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  link.download = "workhorse-tasks.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
+}
+
+function Controls({ api, recording }: { api: Panel; recording: Recording }) {
+  const { status, gaps, limited, preserve } = recording;
+  return (
+    <>
+      <div className="tools recorder">
+        <strong role="status" className={status === "live" ? "recording" : undefined}>
+          {
+            {
+              starting: "Starting…",
+              live: "Recording",
+              reconnecting: "Reconnecting…",
+              paused: "Paused",
+              exporting: "Checking access…",
+            }[status]
+          }
+        </strong>
+        {status === "live" && <button onClick={api.pause}>Pause</button>}
+        {status === "paused" && <button onClick={api.start}>Resume</button>}
+        <button onClick={api.clear}>Stop and clear</button>
+        <label>
+          <input
+            type="checkbox"
+            checked={preserve}
+            onChange={(event) => api.preserve(event.target.checked)}
+          />{" "}
+          Keep on same-origin navigation
+        </label>
+      </div>
+      {status === "live" && (
+        <p>Session renewal replaces the rows with the newest 200 tasks about every five minutes.</p>
+      )}
+      {gaps > 0 && <p role="status">Recording gaps: {gaps}. Each gap starts a new snapshot.</p>}
+      {limited && <p>Task limit reached. Only the last 1,000 updated tasks fit in memory.</p>}
+      {status === "paused" && (
+        <p>
+          Export saves visible metadata, including task IDs, as JSON. Resume replaces these rows.
+          Session expiry clears them.
+        </p>
+      )}
+    </>
+  );
+}
+
+function Tasks({
+  api,
+  snapshot,
+  recording,
+}: {
+  api: Panel;
+  snapshot?: Snapshot;
+  recording?: Recording;
+}) {
   const [filter, setFilter] = useState("");
   if (!snapshot) return null;
-  const rows = snapshot.tasks.filter((task) =>
-    [task.type, task.queue, task.id, task.state].some((value) =>
-      value.toLowerCase().includes(filter.trim().toLowerCase()),
-    ),
-  );
+  const rows = filtered(snapshot, filter);
   return (
-    <section aria-label="Task snapshot">
+    <section aria-label="All tasks">
       <div className="tools">
         <input
           type="search"
           aria-label="Filter tasks"
           placeholder="Filter by task, queue, state, or ID"
           value={filter}
+          disabled={recording?.status === "exporting"}
           onChange={(event) => setFilter(event.target.value)}
         />
         <span role="status">
           {rows.length} of {snapshot.tasks.length} tasks{snapshot.next && " · newest 200 only"}
         </span>
+        {recording?.status === "paused" && (
+          <button disabled={!rows.length} onClick={() => void api.exportRows(filter, download)}>
+            Export visible JSON
+          </button>
+        )}
       </div>
       <div className="grid" tabIndex={0} role="region" aria-label="Task metadata">
         <table>
@@ -61,8 +123,10 @@ function Tasks({ snapshot }: { snapshot?: Snapshot }) {
         </p>
       )}
       <p>
-        This snapshot shows current state, not a full history. Short fast-tier tasks can finish
-        between reads.
+        {recording
+          ? "All approved queues · Sampled every second. Each row shows the last observed state."
+          : "This snapshot shows current state, not a full history."}{" "}
+        Short fast-tier tasks can finish between reads.
       </p>
     </section>
   );
@@ -136,7 +200,7 @@ function App({ api, view }: { api: Panel; view: PanelView }) {
           <>
             <div className="tools">
               <h1>{view.scope.application}</h1>
-              {connected && (
+              {connected && !view.recording && (
                 <button className="primary" disabled={view.phase === "reading"} onClick={api.read}>
                   {view.phase === "reading"
                     ? "Reading…"
@@ -196,11 +260,22 @@ function App({ api, view }: { api: Panel; view: PanelView }) {
                 )}
               </div>
             )}
-            {connected && <Tasks snapshot={view.snapshot} />}
-            {view.phase === "connected" && !view.snapshot && (
-              <p>
-                Read a snapshot to see up to 200 tasks in the approved queues. Nothing is recording.
-              </p>
+            {view.phase === "connected" &&
+              (view.recording ? (
+                <Controls api={api} recording={view.recording} />
+              ) : (
+                <div className="tools recorder">
+                  <button onClick={api.start}>Record tasks</button>
+                  <span>
+                    Keep metadata for up to 1,000 tasks from all approved queues in memory, even
+                    when this panel is hidden. Session renewal resets the rows about every five
+                    minutes. No browser activity.
+                  </span>
+                </div>
+              ))}
+            {connected && <Tasks api={api} snapshot={view.snapshot} recording={view.recording} />}
+            {view.phase === "connected" && !view.snapshot && !view.recording && (
+              <p>Read a snapshot to see up to 200 tasks. Nothing is recording.</p>
             )}
           </>
         )}

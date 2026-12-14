@@ -69,6 +69,30 @@ header span::before {
 .online {
   color: var(--live);
 }
+.recorder {
+  padding: 8px 0;
+  margin-bottom: 10px;
+  border-block: 1px solid var(--line);
+}
+.recorder span {
+  flex: 1 1 260px;
+}
+.recorder label {
+  margin: 0;
+  font-weight: 400;
+}
+.recorder input {
+  vertical-align: middle;
+}
+.recording::before {
+  display: inline-block;
+  content: "";
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--error);
+}
 main {
   max-width: 540px;
   padding: clamp(16px, 5vw, 40px) 16px;
