@@ -240,15 +240,27 @@ as each affected role. For groups, also check `has_column_privilege(current_user
 Each applicable check must return `true`. These writes need neither `SELECT` on the barrier
 nor access to `workhorse.task_checkpoint_fork`.
 
-Check fork operators separately. Keep the grants for task and history reads, including waits,
-child edges, pending child cancellations, inbox rows and continuation records. Preview also
-reads `task_permit_suspension`, `queue_control`, `schema_version` and `budget`.
-Verify `SELECT` on both new tables.
+Check fork operators separately. Verify `SELECT` on these tables in `workhorse`:
+
+- `task`, `task_outcome`, `task_runtime`, `task_checkpoint`, `attempt_history`,
+  `task_fork_barrier` and `task_checkpoint_fork`.
+- `task_wait`, `task_signal_wait`, `task_human_wait`, `task_permit_suspension` and
+  `task_signal_inbox`.
+- `task_child`, `pending_child_cancellation` and `task_continuation`.
+- `queue_control`, `budget` and `schema_version`. The TypeScript `Admin` client also needs
+  `SELECT` on `protocol_version` to check compatibility.
+
 For the `FOR SHARE` locks, verify `UPDATE` on at least one column of each of `task` and
 `task_outcome` in addition to `SELECT`. A fork needs `INSERT` on `task_checkpoint_fork`,
 `task`, `task_runtime`, `task_checkpoint` and `task_event`, and `USAGE` on `ready_sequence_seq`.
-Keep the grants for the task insert trigger, including `SELECT (task_id)`, `INSERT` and
-`UPDATE` on `task_query`.
+
+When a fork inserts the target task, the trigger calls `project_task_query_v1` with the
+operator's privileges. Verify `INSERT`, `UPDATE` and `SELECT (task_id, queue_name, task_type)`
+on `workhorse.task_query`. `ON CONFLICT` uses `task_id`. Its `DO UPDATE` clause reads
+`EXCLUDED.queue_name` and `EXCLUDED.task_type`. PostgreSQL checks these privileges even when
+no row conflicts. If one of these grants is missing, preview can succeed but the fork fails with
+SQLSTATE `42501`.
+
 Check `EXECUTE` on the functions that the operator calls and their dependencies.
 If you restrict forks to operators, remove `EXECUTE` on `fork_checkpoint_v1` from `PUBLIC` and
 other roles that do not need it. A grant to an operator does not remove any other grant.
