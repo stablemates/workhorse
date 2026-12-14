@@ -23,7 +23,7 @@ import {
 import { readDashboardIdempotencyEvidence } from "@stablemates/workhorse-dashboard-server/wire";
 import type { RetryPolicy } from "@stablemates/workhorse";
 import { Fragment } from "react";
-import { CheckCircle, Copy, LinkSimple } from "@phosphor-icons/react";
+import { CaretRightIcon, CheckCircle, Copy, KeyIcon, LinkSimple } from "@phosphor-icons/react";
 import {
   DrawerSection,
   TaskEvent,
@@ -202,15 +202,15 @@ function IdempotencySection({ task }: { task: DashboardTaskDetail }) {
   if (evidence === null) return null;
   const described = describeIdempotency(evidence);
   return (
-    <DrawerSection
-      id="idempotency-heading"
-      title="Idempotency"
-      aside={
-        <Badge size="xs" variant="light" color="violet" tt="none" title={described.exact}>
-          {described.label}
-        </Badge>
-      }
-    >
+    <details className="task-sequence__key">
+      <summary id="idempotency-heading">
+        <KeyIcon size={16} color="var(--mantine-color-violet-light-color)" aria-hidden />
+        <strong>Idempotency</strong>
+        <Text component="span" size="xs" c="dimmed" title={described.exact}>
+          {described.label} · {formatIdempotencyWindow(evidence.ttlMs)}
+        </Text>
+        <CaretRightIcon size={14} aria-hidden />
+      </summary>
       <Text size="sm" mb="sm" style={{ overflowWrap: "anywhere" }}>
         {described.summary}.
       </Text>
@@ -231,7 +231,7 @@ function IdempotencySection({ task }: { task: DashboardTaskDetail }) {
       <Text c="dimmed" size="xs" mt="sm">
         The raw key is never recorded with the task, so it is never shown here.
       </Text>
-    </DrawerSection>
+    </details>
   );
 }
 /**

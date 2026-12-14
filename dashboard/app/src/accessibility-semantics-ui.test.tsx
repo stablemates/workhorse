@@ -144,6 +144,7 @@ describe("status labels are static text", () => {
     });
     expect(Object.fromEntries(liveRegions)).toEqual({
       "components/task-detail-overview.tsx": 2,
+      "components/task-sequence.tsx": 1,
       "shell/AppShell.tsx": 2,
     });
   });
