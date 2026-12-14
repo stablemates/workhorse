@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 372" width="960" height="372" role="img" aria-labelledby="rate-limits-weighted-cost-light-title rate-limits-weighted-cost-light-desc">
+<title id="rate-limits-weighted-cost-light-title">A claim must pay the full cost</title>
+<desc id="rate-limits-weighted-cost-light-desc">The smaller import spends two tokens. The larger import waits until all four tokens are available.</desc>
+<defs><marker id="arrow-light" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4e5359"/></marker></defs>
+<rect width="960" height="372" fill="#f9fafb"/>
+<text x="480" y="34" fill="#1a2027" font-size="22" font-family="Geist" font-weight="600" text-anchor="middle">The larger import needs all four tokens</text>
+<text x="480" y="58" fill="#4e5359" font-size="16" font-family="Geist" font-weight="400" text-anchor="middle">Demo: the bucket gains one token every 15 seconds.</text>
+<text x="90" y="98" fill="#4e5359" font-size="17" font-family="Geist" font-weight="600" text-anchor="middle">Time</text>
+<text x="332" y="98" fill="#4e5359" font-size="17" font-family="Geist" font-weight="600" text-anchor="middle">Available</text>
+<text x="516" y="98" fill="#4e5359" font-size="17" font-family="Geist" font-weight="600" text-anchor="start">Claim decision</text>
+<line x1="16" y1="108" x2="944" y2="108" stroke="rgba(26,32,39,0.14)"/>
+<text x="90" y="147" fill="#1a2027" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">0 s</text>
+<rect x="251" y="128" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="251" y="128" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="293" y="128" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="293" y="128" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="335" y="128" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="335" y="128" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="377" y="128" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="377" y="128" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<text x="516" y="139" fill="#1a2027" font-size="18" font-family="Geist" font-weight="600" text-anchor="start">200 contacts: claim</text>
+<text x="516" y="160" fill="#4e5359" font-size="17" font-family="Geist" font-weight="400" text-anchor="start">Spend 2 tokens. Leave 2.</text>
+<line x1="16" y1="180" x2="944" y2="180" stroke="rgba(26,32,39,0.14)"/>
+<text x="90" y="219" fill="#1a2027" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">15 s</text>
+<rect x="251" y="200" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="251" y="200" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="293" y="200" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="293" y="200" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="335" y="200" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="335" y="200" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="377" y="200" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="377" y="200" width="36" height="28" rx="6" fill="rgba(26,32,39,0.03)" stroke="rgba(26,32,39,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="516" y="211" fill="#1a2027" font-size="18" font-family="Geist" font-weight="600" text-anchor="start">400 contacts: wait</text>
+<text x="516" y="232" fill="#4e5359" font-size="17" font-family="Geist" font-weight="400" text-anchor="start">Spend nothing. Keep all 3.</text>
+<line x1="16" y1="252" x2="944" y2="252" stroke="rgba(26,32,39,0.14)"/>
+<text x="90" y="291" fill="#1a2027" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">30 s</text>
+<rect x="251" y="272" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="251" y="272" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="293" y="272" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="293" y="272" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="335" y="272" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="335" y="272" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<rect x="377" y="272" width="36" height="28" rx="6" fill="#f9fafb"/>
+<rect x="377" y="272" width="36" height="28" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<text x="516" y="283" fill="#1a2027" font-size="18" font-family="Geist" font-weight="600" text-anchor="start">400 contacts: claim</text>
+<text x="516" y="304" fill="#4e5359" font-size="17" font-family="Geist" font-weight="400" text-anchor="start">Spend 4 tokens. Leave 0.</text>
+<text x="480" y="350" fill="#4e5359" font-size="17" font-family="Geist" font-weight="400" text-anchor="middle">The second claim can occur later, but not earlier.</text>
+</svg>

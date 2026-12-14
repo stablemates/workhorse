@@ -397,6 +397,13 @@ In **Outcome**, compare each page's `nextCursor` with the next page's `cursor`. 
 resumes, it uses the saved cursor instead of fetching the previous page again. The saved page
 keeps the earlier claim's `fence` and `fetchedAt` time.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-dark.png">
+  <img src="../../site/public/diagrams/rate-limits-checkpoint-permit-light.png" width="960" alt="In this run, one attempt reads three pages across three claims. Each permit wait frees the worker slot. The handler reuses saved pages at no cost.">
+</picture>
+
 Only the input affects the fingerprint. Without a stored result, the task's own budget causes a
 terminal conflict. If the budget is missing, has no rate, or has too small a burst, the retry policy
 applies. Workhorse never refunds a charge. A crash before the save can repeat both the charge and

@@ -154,6 +154,7 @@ import {
   healthVerdictNarrow,
 } from "./queue-health-diagram.js";
 import { quickstartCrash, quickstartCrashNarrow } from "./quickstart-diagram.js";
+import { budgetExamples } from "./budget-examples-diagram.js";
 import { rateBucket, rateBucketNarrow, rateKeys, rateKeysNarrow } from "./rate-limits-diagram.js";
 import {
   redriveCopy,
@@ -282,6 +283,7 @@ export const diagrams = [
   rateBucketNarrow,
   rateKeys,
   rateKeysNarrow,
+  ...budgetExamples,
   tenantOptions,
   tenantOptionsNarrow,
   tenantModels,
