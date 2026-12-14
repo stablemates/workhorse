@@ -1,0 +1,3 @@
+[[PackageOverrides]]
+vulnerability.ignore = true
+reason = "This project contains only the PydanticAI example dependencies. CI checks them with pnpm tooling:vuln."

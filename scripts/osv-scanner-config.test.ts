@@ -1,7 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { describe, expect, it } from "vitest";
+import { goFrameworkModules } from "./go-frameworks.js";
+import { pythonFrameworkProjects } from "./python-frameworks.js";
+import { rubyFrameworkLockfiles } from "./ruby-frameworks.js";
 
 // `osv-scanner.toml` tells OSV-Scanner, and so the OpenSSF Scorecard Vulnerabilities check, which
 // advisories to ignore (SM-2096). An entry without a date hides an advisory for ever, and an entry
@@ -41,6 +45,43 @@ function until(entry: IgnoredVuln): string | undefined {
 }
 
 describe("osv-scanner.toml", () => {
+  it("excludes vulnerabilities only in framework projects that CI audits separately", async () => {
+    const rubyLocks = await rubyFrameworkLockfiles(path.join(repository, "ruby"));
+    const projects = [
+      ...goFrameworkModules,
+      ...pythonFrameworkProjects,
+      ...rubyLocks.map((lock) => `ruby/${path.posix.dirname(lock)}`),
+      "typescript/frameworks",
+    ];
+    const files = execFileSync(
+      "git",
+      [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "osv-scanner.toml",
+        "*/osv-scanner.toml",
+      ],
+      { cwd: repository, encoding: "utf8" },
+    )
+      .split("\0")
+      .filter(Boolean);
+    expect(files.toSorted()).toEqual(
+      ["osv-scanner.toml", ...projects.map((project) => `${project}/osv-scanner.toml`)].toSorted(),
+    );
+    expect(config).not.toHaveProperty("PackageOverrides");
+    for (const project of projects) {
+      const file = path.join(repository, project, "osv-scanner.toml");
+      expect(parseToml(await readFile(file, "utf8"))).toEqual({
+        PackageOverrides: [
+          { vulnerability: { ignore: true }, reason: expect.stringMatching(/pnpm \w+:vuln/) },
+        ],
+      });
+    }
+  });
+
   it("has entries", () => {
     expect(entries.length).toBeGreaterThan(0);
   });

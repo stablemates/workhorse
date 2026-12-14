@@ -1,0 +1,3 @@
+[[PackageOverrides]]
+vulnerability.ignore = true
+reason = "This workspace contains only framework examples. CI checks it with pnpm tooling:vuln."

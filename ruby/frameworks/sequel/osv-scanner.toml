@@ -1,0 +1,3 @@
+[[PackageOverrides]]
+vulnerability.ignore = true
+reason = "This bundle is for the Sequel example. CI checks it with pnpm ruby:vuln."

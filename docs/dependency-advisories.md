@@ -7,6 +7,17 @@ and when an advisory blocks a build or a release.
 [Compatibility and support boundary](compatibility.md) states the dependency ranges that each line
 declares, and [`SECURITY.md`](../SECURITY.md) states how to report a vulnerability in Workhorse.
 
+## Which examples does Scorecard exclude?
+
+The OpenSSF Scorecard Vulnerabilities check uses OSV-Scanner. Each framework example with a
+separate dependency tree has an `osv-scanner.toml` next to its manifest or lockfile. The file
+excludes vulnerability reports for that directory only. It also applies to local OSV-Scanner runs.
+It does not exclude dependencies from the SDK scans, even when an SDK uses the same package.
+
+CI checks the Go example modules with `pnpm go:vuln`, the Ruby example bundle with
+`pnpm ruby:vuln`, and the Python projects and TypeScript example workspace with `pnpm tooling:vuln`.
+These checks do not use the OSV-Scanner exclusions.
+
 ## Scan each package line
 
 Each language line fails its build on an advisory in its own dependency tree. `pnpm npm:vuln`
