@@ -34,6 +34,9 @@
       "entry": ["src/cli/benchmark.ts", "src/cli/reset-db.ts", "src/cli/workhorse.ts"],
       "ignoreDependencies": ["@stablemates/workhorse-dashboard"]
     },
+    "typescript/devtools": {
+      "ignoreBinaries": ["openssl"]
+    },
     "typescript/dashboard": {
       "ignoreDependencies": [
         "@mantine/charts",

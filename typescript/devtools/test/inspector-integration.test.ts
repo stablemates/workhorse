@@ -8,8 +8,20 @@ import {
   WORKHORSE_SCHEMA_VERSION,
 } from "../../core/src/queue/sql-catalogue.generated.js";
 import { createDatabaseTestHarness } from "../../core/test/support/db.js";
-import { createTaskInspector, type InspectionProfile } from "../src/index.js";
+import {
+  createTaskInspector,
+  startDevTools,
+  type InspectionProfile,
+  type Pairing,
+} from "../src/index.js";
 import { pageCandidates } from "../src/page.js";
+import {
+  client as httpsClient,
+  extensionOrigin,
+  installation,
+  localTLS,
+  tabOrigin,
+} from "./client.js";
 
 const cluster = new Pool({ connectionString: localDatabaseUrl("test"), max: 1 });
 const { rows } = await cluster.query<{ allowed: boolean; rolsuper: boolean; maintain: boolean }>(
@@ -83,6 +95,83 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
   afterAll(async () => {
     await harness.teardown();
     await cluster.query(`DROP ROLE IF EXISTS ${user}`);
+  });
+
+  it("serves scoped metadata over HTTPS and revokes access if enrollment changes", async () => {
+    const visible = await queue.enqueue("order", { hidden: "prohibited" }, { queue: "orders" });
+    const hidden = await queue.enqueue("charge", {}, { queue: "charges" });
+    const tls = localTLS();
+    let code: string | undefined;
+    const confirm = vi.fn<(pairing: Pairing) => Promise<boolean>>(
+      async (pairing) => pairing.code === code,
+    );
+    const origins = [tabOrigin, "http://127.0.0.1:3000"];
+    const server = await startDevTools({
+      ...tls,
+      profile,
+      extensionOrigin,
+      origins,
+      port: 0,
+      confirm,
+    });
+    try {
+      const post = httpsClient(server.endpoint, tls.certificate);
+      const { instance } = server;
+      const capabilities = await post("capabilities");
+      expect(JSON.parse(capabilities.text)).toEqual({
+        ...scope,
+        instance,
+        origins,
+        extensionOrigin,
+        disclosure: "metadata",
+        streaming: false,
+      });
+      const denied = { status: 403, text: "" };
+      expect(await post("capabilities", {}, { host: "127.0.0.1:1" })).toEqual(denied);
+      expect(await post("capabilities", {}, { origin: tabOrigin })).toEqual(denied);
+      expect(await post("capabilities", "a".repeat(4096))).toEqual(denied);
+      expect(await post("snapshot", { tabOrigin })).toEqual(denied);
+      const key = await installation(instance);
+      const challenge = await post("challenge", key.challenge);
+      const prompt = JSON.parse(challenge.text);
+      code = prompt.code;
+      const proof = await key.sign(prompt.nonce);
+      const session = await post("session", proof);
+      expect(session.status).toBe(200);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...scope, instance, origins, extensionOrigin, tabOrigin }),
+      );
+      expect(await post("session", proof)).toEqual(denied);
+      const { token, grantId } = JSON.parse(session.text);
+      const headers = { authorization: `Bearer ${token}` };
+      const snapshot = await post("snapshot", { tabOrigin }, headers);
+      expect(JSON.parse(snapshot.text)).toEqual(await open().page());
+      expect(snapshot.text).not.toContain("prohibited");
+      const task = await post(`tasks/${visible}`, { tabOrigin }, headers);
+      expect(JSON.parse(task.text)).toEqual(await open().task(visible));
+      for (const id of [hidden, randomUUID()]) {
+        expect(await post(`tasks/${id}`, { tabOrigin }, headers)).toEqual({
+          status: 404,
+          text: "",
+        });
+      }
+      const renewal = await post("challenge", { ...key.challenge, grantId });
+      const renewed = await post(
+        "session",
+        await key.sign(JSON.parse(renewal.text).nonce, grantId),
+      );
+      expect(renewed.status).toBe(200);
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(await post("snapshot", { tabOrigin }, headers)).toEqual(denied);
+      const fresh = { authorization: `Bearer ${JSON.parse(renewed.text).token}` };
+      expect((await post("snapshot", { tabOrigin }, fresh)).status).toBe(200);
+      await owners([other]);
+      expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
+      await owners([scope, other]);
+      expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
+    } finally {
+      await server.close();
+    }
   });
 
   it("can seek the queue index before it merges pages", async () => {

@@ -59,6 +59,7 @@ describe("test build prerequisite", () => {
     "typescript/core/dist/src/queue.d.ts",
     "typescript/core/dist/src/stdout-log.js",
     "typescript/devtools/dist/index.js",
+    "typescript/devtools/dist/cli.js",
     "typescript/devtools/dist/index.d.ts",
   ])("names the build command when %s is missing", async (output) => {
     const root = await makeBuiltFixture();

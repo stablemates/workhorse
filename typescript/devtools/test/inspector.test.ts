@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createTaskInspector, type InspectionProfile } from "../src/index.js";
+import { createTaskInspector, startDevTools, type InspectionProfile } from "../src/index.js";
+import { extensionOrigin, tabOrigin } from "./client.js";
 
 const profile: InspectionProfile = {
   host: "127.0.0.1",
@@ -16,6 +17,33 @@ const profile: InspectionProfile = {
 };
 
 describe("DevTools input", () => {
+  it.each([
+    { origins: ["*"] },
+    { origins: ["https://*.localhost"] },
+    { origins: ["https://app.example.org"] },
+    { origins: ["http://localhost.example.org"] },
+    { origins: ["http://127.0.0.1/path"] },
+    { origins: ["http://localhost@localhost"] },
+    { origins: ["http://192.168.0.1"] },
+    { extensionOrigin: tabOrigin },
+    { extensionOrigin: "chrome-extension://*" },
+    { host: "0.0.0.0" },
+    { port: 65536 },
+  ])("rejects invalid server settings %# before connection", async (overrides) => {
+    await expect(
+      startDevTools({
+        profile,
+        origins: [tabOrigin],
+        extensionOrigin,
+        port: 0,
+        certificate: "bad",
+        privateKey: "bad",
+        confirm: async () => true,
+        ...overrides,
+      }),
+    ).rejects.toThrow("Invalid DevTools settings");
+  });
+
   it.each([
     { host: "0.0.0.0" },
     { host: "localhost.example.com" },
