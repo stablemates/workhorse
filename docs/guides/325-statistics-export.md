@@ -9,6 +9,13 @@ statistics export puts both into one document, with the source of each setting. 
 document to your own AI, and the AI tells you what to change. Workhorse supplies the data only. It
 does not analyze the data, and it does not apply a change.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/statistics-export-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/statistics-export-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/statistics-export-dark.png">
+  <img src="../../site/public/diagrams/statistics-export-light.png" width="800" alt="Settings saves a zip file with JSON and CSV. The CLI writes JSON. Check coverage before you share either export.">
+</picture>
+
 ## Download the export from the Settings page
 
 **Example.** The `billing` queue falls behind each afternoon, and an operator wants advice about its

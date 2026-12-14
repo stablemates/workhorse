@@ -472,8 +472,7 @@ Their version numbers still match the npm packages, because every line releases 
 Every release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
 Central, and nuget.org from one source commit. The current release is `1.3.0`. 1.0.0 was the first
 stable release. At 1.0.0 the “public beta” label of the 0.x releases retired, and “stable” replaced
-it. From 1.0.0, a minor or patch release does not break a governed surface; see
-[What SemVer governs](versioning.md).
+it. See [What SemVer governs](versioning.md) for the rule and the breaking changes after 1.3.x.
 
 The dashboard and core may use different minor or patch releases within the same major line. The
 dashboard server reads `workhorse.dashboard_*_v1` views and versioned functions, and a migration may
@@ -486,8 +485,9 @@ The shared browser bundle carries no SDK version. The TypeScript, Python, Go, Ru
 host supplies its own published version when it renders the application. Thus the dashboard reports
 the package that serves it. A version-only release does not change the bundle.
 
-While the line was `0.x`, any minor release could make a breaking change in behaviour. From 1.0.0,
-only a major release can break a governed surface. A schema upgrade is not a breaking change: from
+While the line was `0.x`, any minor release could make a breaking change in behaviour.
+For the changes after 1.3.x, see [the upgrade notes](upgrading.md#upgrade-from-13x-to-the-next-release).
+A schema upgrade is not a breaking change: from
 `0.1.0` every release ships ordered, immutable migrations, and inside a major line a migration only
 adds, so a client built against schema version N accepts any installed
 version at or above N below the next major boundary. `migrateSchema` runs from a deployment step
@@ -619,6 +619,7 @@ artifacts are governed, what a breaking change is for each one, and what 1.0.0 c
 release can add a member to the TypeScript union `WorkhorseLogEvent`, so caller code must not map
 that union exhaustively
 ([ADR 0131](decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)).
+That rule does not apply to the [four wider TypeScript unions after 1.3.x](upgrading.md#breaking-changes-typescript-unions-and-dashboard-requests).
 
 ## Protocol and schema compatibility
 

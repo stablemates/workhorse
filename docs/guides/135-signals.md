@@ -233,10 +233,24 @@ If you call `waitForSignal` on a mailbox, TypeScript raises `SignalWaitConflictE
 `already waiting for delivery`. The worker retries an uncaught error up to `maxAttempts`.
 An uncaught conflict from `receiveSignal` fails the task without a retry.
 
+Open a completed [payment in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.payment-inbox).
+Compare the send results with the updates. The ordinary signal finds no open wait.
+The inbox accepts both updates. The repeated authorization key adds no third update.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/signal-inbox-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/signal-inbox-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/signal-inbox-dark.png">
+  <img src="../../site/public/diagrams/signal-inbox-light.png" width="800" alt="The first receive ID returns authorization again after a wait. The second ID gets settlement.">
+</picture>
+
 A child can receive signals until a tick delivers a cancellation request from its parent.
 After delivery, a live task refuses a new key. A retained key still gives `duplicate` for the
 same sender and payload, or a conflict if either changes. After the deadline or a terminal
 state, even a repeat gives `stale`. After task removal the result is `not_found`.
+
+If you lose the reply and the task finishes before you retry, the retry gives `stale` while Workhorse retains the task.
+This does not tell you whether Workhorse accepted the first send. A different handler version also gives `stale`.
 
 Receive the expected signals before you continue as new. An unassigned signal prevents continuation.
 If the task continues after it receives your signal, a retry on that task gives `stale`. Do not
@@ -244,6 +258,9 @@ retry on the successor. It can accept the same key again. Make the effect safe t
 
 <details>
 <summary>Reference: signal inbox</summary>
+
+Look for a `signal_received` event with `mode: inbox`, the mailbox and the sender in `requested_by`.
+Retention can remove this event before it removes the task. A missing event does not prove that the send failed.
 
 | Item         | Rule                                                                                                                                                                                |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

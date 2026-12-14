@@ -198,6 +198,7 @@ try {
   // costs the reader two of its three languages, so assert the suffix and then
   // prove each target actually resolves.
   const playbook = await (await fetch(`${baseUrl}/docs/for-ai-agents.md`)).text();
+  assertIncludesTokens(playbook, "The agent playbook", ["/docs/compatibility.md", "callback"]);
   const playbookLinks = [...playbook.matchAll(/\]\((\/docs\/[^)\s]+)\)/g)].map(
     (match) => match[1]!,
   );
@@ -247,7 +248,9 @@ try {
   // states for `llms-full.txt` has to be the size the file actually has, so a
   // generator that types the number instead of measuring it fails here.
   const llmsLead = (await (await fetch(`${baseUrl}/llms.txt`)).text()).split("\n## ")[0]!;
+  const grantsPage = `${siteConfig.url}/docs/compatibility.md`;
   assertIncludesTokens(llmsLead, "The llms.txt lead", [
+    grantsPage,
     "https://workhorse.run/docs/for-ai-agents.md",
     "Append `.md` to any page URL",
     "https://workhorse.run/docs/installation.md",
@@ -257,16 +260,106 @@ try {
   // points back at the index and states the version rule for the install
   // commands it contains.
   assertIncludesTokens(llmsFullText.split("\n## ")[0]!, "The llms-full.txt lead", [
+    grantsPage,
     "every documentation page in one download",
     "https://workhorse.run/llms.txt",
     "name no version",
   ]);
 
+  const forkProcedure = "reuse-a-verified-result-instead-of-redrive";
+  const forkPage = await (await fetch(`${baseUrl}/docs/dead-letters`)).text();
+  assertIncludesTokens(forkPage, "Dead letters", [
+    `href="#${forkProcedure}"`,
+    `id="${forkProcedure}"`,
+  ]);
+  for (const [page, tokens] of Object.entries({
+    "dead-letters": [
+      `](#${forkProcedure})`,
+      "previewCheckpointFork",
+      "forkFromCheckpoint",
+      "getCheckpointForkLineage",
+      "already_forked",
+    ],
+    signals: ["whether Workhorse accepted the first send"],
+    "child-tasks": ["deliveryError", "workhorse.pending_child_cancellation"],
+    dashboard: [
+      "HTTPS sessions",
+      "never in the inspected page",
+      "Pairing does not start recording",
+      "authenticated metadata stream",
+      "On `gap`, mark the break and replace the view with the next `snapshot`",
+      "unique keys after decoding JSON escapes",
+      "1,000 characters after an optional leading minus sign",
+      "rounds to infinity exceeds the double range",
+      "BAD_REQUEST",
+    ],
+    compatibility: [
+      "DurableKind",
+      "EnqueueIdempotencyConflictField",
+      "DashboardSignalTaskResult['status']",
+      "checkpoint_permit_scheduled",
+      "checkpoint_permit_elapsed",
+      "WorkhorseLogEvent",
+      "HandlerContext",
+      "runChildrenAllIn",
+      "cooldownUntil",
+      "upgrading.md#function-grants-for-restricted-callers",
+      "task_fork_barrier",
+      "callback_failed",
+      "42501",
+    ],
+  })) {
+    const path = `/docs/${page}.md`;
+    const twin = await (await fetch(`${baseUrl}${path}`)).text();
+    assertIncludesTokens(twin, path, tokens);
+    assertIncludesTokens(llmsFullText, "llms-full.txt", tokens);
+  }
+
   // The router's three agent sections (ADR 0062): when to reach for Workhorse,
   // the command line, and the machine-readable files. The CLI list is checked
   // against the binary's own declaration, so a new command cannot ship unlisted.
   const llmsText = await (await fetch(`${baseUrl}/llms.txt`)).text();
+  const illustratedPages = {
+    "handler-changes": ["handler-version"],
+    workers: ["worker-identity"],
+    "child-tasks": ["named-joins", "child-cancellation"],
+    signals: ["signal-inbox"],
+    "durable-execution": ["continue-as-new", "rate-limits-checkpoint-permit"],
+    "dead-letters": ["checkpoint-fork"],
+    dashboard: ["dashboard-task-details"],
+    operations: ["statistics-export"],
+    "rate-limits": [
+      "rate-limits-claim-spacing",
+      "rate-limits-weighted-cost",
+      "rate-limits-shared-cooldown",
+      "rate-limits-checkpoint-permit",
+    ],
+  };
+  for (const [page, names] of Object.entries(illustratedPages)) {
+    const path = `/docs/${page}.md`;
+    const twin = await (await fetch(`${baseUrl}${path}`)).text();
+    const entry = llmsText
+      .split(/\n- /)
+      .find((line) => line.includes(`](${siteConfig.url}${path}):`));
+    for (const name of names) {
+      const url = `${siteConfig.url}/diagrams/${name}-light.png`;
+      const image = twin
+        .split("\n")
+        .find((line) => line.startsWith("![") && line.endsWith(`](${url})`));
+      if (!image || !entry?.includes(image.slice(1)) || !llmsFullText.includes(image)) {
+        throw new Error(
+          `Expected the same diagram and description for ${name} in ${path}, llms.txt and llms-full.txt`,
+        );
+      }
+      const response = await fetch(`${baseUrl}/diagrams/${name}-light.png`);
+      if (!response.ok || !response.headers.get("content-type")?.startsWith("image/png")) {
+        throw new Error(`Missing diagram: ${url}`);
+      }
+      await response.body?.cancel();
+    }
+  }
   assertIncludesTokens(llmsText, "llms.txt", [
+    "Java and Kotlin on the JVM, and C# on .NET",
     "## When to use Workhorse",
     "## Command line",
     "## Machine-readable",

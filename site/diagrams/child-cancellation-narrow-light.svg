@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 440" width="360" height="440" role="img" aria-labelledby="child-cancellation-narrow-light-title child-cancellation-narrow-light-desc">
+<title id="child-cancellation-narrow-light-title">The parent ends as canceled</title>
+<desc id="child-cancellation-narrow-light-desc">A tick delivers a request to the selected label task. The receipt has no such request. Either child can finish first.</desc>
+<defs><marker id="arrow-light" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4e5359"/></marker></defs>
+<rect width="360" height="440" fill="#f9fafb"/>
+<text x="180" y="30" fill="#1a2027" font-size="18" font-family="Geist" font-weight="600" text-anchor="middle">The parent ends as canceled</text>
+<path d="M 180,124 v 24" fill="none" stroke="#4e5359" stroke-width="1.2" marker-end="url(#arrow-light)"/>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="#f9fafb"/>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="rgba(26,32,39,0.05)" stroke="#4e5359" stroke-width="1"/>
+<rect x="12" y="156" width="336" height="72" rx="6" fill="#f9fafb"/>
+<rect x="12" y="156" width="336" height="72" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<text x="180" y="84" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Shipping label</text>
+<text x="180" y="105" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Cancel with parent enabled</text>
+<text x="180" y="188" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">A tick delivers the request</text>
+<text x="180" y="209" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">The label can finish before delivery</text>
+<line x1="12" y1="240" x2="348" y2="240" stroke="rgba(26,32,39,0.14)"/>
+<path d="M 180,324 v 24" fill="none" stroke="#4e5359" stroke-width="1.2" marker-end="url(#arrow-light)"/>
+<rect x="12" y="252" width="336" height="72" rx="6" fill="#f9fafb"/>
+<rect x="12" y="252" width="336" height="72" rx="6" fill="rgba(26,32,39,0.05)" stroke="#4e5359" stroke-width="1"/>
+<rect x="12" y="356" width="336" height="72" rx="6" fill="#f9fafb"/>
+<rect x="12" y="356" width="336" height="72" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<text x="180" y="284" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Receipt</text>
+<text x="180" y="305" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Option omitted</text>
+<text x="180" y="388" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">No request from the parent</text>
+<text x="180" y="409" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">The receipt can finish normally</text>
+</svg>

@@ -32,18 +32,27 @@ of the database as one document, and suggest changes to rate limits, concurrency
 
 Read the twin, not the HTML page. The HTML page shows only the language of the selected tab.
 
-The second index, `/llms-full.txt`, holds all pages in one file. It is large. Fetch it only if a
-change touches many subjects at the same time. Usually, one twin costs less to read.
+The index links each diagram under its page. The twin includes the image and its text description.
+Choose the page that answers your question:
+
+- Before you change a handler, check [version routing](132-handler-changes.md) and [worker IDs](310-workers.md).
+- For several rounds, read [named joins and selective cancellation](170-child-tasks.md).
+- For early updates, read [signal inboxes](135-signals.md). For a new task with explicit input, read [continuation](130-durable-waits.md).
+- To investigate a delay, check [task details](365-task-details.md) and [statistics export](325-statistics-export.md).
+- For a failed task, compare [redrive and checkpoint forks](340-redrive.md).
+- For claim spacing, weighted costs, cooldowns and checkpoint permits, read [rate limits](250-rate-limits.md).
+
+Use `/llms-full.txt` for changes that touch many subjects. It excludes product comparisons.
 
 <details>
 <summary>Reference: agent-facing files and negotiation</summary>
 
-| URL                   | Content                                                           |
-| --------------------- | ----------------------------------------------------------------- |
-| `/llms.txt`           | Every page with a one-line description, grouped like the sidebar. |
-| `/llms-full.txt`      | Every documentation page in one file, without frontmatter.        |
-| `/docs/for-ai-agents` | The agent playbook. Its body links only Markdown twins.           |
-| `/docs/<slug>.md`     | The Markdown twin of `/docs/<slug>`, served as `text/markdown`.   |
+| URL                   | Content                                                            |
+| --------------------- | ------------------------------------------------------------------ |
+| `/llms.txt`           | Every page with a one-line description, grouped like the sidebar.  |
+| `/llms-full.txt`      | All documentation except product comparisons, without frontmatter. |
+| `/docs/for-ai-agents` | The agent playbook. Its body links only Markdown twins.            |
+| `/docs/<slug>.md`     | The Markdown twin of `/docs/<slug>`, served as `text/markdown`.    |
 
 **Twins.** The generator expands each `<Tab>` inline under a bold language label. A twin carries
 `title`, `description`, and `canonical` frontmatter.
@@ -82,7 +91,7 @@ Stop and report why if one of these properties does not fit the application:
   first statement. Also run it in each process at startup, so that a process stops at once.
 - Workhorse has no workflow definition language. You write the steps of a flow as checkpoints in
   your own code.
-- A concurrency policy applies to one queue, not to many queues.
+- A queue policy applies to one queue. Use a named budget to share concurrency or rate limits across queues.
 
 For example, if the order service runs on MySQL, stop. Report the reason, and do not write code.
 
@@ -141,6 +150,9 @@ After the worker completes the task, read the task with its identifier. The subs
 each part.
 
 ### Install the schema from your deployment
+
+For an existing database, [check role grants before migration](../upgrading.md#function-grants-for-restricted-callers).
+Pause callers that will lack access. A group can finish without its callback. A later grant does not retry it.
 
 Install the schema in a deployment step. Do not install it when the application starts. A
 TypeScript project runs the binary of its own dependency:

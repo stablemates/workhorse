@@ -1,6 +1,6 @@
 ---
 title: Compatibility
-description: The tested runtimes and database versions for every SDK, what "supported" proves, and how a client and an installed schema agree.
+description: Check runtime and database support, schema compatibility and role grants before migration. Prevent a missed group callback.
 ---
 
 Before you use a task queue, you must know two things. Does it run on your stack? And what does the
@@ -153,11 +153,11 @@ command. [Limitations](/docs/limitations) states this limit with the other limit
 ## Let a client accept a newer schema
 
 The PostgreSQL schema is the durable protocol between all processes that use the queue. A client
-accepts the schema version that it was built for, and each later version. This is safe because a
-migration only adds:
+accepts its minimum schema version or a later version that still serves its protocol.
+This check does not verify database permissions. Inside a major line, a migration preserves the old entry points:
 
 - A migration can add a function, a view, a column, a table, or an index.
-- To replace a function, a migration adds a new function next to the old one.
+- An existing function can call a new function. The caller needs permission to run both.
 
 The compatibility check of a client refuses an installed schema that is below its minimum version.
 It also refuses a schema that no longer serves the protocol of the client. A major release does not
@@ -167,9 +167,9 @@ functions and protocols.
 
 The minimum with no maximum inside a major line makes a rolling upgrade possible:
 
-1. Your pipeline migrates the schema first.
-2. Each process that still runs continues to work, because the schema only got larger.
-3. The new release rolls out at its own speed.
+1. [Check role grants](#upgrade-from-13x) before migration. Pause callers that will lack access.
+2. Migrate the schema. Grant and verify the required access before you resume those callers.
+3. Roll out the new processes in stages.
 
 Assert compatibility when a process starts, before it claims or changes work. Use
 `assertSchemaCompatible` in TypeScript, `assert_schema_compatible` in Python,
@@ -263,8 +263,8 @@ and [PgCat](/docs/pgcat) before you put a pooler between Workhorse and PostgreSQ
 
 1.0.0 is the first stable release of Workhorse. It changes the promise of the release, not the
 code. From 1.0.0, Semantic Versioning governs twelve surfaces. A governed surface is an artifact
-that the version number makes a promise about. A minor or patch release of the 1.x line does not
-break a governed surface. The twelve surfaces are these:
+that the version number makes a promise about. See the [breaking changes after 1.3.x](#upgrade-from-13x).
+The twelve surfaces are these:
 
 - The SQL protocol and schema.
 - The TypeScript, Python, Go, Rust, Ruby, Java, Kotlin, and C# APIs.
@@ -300,11 +300,56 @@ versions stay on the registries that published them. Maven Central serves the JV
 Each changelog gives their dates and their source commits. [Releases](/docs/releases) shows the
 current version of each line, its date, and whether it still gets fixes.
 
-A 1.x minor or patch release does not break a governed surface, but read the changelog before you
-upgrade. You do not have to make your database again. The schema upgrades in place, because a
+Read the changelog before you upgrade. You do not have to make your database again. The schema upgrades in place, because a
 release ships ordered migrations, and a migration inside a major line only adds. If your
 installation runs cold export, stop the exporters during that upgrade. [Export history before retention deletes
 it](/docs/maintenance#export-history-before-retention-deletes-it) gives the procedure.
+
+### Upgrade from 1.3.x
+
+This upgrade includes breaking changes. Four wider unions can stop TypeScript code from compiling.
+Update exhaustive `Record` maps and `switch` statements, then recompile:
+
+- `DurableKind`: handle `receive`.
+- `EnqueueIdempotencyConflictField`: handle `handlerVersion`.
+- `DashboardSignalTaskResult['status']`: handle `conflict` in the dashboard, not in the queue's `SendSignalStatus`.
+- `DashboardTaskEventType`: handle `checkpoint_permit_scheduled` and `checkpoint_permit_elapsed`.
+
+[ADR 0131](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md) makes `WorkhorseLogEvent` non-exhaustive.
+That rule does not cover these four types.
+
+If you implement `HandlerContext`, including in a test double, add `continueAsNew`, `cooldown`, `receiveSignal`,
+`runChildIn`, `runChildrenIn` and `runChildrenAllIn`. If you construct result objects, set `BudgetStatus.cooldownUntil`
+and `WorkerRegistryEntry.workerName`. Use `null` for no cooldown or no name.
+
+If you send dashboard RPC requests directly, check the
+[stricter rules for JSON keys and numbers](/docs/dashboard#check-dashboard-rpc-request-bodies).
+
+Before you migrate:
+
+1. Remove worker ID options. Use a [worker name](/docs/workers#pause-stop-and-drain-a-worker) for display only.
+   Read the generated ID before each pause or resume.
+2. Check task types and worker queue names against the limit of 256 UTF-8 bytes.
+   Let existing parents finish with their original handlers before you replace an oversized child type.
+   Do not change the stored request on replay.
+3. Before migration, [check the grants for restricted callers](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#function-grants-for-restricted-callers).
+   Check the default privileges of the role that creates the objects. Pause affected callers if the grants will not cover their calls.
+   Include workers, maintenance processes and writable dashboard hosts, even if you do not plan to fork tasks.
+4. Follow the [upgrade order](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#upgrade-order).
+   Verify access as each affected role before you resume it. Check the fork operator's grants separately.
+   All seven SDKs require at least schema 134. SQL protocol 5 does not change.
+
+Migration 0135 records exclusions from [checkpoint forks](/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork).
+The new triggers and the permit function run with the caller's privileges. `EXECUTE` for `PUBLIC` does not grant table access.
+Affected callers need `INSERT` on `workhorse.task_fork_barrier`.
+This includes callers that grant permits, create child or dependency records, or release a lease or suspend a task on its first attempt.
+Callers that add group members or enqueue callbacks also need `SELECT (id)` on `workhorse.task`.
+Even a 1.3.x process can finish a group without its callback. Look for `callback_failed` with code `42501`.
+A later grant does not retry the callback. Check whether the work is still necessary before you enqueue a replacement.
+
+Existing tasks do not gain fork tracking. This version permits a new fork only on schema 134.
+
+### Use the dashboard with a different release
 
 The dashboard and core can use different minor or patch releases of one major line. The dashboard
 server reads versioned views and functions that core owns. Thus, a core release stays compatible if

@@ -315,6 +315,9 @@ upgrade, migrate the schema.
 
 ## Migrate an installed schema
 
+Before migration, [check role grants and the group callback warning](/docs/compatibility#upgrade-from-13x).
+Pause affected callers if they will lack access. Verify their grants after migration before you resume them.
+
 A migration changes an installed schema to the version of a new release. Run `migrateSchema` from a
 deployment step, before the processes of the new release start. It applies the migration steps of
 the package in sequence. Each step is immutable and goes only forward.
@@ -395,9 +398,8 @@ Use `schema.compatible` to decide if the deployment continues. Write `schema.ref
 `schema.refusalCode` gives the same refusal as a code.
 `schema.state` tells you how the installed version compares with the expected version.
 
-The state `ahead` is not a failure. A rolling deployment migrates first. Thus, the processes of the
-earlier release find a newer schema until the deployment is complete. They continue to operate,
-because inside a major line a migration only adds.
+The state `ahead` is not a failure. In a rolling deployment, older processes see a newer schema.
+A compatible schema does not prove that a role can call new functions or write new tables.
 
 ## Create a development database without Node.js
 

@@ -1,6 +1,6 @@
 ---
 title: Handler changes
-description: Change a handler while its tasks wait, so that each task finishes on the code that started it.
+description: Pin a handler version on either queue tier. Route retries and resumes to compatible code during a deployment.
 ---
 
 A task can wait for hours or days on a timer, a signal, or a human decision. During that time, a
@@ -93,11 +93,44 @@ await queue.enqueue("order.ship", { orderId }, { queue: "orders", handlerVersion
 3. Start another worker for the new version. Change the producers to select the new version.
 4. Keep the old worker until no task needs it. Include tasks that wait and tasks due later.
 
+On either tier, Workhorse compares the task type and version before it charges a claim budget.
+A versioned handler can also claim tasks of that type without a version.
+
+Open a completed [delivery in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.delivery).
+Read the registered version in the result. The example handler writes it there. It is not a dashboard routing field.
+
+<Diagram
+  name="handler-version"
+  alt="Only blue can claim a task pinned to blue. Any handler for that type can claim an unpinned task on the queue."
+/>
+
 A retry or a resume requires the original version. So does a copy that you create with redrive.
 Each [continuation](/docs/durable-execution#start-with-a-short-history) keeps that version too.
 If no worker serves that version, the task stays in the queue. Restore a matching worker. Do
 not change the version of a stored task. A child does not inherit its parent's version.
 For a named child join, the parent needs a version. Each child can have a separate version.
+
+Before you stop the old worker, compare the pinned tasks in the queue with the versions that
+the remaining workers can serve. Check tasks on both tiers, including tasks that wait.
+
+<details>
+<summary>Reference: find pins that no remaining worker can serve</summary>
+
+If only `green` will remain, check which pins it cannot serve:
+
+```sql
+SELECT task_type, handler_version, state, tasks, oldest_run_at, matched, next_after_task_id
+FROM workhorse.handler_version_backlog_v1('orders', '{"order.ship":["green"]}', NULL);
+```
+
+List each task type with an array of its versions. Check rows with `matched = false`.
+A match means that the supplied map covers the pin, not that a worker is running.
+Keep all rows to read `next_after_task_id`. Pass it as the third argument until it is null
+or the page is empty. Counts apply to one page. The queue can change between calls.
+
+More detail: [Rollout and recovery](https://github.com/stablemates/workhorse/blob/main/docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
+
+</details>
 
 ## Branch on a stored version for a small change
 

@@ -9,11 +9,9 @@ This page lists each limit of Workhorse. If a limit has a workaround, the page g
 Workhorse fits an application that uses PostgreSQL. The handlers of the application must accept
 that a task can run more than one time. The schema upgrades in a deployment step, not by itself.
 
-Workhorse is stable from 1.0.0 and follows Semantic Versioning. A 1.x minor or patch release does
-not break a governed surface, so read the changelog for the new features and fixes before you
-upgrade. You do not have to make your database again. Migrations are ordered, and inside a major
-line a migration only adds. Thus, a running deployment upgrades in place.
-[Compatibility](/docs/compatibility#know-what-100-promises) states what 1.0.0 promises.
+The [upgrade from 1.3.x](/docs/compatibility#upgrade-from-13x) includes breaking changes to TypeScript unions and dashboard requests.
+Remove worker ID options. Check the byte length of task types and worker queue names before you migrate.
+Separately, check role grants before migration. A compatible client can lack access to new tables.
 
 ## Write workflows in handler code
 
@@ -24,15 +22,15 @@ Workaround: write the workflow in ordinary handler code, with checkpoints, waits
 task dependencies. If you must define and deploy a workflow separately from the application code,
 use a separate workflow tool. You can use it together with Workhorse or in its place.
 
-## Run one child set in each task
+## Choose one form of child join
 
-A task holds one child set, the group of child tasks that one `runChildren` or `runChildrenAll`
-call creates. A task can also hold one child of `runChild` in place of a set. If a handler asks for
-a second child set after it joined the first one, Workhorse fails the task with the child limit
-error of the SDK and does not retry it. Thus one task of an agent loop can run one round of tools.
+A child join lets a parent wait for child tasks. The unnamed methods allow one child or one set.
+After an unnamed join, the parent cannot start a different set or switch to named joins.
 
-Workaround: continue the loop in a new task, or run each round in a child task that owns its own
-set, as [How do I build a durable agent loop?](/docs/agentic-flow) describes.
+Workaround: for several rounds, enqueue a new full-tier parent with a handler version.
+Use [named joins](/docs/child-tasks#run-child-joins-in-sequence) from the first round.
+Finish each join before the next one. Keep their names and order on replay.
+You cannot [continue as new](/docs/durable-execution#start-with-a-short-history) while the task has a child or parent link.
 
 ## Make handlers stop when a cancellation arrives
 
@@ -84,9 +82,8 @@ effect can occur again.
 An idempotency key of the enqueue removes duplicate tasks. It cannot make one accepted handler run
 exactly one time. A redrive also runs the handler at least one time.
 
-Workaround: this is the designed model. Put each effect in a named `checkpoint`, so that a completed
-step does not run again. Also give the provider an idempotency key, for example the task ID or a
-domain ID. The key covers the short time between the effect and the save of the checkpoint.
+Workaround: put the effect in a checkpoint so that replay can reuse a saved result. Give the provider a stable idempotency key.
+If a redrive, fork or continuation can repeat the effect, use a business identifier that stays the same across task IDs.
 
 ## Run the schema tools from the TypeScript package
 
@@ -135,6 +132,9 @@ names each of them.
 
 Workaround: use the dashboard for run now, the lineage reads, and the retention and maintenance
 policy controls. For the other methods, run a TypeScript script against the same database.
+
+Only the TypeScript `Admin` client can preview and request a [checkpoint fork](/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork)
+through the SDK. The CLI and dashboard have no fork action. Workers in all seven SDKs can run the new task.
 
 ## Enqueue from your own API routes
 

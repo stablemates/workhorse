@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 240" width="800" height="240" role="img" aria-labelledby="worker-identity-light-title worker-identity-light-desc">
+<title id="worker-identity-light-title">Pause one of two mailers</title>
+<desc id="worker-identity-light-desc">An operator reads the generated IDs of two workers named mailer and pauses the first instance only.</desc>
+<defs><marker id="arrow-light" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4e5359"/></marker></defs>
+<rect width="800" height="240" fill="#f9fafb"/>
+<text x="400" y="30" fill="#1a2027" font-size="19" font-family="Geist" font-weight="600" text-anchor="middle">Pause one of two mailers</text>
+<path d="M 368,88 h 56" fill="none" stroke="#4e5359" stroke-width="1.2" marker-end="url(#arrow-light)"/>
+<rect x="20" y="52" width="348" height="72" rx="6" fill="#f9fafb"/>
+<rect x="20" y="52" width="348" height="72" rx="6" fill="rgba(26,32,39,0.05)" stroke="#4e5359" stroke-width="1"/>
+<rect x="432" y="52" width="348" height="72" rx="6" fill="#f9fafb"/>
+<rect x="432" y="52" width="348" height="72" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<text x="194" y="84" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">First worker named mailer</text>
+<text x="194" y="105" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Operator pauses its generated ID</text>
+<text x="606" y="84" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">This instance stops new claims</text>
+<text x="606" y="105" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Active handlers can finish</text>
+<line x1="20" y1="136" x2="780" y2="136" stroke="rgba(26,32,39,0.14)"/>
+<path d="M 368,184 h 56" fill="none" stroke="#4e5359" stroke-width="1.2" marker-end="url(#arrow-light)"/>
+<rect x="20" y="148" width="348" height="72" rx="6" fill="#f9fafb"/>
+<rect x="20" y="148" width="348" height="72" rx="6" fill="rgba(26,32,39,0.05)" stroke="#4e5359" stroke-width="1"/>
+<rect x="432" y="148" width="348" height="72" rx="6" fill="#f9fafb"/>
+<rect x="432" y="148" width="348" height="72" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
+<text x="194" y="180" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Second worker named mailer</text>
+<text x="194" y="201" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Different generated ID</text>
+<text x="606" y="180" fill="#1a2027" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">This worker can still claim</text>
+<text x="606" y="201" fill="#4e5359" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">The name is only a label</text>
+</svg>

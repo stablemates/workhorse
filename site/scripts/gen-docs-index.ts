@@ -455,6 +455,7 @@ const pages = new Map<string, PageRecord>();
  * identical while the body they share is built once.
  */
 const markdownDocuments = new Map<string, string>();
+const diagramLinks = new Map<string, string[]>();
 // The reads run concurrently, but the maps fill afterwards in slug order. `docs-index.json` is
 // embedded in a client chunk, so filling them as each read finished reordered its keys and renamed
 // most hashed assets on every build (SM-856).
@@ -481,10 +482,13 @@ const pageRecords = await Promise.all(
       path: pagePath(slug),
       ...metadata,
     };
-    return { page, markdown: `# ${title}\n\n> ${description}\n\n${mdxToMarkdown(body, slug)}` };
+    const links: string[] = [];
+    const markdown = `# ${title}\n\n> ${description}\n\n${mdxToMarkdown(body, slug, links)}`;
+    return { page, markdown, links };
   }),
 );
-for (const { page, markdown } of pageRecords) {
+for (const { page, markdown, links } of pageRecords) {
+  diagramLinks.set(page.slug, links);
   markdownDocuments.set(page.slug, markdown);
   pages.set(page.slug, page);
 }
@@ -750,6 +754,8 @@ const routerPage = (slug: string): PageRecord => {
 };
 const entryPoint = routerPage(entryPointSlug);
 const installation = routerPage(installationSlug);
+const compatibility = routerPage("compatibility");
+const upgradeNotice = `Before migration, [check role grants and the group callback warning](${base}${compatibility.url}.md).`;
 const limitations = routerPage("limitations");
 const apiPage = routerPage("api");
 const operations = routerPage("operations");
@@ -763,10 +769,14 @@ const site = { base, name: siteConfig.name };
  */
 const llmsSection = (group: Group, depth = 2): string => {
   const heading = "#".repeat(depth);
-  const lines = (group.pages ?? []).map((slug) => {
+  const lines: string[] = [];
+  for (const slug of group.pages ?? []) {
     const page = pages.get(slug);
-    return `- [${page?.title ?? slug}](${base}${page?.url ?? ""}.md): ${page?.description ?? ""}`;
-  });
+    lines.push(
+      `- [${page?.title ?? slug}](${base}${page?.url ?? ""}.md): ${page?.description ?? ""}`,
+    );
+    for (const link of diagramLinks.get(slug) ?? []) lines.push(`  - Diagram: ${link}`);
+  }
   const nested = (group.groups ?? []).map((child) => llmsSection(child, depth + 1));
   return [`${heading} ${group.title}`, "", ...lines, "", ...nested].join("\n");
 };
@@ -813,6 +823,7 @@ ${compareGroup}. For the page index and the Markdown URLs, read [llms.txt](${bas
 
 Install with the commands under ${installation.title} below. They name no version, and the runtime
 compatibility check confirms the schema before a process starts.
+${upgradeNotice}
 
 ${llmsFullGroups.map((group) => llmsFullSection(group)).join("\n")}`;
 
@@ -826,11 +837,13 @@ await writeFile(
 
 Start at [${entryPoint.title}](${base}${entryPoint.url}.md). ${entryPoint.description}
 
-Append \`.md\` to any page URL for its Markdown source. A Markdown page shows every language —
-TypeScript, Python, Go, Rust, and Ruby — where the HTML page shows one.
+Append \`.md\` to any page URL for its Markdown source. The Markdown expands all language tabs.
+The seven SDKs cover TypeScript, Python, Go, Rust, Ruby, Java and Kotlin on the JVM, and C# on .NET.
+Each diagram link opens a PNG. Read the page for the procedure and its limits.
 
 Install with the commands on [${installation.title}](${base}${installation.url}.md). They name no
 version, and the runtime compatibility check confirms the schema before a process starts.
+${upgradeNotice}
 
 [llms-full.txt](${base}/llms-full.txt) is every page below in one file, except the ${compareGroup}
 pages, about ${llmsFullKilobytes} KB.

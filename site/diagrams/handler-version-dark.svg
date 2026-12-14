@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 240" width="800" height="240" role="img" aria-labelledby="handler-version-dark-title handler-version-dark-desc">
+<title id="handler-version-dark-title">Which worker can claim the task?</title>
+<desc id="handler-version-dark-desc">A pin requires the exact version. Without a pin, the task accepts any handler for its type on the queue.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="800" height="240" fill="#04080e"/>
+<text x="400" y="30" fill="#f2f4f5" font-size="19" font-family="Geist" font-weight="600" text-anchor="middle">Which worker can claim the task?</text>
+<path d="M 368,88 h 56" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="20" y="52" width="348" height="72" rx="6" fill="#04080e"/>
+<rect x="20" y="52" width="348" height="72" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<rect x="432" y="52" width="348" height="72" rx="6" fill="#04080e"/>
+<rect x="432" y="52" width="348" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="194" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Shipping task pinned to blue</text>
+<text x="194" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Full or fast tier</text>
+<text x="606" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Only blue can claim</text>
+<text x="606" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Green skips this task</text>
+<line x1="20" y1="136" x2="780" y2="136" stroke="rgba(242,244,245,0.14)"/>
+<path d="M 368,184 h 56" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="20" y="148" width="348" height="72" rx="6" fill="#04080e"/>
+<rect x="20" y="148" width="348" height="72" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<rect x="432" y="148" width="348" height="72" rx="6" fill="#04080e"/>
+<rect x="432" y="148" width="348" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="194" y="180" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Shipping task without a pin</text>
+<text x="194" y="201" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Same queue and task type</text>
+<text x="606" y="180" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Blue or green can claim</text>
+<text x="606" y="201" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">An unversioned handler can also claim</text>
+</svg>

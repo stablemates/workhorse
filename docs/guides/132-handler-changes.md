@@ -94,10 +94,26 @@ await queue.enqueue("order.ship", { orderId }, { queue: "orders", handlerVersion
 3. Start another worker for the new version. Change the producers to select the new version.
 4. Keep the old worker until no task needs it. Include tasks that wait and tasks due later.
 
+On either tier, Workhorse compares the task type and version before it charges a claim budget.
+A versioned handler can also claim tasks of that type without a version.
+
+Open a completed [delivery in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.delivery).
+Read the registered version in the result. The example handler writes it there. It is not a dashboard routing field.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/handler-version-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/handler-version-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/handler-version-dark.png">
+  <img src="../../site/public/diagrams/handler-version-light.png" width="800" alt="Only blue can claim a task pinned to blue. Any handler for that type can claim an unpinned task on the queue.">
+</picture>
+
 A retry or a resume requires the original version. So does a copy that you create with redrive.
 Each [continuation](130-durable-waits.md#start-with-a-short-history) keeps that version too.
 If no worker serves that version, the task stays in the queue. Restore a matching worker. Do
 not change the version of a stored task. A child does not inherit its parent's version.
+
+Before you stop the old worker, compare the pinned tasks in the queue with the versions that
+the remaining workers can serve. Check tasks on both tiers, including tasks that wait.
 
 <details>
 <summary>Reference: handler versions</summary>
@@ -109,7 +125,19 @@ not change the version of a stored task. A child does not inherit its parent's v
 | [Named child joins](170-child-tasks.md#run-child-joins-in-sequence) | The parent needs a version. Each member can set its own version.                                                 |
 | Other enqueue paths                                                 | Unnamed children, groups, callbacks, schedules, debounce and throttle do not accept a version.                   |
 
-More detail: [Handler versions](../decisions/0139-route-tasks-by-handler-version.md#decision).
+If only `green` will remain, check which pins it cannot serve:
+
+```sql
+SELECT task_type, handler_version, state, tasks, oldest_run_at, matched, next_after_task_id
+FROM workhorse.handler_version_backlog_v1('orders', '{"order.ship":["green"]}', NULL);
+```
+
+List each task type with an array of its versions. Check rows with `matched = false`.
+A match means that the supplied map covers the pin, not that a worker is running.
+Keep all rows to read `next_after_task_id`. Pass it as the third argument until it is null
+or the page is empty. Counts apply to one page. The queue can change between calls.
+
+More detail: [Handler versions](../decisions/0139-route-tasks-by-handler-version.md#decision), [Rollout and recovery](../decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 </details>
 

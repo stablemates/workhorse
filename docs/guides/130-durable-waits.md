@@ -341,6 +341,9 @@ The fingerprint is the SHA-256 digest of the RFC 8785 canonical JSON of the inpu
 hexadecimal characters. Key order does not change it. Each SDK gives the same digest for the same
 input.
 
+In Java and Kotlin, `Checkpoints.inputFingerprint(input)` uses the default codec. The checkpoint uses the worker's codec.
+If a custom codec changes the JSON, give the public function a value that reproduces the worker's JSON with the default codec.
+
 In .NET, the checkpoint call encodes the input with the `JsonSerializerOptions` of the worker.
 `Checkpoints.InputFingerprint(input, options)` takes the options to use. A serializer naming policy
 changes the JSON text, so it changes the fingerprint. If a deployment changes the naming policy of
@@ -569,6 +572,16 @@ starts a new task with only the input that the handler supplies.
 2. Workhorse completes the task and creates the next task in one transaction.
 3. The worker loses the reply. A retry of the same write returns the same task ID.
 
+Use a continuation only for an independent full-tier task. A retained parent or child link prevents it, even after a join.
+Each new task starts its own attempt budget. Its next claim pays the named budget cost again.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/continue-as-new-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/continue-as-new-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/continue-as-new-dark.png">
+  <img src="../../site/public/diagrams/continue-as-new-light.png" width="800" alt="A wait keeps the task and its checkpoints. Continue as new commits a new task and the success of the source together.">
+</picture>
+
 Make this call last. Do not catch the signal that stops the handler. Give the new task everything
 it needs. It has no earlier checkpoints. Keep a deadline on the first task to limit the total
 time. If the caller must read the final result from the first task, use a wait instead.
@@ -579,12 +592,30 @@ retry a send on the new task. It has its own keys and can accept the same signal
 <details>
 <summary>Reference: continuation</summary>
 
+Workhorse refuses continuation for a task with a payload contract, a type policy, a retained enqueue key or a schedule occurrence.
+It also refuses either end of a dependency or child link, a group member or callback, and a signal or human wait.
+Finish each checkpoint operation first. A permit does not transfer to the next generation.
+
 1. Only a single full-tier handler can continue. In TypeScript, call
    `await ctx.continueAsNew({ orderId, cursor: nextCursor })`.
 2. The source succeeds with JSON null. Each new task has its own ID. It keeps the task type,
    handler version, if any, and deadline. Keep a matching worker until the last task finishes.
 3. Stop after at most 100 continuations. To cancel the run, use `workhorse.cancel_continuation_v1`
    with the root ID. A cancellation by task ID stops only that task.
+
+Read retained generations with `workhorse.continuation_lineage_v1(id)`. Search events for `continued_as_new` to find the next ID.
+Use SQL for the lineage read and for cancellation of the whole run.
+Neither the CLI nor the dashboard offers these operations.
+
+| SDK             | Last call in the handler                                               |
+| --------------- | ---------------------------------------------------------------------- |
+| TypeScript      | `await ctx.continueAsNew(payload)`                                     |
+| Python          | `ctx.continue_as_new(payload)` or `await ctx.continue_as_new(payload)` |
+| Go              | `return nil, ctx.ContinueAsNew(payload)`                               |
+| Rust            | `ctx.continue_as_new(&payload).await?`                                 |
+| Ruby            | `ctx.continue_as_new(payload)`                                         |
+| Java and Kotlin | `ctx.continueAsNew(payload)`                                           |
+| C#              | `await ctx.ContinueAsNewAsync(payload)`                                |
 
 More detail: [Task lifecycle: Bounded continuation](../architecture/lifecycle.md#bounded-continuation).
 

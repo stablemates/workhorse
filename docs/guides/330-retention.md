@@ -32,6 +32,8 @@ shows the recent outcomes of each routine, its affected rows, its phase times, a
 page omits successful ticks that changed nothing. The latest completion of the tick already shows
 that the loop runs.
 
+If ticks keep failing without a recovery error, [check for a pending child cancellation](170-child-tasks.md#cancel-a-parent-or-a-child).
+
 <details>
 <summary>Reference: routines, cadences, and run history</summary>
 
@@ -74,8 +76,8 @@ it offers the pass:
 **Run history.** `maintenance_run` keeps the newest 50 recorded executions per routine. Each row
 stores a `run_id`, start and completion instants, a `succeeded`, `failed`, or `incomplete` outcome,
 total affected rows, and the ordered phase results. Slow routines record every eligible execution.
-`tick_v1` records only executions that return a phase error or change at least one task. It samples
-successful task-changing executions at most once per minute.
+`tick_v1` records failures immediately, including errors in the delivery of child cancellation requests.
+It samples successful ticks that report affected rows at most once per minute.
 
 More detail: [Data model: `maintenance_policy` and `maintenance_state`](../architecture/data-model.md#maintenance_policy-and-maintenance_state) and [Data model: Partition DDL locks](../architecture/data-model.md#partition-ddl-locks).
 
