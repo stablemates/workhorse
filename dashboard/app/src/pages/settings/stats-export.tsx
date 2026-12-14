@@ -1,5 +1,5 @@
 import type { DashboardStatsExport } from "@stablemates/workhorse-dashboard-server/wire";
-import type { StatsExportDocument } from "@stablemates/workhorse/stats-export";
+import type { StatsExportDocument } from "#stats-export";
 import {
   Alert,
   Box,

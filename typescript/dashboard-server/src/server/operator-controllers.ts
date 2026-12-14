@@ -1,12 +1,13 @@
 import { ORPCError } from "@orpc/server";
-import {
-  FastTierUnsupportedError,
-  NameSizeLimitError,
-  SignalIdempotencyConflictError,
-  type Admin,
-  type Queue,
+import * as core from "@stablemates/workhorse";
+import type {
+  Admin,
+  DeadLetterFilter,
+  Json,
+  Queue,
+  RedriveResult,
+  TaskGroup,
 } from "@stablemates/workhorse";
-import type { DeadLetterFilter, Json, RedriveResult, TaskGroup } from "@stablemates/workhorse";
 import type { DashboardRedriveCursor, DashboardTaskGroup } from "../wire.js";
 import type {
   DashboardAuditContext,
@@ -99,7 +100,12 @@ function isoTimestamp(value: Date | string | null): string | null {
 }
 
 function redriveRefusal(error: unknown): never {
-  if (error instanceof NameSizeLimitError && error.sourceTaskId) {
+  const { NameSizeLimitError } = core;
+  if (
+    typeof NameSizeLimitError === "function" &&
+    error instanceof NameSizeLimitError &&
+    error.sourceTaskId
+  ) {
     throw new ORPCError("BAD_REQUEST", {
       message: `Cannot redrive task ${error.sourceTaskId}: its task type exceeds 256 UTF-8 bytes.`,
     });
@@ -118,7 +124,7 @@ function redriveResult(result: RedriveResult): DashboardRedriveResult {
  * decides nothing itself.
  */
 function refusedTierStatus(error: unknown): DashboardSetQueueTierResult["status"] | null {
-  if (!(error instanceof FastTierUnsupportedError)) return null;
+  if (!(error instanceof core.FastTierUnsupportedError)) return null;
   if (error.feature === "tier change") return "live_tasks";
   if (error.feature === "concurrency policies") return "concurrency_policy";
   if (error.feature === "rate-limit policies") return "rate_limit_policy";
@@ -284,8 +290,8 @@ export function createDashboardOperatorControllers(
                 requestedBy: requestedBy(audit),
               })
               .catch((error: unknown) => {
-                if (!(error instanceof SignalIdempotencyConflictError)) throw error;
-                const delivery = SignalIdempotencyConflictError.retainedDelivery(error);
+                if (!(error instanceof core.SignalIdempotencyConflictError)) throw error;
+                const delivery = core.SignalIdempotencyConflictError.retainedDelivery?.(error);
                 if (!delivery) throw error;
                 return { status: "conflict" as const, taskId, name, ...delivery };
               });

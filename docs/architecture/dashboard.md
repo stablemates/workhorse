@@ -2381,15 +2381,20 @@ Node.js module, so the dependency does not cross the language-neutral delivery b
 `typescript/dashboard` is the thin `@stablemates/workhorse-dashboard` compatibility package. Its
 build copies three things:
 
-- the compiled library from `dashboard/app/dist/library`. Those modules export the React API and
-  re-export the backend entry points under their existing public names.
+- the compiled library from `dashboard/app/dist/library`, including the activity chart styles and
+  a private copy of the statistics export code from the same core build. Those modules export the
+  React API and re-export the backend entry points under their existing public names.
 - `dashboard/app/browser/index.html` to `development/browser/index.html`.
 - the non-test files from `dashboard/app/src` to `development/src`.
+
+The library and the development files use the same private `#stats-export` import. The export
+format follows the dashboard release, even if the installed core has no `./stats-export` entry.
 
 If `createDashboardDevServer()` runs from the copied `dist/dev.js`, `developmentRoot()` selects that
 `development` directory. It supplies the HTML template and the `/src` Vite alias. The programmatic
 Vite server sets esbuild's `jsx` mode to `automatic`. TSX modules then import the React JSX runtime
-without loading the private application's Vite configuration.
+without loading the private application's Vite configuration. Only the workspace uses the
+`workhorse-source` condition. A published package loads the compiled backend modules.
 
 #### Server package
 
@@ -2463,6 +2468,8 @@ before you reserve capacity for new tasks or record an execution in an audit log
 From schema version 118, a task type of more than 256 UTF-8 bytes for a new copy causes HTTP 400
 `BAD_REQUEST` for all three procedures. The error text is `Cannot redrive task <id>: its task type exceeds 256 UTF-8 bytes.`
 The host uses only the source UUID from the typed error. It never sends the type or database diagnostics.
+With `@stablemates/workhorse` 1.0.x through 1.3.x, the TypeScript host gets no typed error and
+returns HTTP 500 instead.
 
 If a new copy costs more than the current budget burst, preview and execution raise a database
 error. The host returns the generic HTTP 500 `INTERNAL_SERVER_ERROR`, not the HTTP 400 response

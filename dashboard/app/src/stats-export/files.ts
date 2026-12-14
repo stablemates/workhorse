@@ -6,7 +6,7 @@ import {
   type StatsExportDocument,
   type StatsExportFile,
   STATS_EXPORT_EXAMPLE_PROMPT,
-} from "@stablemates/workhorse/stats-export";
+} from "#stats-export";
 import { storedZip } from "./zip.js";
 
 const encoder = new TextEncoder();

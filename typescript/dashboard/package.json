@@ -20,6 +20,12 @@
     "NOTICE"
   ],
   "type": "module",
+  "imports": {
+    "#stats-export": {
+      "types": "./dist/stats-export/serializer/index.d.ts",
+      "default": "./dist/stats-export/serializer/index.js"
+    }
+  },
   "exports": {
     ".": {
       "workhorse-source": "./src/index.ts",

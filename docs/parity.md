@@ -1537,6 +1537,11 @@ remain after [SM-2131](https://linear.app/stablemates/issue/SM-2131).
 | Original delivery on a signal conflict error                             | TypeScript and .NET queues only                                                                                                                                                    | These two hosts call the queue and get the delivery from its exception. The other five hosts read the SQL result directly. All seven hosts return the same delivery.                                                                                                                                                                                                         |
 | A repeated human wait key with a different result                        | TypeScript and .NET can give 500. The other hosts give 200 with `conflict`.                                                                                                        | The first two hosts use queue methods that throw exceptions. The other five return the SQL status. The rule for `signalTask` does not change `completeHumanWait`.                                                                                                                                                                                                            |
 
+**Earlier TypeScript core versions.** With `@stablemates/workhorse` 1.0.x through 1.3.x, the
+TypeScript dashboard returns HTTP 500 for a signal conflict. These versions do not supply the
+original delivery on the error. The host checks the minimum schema version of the installed core.
+Migrate the database with the dashboard release before you deploy it.
+
 **Claim budget in task detail.** If a task names a claim budget, all hosts return its name and
 cost in `claimBudget`. Only a `ready` task includes `claimBudget.current`. Schema 124 introduced
 `claimBudget`. TypeScript and Python mark both fields as optional. In Go, use
@@ -1645,6 +1650,8 @@ separately. It always means a task type, so it has no `kind` field.
 The source ID is a string in TypeScript, Python, Ruby, and Go. Rust and the JVM use a UUID, and
 .NET uses a nullable `Guid`. The Python error remains a `ValueError`. All seven hosts answer
 400 `BAD_REQUEST` with the same [redrive error text](architecture/dashboard.md#redrive-controllers).
+With `@stablemates/workhorse` 1.0.x through 1.3.x, the TypeScript dashboard instead returns HTTP 500.
+These versions pass the database error to the controller without a typed source ID.
 
 No SDK checks the task type of a child task first, so the replay of a parent that started before
 the upgrade still gets its stored child. PostgreSQL refuses a new child with a longer task type.

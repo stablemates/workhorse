@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 /* oxlint-disable vitest/no-standalone-expect -- packageDeclarationsTest wraps a Vitest callback. */
 import { describe, expect, it } from "vitest";
@@ -304,6 +305,81 @@ describe("published package manifests", () => {
 
     expect(dashboardManifest.peerDependencies?.["@stablemates/workhorse"]).toBe(">=1.0.0 <2.0.0");
     expect(dashboardManifest.version).toBe(core.version);
+  });
+
+  it("ships the chart styles and the statistics export with the React package", async () => {
+    const dashboard = "typescript/dashboard";
+    const source = "dashboard/app/src";
+    const files = await readdir(path.join(repositoryRoot, source), { recursive: true });
+    for (const file of files.filter((name) => name.endsWith(".css"))) {
+      const styles = await read(path.join(source, file));
+      expect(await read(path.join(dashboard, "dist", file))).toBe(styles);
+      expect(await read(path.join(dashboard, "development/src", file))).toBe(styles);
+    }
+    const manifest = JSON.parse(await read(`${dashboard}/package.json`)) as {
+      imports: { "#stats-export": { types: string; default: string } };
+    };
+    const serializer = manifest.imports["#stats-export"];
+    for (const target of [serializer.types, serializer.default]) {
+      expect(target).toMatch(/^\.\/dist\//);
+      await access(path.join(repositoryRoot, dashboard, target));
+    }
+  });
+
+  it("loads both dashboard packages with the core exports available in 1.0.0", () => {
+    const consumer = `
+      import assert from "node:assert/strict";
+      import { mock } from "node:test";
+      import * as core from "@stablemates/workhorse";
+
+      mock.module("@stablemates/workhorse", {
+        namedExports: {
+          Admin: core.Admin,
+          Queue: core.Queue,
+          assertSchemaCompatible: core.assertSchemaCompatible,
+          SchemaCompatibilityError: core.SchemaCompatibilityError,
+          FastTierUnsupportedError: core.FastTierUnsupportedError,
+          SignalIdempotencyConflictError: class extends Error {},
+          connectionPoolOf: core.connectionPoolOf,
+          databaseErrorCode: core.databaseErrorCode,
+          rowsToQueryResult: core.rowsToQueryResult,
+          expectOneRow: core.expectOneRow,
+        },
+      });
+
+      const peer = await import("@stablemates/workhorse");
+      assert.equal(peer.NameSizeLimitError, undefined);
+      assert.equal(peer.SignalIdempotencyConflictError.retainedDelivery, undefined);
+      const server = await import("@stablemates/workhorse-dashboard-server/server");
+      const standalone = await import("@stablemates/workhorse-dashboard-server/standalone");
+      const facade = await import("@stablemates/workhorse-dashboard/server");
+      const cli = await import("@stablemates/workhorse-dashboard/standalone");
+      assert.equal(typeof standalone.startDashboardServer, "function");
+      assert.equal(cli.startDashboardServer, standalone.startDashboardServer);
+      assert.equal(facade.createDashboardOperatorControllers, server.createDashboardOperatorControllers);
+
+      const refusal = new Error("redrive failed");
+      const conflict = new peer.SignalIdempotencyConflictError();
+      const { taskController } = server.createDashboardOperatorControllers({
+        run: (_, operation) => operation({
+          admin: { redrive: async () => { throw refusal; } },
+          queue: { sendSignal: async () => { throw conflict; } },
+        }),
+      });
+      const audit = { actor: "operator", reason: "retry", requestId: "request-1" };
+      await assert.rejects(taskController.redriveTask("task-1", audit), error => error === refusal);
+      await assert.rejects(
+        taskController.signalTask("task-1", "approval", {}, "key", audit),
+        error => error === conflict,
+      );
+    `;
+    expect(() =>
+      execFileSync(
+        process.execPath,
+        ["--experimental-test-module-mocks", "--input-type=module", "--eval", consumer],
+        { cwd: path.join(repositoryRoot, "typescript/dashboard"), timeout: 10_000, stdio: "pipe" },
+      ),
+    ).not.toThrow();
   });
 
   it("keeps the dashboard read model on versioned core SQL surfaces", async () => {

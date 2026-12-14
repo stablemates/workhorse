@@ -68,8 +68,9 @@ export async function createDashboardDevServer(
     );
   }
 
-  const source = join(developmentRoot(), "src");
-  const root = options.root ?? join(developmentRoot(), "browser");
+  const directory = developmentRoot();
+  const source = join(directory, "src");
+  const root = options.root ?? join(directory, "browser");
   const server = await vite.createServer({
     root,
     base: "/",
@@ -80,12 +81,12 @@ export async function createDashboardDevServer(
     // The host owns HTML, so Vite must not try to serve an index itself.
     appType: "custom",
     server: { middlewareMode: true },
-    // `workhorse-source` is how this repository's own packages offer their TypeScript source. A
-    // published package declares no such condition, so a consumer resolves `dist` exactly as
-    // before and only this repository skips the build.
     resolve: {
       alias: { "/src": source },
-      conditions: ["workhorse-source", ...vite.defaultClientConditions],
+      conditions:
+        basename(directory) === "development"
+          ? undefined
+          : ["workhorse-source", ...vite.defaultClientConditions],
     },
   });
 

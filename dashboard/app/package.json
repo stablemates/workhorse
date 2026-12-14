@@ -18,6 +18,9 @@
     "README.md"
   ],
   "type": "module",
+  "imports": {
+    "#stats-export": "@stablemates/workhorse/stats-export"
+  },
   "exports": {
     ".": {
       "types": "./dist/library/index.d.ts",
@@ -50,9 +53,9 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && cp src/styles.css dist/library/styles.css && rm -rf dist/library/assets dist/app && mkdir -p dist/library/assets && cp -R src/assets/. dist/library/assets/ && vite build",
+    "build": "pnpm build:library && rm -rf dist/app && vite build",
     "build:dev": "pnpm build:library",
-    "build:library": "tsc -p tsconfig.json && cp src/styles.css dist/library/styles.css && rm -rf dist/library/assets && mkdir -p dist/library/assets && cp -R src/assets/. dist/library/assets/",
+    "build:library": "tsc -p tsconfig.json && cp src/styles.css dist/library/styles.css && cp src/charts/activity.css dist/library/charts/ && rm -rf dist/library/assets dist/library/stats-export/serializer && cp -R src/assets dist/library/assets && cp -R ../../typescript/core/dist/src/stats-export dist/library/stats-export/serializer",
     "dev": "vite",
     "typecheck": "tsc -b tsconfig.typecheck.json"
   },
