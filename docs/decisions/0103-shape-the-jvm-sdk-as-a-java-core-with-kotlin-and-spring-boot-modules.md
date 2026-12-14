@@ -1878,3 +1878,21 @@ The SDK calls `isSet` only through a call that links at run time. An older API i
 The API 1.55.0 also has no `Logger.isEnabled`, which the SDK used before this amendment. On that
 API, the SDK now reports each log severity as enabled, and the logger of the OpenTelemetry SDK
 decides. Thus the SDK refuses no older API, and the versions that it runs on do not narrow.
+
+## Amendment: require PgJDBC 42.7.15 (2026-12-13)
+
+This amendment supersedes the PgJDBC minimum and the Spring Boot advice in the amendment of
+2026-10-18. [PgJDBC 42.7.15](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15) fixes
+security defects in SQL parsing, parameter handling, and connection security. The previous minimum,
+42.7.12, lacks these fixes. The core now declares 42.7.15. `PgjdbcVersion` also checks the driver
+on the class path, because dependency management can select an older version.
+
+The release fixes 14 advisories: GHSA-4743-5rfh-f7mp, GHSA-6rxc-3r4p-gpff, GHSA-cww3-qmc2-mjmr,
+GHSA-79c7-9m5j-vqqv, GHSA-j75g-99q3-vr5c, GHSA-3mrw-838h-x9j9, GHSA-fxh3-3646-629r,
+GHSA-36wf-f6m2-v42m, GHSA-52f2-8qjr-7mw4, GHSA-fpmr-jv7c-hwff, GHSA-hcjc-54fp-2p42,
+GHSA-5hpm-qxj5-h4ww, GHSA-8f43-r57c-hghq, and GHSA-cjcw-9r77-4gwm.
+
+Spring Boot 4.0.8 manages PgJDBC 42.7.13, so that Spring Boot version alone is not sufficient.
+The Spring Boot minimum stays at 4.0. Applications that resolve an older driver must override the
+driver version. This change raises a dependency minimum within one major version. It requires a
+[minor release](../compatibility.md#moving-a-dependency-range).

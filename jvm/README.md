@@ -57,7 +57,7 @@ implementation("run.workhorse:workhorse-spring-boot-starter:1.3.0")
 ```
 
 The core puts PgJDBC on the runtime class path only. If your code names a PgJDBC class, such as
-`PGSimpleDataSource`, also add `org.postgresql:postgresql` 42.7.12 or newer.
+`PGSimpleDataSource`, also add `org.postgresql:postgresql` 42.7.15 or newer.
 
 Each command names the version of this release, because a Gradle or Maven dependency has no form
 without a version. [Compatibility](https://workhorse.run/docs/compatibility) states the supported
@@ -83,8 +83,12 @@ Runtime processes verify compatibility instead of changing the schema. Call
 
 Requires Java 21 or newer and PostgreSQL 15 through 18.
 
-The core needs PgJDBC 42.7.12 or newer and JSpecify. The Kotlin module needs Kotlin 2.2 or newer.
-The starter needs Spring Boot 4.0 or newer.
+The core needs PgJDBC 42.7.15 or newer and JSpecify. The Kotlin module needs Kotlin 2.2 or newer.
+The starter needs Spring Boot 4.0 or newer. If Spring Boot selects an older driver, override
+`org.postgresql:postgresql` with 42.7.15 or newer. With the Spring Boot Maven parent, set
+`postgresql.version`. With the Spring Boot and `io.spring.dependency-management` plugins, set
+`extra["postgresql.version"] = "42.7.15"` in `build.gradle.kts` or `ext['postgresql.version'] = '42.7.15'`
+in `build.gradle`.
 
 ## Run one task
 

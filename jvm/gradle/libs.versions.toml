@@ -1,8 +1,7 @@
 # Every JVM dependency and build plugin version. mise.toml pins Java and Gradle.
 [versions]
-# The PgJDBC floor: the first release that fixes GHSA-98qh-xjc8-98pq and GHSA-j92g-9f8w-j867 (ADR
-# 0103, "Amendment: the JVM floors rise past their known advisories"). `PgjdbcVersion.FLOOR` agrees.
-pgjdbc = "42.7.12"
+# The PgJDBC floor includes the security fixes of 42.7.15 (ADR 0103). `PgjdbcVersion.FLOOR` agrees.
+pgjdbc = "42.7.15"
 jspecify = "1.0.1"
 # The OpenTelemetry API that the core compiles against, an optional dependency (ADR 0103,
 # "Telemetry"). 1.67.0 is the first release that fixes GHSA-ccrj-gw8r-854m. No Spring Boot BOM

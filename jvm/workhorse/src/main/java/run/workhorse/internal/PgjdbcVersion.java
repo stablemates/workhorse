@@ -11,11 +11,8 @@ import java.util.regex.Pattern;
  * it starts, and refuses a driver below the floor of ADR 0103.
  */
 public final class PgjdbcVersion {
-  /**
-   * The lowest PgJDBC release that the SDK supports: the first release that fixes
-   * GHSA-98qh-xjc8-98pq and GHSA-j92g-9f8w-j867.
-   */
-  public static final String FLOOR = "42.7.12";
+  /** The lowest PgJDBC release that the SDK supports (ADR 0103). */
+  public static final String FLOOR = "42.7.15";
 
   private static final Pattern RELEASE = Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)");
 
@@ -61,8 +58,8 @@ public final class PgjdbcVersion {
                   + FLOOR
                   + " or later, but found PgJDBC "
                   + version
-                  + ". In Spring Boot, use Spring Boot 4.0.8 or later, or set the"
-                  + " postgresql.version property to "
+                  + ". In Spring Boot, set postgresql.version or override org.postgresql:postgresql"
+                  + " to "
                   + FLOOR
                   + " or later.");
         }

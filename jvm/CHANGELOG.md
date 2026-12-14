@@ -12,6 +12,13 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Require PgJDBC 42.7.15 or later
+
+Upgrade `org.postgresql:postgresql` to 42.7.15 or later for the
+[PgJDBC security fixes](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15).
+`Queue`, `Admin`, and `Worker` reject older drivers at startup. If Spring Boot manages an older
+driver, [override its version](../docs/compatibility.md#supported-versions) in Maven or Gradle.
+
 ### Receive signals in order
 
 Use `sendInboxSignal` to send a signal before or during a wait on a full-tier task.

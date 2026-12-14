@@ -565,7 +565,7 @@ describe("install commands", () => {
     ["a string dependency", 'implementation("run.workhorse:workhorse:0.12.0")', []],
     ["a prose name without a version", "Use `run.workhorse:workhorse`.", []],
     ["a full stop after a prose coordinate", "Use run.workhorse:workhorse:0.12.0.", []],
-    ["another dependency", 'implementation("org.postgresql:postgresql:42.7.12")', []],
+    ["another dependency", 'implementation("org.postgresql:postgresql:42.7.15")', []],
     [
       "a Groovy map",
       'implementation group: "run.workhorse", name: "workhorse-kotlin", version: "0.12.0"',

@@ -5773,7 +5773,7 @@ public final class Worker implements AutoCloseable {
     /**
      * Builds the worker.
      *
-     * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.12,
+     * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.15,
      *     or {@code WORKHORSE_LOG_LEVEL} is not {@code debug}, {@code info}, {@code warn}, or
      *     {@code off}
      * @throws IllegalArgumentException if the heartbeat is not less than the lease, the cohorts
