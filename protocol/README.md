@@ -544,6 +544,12 @@ The `checkpoint` operation can also specify `permit: { budget, cost }`. The defa
 `checkpointOperations` counts only calls that enter the operation. A checkpoint never increases
 `returnedSuspendingCalls`, even when it specifies a permit.
 
+The two `durable-checkpoint-fork` fixtures use SQL to claim the source, save a checkpoint,
+fail the source and fork it. The worker claims the new task with the same handler version.
+If the input matches, the handler returns the copied result. If the input changes, the worker
+fails the task on the first attempt. Neither case runs the operation or charges the permit budget.
+The `observe` query uses the source ID to find the new task in `task_checkpoint_fork`.
+
 The child handler returns `{ "echo": payload }`. For `overlappingCheckpoints`, the operation of a
 call returns `{ "operation": n }`, and `n` counts the operations. The first operation waits for a
 second operation for at most `overlapWindowMs`, and the second call starts after the first

@@ -2254,6 +2254,145 @@
     ]
   },
   {
+    "id": "durable-checkpoint-fork-replays-the-copied-result",
+    "kind": "durable-script",
+    "covers": ["checkpoint-replay"],
+    "taskType": "protocol.durable-script.fork",
+    "handlerVersion": "v1",
+    "script": [
+      {
+        "op": "checkpoint",
+        "key": "prepared",
+        "name": "prepare",
+        "input": "document",
+        "permit": { "budget": "fork-provider", "cost": 2 },
+        "value": { "id": "callback" }
+      }
+    ],
+    "observe": "SELECT jsonb_build_object('sourceState', source.state, 'sourceAttempt', source.current_attempt, 'version', target.handler_version, 'allowsMoreAttempts', target.max_attempts > 1, 'state', o.state, 'attempt', o.current_attempt, 'result', o.result, 'errorName', o.error->>'name', 'attempts', (SELECT jsonb_agg(jsonb_build_object('outcome', h.outcome, 'newWorker', h.worker_id <> c.worker_id)) FROM workhorse.attempt_history h WHERE h.task_id = target.id), 'checkpoint', c.checkpoint_value, 'writer', c.worker_id, 'sourceFence', c.fence_token = f.source_fence_token, 'fingerprint', c.input_fingerprint, 'tokens', COALESCE(bucket.tokens, budget.rate_burst))::text AS observed FROM workhorse.task_checkpoint_fork f JOIN workhorse.task_outcome source ON source.task_id = f.source_task_id JOIN workhorse.task target ON target.id = f.target_task_id JOIN workhorse.task_outcome o ON o.task_id = target.id JOIN workhorse.task_checkpoint c ON c.task_id = target.id AND c.checkpoint_name = 'prepare' JOIN workhorse.budget budget ON budget.budget_name = 'fork-provider' LEFT JOIN workhorse.budget_bucket bucket ON bucket.budget_name = budget.budget_name WHERE f.owner_task_id = $1::uuid AND f.source_task_id = f.owner_task_id",
+    "steps": [
+      {
+        "action": "sql",
+        "sql": "SELECT count(*) FROM workhorse.sync_budgets_v1('fork-script', '[{\"name\":\"fork-provider\",\"rate\":{\"limit\":1,\"intervalMs\":86400000,\"burst\":2}}]'::jsonb, false) WHERE $1::uuid IS NOT NULL"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT claim.task_id FROM workhorse.task t CROSS JOIN LATERAL workhorse.claim_many_v3(t.queue_name, 'source-worker', 1, 60000, ARRAY[t.task_type], jsonb_build_object(t.task_type, t.handler_version)) claim WHERE t.id = $1::uuid"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT saved.status FROM workhorse.task_runtime r CROSS JOIN LATERAL workhorse.save_checkpoint_v3(r.task_id, r.worker_id, r.fence_token, 'prepare', '{\"id\":\"copied\"}'::jsonb, '64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859') saved WHERE r.task_id = $1::uuid"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT workhorse.fail_v2(task_id, worker_id, fence_token, '{\"name\":\"SourceFailure\"}'::jsonb, -1) FROM workhorse.task_runtime WHERE task_id = $1::uuid"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT workhorse.fork_checkpoint_v1(source.id, 'prepare', preview.confirmation, 'operator', 'Reuse the verified result', 'fork-request') FROM workhorse.task source CROSS JOIN LATERAL workhorse.preview_checkpoint_fork_v1(source.id, 'prepare') preview WHERE source.id = $1::uuid AND preview.status = 'eligible' AND preview.input_fingerprint = '64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859'"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "checkpointOperations": 0,
+        "caughtSuspensions": 0,
+        "completedScripts": 1,
+        "returnedSuspendingCalls": 0,
+        "observed": {
+          "sourceState": "failed",
+          "sourceAttempt": 1,
+          "version": "v1",
+          "allowsMoreAttempts": true,
+          "state": "succeeded",
+          "attempt": 1,
+          "result": { "prepared": { "id": "copied" } },
+          "errorName": null,
+          "attempts": [{ "outcome": "succeeded", "newWorker": true }],
+          "checkpoint": { "id": "copied" },
+          "writer": "source-worker",
+          "sourceFence": true,
+          "fingerprint": "64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859",
+          "tokens": 2
+        }
+      }
+    ]
+  },
+  {
+    "id": "durable-checkpoint-fork-rejects-changed-input",
+    "kind": "durable-script",
+    "covers": ["terminal-replay-conflict"],
+    "taskType": "protocol.durable-script.fork-conflict",
+    "handlerVersion": "v1",
+    "script": [
+      {
+        "op": "checkpoint",
+        "key": "prepared",
+        "name": "prepare",
+        "input": "changed document",
+        "permit": { "budget": "fork-conflict-provider", "cost": 2 },
+        "value": { "id": "callback" }
+      }
+    ],
+    "observe": "SELECT jsonb_build_object('sourceState', source.state, 'sourceAttempt', source.current_attempt, 'version', target.handler_version, 'allowsMoreAttempts', target.max_attempts > 1, 'state', o.state, 'attempt', o.current_attempt, 'result', o.result, 'errorName', o.error->>'name', 'attempts', (SELECT jsonb_agg(jsonb_build_object('outcome', h.outcome, 'newWorker', h.worker_id <> c.worker_id)) FROM workhorse.attempt_history h WHERE h.task_id = target.id), 'checkpoint', c.checkpoint_value, 'writer', c.worker_id, 'sourceFence', c.fence_token = f.source_fence_token, 'fingerprint', c.input_fingerprint, 'tokens', COALESCE(bucket.tokens, budget.rate_burst))::text AS observed FROM workhorse.task_checkpoint_fork f JOIN workhorse.task_outcome source ON source.task_id = f.source_task_id JOIN workhorse.task target ON target.id = f.target_task_id JOIN workhorse.task_outcome o ON o.task_id = target.id JOIN workhorse.task_checkpoint c ON c.task_id = target.id AND c.checkpoint_name = 'prepare' JOIN workhorse.budget budget ON budget.budget_name = 'fork-conflict-provider' LEFT JOIN workhorse.budget_bucket bucket ON bucket.budget_name = budget.budget_name WHERE f.owner_task_id = $1::uuid AND f.source_task_id = f.owner_task_id",
+    "steps": [
+      {
+        "action": "sql",
+        "sql": "SELECT count(*) FROM workhorse.sync_budgets_v1('fork-conflict-script', '[{\"name\":\"fork-conflict-provider\",\"rate\":{\"limit\":1,\"intervalMs\":86400000,\"burst\":2}}]'::jsonb, false) WHERE $1::uuid IS NOT NULL"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT claim.task_id FROM workhorse.task t CROSS JOIN LATERAL workhorse.claim_many_v3(t.queue_name, 'source-worker', 1, 60000, ARRAY[t.task_type], jsonb_build_object(t.task_type, t.handler_version)) claim WHERE t.id = $1::uuid"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT saved.status FROM workhorse.task_runtime r CROSS JOIN LATERAL workhorse.save_checkpoint_v3(r.task_id, r.worker_id, r.fence_token, 'prepare', '{\"id\":\"copied\"}'::jsonb, '64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859') saved WHERE r.task_id = $1::uuid"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT workhorse.fail_v2(task_id, worker_id, fence_token, '{\"name\":\"SourceFailure\"}'::jsonb, -1) FROM workhorse.task_runtime WHERE task_id = $1::uuid"
+      },
+      {
+        "action": "sql",
+        "sql": "SELECT workhorse.fork_checkpoint_v1(source.id, 'prepare', preview.confirmation, 'operator', 'Reuse the verified result', 'fork-request') FROM workhorse.task source CROSS JOIN LATERAL workhorse.preview_checkpoint_fork_v1(source.id, 'prepare') preview WHERE source.id = $1::uuid AND preview.status = 'eligible' AND preview.input_fingerprint = '64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859'"
+      },
+      { "action": "run" },
+      {
+        "action": "expect",
+        "handlerRuns": 1,
+        "checkpointOperations": 0,
+        "caughtSuspensions": 0,
+        "completedScripts": 0,
+        "returnedSuspendingCalls": 0,
+        "errorNames": {
+          "typescript": "CheckpointInputConflictError",
+          "python": "CheckpointInputConflictError",
+          "go": "CheckpointInputConflictError",
+          "rust": "CheckpointInputConflictError",
+          "ruby": "Stablemates::Workhorse::CheckpointInputConflictError",
+          "java": "CheckpointInputConflictException",
+          "csharp": "CheckpointInputConflictException"
+        },
+        "observed": {
+          "sourceState": "failed",
+          "sourceAttempt": 1,
+          "version": "v1",
+          "allowsMoreAttempts": true,
+          "state": "failed",
+          "attempt": 1,
+          "result": null,
+          "errorName": null,
+          "attempts": [{ "outcome": "failed", "newWorker": true }],
+          "checkpoint": { "id": "copied" },
+          "writer": "source-worker",
+          "sourceFence": true,
+          "fingerprint": "64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859",
+          "tokens": 2
+        }
+      }
+    ]
+  },
+  {
     "id": "durable-script-replays-a-checkpoint-permit-in-another-sdk",
     "kind": "durable-script",
     "covers": ["cross-sdk-replay"],
