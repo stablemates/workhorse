@@ -11,6 +11,7 @@
     { "path": "typescript/typeorm/tsconfig.typecheck.json" },
     { "path": "typescript/otel/tsconfig.typecheck.json" },
     { "path": "typescript/dashboard-server/tsconfig.typecheck.json" },
+    { "path": "typescript/devtools/tsconfig.typecheck.json" },
     { "path": "dashboard/app/tsconfig.typecheck.json" },
     { "path": "typescript/dashboard/tsconfig.typecheck.json" },
     { "path": "typescript/demo/tsconfig.typecheck.json" },

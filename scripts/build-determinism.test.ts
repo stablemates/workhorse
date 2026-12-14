@@ -75,6 +75,7 @@ describe("builds that emit shipped declarations", () => {
         "tsconfig.json",
         "typescript/dashboard-server/tsconfig.json",
         "typescript/demo/tsconfig.json",
+        "typescript/devtools/tsconfig.json",
         "typescript/drizzle/tsconfig.json",
         "typescript/kysely/tsconfig.json",
         "typescript/knex/tsconfig.json",
