@@ -63,8 +63,8 @@ function enqueueExamples(queue: Queue, run: string) {
       tags: ["budget-demo", "shared-cooldown", "simulated-429"],
     },
     {
-      type: "demo.permitted-sync",
-      payload: { run, sku: "SKU-1042", permitBudget: permits.name },
+      type: "demo.paginated-inventory",
+      payload: { run, permitBudget: permits.name, pageSize: 2 },
       options: exampleOptions(run, "sync"),
       tags: ["budget-demo", "checkpoint-permit"],
     },
@@ -85,6 +85,20 @@ export function seedBudgetExamples(database: DemoDatabase) {
     await syncBudgetExamples(queue);
     return enqueueExamples(queue, BUDGET_EXAMPLES_SEED_NAME);
   });
+}
+
+type InventoryRequest = { cursor: string | null; pageSize: number };
+
+function fetchInventoryPage({ cursor, pageSize }: InventoryRequest) {
+  const inventory = ["SKU-1041", "SKU-1042", "SKU-1043", "SKU-1044", "SKU-1045"];
+  const start = cursor === null ? 0 : inventory.indexOf(cursor) + 1;
+  if (cursor !== null && start === 0) throw new Error("Unknown inventory cursor");
+  const items = inventory.slice(start, start + pageSize);
+  return {
+    cursor,
+    items,
+    nextCursor: start + items.length < inventory.length ? items.at(-1)! : null,
+  };
 }
 
 export function registerBudgetExamples(worker: Worker, queue: Queue) {
@@ -114,6 +128,32 @@ export function registerBudgetExamples(worker: Worker, queue: Queue) {
     queue: task.queue,
     sent: true,
   }));
+  worker.handle<{ pageSize: number }>("demo.paginated-inventory", async ({ pageSize }, context) => {
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw new Error("Invalid page size");
+    const permit = { budget: permits.name };
+    const pages: (ReturnType<typeof fetchInventoryPage> & { fetchedAt: string; fence: string })[] =
+      [];
+    let cursor: string | null = null;
+    do {
+      const input: InventoryRequest = { cursor, pageSize };
+      const page = await context.checkpoint(
+        `fetch-page-${pages.length + 1}`,
+        () => ({
+          ...fetchInventoryPage(input),
+          fetchedAt: new Date().toISOString(),
+          fence: context.task.fenceToken.toString(),
+        }),
+        { input, permit },
+      );
+      pages.push(page);
+      cursor = page.nextCursor;
+    } while (cursor !== null);
+    return {
+      attempt: context.task.attempt,
+      totalItems: pages.reduce((total, page) => total + page.items.length, 0),
+      pages,
+    };
+  });
   worker.handle<{ sku: string }>("demo.permitted-sync", async ({ sku }, context) => {
     const permit = { budget: permits.name };
     const read = "read-stock";

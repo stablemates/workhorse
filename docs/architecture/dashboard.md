@@ -1966,6 +1966,13 @@ success, the timeline omits the attempt heading. When records can be missing, **
 only the attempts and claims in the visible events. For a scheduled retry, **Time until promotion**
 measures the gap between the retry event and the promotion, not the configured retry delay.
 
+**Waiting for permit** measures the time from `checkpoint_permit_scheduled` to the matching
+`checkpoint_permit_elapsed` event. The events must have the same attempt, fence token, checkpoint
+name, budget, cost and denial count. The timeline shows the interval before **Promoted** or,
+if that event is missing, before **Permit check due**. If either permit event is missing,
+the timeline omits the interval. It does not use the planned wake time or the next claim time.
+The worker must still check the budget. The interval does not mean that Workhorse granted a permit.
+
 #### Claim budget
 
 Schema version 124 adds `claimBudget` to `dashboard_task_detail_v1` only when the task names a
