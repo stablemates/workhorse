@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
  */
 const TYPESCRIPT_TASK_SOURCES = [
   "handlers.ts",
+  "budget-examples.ts",
   "durable-demo.ts",
   "feature-showcase.ts",
   "contracts.ts",

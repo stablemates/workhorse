@@ -159,7 +159,8 @@ Match `run` in **Input**. The newest tasks can come from different runs.
   successful `demo.provider-429` task. In **Outcome**, find `cooldownUntil` and both task IDs.
   Compare that time with **Claimed** on each of those tasks. Both queues wait for refill.
 - [Checkpoint permit](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit): Open a
-  successful sync. In **Task history**, look for **Permit pending** between claims on the same attempt.
+  `demo.paginated-inventory` task. Each page gives the cursor for the next request. In **Task history**,
+  look for **Permit pending** between claims on the same attempt.
 
 ## Next
 

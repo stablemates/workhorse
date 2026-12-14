@@ -96,6 +96,89 @@ function mount() {
   return { render, host, attempts };
 }
 
+describe("Checkpoint permit waits", () => {
+  const details = {
+    name: "fetch-page-2",
+    budget: "inventory-calls",
+    cost: 1,
+    denial_count: 1,
+    fence_token: "12",
+    wake_at: "2026-12-12T12:01:30.000Z",
+  };
+  const pending: Event = {
+    id: "pending",
+    type: "checkpoint_permit_scheduled",
+    attempt: 1,
+    occurredAt: "2026-12-12T12:00:44.000Z",
+    details,
+  };
+  const promotion = { ...promoted, attempt: 1, occurredAt: "2026-12-12T12:01:40.999Z" };
+  const due: Event = {
+    ...pending,
+    id: "due",
+    type: "checkpoint_permit_elapsed",
+    occurredAt: "2026-12-12T12:01:41.000Z",
+    details: { ...details, reason: "due" },
+  };
+
+  it("shows each observed suspension before promotion, not the planned delay or time to claim", async () => {
+    const { host, render } = mount();
+    const next = {
+      ...details,
+      fence_token: "13",
+      denial_count: 2,
+      wake_at: "2026-12-12T12:02:40Z",
+    };
+    await render([
+      enqueued,
+      claim,
+      pending,
+      { ...pending, id: "audit", type: "throttled", attempt: null, details: {} },
+      { ...pending, id: "inbox", type: "signal_received", details: { mode: "inbox" } },
+      promotion,
+      due,
+      { ...second, attempt: 1 },
+      { ...pending, id: "pending2", occurredAt: "2026-12-12T12:01:46Z", details: next },
+      { ...promotion, id: "promoted2", occurredAt: "2026-12-12T12:02:58Z" },
+      {
+        ...due,
+        id: "due2",
+        occurredAt: "2026-12-12T12:02:58Z",
+        details: { ...next, reason: "due" },
+      },
+    ]);
+    const waits = Array.from(
+      host.querySelectorAll('[data-event="promoted"]'),
+      (row) => row.previousElementSibling?.textContent,
+    );
+    expect(waits).toEqual(["57 sWaiting for permit", "1 min 12 sWaiting for permit"]);
+    expect(host.textContent).not.toMatch(/Time until promotion|granted/i);
+    await render([pending, due], "task", true, []);
+    expect(
+      host.querySelector('[data-event="checkpoint_permit_elapsed"]')?.previousElementSibling
+        ?.textContent,
+    ).toBe("57 sWaiting for permit");
+  });
+
+  it("omits unfinished, interrupted and mismatched permit waits", async () => {
+    const { host, render } = mount();
+    for (const events of [
+      [pending, promotion],
+      [promotion, due],
+      [pending, claim, due],
+      [pending, { ...due, attempt: 2 }],
+      [pending, { ...due, details: { ...details, fence_token: "13" } }],
+      [pending, { ...due, details: { ...details, name: "other" } }],
+      [pending, { ...due, details: { ...details, budget: "other" } }],
+      [pending, { ...due, occurredAt: pending.occurredAt }],
+      [pending, { ...due, occurredAt: claim.occurredAt }],
+    ]) {
+      await render(events);
+      expect(host.textContent).not.toContain("Waiting for permit");
+    }
+  });
+});
+
 describe("Task history", () => {
   it("keeps the first success compact and puts the full diagnostic values in closed disclosures", async () => {
     const { host, render, attempts } = mount();

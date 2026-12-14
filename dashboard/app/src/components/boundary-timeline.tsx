@@ -90,7 +90,47 @@ function eventReason(event: TaskEvent, attempt?: Attempt) {
   );
 }
 
+function permitWaits(events: TaskEvent[]) {
+  const waits = new Map<TaskEvent, string>();
+  let pending: TaskEvent | undefined;
+  let promotion: TaskEvent | undefined;
+  for (const event of events) {
+    if (event.type === "checkpoint_permit_scheduled") {
+      pending = event;
+      promotion = undefined;
+      continue;
+    }
+    if (!pending) continue;
+    if (
+      scheduleUnchanged.has(event.type) ||
+      (event.type === "signal_received" && eventDetail(event, "mode") === "inbox")
+    )
+      continue;
+    if (event.type === "promoted" && event.attempt === pending.attempt && !promotion) {
+      promotion = event;
+      continue;
+    }
+    if (
+      event.type === "checkpoint_permit_elapsed" &&
+      pending.attempt != null &&
+      event.attempt === pending.attempt &&
+      eventDetail(event, "reason") === "due"
+    ) {
+      const start = pending;
+      const matches = ["fence_token", "name", "budget", "cost", "denial_count"].every((key) => {
+        const value = eventDetail(start, key);
+        return value && value === eventDetail(event, key);
+      });
+      const duration = Date.parse(event.occurredAt) - Date.parse(start.occurredAt);
+      if (matches && duration > 0) waits.set(promotion ?? event, waitLabel(duration));
+    }
+    pending = undefined;
+  }
+  return waits;
+}
+
 function history(task: DashboardTaskDetail) {
+  const waits = permitWaits(task.events);
   const attempts = new Map(task.attempts?.map((attempt) => [attempt.attempt, attempt]));
   const started = new Set(attempts.keys());
   for (const event of task.events) {
@@ -143,6 +183,7 @@ function history(task: DashboardTaskDetail) {
       reason: eventReason(event, attempt),
       execution: executionTime(event, claim?.event, attempt),
       adjacent: previous === claim?.event,
+      permitWait: waits.get(event),
       promotionWait: delay !== null && delay >= 0 ? elapsedTime(delay) : null,
     };
   });
@@ -295,6 +336,7 @@ function EventRow({ task, row }: { task: DashboardTaskDetail; row: Row }) {
   return (
     <>
       {promotionWait && <Interval elapsed={promotionWait} label="Time until promotion" />}
+      {row.permitWait && <Interval elapsed={row.permitWait} label="Waiting for permit" />}
       {budget?.wait && (
         <Interval elapsed={budget.wait} label="Waiting for claim">
           {budget.shortage && (

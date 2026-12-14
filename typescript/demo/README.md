@@ -355,14 +355,23 @@ The rates limit when work can start. They do not guarantee exact start times.
   of `provider-429` for 45 seconds. It enqueues one `demo.provider-follow-up` on `demo` and one on
   `report-exports`. Both wait. Refill starts from zero at `cooldownUntil`, then takes 15 seconds
   per token. The caller succeeds without a retry. Its result gives the deadline and both task IDs.
-- **Checkpoint permits** (`checkpoint-permit`). `demo.permitted-sync` needs a permit for each
-  checkpoint, not for the task claim. `inventory-calls` supplies one token every 45 seconds.
-  If sets overlap, even `read-stock` can wait. After `read-stock` uses a token, `publish-stock`
-  needs another. If none is available, Workhorse suspends the task and releases its lease.
-  **Suspension** shows the budget and wake time. On the next claim, the handler reuses the saved
-  `read-stock` result without a charge and checks the permit again.
+- **Checkpoint permits** (`checkpoint-permit`). `demo.paginated-inventory` reads five items from
+  a simulated inventory API, two items per page. The handler needs the `nextCursor` from each
+  response to request the next page. It stops when `nextCursor` is `null`.
 
-  In **Task history**, look for **Permit pending** and **Permit check due**. The claims stay on
-  attempt 1. A retry would start a new attempt. Compare **Interim results** with **Outcome**.
-  Each operation key has the form `<task-id>:<checkpoint-name>`. The saved `stock` keeps its first
-  `fence`, while `publication` shows the new claim's `fence`.
+  Each new page needs a permit from `inventory-calls`. The budget holds one token and refills
+  every 45 seconds. Expect a wait before pages 2 and 3. Workhorse adds a random delay of up to
+  30 seconds before it checks again. If sets overlap, even page 1 can wait. Workhorse releases
+  the lease during each wait. **Suspension** shows the budget and wake time.
+
+  In **Task history**, **Waiting for permit** shows the time from **Permit pending** to
+  **Permit check due**. The check does not guarantee a permit. The claims stay on attempt 1.
+  **Execution since final claim** excludes the waits. **Attempt history** includes them in the
+  elapsed time.
+
+  In **Interim results**, look for `fetch-page-1`, `fetch-page-2` and `fetch-page-3`. On each
+  new claim, the handler reuses saved pages without another charge. In **Outcome**, compare
+  `fetchedAt` and `fence` in `pages`. Each saved page keeps the time and fence of its first fetch.
+
+  The worker can still finish older `demo.permitted-sync` tasks. If the seed marker already
+  exists, the next scheduled set adds the paginated example.

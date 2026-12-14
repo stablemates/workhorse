@@ -428,9 +428,10 @@ permits. A permit needs a rate but ignores `maxActive`. Other tasks can charge t
 at claim. Workhorse does not reserve tokens or guarantee that a task gets the next refill.
 
 In the [checkpoint permit demo](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit),
-open a successful sync. In **Task history**, compare the claims before **Permit pending** and
-after **Permit check due**. Both claims belong to the same attempt. In **Interim results**,
-compare the saved `read-stock` and `publish-stock` checkpoints. Only the new operation needs a permit.
+open a successful `demo.paginated-inventory` task. Each new page needs a permit. In **Task history**,
+**Waiting for permit** shows the time from **Permit pending** to **Permit check due**.
+**Execution since final claim** excludes that wait. The handler reuses the pages in
+**Interim results** without another charge.
 
 <details>
 <summary>Reference: charges for checkpoint operations</summary>

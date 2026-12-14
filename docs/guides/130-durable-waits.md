@@ -392,9 +392,10 @@ await ctx.checkpoint(name, () => mailer.welcome(payload.to, { idempotencyKey }),
 5. A later replay returns the saved result without another charge, even if the rate or cost changed.
 
 In the [checkpoint permit demo](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit),
-open a successful sync. In **Task history**, look for **Permit pending** and **Permit check due**
-on the same attempt. In **Outcome**, compare `stock.fence` with `publication.fence`.
-If the task suspended between operations, the stored stock result keeps the earlier claim's fence.
+open a successful `demo.paginated-inventory` task. In **Interim results**, find the saved pages.
+In **Outcome**, compare each page's `nextCursor` with the next page's `cursor`. When the task
+resumes, it uses the saved cursor instead of fetching the previous page again. The saved page
+keeps the earlier claim's `fence` and `fetchedAt` time.
 
 Only the input affects the fingerprint. Without a stored result, the task's own budget causes a
 terminal conflict. If the budget is missing, has no rate, or has too small a burst, the retry policy

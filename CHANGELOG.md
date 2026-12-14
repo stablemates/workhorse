@@ -36,6 +36,8 @@ Migration 0133 adds the inbox. The SDK requires schema version 133 and SQL proto
 
 The task drawer and the task page show event times, recorded waits and execution times on one timeline.
 For a scheduled retry, the timeline shows the observed time until promotion.
+**Waiting for permit** shows how long a checkpoint stays suspended until Workhorse promotes the task for the next permit check.
+It excludes the time from promotion to the next claim.
 The latest attempt opens by default. Earlier attempts show the failure reason, if recorded, even
 when collapsed. **Details** stays at the right of the event when you expand it with the keyboard
 or pointer. Each field has its own line, with the label next to the value.

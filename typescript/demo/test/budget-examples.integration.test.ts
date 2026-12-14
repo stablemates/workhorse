@@ -16,7 +16,11 @@ import {
   syncDemoBudgets,
   syncDemoSchedules,
 } from "../src/app.js";
-import { BUDGET_EXAMPLES_SEED_NAME, seedBudgetExamples } from "../src/budget-examples.js";
+import {
+  BUDGET_EXAMPLES_SEED_NAME,
+  seedBudgetExamples,
+  syncBudgetExamples,
+} from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
 import { WORKFLOW_SEED_NAME } from "../src/workflow-seeds.js";
@@ -43,6 +47,19 @@ async function setRefillAge(name: string, seconds: number) {
       WHERE budget_name = $1`,
     [name, seconds],
   );
+}
+
+async function resumeInventoryTask(
+  id: string,
+  { queue, worker }: ReturnType<typeof exampleWorker>,
+) {
+  await setRefillAge("inventory-calls", 46);
+  await pool.query(
+    "UPDATE workhorse.task_runtime SET run_at = clock_timestamp() WHERE task_id = $1",
+    [id],
+  );
+  expect(await queue.promote()).toBe(1);
+  expect(await worker.runOnce()).toBe(true);
 }
 
 describe("demo budget examples", () => {
@@ -102,7 +119,7 @@ describe("demo budget examples", () => {
       pageSize: 25,
     });
     expect(tasks.map(({ type }) => type).toSorted()).toEqual([
-      "demo.permitted-sync",
+      "demo.paginated-inventory",
       "demo.provider-429",
       "demo.spaced-catalog-page",
       "demo.spaced-catalog-page",
@@ -187,7 +204,7 @@ describe("demo budget examples", () => {
     expect(await followUp(DEMO_QUEUE)).toMatchObject({ queue: DEMO_QUEUE });
   });
 
-  it("shows the permit suspension and reuses the first checkpoint on the same attempt", async () => {
+  it("follows inventory cursors and charges only new pages across two permit waits", async () => {
     await seedBudgetExamples(database);
     const { worker, queue } = exampleWorker();
     expect(await worker.runOnce()).toBe(true);
@@ -199,42 +216,81 @@ describe("demo budget examples", () => {
       pageSize: 25,
     });
     expect(tasks).toHaveLength(1);
+    expect(tasks[0]!.type).toBe("demo.paginated-inventory");
     const id = tasks[0]!.id;
-    const suspended = await dashboard.taskDetail({ id });
-    expect(suspended.current.runtime).toMatchObject({
-      workerId: null,
-      attempt: 1,
-      checkpointPermit: {
-        name: "publish-stock",
-        budget: "inventory-calls",
-        cost: 1,
-        denialCount: 1,
-      },
-    });
-    expect(suspended.checkpoints).toMatchObject([{ name: "read-stock", attempt: 1 }]);
-    const first = suspended.checkpoints[0]!;
-    await setRefillAge("inventory-calls", 46);
-    await pool.query(
-      "UPDATE workhorse.task_runtime SET run_at = clock_timestamp() WHERE task_id = $1",
-      [id],
-    );
-    expect(await queue.promote()).toBe(1);
-    expect(await worker.runOnce()).toBe(true);
+    const resume = async (page: number) => {
+      const suspended = await dashboard.taskDetail({ id });
+      expect(suspended.current.runtime).toMatchObject({
+        workerId: null,
+        attempt: 1,
+        checkpointPermit: {
+          name: `fetch-page-${page}`,
+          budget: "inventory-calls",
+          cost: 1,
+          denialCount: 1,
+        },
+      });
+      expect(suspended.checkpoints).toHaveLength(page - 1);
+      await resumeInventoryTask(id, { queue, worker });
+      return suspended.checkpoints.at(-1)!;
+    };
+    const first = await resume(2);
+    const second = await resume(3);
     const completed = await dashboard.taskDetail({ id });
-    expect(completed.checkpoints).toMatchObject([first, { name: "publish-stock", attempt: 1 }]);
-    const second = completed.checkpoints[1]!;
-    expect(second.fenceToken).not.toBe(first.fenceToken);
+    expect(completed.checkpoints).toMatchObject([first, second, { name: "fetch-page-3" }]);
+    expect(completed.checkpoints).toMatchObject([
+      { name: "fetch-page-1", attempt: 1 },
+      { name: "fetch-page-2", attempt: 1 },
+      { name: "fetch-page-3", attempt: 1 },
+    ]);
+    const fences = completed.checkpoints.map(({ fenceToken }) => fenceToken);
+    expect(new Set(fences).size).toBe(3);
+    expect(completed.events.filter(({ type }) => type === "claimed")).toHaveLength(3);
+    expect(
+      completed.events.filter(({ type }) => type === "checkpoint_permit_elapsed"),
+    ).toHaveLength(2);
     expect(completed.current.outcome).toMatchObject({
       state: "succeeded",
       attempt: 1,
       result: {
-        stock: { operationKey: `${id}:read-stock`, fence: first.fenceToken },
-        publication: {
-          operationKey: `${id}:publish-stock`,
-          published: 12,
-          fence: second.fenceToken,
-        },
+        totalItems: 5,
+        pages: [
+          {
+            cursor: null,
+            nextCursor: "SKU-1042",
+            fence: fences[0],
+            items: ["SKU-1041", "SKU-1042"],
+          },
+          {
+            cursor: "SKU-1042",
+            nextCursor: "SKU-1044",
+            fence: fences[1],
+            items: ["SKU-1043", "SKU-1044"],
+          },
+          { cursor: "SKU-1044", nextCursor: null, fence: fences[2], items: ["SKU-1045"] },
+        ],
       },
+    });
+  });
+
+  it("resumes stock syncs that were queued before the paginated example", async () => {
+    const { worker, queue } = exampleWorker();
+    await syncBudgetExamples(queue);
+    const id = await queue.enqueue(
+      "demo.permitted-sync",
+      { run: "previous", sku: "SKU-1042", permitBudget: "inventory-calls" },
+      { queue: DEMO_QUEUE, maxAttempts: 1 },
+    );
+    expect(await worker.runOnce()).toBe(true);
+    const dashboard = dashboardClient(createTestApplication({ workers: false }).app).dashboard;
+    const suspended = await dashboard.taskDetail({ id });
+    expect(suspended.current.runtime?.checkpointPermit).toMatchObject({ name: "publish-stock" });
+    expect(suspended.checkpoints).toMatchObject([{ name: "read-stock", attempt: 1 }]);
+    await resumeInventoryTask(id, { queue, worker });
+    expect(await taskResult(id)).toMatchObject({
+      attempt: 1,
+      stock: { operationKey: `${id}:read-stock`, fence: suspended.checkpoints[0]!.fenceToken },
+      publication: { operationKey: `${id}:publish-stock`, published: 12 },
     });
   });
 });
