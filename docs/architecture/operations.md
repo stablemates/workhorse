@@ -1021,6 +1021,11 @@ Include writable dashboard and maintenance roles that can finish a group. A miss
 cause SQLSTATE `42501` or a `callback_failed` event instead of a callback task.
 See the [upgrade grants](../upgrading.md#function-grants-for-restricted-callers) for the checks.
 
+For migration 0137, check column grants for full-tier outcome writers. For migration 0138,
+check the [column and function grants](../upgrading.md#function-grants-for-restricted-callers)
+for both read-only and writable dashboard roles. Grant access even on a small installation.
+The dashboard starts to call the new functions when PostgreSQL estimates at least 50,000 tasks.
+
 `GRANT … ON ALL TABLES IN SCHEMA` and `GRANT … ON ALL SEQUENCES IN SCHEMA` apply only to the objects
 that exist when the statement runs. A migration can add a table. Thus run the read-only and writable
 blocks again after each migration. A history partition that maintenance creates needs no grant,

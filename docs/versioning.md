@@ -7,11 +7,20 @@ governs, what a breaking change is for each one, and which check enforces it.
 [Compatibility and support boundary](compatibility.md) states the supported runtimes and the
 package lines, and [Release process](releasing.md) states how a version is published.
 
-The upgrade from 1.3.x includes breaking changes. [ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)
+The upgrade from 1.3.x to 1.4.0 includes breaking changes. [ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)
 limits task types and worker queue names to 256 UTF-8 bytes.
 [ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md) removes the worker ID option.
-Also check the [TypeScript source breaks and stricter dashboard requests](upgrading.md#breaking-changes-typescript-unions-and-dashboard-requests).
-These changes do not alter the compatibility rules for future releases.
+
+For 1.4.0 only, the maintainer accepts three more [compatibility exceptions](upgrading.md#upgrade-from-13x-to-140):
+
+- TypeScript widens four unions and adds required members to `HandlerContext`, `BudgetStatus` and `WorkerRegistryEntry` without a major release.
+- The seven hosts apply the stricter checks for JSON keys and numbers in `dashboard/v1` without introducing `dashboard/v2`.
+  [ADR 0132](decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md) describes the checks.
+- The optional `countAccuracy` response field is additive on the wire but can
+  [break TypeScript callers](upgrading.md#breaking-change-dashboard-count-values) that expect only numeric counts
+  or use exhaustive key maps for `DashboardTaskCounts` or `DashboardManagedQueueRow`.
+
+These exceptions do not change the compatibility rules for future releases.
 Separately, [check role grants before migration](upgrading.md#function-grants-for-restricted-callers).
 Even a compatible client can lose access to a database operation.
 

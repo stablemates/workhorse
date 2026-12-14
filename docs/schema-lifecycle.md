@@ -5,7 +5,7 @@
 Schema version 6 is the migration baseline and schema version 137 is current. `sql/schema/current.sql` is the tracked source and
 `sql/schema.sql` is a build artifact for published packages. `sql/releases/` holds the frozen
 clean-install artifact of every supported published release: `0006.sql` is 0.2.0, `0009.sql` is
-0.2.1, `0023.sql` is 0.3.0, `0024.sql` is 0.4.0, `0043.sql` is 0.5.0, `0052.sql` is 0.6.0, `0064.sql` is 0.7.0, `0071.sql` is 0.8.0, `0073.sql` is 0.9.0, `0086.sql` is 0.10.0, `0089.sql` is 0.11.0, `0091.sql` is 0.12.0, `0104.sql` is 0.14.0, `0105.sql` is 0.15.0, `0106.sql` is 0.16.0, 0.17.0, and 1.0.0, `0109.sql` is 1.1.0, `0111.sql` is 1.2.0, and `0112.sql` is 1.3.0.
+0.2.1, `0023.sql` is 0.3.0, `0024.sql` is 0.4.0, `0043.sql` is 0.5.0, `0052.sql` is 0.6.0, `0064.sql` is 0.7.0, `0071.sql` is 0.8.0, `0073.sql` is 0.9.0, `0086.sql` is 0.10.0, `0089.sql` is 0.11.0, `0091.sql` is 0.12.0, `0104.sql` is 0.14.0, `0105.sql` is 0.15.0, `0106.sql` is 0.16.0, 0.17.0, and 1.0.0, `0109.sql` is 1.1.0, `0111.sql` is 1.2.0, `0112.sql` is 1.3.0, and `0137.sql` is 1.4.0.
 `sql/migrations/` holds the ordered steps that carry a baseline installation forward to the current
 version; each new schema version adds one more step there.
 
@@ -49,8 +49,8 @@ Every schema change ships as an ordered, immutable step:
    file is only the schema change body. A step that must run outside a transaction adds
    `"execution":"nontransactional"` to the same declaration; see
    [Non-transactional steps](#non-transactional-steps). The runtime supplies the transaction, the
-   advisory lock, the starting-version validation, and the version bookkeeping; a body that
-   contains its own `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, statement-ending `END` or
+   advisory lock, the starting-version validation, and the version bookkeeping. A body that
+   contains a top-level `BEGIN`, `COMMIT`, `ROLLBACK`, `START TRANSACTION`, statement-ending `END` or
    `ABORT`, or `PREPARE TRANSACTION` is rejected before execution.
 2. Apply the same change to `sql/schema/current.sql`, increment `WORKHORSE_SCHEMA_VERSION`, and add
    the step to `SCHEMA_MIGRATIONS` in `typescript/core/src/schema.ts` with its description and
@@ -202,8 +202,8 @@ line; see [Backup, rollback, and failed-migration recovery](#backup-rollback-and
 
 ### Non-transactional steps
 
-A few PostgreSQL statements refuse to run inside a transaction block. `CREATE INDEX CONCURRENTLY`
-is the one this project needs: an ordinary `CREATE INDEX` holds `SHARE` on its table until the
+A few PostgreSQL statements refuse to run inside a transaction block. One is `CREATE INDEX CONCURRENTLY`.
+An ordinary `CREATE INDEX` holds `SHARE` on its table until the
 step commits, so every write to that table waits for the whole build, while the concurrent form
 takes `SHARE UPDATE EXCLUSIVE` and lets writes through.
 
@@ -217,6 +217,10 @@ and `execution: "nontransactional"` on its `SCHEMA_MIGRATIONS` entry. The runner
 whose two declarations disagree, exactly as it does for `kind`. Omitting `execution` means
 `transactional`. Every step before this option existed was transactional, and a step should stay
 transactional unless a statement in it cannot be.
+
+Migration 0138 sends a `DO` statement outside a transaction. The `COMMIT` inside its quoted body
+ends each batch of up to 5,000 outcomes. It is not a top-level transaction command.
+If the step stops, the version stays at 136. A retry skips outcomes that already have a queue name.
 
 Such a step buys availability with atomicity, and the resume semantics follow from that:
 

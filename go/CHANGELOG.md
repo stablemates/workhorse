@@ -9,7 +9,28 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.4.0 — 2026-12-14
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v134** and Go **1.26** or newer.
+
+### Upgrade from 1.3.x to 1.4.0
+
+**Check grants before migration.** Follow the [upgrade order](../docs/upgrading.md#upgrade-from-13x-to-140).
+Check the default privileges of the role that creates the objects. If grants are missing, pause affected callers before migration.
+Include workers, maintenance processes and both read-only and writable dashboard hosts.
+If you grant access by column, check the queue name grants for outcome writers and dashboard readers.
+
+1. Run `workhorse schema migrate` before you start any 1.4.0 process.
+   Migrations 0114 through 0138 move the schema from version 112 to **137**.
+   Migration 0138 commits batches of up to 5,000 outcomes. If it stops, the schema stays at 136.
+   Check for invalid indexes before you retry. The migration skips completed batches.
+   The SDK requires at least version **134**. SQL protocol 5 does not change.
+2. Grant and verify the required table and function privileges as described in the
+   [upgrade notes](../docs/upgrading.md#function-grants-for-restricted-callers).
+3. Resume the affected callers. Then deploy the new processes.
 
 ### Dashboard counts show estimates and lower bounds
 
@@ -17,21 +38,22 @@ Apply migrations 0137 and 0138 to install schema 137. The sidebar and Queues pag
 rare outcomes exactly. If you restrict `EXECUTE`, check the three new
 [dashboard grants](../docs/upgrading.md#function-grants-for-restricted-callers) before migration.
 
-`dashboard.DashboardTaskCounts` and `dashboard.DashboardManagedQueueRow` each have a new
+`dashboard.DashboardTaskCounts`, `dashboard.TaskCountsOutput` and `dashboard.DashboardManagedQueueRow` each have a new
 optional `CountAccuracy` field. If you set fields by position, the struct literal no longer
-compiles. Use field names instead. See the [upgrade notes](../docs/upgrading.md#upgrade-order).
+compiles. Use field names instead. See the [upgrade notes](../docs/upgrading.md#breaking-change-dashboard-count-values).
 
 ### Checkpoint forks
 
 Migration 0135 installs schema version 134. All seven SDKs require it because they share the
 SQL statements. Only the TypeScript operator client exposes the checkpoint fork methods.
 
-Before migration, check the default privileges of the role that creates the tables. Affected
-writers need `INSERT` on `workhorse.task_fork_barrier` even on 1.3.x with `EXECUTE` through
-`PUBLIC`. Group member and callback writers also need `SELECT (id)` on `workhorse.task`.
-If the grants do not cover these calls, pause the writers before migration. Grant and verify
-access after the table exists and before you resume them. See the
-[upgrade grants](../docs/upgrading.md#function-grants-for-restricted-callers).
+Workers in all seven SDKs can run the new task. If the handler supplies the same input, it reuses the copied result.
+If the input differs, the task fails without a retry. Neither case runs the checkpoint operation or charges its permit budget.
+
+After migration 0135, affected writers need `INSERT` on `workhorse.task_fork_barrier` even on 1.3.x with `EXECUTE` through `PUBLIC`.
+Group member and callback writers also need `SELECT (id)` on `workhorse.task`.
+Without these grants, a group can finish without its callback. Check for a `callback_failed` event with code `42501`.
+A later grant does not retry the callback. Check whether the work is still necessary before you enqueue a replacement.
 
 ### Receive signals in order
 
@@ -71,12 +93,12 @@ changed as part of this move.
 
 Set `HandlerVersion` on a direct enqueue to require an exact version on either tier. Register
 `HandleVersioned` or use `HandleBatchVersioned` for a batch. The worker also accepts tasks without a
-version. Apply migrations 0126 through 0135 before deployment. The SDK requires schema 134 and
+version. Apply migrations 0126 through 0138 before deployment. The SDK requires schema 134 and
 SQL protocol 5. See [the rollout steps](../docs/decisions/0139-route-tasks-by-handler-version.md#rollout-and-recovery).
 
 ### Breaking change: the SDK generates the worker ID (SM-2138)
 
-The next minor release makes an exception to SemVer. There is no deprecation period.
+1.4.0 makes a one-time exception to SemVer. There is no deprecation period.
 Each worker gets a read-only ID at construction, even without registration. Do not parse its suffix.
 
 - Remove the worker ID option or change it to a display name. Rebuild applications that use the
@@ -85,6 +107,8 @@ Each worker gets a read-only ID at construction, even without registration. Do n
   `Workhorse:Worker:WorkerName` in .NET configuration. Shorten labels to 1 through 256 UTF-8 bytes.
 - In Go, use keyed `WorkerRegistryEntry` literals to allow for the new `WorkerName` field.
   Read the generated ID with `worker.WorkerID()`.
+- The element types of `dashboard.DashboardSettingsPage.Workers` and `dashboard.SettingsOutput.Workers` now include `WorkerName *string`.
+  If you construct those anonymous structs, add the field immediately after `ID` with the tag `json:"workerName,omitempty"`.
 - In Python, pass `worker_name` instead of assigning to `Worker.worker_id`. In Python and Ruby,
   construct a worker in the child after a fork. In TypeScript, add `worker name` to exhaustive
   checks of `NameSizeLimitError.kind`.
