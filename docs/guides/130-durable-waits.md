@@ -133,7 +133,8 @@ At suspension, the worker:
 
 If the handler catches the signal and returns, the worker applies the recorded suspension. It emits
 `workhorse.handler.signal_swallowed` at warning severity, with
-`workhorse.handler.outcome = suspended`.
+`workhorse.handler.outcome = suspended`. If the handler catches the exit signal of a continuation,
+the warning has `workhorse.handler.outcome = succeeded` instead.
 
 The .NET worker sets `HandlerContext.CancelReason` to `CancelReason.Suspended` and cancels
 `HandlerContext.CancellationToken`. Then it throws an internal exception that derives from
@@ -546,6 +547,38 @@ const review = await ctx.waitForHuman("operator-review", { eventId: event.id });
 - A delivery or an expired timer settles the wait. The handler then restarts from the top.
 
 More detail: [Task lifecycle: Durable timer suspension](../architecture/lifecycle.md#durable-timer-suspension).
+
+</details>
+
+## Start with a short history
+
+Each replay of a long task can read more checkpoints. A continuation ends the current task and
+starts a new task with only the input that the handler supplies.
+
+**Example.** The order handler checks the items in a large order one page at a time.
+
+1. The handler finishes a page and calls for a continuation with the order ID and the next cursor.
+2. Workhorse completes the task and creates the next task in one transaction.
+3. The worker loses the reply. A retry of the same write returns the same task ID.
+
+Make this call last. Do not catch the signal that stops the handler. Give the new task everything
+it needs. It has no earlier checkpoints. Keep a deadline on the first task to limit the total
+time. If the caller must read the final result from the first task, use a wait instead.
+
+Receive the expected inbox signals first. An unassigned signal prevents continuation. Do not
+retry a send on the new task. It has its own keys and can accept the same signal again.
+
+<details>
+<summary>Reference: continuation</summary>
+
+1. Only a single full-tier handler can continue. In TypeScript, call
+   `await ctx.continueAsNew({ orderId, cursor: nextCursor })`.
+2. The source succeeds with JSON null. Each new task has its own ID. It keeps the task type,
+   handler version, if any, and deadline. Keep a matching worker until the last task finishes.
+3. Stop after at most 100 continuations. To cancel the run, use `workhorse.cancel_continuation_v1`
+   with the root ID. A cancellation by task ID stops only that task.
+
+More detail: [Task lifecycle: Bounded continuation](../architecture/lifecycle.md#bounded-continuation).
 
 </details>
 

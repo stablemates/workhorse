@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 132;
-    internal const int MaximumSchemaVersion = 132;
+    internal const int MinimumSchemaVersion = 133;
+    internal const int MaximumSchemaVersion = 133;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -515,6 +515,24 @@ internal static class SqlCatalogue
         "tick_v1",
         "SELECT * FROM workhorse.tick_v1($1::integer, $2::integer)",
         2);
+
+    /// <summary><c>continue_as_new_v1</c> (protocol).</summary>
+    internal static readonly Statement ContinueAsNewV1 = new(
+        "continue_as_new_v1",
+        "SELECT status, successor_task_id FROM workhorse.continue_as_new_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)",
+        4);
+
+    /// <summary><c>continuation_lineage_v1</c> (protocol).</summary>
+    internal static readonly Statement ContinuationLineageV1 = new(
+        "continuation_lineage_v1",
+        "SELECT task_id, root_task_id, generation, predecessor_task_id, successor_task_id FROM workhorse.continuation_lineage_v1($1::uuid)",
+        1);
+
+    /// <summary><c>cancel_continuation_v1</c> (protocol).</summary>
+    internal static readonly Statement CancelContinuationV1 = new(
+        "cancel_continuation_v1",
+        "SELECT task_id, status, state FROM workhorse.cancel_continuation_v1($1::uuid, $2::text, $3::text)",
+        3);
 
     /// <summary><c>cooldown_v1</c> (protocol).</summary>
     internal static readonly Statement CooldownV1 = new(
@@ -1254,6 +1272,9 @@ internal static class SqlCatalogue
         BudgetStatusV2,
         SyncScheduleDefinitionsV2,
         TickV1,
+        ContinueAsNewV1,
+        ContinuationLineageV1,
+        CancelContinuationV1,
         CooldownV1,
         UpdateProgressV1,
         WaitForHumanV1,

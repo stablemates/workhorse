@@ -981,6 +981,7 @@ public sealed class CheckpointPermitTests(ScratchDatabase database) : IClassFixt
 
                 errors.Add(await Record.ExceptionAsync(() => context.CheckpointAsync("page", null, permit, Operation)));
                 errors.Add(await Record.ExceptionAsync(() => context.CheckpointAsync("other", null, permit, Operation)));
+                errors.Add(await Record.ExceptionAsync(() => context.ContinueAsNewAsync("next")));
                 if (terminal)
                 {
                     throw new InvalidOperationException("handler conflict", new ConflictException("checkpoint", "independent"));
@@ -992,7 +993,7 @@ public sealed class CheckpointPermitTests(ScratchDatabase database) : IClassFixt
             await context.CheckpointAsync("page", null, permit, Operation);
         });
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(2, errors.Count);
+        Assert.Equal(3, errors.Count);
         Assert.All(errors, error => Assert.True(Assert.IsType<DatabaseException>(error).IsTransient));
         if (terminal)
         {

@@ -276,6 +276,7 @@ class CheckpointPermitDatabaseTest {
                                     permit,
                                     operations::incrementAndGet));
                       }
+                      assertThrows(DatabaseException.class, () -> context.continueAsNew("next"));
                       context.checkpoint("ordinary", String.class, () -> "saved");
                       return "cannot settle";
                     }

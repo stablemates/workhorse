@@ -1162,6 +1162,9 @@ in the exact count. The limit for both strings is 200 characters.
 - `search` does a case-insensitive literal substring match. It covers task ID, queue, type,
   event name, worker, and recorded details or error message.
 
+The task timeline shows the `continued_as_new` event. The version 1 `types` filter does not
+include this name. Use `search` with `continued_as_new` to find these events.
+
 #### Total and `hasMore`
 
 `count` defaults to `none`. The merged feed then keeps `page * pageSize + 1` rows and reports how

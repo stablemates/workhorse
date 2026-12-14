@@ -955,6 +955,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "add a durable signal inbox to a task",
     kind: "additive",
   },
+  {
+    fromVersion: 132,
+    toVersion: 133,
+    file: "0134-continue-as-new.sql",
+    description: "continue a full-tier task with a new task identity",
+    kind: "additive",
+  },
 ];
 
 /**

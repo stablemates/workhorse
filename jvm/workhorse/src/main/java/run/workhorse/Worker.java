@@ -4898,7 +4898,9 @@ public final class Worker implements AutoCloseable {
     }
     if (arbiter.suspended()) {
       Map<String, @Nullable Object> attributes = taskAttributes(task);
-      attributes.put("workhorse.handler.outcome", "suspended");
+      attributes.put(
+          "workhorse.handler.outcome",
+          arbiter.reportedOutcome() == Outcome.COMPLETED ? "succeeded" : "suspended");
       log(
           System.Logger.Level.WARNING,
           "workhorse.handler.signal_swallowed",

@@ -1,5 +1,184 @@
 [
   {
+    "id": "bounded-continuation",
+    "steps": [
+      {
+        "id": "enqueue-source",
+        "sql": "SELECT jsonb_build_object('id',task_id) AS value FROM workhorse.enqueue_many_v2($1::jsonb)",
+        "parameters": [
+          [{ "type": "page", "queue": "protocol-continue", "payload": 1, "handlerVersion": "blue" }]
+        ],
+        "expect": { "rows": [{ "value": { "id": { "$type": "uuid" } } }] },
+        "capture": { "source": "0.value.id" }
+      },
+      {
+        "id": "claim-source",
+        "sql": "SELECT jsonb_build_object('fence',fence_token) AS value FROM workhorse.claim_many_v3($1::text,$2::text,$3::integer,$4::integer,NULL,$5::jsonb)",
+        "parameters": ["protocol-continue", "owner", 1, 30000, { "page": "blue" }],
+        "expect": { "rows": [{ "value": { "fence": { "$type": "integer" } } }] },
+        "capture": { "fence": "0.value.fence" }
+      },
+      {
+        "id": "send-before-continuation",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2, $3::jsonb, $4, $5, $6)",
+        "parameters": [{ "$ref": "source" }, "review", { "ok": true }, "key", "sender", "blue"],
+        "expect": { "rows": [{ "status": "accepted" }] }
+      },
+      {
+        "id": "refuse-unread-message",
+        "sql": "SELECT status FROM workhorse.continue_as_new_v1($1::uuid,$2::text,$3::bigint,$4::jsonb)",
+        "parameters": [{ "$ref": "source" }, "owner", { "$ref": "fence" }, { "page": 2 }],
+        "expect": { "rows": [{ "status": "unsupported" }] }
+      },
+      {
+        "id": "assign-before-continuation",
+        "sql": "SELECT status FROM workhorse.receive_signal_v1($1::uuid, $2, $3::bigint, $4, $5)",
+        "parameters": [{ "$ref": "source" }, "owner", { "$ref": "fence" }, "review", "first"],
+        "expect": { "rows": [{ "status": "delivered" }] }
+      },
+      {
+        "id": "continue-source",
+        "sql": "SELECT jsonb_build_object('status',status,'id',successor_task_id) AS value FROM workhorse.continue_as_new_v1($1::uuid,$2::text,$3::bigint,$4::jsonb)",
+        "parameters": [{ "$ref": "source" }, "owner", { "$ref": "fence" }, { "page": 2 }],
+        "expect": { "rows": [{ "value": { "status": "continued", "id": { "$type": "uuid" } } }] },
+        "capture": { "successor": "0.value.id" }
+      },
+      {
+        "id": "replay-source",
+        "sql": "SELECT jsonb_build_object('status',status,'id',successor_task_id) AS value FROM workhorse.continue_as_new_v1($1::uuid,$2::text,$3::bigint,$4::jsonb)",
+        "parameters": [{ "$ref": "source" }, "owner", { "$ref": "fence" }, { "page": 2 }],
+        "expect": { "rows": [{ "value": { "status": "replayed", "id": { "$ref": "successor" } } }] }
+      },
+      {
+        "id": "conflicting-input",
+        "sql": "SELECT jsonb_build_object('status',status,'id',successor_task_id) AS value FROM workhorse.continue_as_new_v1($1::uuid,$2::text,$3::bigint,$4::jsonb)",
+        "parameters": [{ "$ref": "source" }, "owner", { "$ref": "fence" }, { "page": 3 }],
+        "expect": { "rows": [{ "value": { "status": "conflict", "id": null } }] }
+      },
+      {
+        "id": "read-generations",
+        "sql": "SELECT jsonb_build_object('id',line.task_id,'generation',line.generation,'payload',task.payload,'outcome',outcome.state) AS value FROM workhorse.continuation_lineage_v1($1::uuid) line JOIN workhorse.task task ON task.id=line.task_id LEFT JOIN workhorse.task_outcome outcome USING (task_id) ORDER BY line.generation",
+        "parameters": [{ "$ref": "source" }],
+        "expect": {
+          "rows": [
+            {
+              "value": {
+                "id": { "$ref": "source" },
+                "generation": 0,
+                "payload": 1,
+                "outcome": "succeeded"
+              }
+            },
+            {
+              "value": {
+                "id": { "$ref": "successor" },
+                "generation": 1,
+                "payload": { "page": 2 },
+                "outcome": null
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": "refuse-repeated-send-to-source",
+        "sql": "SELECT status FROM workhorse.send_inbox_signal_v1($1::uuid, $2, $3::jsonb, $4, $5, $6)",
+        "parameters": [{ "$ref": "source" }, "review", { "ok": true }, "key", "sender", "blue"],
+        "expect": { "rows": [{ "status": "stale" }] }
+      },
+      {
+        "id": "legacy-worker-skips-successor",
+        "sql": "SELECT task_id FROM workhorse.claim_many_v1($1::text,$2::text,$3::integer,$4::integer)",
+        "parameters": ["protocol-continue", "legacy", 1, 30000],
+        "expect": { "rows": [] }
+      },
+      {
+        "id": "cancel-newest-generation",
+        "sql": "SELECT jsonb_build_object('id',task_id,'status',status,'state',state) AS value FROM workhorse.cancel_continuation_v1($1::uuid,$2::text,$3::text)",
+        "parameters": [{ "$ref": "source" }, "operator", "stop"],
+        "expect": {
+          "rows": [
+            {
+              "value": { "id": { "$ref": "successor" }, "status": "canceled", "state": "canceled" }
+            }
+          ]
+        }
+      },
+      {
+        "id": "enqueue-parent-before-purge",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v2($1::jsonb)",
+        "parameters": [
+          [
+            {
+              "queue": "protocol-purge-parent",
+              "type": "report",
+              "payload": null,
+              "handlerVersion": "blue"
+            }
+          ]
+        ],
+        "expect": { "rows": [{ "outcome": "accepted" }] }
+      },
+      {
+        "id": "claim-parent-before-purge",
+        "sql": "SELECT jsonb_build_object('id', task_id, 'fence', fence_token) AS value FROM workhorse.claim_many_v3($1, 'owner', 1, 30000, NULL, '{\"report\":\"blue\"}')",
+        "parameters": ["protocol-purge-parent"],
+        "expect": {
+          "rows": [{ "value": { "id": { "$type": "uuid" }, "fence": { "$type": "integer" } } }]
+        },
+        "capture": { "parent": "0.value.id", "parentFence": "0.value.fence" }
+      },
+      {
+        "id": "create-selected-child",
+        "sql": "SELECT status FROM workhorse.create_child_v3($1::uuid, 'owner', $2::bigint, 'part', $3::jsonb, 'pages')",
+        "parameters": [
+          { "$ref": "parent" },
+          { "$ref": "parentFence" },
+          {
+            "queue": "protocol-purge-child",
+            "type": "page",
+            "payload": 1,
+            "cancelWithParent": true
+          }
+        ],
+        "expect": { "rows": [{ "status": "created" }] }
+      },
+      {
+        "id": "claim-selected-child",
+        "sql": "SELECT jsonb_build_object('id', task_id, 'fence', fence_token) AS value FROM workhorse.claim_v1($1, 'owner', 30000)",
+        "parameters": ["protocol-purge-child"],
+        "expect": {
+          "rows": [{ "value": { "id": { "$type": "uuid" }, "fence": { "$type": "integer" } } }]
+        },
+        "capture": { "child": "0.value.id", "childFence": "0.value.fence" }
+      },
+      {
+        "id": "purge-parent-only",
+        "sql": "SELECT deleted_count FROM workhorse.purge_queue_v1($1, 'operator', 'stop', 'protocol-continue-purge')",
+        "parameters": ["protocol-purge-parent"],
+        "expect": { "rows": [{ "deleted_count": 1 }] }
+      },
+      {
+        "id": "refuse-queued-cancellation-without-an-edge",
+        "sql": "SELECT status, successor_task_id FROM workhorse.continue_as_new_v1($1::uuid, 'owner', $2::bigint, '2')",
+        "parameters": [{ "$ref": "child" }, { "$ref": "childFence" }],
+        "expect": { "rows": [{ "status": "unsupported", "successor_task_id": null }] }
+      },
+      {
+        "id": "deliver-queued-cancellation",
+        "sql": "SELECT phase FROM workhorse.tick_v1(10, 10) WHERE error IS NULL AND NOT skipped_lock ORDER BY phase",
+        "parameters": [],
+        "expect": { "rows": [{ "phase": "promote" }, { "phase": "recover" }] }
+      },
+      {
+        "id": "refuse-effective-cancellation",
+        "sql": "SELECT status, successor_task_id FROM workhorse.continue_as_new_v1($1::uuid, 'owner', $2::bigint, '2')",
+        "parameters": [{ "$ref": "child" }, { "$ref": "childFence" }],
+        "expect": { "rows": [{ "status": "stale", "successor_task_id": null }] }
+      }
+    ]
+  },
+  {
     "id": "successful-batch-lifecycle",
     "steps": [
       {
@@ -3171,7 +3350,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 132,
+                "schemaVersion": 133,
                 "terminalCleanupBacklogMs": 21600000
               }
             }

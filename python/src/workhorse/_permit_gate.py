@@ -1,8 +1,8 @@
 """Serialize permit decisions for one claim, not its operations or saves (ADR 0137)."""
 
 import re
-from collections.abc import Callable, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from threading import Condition, Event
 from typing import Literal, cast
@@ -163,6 +163,22 @@ class PermitGate:
                 self._saving -= 1
             self._outstanding -= 1
             self.condition.notify_all()
+
+    @contextmanager
+    def continuation(self) -> Iterator[None]:
+        with self.condition:
+            self.check(self._cancellation)
+            if self._busy or self._outstanding:
+                raise RuntimeError(
+                    "Cannot continue during a checkpoint permit or another continuation"
+                )
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self.condition:
+                self._busy = False
+                self.condition.notify_all()
 
     def admit(
         self,

@@ -1073,6 +1073,26 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
   }
 
   @Override
+  public void continueAsNew(@Nullable Object payload) {
+    durable("continuation");
+    String encoded = storable(payload, "payload");
+    live("continueAsNew");
+    gate.enterContinuation();
+    try {
+      Row row = worker.fencedRow(SqlCatalogue.CONTINUE_AS_NEW_V1, task, encoded);
+      String status = row.text("status");
+      switch (status == null ? "" : status) {
+        case "stale" -> throw new LeaseLostException(task.id(), "continueAsNew");
+        case "limit_exceeded" -> throw new LimitExceededException("continueAsNew", "continuation");
+        case "continued", "replayed" -> throw suspend(Worker.Outcome.COMPLETED);
+        default -> throw new IllegalArgumentException("Cannot continue task: " + status);
+      }
+    } finally {
+      gate.leave(false);
+    }
+  }
+
+  @Override
   public Optional<Instant> cooldown(String budgetName, Duration delay) {
     durable("cooldown");
     CheckpointPermit.checkBudget(budgetName);

@@ -309,6 +309,90 @@ throttle modes before expiry.
   task that the purge cancels keeps its binding, as after a cancel. Removal also permits a
   new acceptance.
 
+### Bounded continuation
+
+Nothing continues automatically. A single full-tier handler can end its task and start the same
+task type on the same queue with one explicit JSON payload. The root is generation 0. Generation
+100 must finish without a continuation. Use an ordinary retry or wait to keep the task ID.
+
+`workhorse.continue_as_new_v1(task_id, worker_id, fence_token, payload)` requires read committed
+isolation. PostgreSQL treats read uncommitted as read committed. SQL NULL is an error. JSON null
+is a payload. The function takes the shared queue tier lock and locks the active runtime row.
+It checks the worker, fence, lease, cancellation request, deadline and attempt timeout.
+`complete_v1` checks them again at settlement. The source succeeds with JSON null. The function
+inserts the ready successor, links both IDs and notifies the queue in the same transaction.
+An insert error rolls back the settlement. The successor cannot change the source outcome.
+
+The successor copies the stored task definition except `id`, `created_at` and `payload`. This
+includes the concurrency key, priority, named budget and cost, tags, trace context, byte limits, redaction
+keys, maximum attempts, retry policy (even no policy), execution timeout and absolute deadline.
+New queue defaults do not apply. The first claim starts attempt 1 with a fresh execution timeout.
+An elapsed deadline prevents a claim even if it elapsed during the insert. The successor starts
+without checkpoints, progress, waits, children or attempt history.
+
+The successor keeps the exact task type and handler version. If the task has no version, a
+versioned worker does not add one. A task with a version needs a matching worker at every
+generation. See [handler versions](../parity.md#handler-versions).
+
+The successor must fit the current budget burst. A decrease below the stored cost prevents
+continuation but does not invalidate a receipt. Settlement releases the active slot. The next
+claim pays the full cost again. Finish all permitted operations before continuation. The handler
+cannot continue during a permit decision or operation, or after a stored permit failure.
+No permit charge is refunded. No grant, saved value or suspension transfers to the successor.
+
+| Status           | Effect                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `continued`      | Returns the new `successor_task_id`.                                                                                    |
+| `replayed`       | The same worker, fence and input return the same ID without another insert.                                             |
+| `conflict`       | That worker and fence supplied different input.                                                                         |
+| `stale`          | No matching active lease or retained receipt, a cancellation request, or an expired lease, deadline or attempt timeout. |
+| `limit_exceeded` | The source is generation 100.                                                                                           |
+| `too_large`      | The PostgreSQL `jsonb` text exceeds the smaller of `payload_max_bytes` and 1,048,576 bytes.                             |
+| `unsupported`    | The source has an incompatible feature.                                                                                 |
+
+A refusal returns no ID and makes no change. The handler can catch the
+[generation limit error](../parity.md#continuation) and finish the task. An unhandled error
+follows the usual worker failure rules. An effective cancellation request gives the stale lease error.
+The worker can still acknowledge the cancellation.
+Refuse a fast task, a queue or type name over 256 bytes, a contract version or type policy, a
+result limit below 4 bytes, a retained idempotency, debounce or throttle key, a schedule occurrence,
+either end of a dependency or child link, a group member or callback, and a signal or human wait.
+This includes retained links after a join or legacy signal delivery. Batch handlers cannot make this call.
+
+An unassigned signal in any mailbox also gives `unsupported`. After locking the runtime row,
+the function checks the inbox in a new statement. Thus it sees a send that committed while it
+waited for the lock. Receive the expected signals before continuing. A task that waits for a
+signal has no active lease. A signal with a receive ID does not block continuation. The signal,
+receive ID and send key stay on the source. No reservation or child wait attempt moves to the successor.
+
+Both legacy and named joins block continuation, even after replay. A purge can delete a parent
+and its links but leave a queued cancellation for a child that opted in. The child gets
+`unsupported` until delivery. A tick can then request cancellation and the child gets `stale`.
+The queued request alone does not prevent ordinary completion. A purge skips active tasks.
+It can remove a ready successor, but not one that commits after the purge selects its tasks.
+
+`task_continuation` has one row per participating `task_id`. It stores `root_task_id`, `generation`,
+`predecessor_task_id` and `successor_task_id`. The source also stores `fence_token`, `worker_digest`
+and `input_digest`. The digests use SHA-256 of the worker ID and PostgreSQL `jsonb` text. Only
+`task_id` is a foreign key. Terminal cleanup deletes that task's row. Links can name pruned tasks.
+The `continued_as_new` event names the successor. Its `enqueued` event names the predecessor.
+Use [event search](dashboard.md#event-feed) rather than a type filter for `continued_as_new`.
+`workhorse.continuation_lineage_v1(id)` returns retained generations in order for a retained ID
+or the original root ID, even after the root expires. An ordinary task has no lineage row.
+A redrive of a failed generation creates a separate task. If that task continues, it starts its
+own lineage at generation 0. Cancellation of the original run does not reach the redrive target.
+
+Reads, statistics, dependencies added later and `cancel_v1` still refer to just one task.
+A signal to a retained source returns `stale`, even for an inbox key that it accepted before
+continuation. Do not retry the send on the successor. It can accept the same key again.
+A human decision returns `not_waiting` because the
+source has no human wait. Neither reaches the successor. After cleanup both return `not_found`.
+Canceling a completed source returns `already_terminal`. To stop the run, call
+`workhorse.cancel_continuation_v1(root_id, requested_by, reason)` at read committed isolation.
+It calls `cancel_v1` and follows the newest link if a continuation won the runtime lock. It
+returns the targeted `task_id`, `status` and `state`. If cancellation wins, the active request
+prevents continuation. If no target remains, the answer is `not_found`.
+
 ### Promotion
 
 `promote_v1` moves due runtime rows from scheduled to ready. It:
@@ -849,7 +933,8 @@ Every SDK also emits `workhorse.handler.signal_swallowed` at warning severity wi
 than the suspension, the worker also applies the suspension, and each of the seven workers emits
 the same warning (SM-2066). Go and Rust read an error that wraps the suspension as the suspension,
 so they emit no warning for it. TypeScript, Python, Ruby, the JVM, and .NET compare the thrown
-error itself.
+error itself. After a continuation the same warning has `workhorse.handler.outcome = succeeded`.
+The worker does not settle the source again.
 [Worker log differences](../parity.md#worker-log-differences) states why the reading of a wrapped
 suspension stays. The shared case
 `durable-suspension-that-the-handler-catches-still-suspends` checks in every SDK that the task stays

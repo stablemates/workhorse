@@ -49,6 +49,10 @@ takes effect.
 
 ### Synchronous instruments
 
+The counters measure SDK calls. A [continuation](lifecycle.md#bounded-continuation) settles the
+source and inserts the successor inside PostgreSQL. It increments neither `workhorse.tasks.completed`
+nor `workhorse.tasks.enqueued`. The SDK starts no enqueue span for the successor.
+
 Queue and worker operations emit these synchronous instruments:
 
 | Instrument                                 | Kind and unit           | Recording point and attributes                                                                                                                                                                                                                                            |
@@ -56,7 +60,7 @@ Queue and worker operations emit these synchronous instruments:
 | `workhorse.tasks.enqueued`                 | counter, `{task}`       | One accepted `enqueue_batch_v1` member, grouped by `workhorse.queue.name` and `workhorse.task.type`. An outer caller transaction can still roll back after this statement returns. Every SDK records it.                                                                  |
 | `workhorse.tasks.enqueue.outcomes`         | counter, `{request}`    | Every `enqueue_many_v1` result, grouped by `workhorse.queue.name` and bounded `workhorse.enqueue.outcome`. Outcomes are `accepted`, `replayed`, `replaced`, `non_replaceable`, and `coalesced`. An outer caller transaction can still roll back. Every SDK records it.    |
 | `workhorse.tasks.claimed`                  | counter, `{task}`       | One successfully claimed task, by queue and task type. Empty claim polls emit nothing.                                                                                                                                                                                    |
-| `workhorse.tasks.completed`                | counter, `{task}`       | One accepted `complete_v1`, by queue and task type. A rejected stale completion emits nothing.                                                                                                                                                                            |
+| `workhorse.tasks.completed`                | counter, `{task}`       | One accepted SDK call to `complete_v1`, by queue and task type. A rejected stale completion emits nothing.                                                                                                                                                                |
 | `workhorse.tasks.failed`                   | counter, `{task}`       | One `fail_v1` result, by queue, task type, and `workhorse.attempt.outcome`.                                                                                                                                                                                               |
 | `workhorse.tasks.retried`                  | counter, `{task}`       | Each attempt returned to live work by failure, owned expiry, or bounded recovery, by queue and task type. Recovery rows without dimensions use `unknown` for both.                                                                                                        |
 | `workhorse.tasks.cancellation`             | counter, `{request}`    | One `cancel_v1` result of `Queue.cancel` or of a dashboard cancel, by `workhorse.cancellation.status`. Every SDK records it. A task group cancel does not count its member tasks.                                                                                         |
@@ -1613,7 +1617,8 @@ adds no metric labels.
 `workhorse.retention_policy.synchronized`, `workhorse.maintenance_policy.synchronized`, and
 `workhorse.cold_export_policy.synchronized` record successful configuration changes at info.
 
-`workhorse.task.completed` is a debug record in each channel. Thus a successful task gives one info
+`workhorse.task.completed` is a debug record in each channel. A continuation emits no such debug
+record. In both cases a successful task gives one info
 record, `workhorse.task.execution_finished`
 ([ADR 0131](../decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md),
 section 6).
@@ -1629,9 +1634,9 @@ section 6).
 #### Warning event names
 
 - `workhorse.handler.signal_swallowed` carries bounded task and worker identity plus
-  `workhorse.handler.outcome`, which is `suspended`. It never carries the swallowed value or error.
-  Each of the seven workers emits it when a handler returns a value, or throws an error other than
-  the suspension, after a durable call suspended it
+  `workhorse.handler.outcome`. The value is `suspended` after a suspension and `succeeded` after a
+  continuation. The warning never carries the swallowed value or error. Each of the seven workers
+  emits it when a handler returns a value or reports a different error instead of the exit signal
   ([Worker suspension](lifecycle.md#worker-suspension)).
 - `workhorse.handler.missing` carries `workhorse.task.id`, `workhorse.task.type`,
   `workhorse.task.attempt`, `workhorse.queue.name`, and `workhorse.worker.id`. The worker emits it

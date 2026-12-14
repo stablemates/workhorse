@@ -241,6 +241,9 @@ public abstract class HandlerContext
     /// <exception cref="ProgressRateLimitedException">The task reports progress too often.</exception>
     public Task<TaskProgress> SetProgressAsync<T>(T progress) => SetProgressCoreAsync(progress);
 
+    /// <summary>Completes this task, starts a new task with the supplied payload and stops the handler.</summary>
+    public Task ContinueAsNewAsync<T>(T payload) => ContinueAsNewCoreAsync(payload);
+
     /// <summary>
     /// Empties the named budget and returns the instant when it starts to refill. If the budget has
     /// no rate limit or does not exist, the call returns <c>null</c>. The task need not use this budget.
@@ -271,6 +274,8 @@ public abstract class HandlerContext
     private protected abstract Task<TaskProgress?> GetProgressCoreAsync();
 
     private protected abstract Task<TaskProgress> SetProgressCoreAsync<T>(T progress);
+
+    private protected virtual Task ContinueAsNewCoreAsync<T>(T payload) => throw new NotSupportedException("This handler context does not support continuation");
 
     private protected abstract Task<DateTimeOffset?> CooldownCoreAsync(string budgetName, TimeSpan delay);
 }

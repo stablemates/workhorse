@@ -136,6 +136,20 @@ export class CheckpointLeaseLostError extends WorkhorseError {
   }
 }
 
+export class ContinuationLeaseLostError extends WorkhorseError {
+  constructor(readonly taskId: string) {
+    super(`Cannot continue task ${taskId} because the lease is stale or expired`);
+    this.name = "ContinuationLeaseLostError";
+  }
+}
+
+export class ContinuationLimitExceededError extends WorkhorseError {
+  constructor(readonly taskId: string) {
+    super(`Task ${taskId} reached the continuation limit`);
+    this.name = "ContinuationLimitExceededError";
+  }
+}
+
 export class CooldownLeaseLostError extends WorkhorseError {
   constructor(taskId: string) {
     super(`Cannot set a cooldown for task ${taskId} because the lease is stale or expired`);
@@ -372,6 +386,22 @@ export class CheckpointsProgressWaitsModule extends QueueModule {
       "workhorse.worker.id": workerId,
     });
     return checkpointRecord<TValue>({ ...row, task_id: task.id, checkpoint_name: name });
+  }
+
+  async continueAsNew(task: ClaimedTask, workerId: string, payload: Json): Promise<string> {
+    const encoded = encodeStoredJson(payload, `Payload of task type ${task.type}`);
+    const result = await queryFencedWrite<{ status: string; successor_task_id: string | null }>(
+      this.context.database,
+      SQL_STATEMENTS["continue_as_new_v1"],
+      [task.id, workerId, task.fenceToken.toString(), encoded],
+    );
+    const row = expectOneRow(result, "workhorse.continue_as_new_v1");
+    if (row.status === "stale") throw new ContinuationLeaseLostError(task.id);
+    if (row.status === "limit_exceeded") throw new ContinuationLimitExceededError(task.id);
+    if ((row.status === "continued" || row.status === "replayed") && row.successor_task_id) {
+      return row.successor_task_id;
+    }
+    throw new WorkhorseError(`Cannot continue task: ${row.status}`);
   }
 
   async cooldown(

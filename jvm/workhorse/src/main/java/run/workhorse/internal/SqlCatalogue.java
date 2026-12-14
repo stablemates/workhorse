@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 132;
-  public static final int MAXIMUM_SCHEMA_VERSION = 132;
+  public static final int MINIMUM_SCHEMA_VERSION = 133;
+  public static final int MAXIMUM_SCHEMA_VERSION = 133;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -724,6 +724,30 @@ public final class SqlCatalogue {
           "SELECT * FROM workhorse.tick_v1(?::integer, ?::integer)",
           2,
           new int[] {1, 2});
+
+  /** {@code continue_as_new_v1} (protocol). */
+  public static final Statement CONTINUE_AS_NEW_V1 =
+      new Statement(
+          "continue_as_new_v1",
+          "SELECT status, successor_task_id FROM workhorse.continue_as_new_v1(?::uuid, ?::text, ?::bigint, ?::jsonb)",
+          4,
+          new int[] {1, 2, 3, 4});
+
+  /** {@code continuation_lineage_v1} (protocol). */
+  public static final Statement CONTINUATION_LINEAGE_V1 =
+      new Statement(
+          "continuation_lineage_v1",
+          "SELECT task_id, root_task_id, generation, predecessor_task_id, successor_task_id FROM workhorse.continuation_lineage_v1(?::uuid)",
+          1,
+          new int[] {1});
+
+  /** {@code cancel_continuation_v1} (protocol). */
+  public static final Statement CANCEL_CONTINUATION_V1 =
+      new Statement(
+          "cancel_continuation_v1",
+          "SELECT task_id, status, state FROM workhorse.cancel_continuation_v1(?::uuid, ?::text, ?::text)",
+          3,
+          new int[] {1, 2, 3});
 
   /** {@code cooldown_v1} (protocol). */
   public static final Statement COOLDOWN_V1 =
@@ -1681,6 +1705,9 @@ public final class SqlCatalogue {
           BUDGET_STATUS_V2,
           SYNC_SCHEDULE_DEFINITIONS_V2,
           TICK_V1,
+          CONTINUE_AS_NEW_V1,
+          CONTINUATION_LINEAGE_V1,
+          CANCEL_CONTINUATION_V1,
           COOLDOWN_V1,
           UPDATE_PROGRESS_V1,
           WAIT_FOR_HUMAN_V1,

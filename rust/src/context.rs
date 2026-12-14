@@ -48,6 +48,7 @@ struct Durable {
     /// The sink of the worker. Each record of a durable call is a worker record (ADR 0131).
     log: WorkerLog,
     suspended: AtomicBool,
+    continued: AtomicBool,
     calls: InFlight<Error>,
     checkpoints: InFlight<HandlerError>,
     permits: permit::Gate,
@@ -85,6 +86,7 @@ impl HandlerContext {
             worker_id,
             log,
             suspended: AtomicBool::new(false),
+            continued: AtomicBool::new(false),
             calls: InFlight::default(),
             checkpoints: InFlight::new(inputs_agree),
             permits: permit::Gate::default(),
@@ -307,6 +309,16 @@ impl HandlerContext {
             stored_fingerprint: stored.to_owned(),
             requested_fingerprint: requested.to_owned(),
         })
+    }
+
+    pub(crate) fn continued(&self) -> bool {
+        self.inner.continued.load(Ordering::Acquire)
+    }
+
+    pub async fn continue_as_new<T: Serialize>(&self, payload: &T) -> Result<(), Error> {
+        self.fast_tier_guard("continuation")?;
+        let value = finite_json(payload, "Payload")?;
+        self.continue_with_gate(value).await
     }
 
     /// Empties the named budget and returns the instant when it starts to refill. If the budget

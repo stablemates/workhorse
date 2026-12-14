@@ -183,6 +183,10 @@ async fn an_ambiguous_permit_sqlstate_closes_admission_even_if_caught() {
             assert!(futures_util::poll!(&mut ordinary).is_pending());
             let failed =
                 context.checkpoint_with_permit("08006", provider(), effect).await.unwrap_err();
+            assert!(matches!(
+                context.continue_as_new(&"next").await,
+                Err(Error::InvalidArgument(_))
+            ));
             assert_eq!(
                 context.checkpoint_with_permit("next", provider(), effect).await,
                 Err(failed)
@@ -603,6 +607,146 @@ async fn task_with_budget(harness: &Harness, task_type: &str) -> Uuid {
 
 async fn refill(client: &Client) {
     client.batch_execute("UPDATE workhorse.budget_bucket SET refilled_at = refilled_at - interval '60 seconds' WHERE budget_name = 'provider'").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_dropped_continuation_blocks_permits_and_handler_settlement() {
+    dropped_continuation(false).await;
+    dropped_continuation(true).await;
+}
+
+async fn dropped_continuation(wait_for_permit: bool) {
+    let Some(harness) = harness("continue_drop").await else { return };
+    let client = budgets(&harness).await;
+    let task = harness.enqueue("report", Value::Null).await;
+    let observer = client.clone();
+    let effects = Arc::new(AtomicUsize::new(0));
+    let counted = effects.clone();
+    let (returned, mut receipt) = mpsc::unbounded_channel();
+    harness.worker.handle("report", move |_: Value, context: HandlerContext| {
+        let client = observer.clone();
+        let returned = returned.clone();
+        let counted = counted.clone();
+        async move {
+            client
+                .query_one(
+                    "SELECT pg_advisory_lock(hashtextextended('workhorse:queue-tier:' || $1, 0))",
+                    &[&QUEUE],
+                )
+                .await?;
+            let mut continuation = Box::pin(context.continue_as_new(&"next"));
+            tokio::select! {
+                result = &mut continuation => panic!("continuation did not block: {result:?}"),
+                () = async {
+                    loop {
+                        let blocked: bool = client.query_one(
+                            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                             AND query LIKE '%continue_as_new_v1%' AND wait_event = 'advisory'
+                             AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))", &[],
+                        ).await.unwrap().get(0);
+                        if blocked {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                } => (),
+            }
+            drop(continuation);
+            let mut permit = Box::pin(context.checkpoint_with_permit("late", provider(), || async {
+                Ok(counted.fetch_add(1, Ordering::SeqCst))
+            }));
+            let pending = tokio::time::timeout(Duration::from_millis(200), &mut permit).await.is_err();
+            returned.send(pending).unwrap();
+            if pending && wait_for_permit {
+                let refused = permit.await.is_err()
+                    && context.cancellation().reason() == Some(workhorse::CancelReason::Suspended);
+                returned.send(refused).unwrap();
+            }
+            Ok(42)
+        }
+    });
+    let unlock = async {
+        let pending = receipt.recv().await.unwrap();
+        if !wait_for_permit {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let state = harness.state(task).await;
+        client.batch_execute("SELECT pg_advisory_unlock_all()").await.unwrap();
+        (pending, state)
+    };
+    let ((pending, state), ()) =
+        tokio::time::timeout(WAIT, async { tokio::join!(unlock, harness.run_once()) })
+            .await
+            .unwrap();
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    assert_eq!(calls(&client).await, 0);
+    assert!(pending);
+    if wait_for_permit {
+        assert_eq!(receipt.try_recv(), Ok(true));
+    }
+    assert_eq!(state, TaskState::Active);
+    assert_eq!(harness.state(task).await, TaskState::Succeeded);
+    let successor = client
+        .query_one(
+            "SELECT payload FROM workhorse.task_continuation JOIN workhorse.task ON task_id = id
+             WHERE predecessor_task_id = $1",
+            &[&task],
+        )
+        .await
+        .unwrap();
+    assert_eq!(successor.get::<_, Value>(0), json!("next"));
+}
+
+#[tokio::test]
+async fn only_a_known_continuation_refusal_reopens_permit_admission() {
+    let Some(harness) = harness("continue_reply").await else { return };
+    let client = budgets(&harness).await;
+    let (saved, mut contexts) = mpsc::unbounded_channel();
+    harness.worker.handle("report", move |unknown: bool, context: HandlerContext| {
+        let saved = saved.clone();
+        async move {
+            saved.send(context.clone()).unwrap();
+            drop(context.continue_as_new(&"not started"));
+            let refusal = context.continue_as_new(&"next").await.unwrap_err();
+            let permit =
+                context.checkpoint_with_permit("send", provider(), || async { Ok(1) }).await;
+            if unknown {
+                assert!(matches!(refusal, Error::UnexpectedStatus { .. }));
+                assert_eq!(permit.unwrap_err().message, refusal.to_string());
+            } else {
+                assert!(matches!(refusal, Error::InvalidArgument(_)));
+                assert_eq!(permit.unwrap(), 1);
+            }
+            Ok(42)
+        }
+    });
+    for unknown in [false, true] {
+        if unknown {
+            client
+                .batch_execute(
+                    "DO $probe$ BEGIN EXECUTE replace(
+                       pg_get_functiondef('workhorse.continue_as_new_v1'::regproc),
+                       '''unsupported''::text', '''unknown_reply''::text'); END $probe$;",
+                )
+                .await
+                .unwrap();
+        }
+        let mut options = EnqueueOptions::default();
+        options.max_attempts = 1;
+        options.idempotency = Some(workhorse::Idempotency::new(unknown.to_string()));
+        let task = harness.queue.enqueue("report", &unknown, options).await.unwrap().task_id;
+        harness.run_once().await;
+        let context = contexts.try_recv().unwrap();
+        assert!(matches!(context.continue_as_new(&"late").await, Err(Error::InvalidArgument(_))));
+        assert_eq!(calls(&client).await, 1);
+        let snapshot = harness.admin.get_task(task).await.unwrap().unwrap();
+        if unknown {
+            assert_eq!(snapshot.state, TaskState::Failed);
+            assert!(snapshot.error.unwrap()["message"].as_str().unwrap().contains("unknown_reply"));
+        } else {
+            assert_eq!(snapshot.state, TaskState::Succeeded);
+        }
+    }
 }
 
 #[tokio::test]

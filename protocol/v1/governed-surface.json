@@ -107,6 +107,21 @@
         "waiting_for_tokens": "text"
       }
     },
+    "cancel_continuation_v1": {
+      "arguments": ["uuid", "text?", "text?"],
+      "argumentNames": ["p_task_id", "p_requested_by", "p_reason"],
+      "defaults": {
+        "2": "null",
+        "3": "null"
+      },
+      "returnsColumnOrder": ["task_id", "status", "state"],
+      "returns": "table",
+      "returnsColumns": {
+        "state": "text",
+        "status": "text",
+        "task_id": "uuid"
+      }
+    },
     "cancel_task_group_v1": {
       "arguments": ["uuid", "text", "text", "text"],
       "argumentNames": ["p_group_id", "p_requested_by", "p_reason", "p_request_id"],
@@ -670,6 +685,35 @@
         "4": "'null'::jsonb"
       },
       "returns": "boolean"
+    },
+    "continuation_lineage_v1": {
+      "arguments": ["uuid"],
+      "argumentNames": ["p_task_id"],
+      "returnsColumnOrder": [
+        "task_id",
+        "root_task_id",
+        "generation",
+        "predecessor_task_id",
+        "successor_task_id"
+      ],
+      "returns": "table",
+      "returnsColumns": {
+        "generation": "integer",
+        "predecessor_task_id": "uuid",
+        "root_task_id": "uuid",
+        "successor_task_id": "uuid",
+        "task_id": "uuid"
+      }
+    },
+    "continue_as_new_v1": {
+      "arguments": ["uuid", "text", "bigint", "jsonb"],
+      "argumentNames": ["p_task_id", "p_worker_id", "p_fence_token", "p_payload"],
+      "returnsColumnOrder": ["status", "successor_task_id"],
+      "returns": "table",
+      "returnsColumns": {
+        "status": "text",
+        "successor_task_id": "uuid"
+      }
     },
     "cooldown_v1": {
       "arguments": ["uuid", "text", "bigint", "text", "integer"],
@@ -4366,6 +4410,7 @@
       "queue_health_policy",
       "queue_purge_request",
       "schema_migration",
+      "task_continuation",
       "task_group",
       "task_group_callback",
       "task_group_event",

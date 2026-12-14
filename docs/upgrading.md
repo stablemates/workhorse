@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 132. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 133. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -86,14 +86,14 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    [prepare the function grants](#function-grants-for-restricted-callers). This also applies to
    existing dashboard hosts and callers that do not set a handler version.
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0133 and leaves the schema at
-   version 132. The SDK schema floor rises from 112 to 132. SQL protocol 5 does not change.
-   The SDKs need `enqueue_many_v2`, versioned claims, named child joins and the signal inbox. They refuse every
-   mutation on a schema below version 132.
+   release starts. The command applies migrations 0114 through 0134 and leaves the schema at
+   version 133. The SDK schema floor rises from 112 to 133. SQL protocol 5 does not change.
+   The SDKs need `enqueue_many_v2`, versioned claims, named child joins, the signal inbox and
+   `continue_as_new_v1`. They refuse every mutation on a schema below version 133.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
    If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 132 for each
+6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 133 for each
    name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -101,7 +101,7 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 132. This also applies when a task resumes after a suspension.
+   a charge, even on schema 133. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
@@ -143,10 +143,11 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0131-join-named-children-in-sequence.sql`                      | 130            | Adds the join position, full names and fenced calls for named child joins                                                                                                                    |
 | `0132-validate-named-child-joins.sql`                           | 131            | Validates the child join constraint                                                                                                                                                          |
 | `0133-add-a-durable-signal-inbox.sql`                           | 132            | Adds a signal inbox and includes its waits in health and attempt history                                                                                                                     |
+| `0134-continue-as-new.sql`                                      | 133            | Adds bounded continuation, lineage and cancellation across generations                                                                                                                       |
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
-Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 132.
+Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 133.
 
 Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
 Upgrade the database before you start a dashboard host from the new release.
@@ -217,6 +218,18 @@ as they are. They already have these privileges.
 Keep existing grants on the entry points and their dependencies. Add `EXECUTE` in the `workhorse`
 schema for each path the role uses:
 
+- **[Continuation](decisions/0144-bound-task-continuation.md).** Grant `continue_as_new_v1(uuid, text, bigint, jsonb)`
+  to workers that continue tasks. Grant `continuation_lineage_v1(uuid)` for lineage reads and
+  `cancel_continuation_v1(uuid, text, text)` for cancellation across generations. Keep the grants
+  for ordinary completion and cancellation. All three functions need `SELECT` on `task_continuation`.
+  Workers that continue tasks also need `INSERT` and `UPDATE` on that table. Keep the grants to
+  insert a task, its runtime row and events, including `USAGE` on `ready_sequence_seq`.
+  Grant `EXECUTE` on `lock_queue_controls_internal_v1(text[])`,
+  `check_budget_burst_internal_v1(text, integer)` and `sha256_hex_v1(text)`. For the checks,
+  receipt and events, verify `SELECT` on `task`, `task_runtime`, `fast_task_runtime`, `task_outcome`,
+  `queue_control`, `budget`, `contract_policy`, `task_group_member`, `task_group_callback`,
+  `task_child`, `pending_child_cancellation`, `task_dependency`, `enqueue_idempotency`,
+  `schedule_occurrence`, `task_signal_wait`, `task_signal_inbox` and `task_human_wait`.
 - **Enqueue.** `enqueue_many_v1` calls `enqueue_many_v2(jsonb)`. Grant both `enqueue_many_v2(jsonb)`
   and `enqueue_batch_v2(jsonb)` to producers that use this path, including child creation and group
   member addition. `enqueue_batch_v1` calls `enqueue_batch_v2(jsonb)`. Callers that reach only this

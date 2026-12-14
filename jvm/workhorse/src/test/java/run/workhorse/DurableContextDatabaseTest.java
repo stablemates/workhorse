@@ -1768,6 +1768,93 @@ class DurableContextDatabaseTest {
   }
 
   @Test
+  void continueAsNewStopsTheHandler() throws SQLException {
+    queue.syncBudgets(
+        "test",
+        List.of(new BudgetDefinition("provider", null, RateLimit.every(Duration.ofHours(1)))));
+    UUID taskId = enqueue("report", null);
+    Worker worker =
+        worker()
+            .handle(
+                "report",
+                Object.class,
+                (ctx, payload) -> {
+                  if (payload != null) return payload;
+                  ctx.checkpoint(
+                      "page",
+                      String.class,
+                      null,
+                      new CheckpointPermit("provider"),
+                      () -> {
+                        assertThrows(IllegalStateException.class, () -> ctx.continueAsNew("early"));
+                        return "saved";
+                      });
+                  ctx.continueAsNew("next");
+                  throw new AssertionError("Continuation must stop the handler");
+                })
+            .build();
+    drive(worker, taskId, "succeeded");
+    assertEquals(
+        1,
+        count(
+            "SELECT count(*) FROM workhorse.task JOIN workhorse.task_continuation ON id = successor_task_id"
+                + " WHERE payload #>> '{}' = ?",
+            "next"));
+  }
+
+  @Test
+  void continueAsNewReportsSuccessAfterSwallowedExit() throws SQLException {
+    UUID taskId = enqueue("report", null);
+    RecordingLogger logs = new RecordingLogger();
+    Worker worker =
+        worker()
+            .logger(logs)
+            .handle(
+                "report",
+                Object.class,
+                (ctx, payload) -> {
+                  if (payload != null) return payload;
+                  assertThrows(Error.class, () -> ctx.continueAsNew("next"));
+                  return "ignored";
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    for (String name :
+        List.of("workhorse.handler.signal_swallowed", "workhorse.task.execution_finished")) {
+      List<String> messages =
+          logs.messages(name).stream().filter(line -> line.contains(taskId.toString())).toList();
+      assertEquals(1, messages.size(), String.valueOf(logs.records));
+      assertTrue(messages.get(0).contains("workhorse.handler.outcome=succeeded"));
+      assertTrue(messages.get(0).contains("workhorse.task.id=" + taskId));
+    }
+    assertTrue(
+        logs.messages("workhorse.task.completed").stream()
+            .noneMatch(line -> line.contains(taskId.toString())));
+  }
+
+  @Test
+  void continueAsNewAtLimit() throws SQLException {
+    UUID taskId = enqueue("report", null);
+    execute(
+        """
+        INSERT INTO workhorse.task_continuation(task_id, root_task_id, generation, predecessor_task_id)
+        VALUES (?::uuid, gen_random_uuid(), 100, gen_random_uuid())
+        """,
+        taskId.toString());
+    Worker worker =
+        worker()
+            .handle(
+                "report",
+                Object.class,
+                (ctx, payload) -> {
+                  assertThrows(LimitExceededException.class, () -> ctx.continueAsNew("next"));
+                  return "finished";
+                })
+            .build();
+    assertEquals("finished", drive(worker, taskId, "succeeded").result);
+  }
+
+  @Test
   void cooldownReturnsTheEffectiveEndOnlyForARateBudget() throws SQLException {
     execute(
         """

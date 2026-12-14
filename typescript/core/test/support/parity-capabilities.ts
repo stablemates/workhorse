@@ -1330,6 +1330,28 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "task_groups_test.go", pattern: "handler.AddToTaskGroup" },
   },
   {
+    capability: "Bounded continuation with explicit input",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTests.cs",
+      test: "ContinueAsNewStopsTheHandler",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "continueAsNewStopsTheHandler",
+    },
+    ruby: {
+      file: "integration/worker_spec.rb",
+      example: "continues as new with the explicit input",
+    },
+    rust: {
+      file: "durable_postgres.rs",
+      test: "continue_as_new_stops_the_handler_and_starts_a_new_task",
+    },
+    typescript: { file: "integration-continue-as-new.test.ts", pattern: "context.continueAsNew" },
+    python: { file: "test_continue_as_new.py", pattern: "handler.continue_as_new" },
+    go: { file: "worker_test.go", pattern: "handler.ContinueAsNew" },
+  },
+  {
     capability: "Shared cooldown for a named budget",
     dotnet: {
       file: "Workhorse.Tests/Durable/DurableContextTests.cs",
@@ -2006,6 +2028,7 @@ export const ACTIVE_JOB_PARITY_ROWS: readonly ActiveJobParityRow[] = [
     "Durable signal inbox",
     "Linked child fan-out and result join",
     "Sequential named child joins",
+    "Bounded continuation with explicit input",
     "Shared cooldown for a named budget",
     "Latest-value progress reporting",
     "Batch handler delivery",

@@ -114,6 +114,8 @@ export {
   ChildLeaseLostError,
   ChildLimitExceededError,
   ChildResultLimitExceededError,
+  ContinuationLeaseLostError,
+  ContinuationLimitExceededError,
   CooldownLeaseLostError,
   DependencyCycleError,
   DependencyLimitExceededError,

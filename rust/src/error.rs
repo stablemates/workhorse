@@ -36,6 +36,7 @@ pub enum Operation {
     RunChildren,
     Progress,
     Cooldown,
+    ContinueAsNew,
     AddToTaskGroup,
 }
 
@@ -67,6 +68,7 @@ impl fmt::Display for Operation {
             Self::RunChildren => "run children",
             Self::Progress => "progress",
             Self::Cooldown => "cooldown",
+            Self::ContinueAsNew => "continue as new",
             Self::AddToTaskGroup => "add to task group",
         })
     }

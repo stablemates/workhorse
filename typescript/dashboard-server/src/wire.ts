@@ -1014,11 +1014,8 @@ export interface DashboardWorkersPage {
 }
 
 /**
- * Lifecycle event names `workhorse.task_event` records.
- *
- * Declared here rather than discovered with a `DISTINCT` scan: the set is fixed by the SQL that
- * writes it, and a filter list built from observed rows would silently lose an option whenever the
- * chosen window happens to contain none of that kind.
+ * Lifecycle event names the version 1 event filter accepts. The list does not depend on the
+ * events in the selected time window.
  */
 export const dashboardTaskEventTypes = [
   "enqueued",

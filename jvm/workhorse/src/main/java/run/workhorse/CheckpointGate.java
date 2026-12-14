@@ -60,6 +60,22 @@ final class CheckpointGate {
     }
   }
 
+  void enterContinuation() {
+    lock.lock();
+    try {
+      checkLease.run();
+      checkFence();
+      checkDecision();
+      if (ended || deciding || outstanding != 0) {
+        throw new IllegalStateException(
+            "Cannot continue during a checkpoint permit or another continuation");
+      }
+      deciding = true;
+    } finally {
+      lock.unlock();
+    }
+  }
+
   boolean enter(Callable<?> operation) throws InterruptedException {
     lock.lock();
     try {

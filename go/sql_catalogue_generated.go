@@ -7,8 +7,8 @@ const (
 	ProtocolVersion        = 5
 	minimumProtocolVersion = 5
 	maximumProtocolVersion = 5
-	minimumSchemaVersion   = 132
-	maximumSchemaVersion   = 132
+	minimumSchemaVersion   = 133
+	maximumSchemaVersion   = 133
 	// MaxEnqueueBatchSize is PostgreSQL's atomic enqueue batch limit.
 	MaxEnqueueBatchSize      = 1000
 	defaultTaskValueMaxBytes = 1048576
@@ -889,6 +889,9 @@ var protocolStatementRegistry = map[string]string{
 	"send_signal_v1":               `SELECT status, payload, delivered_at, delivered_by FROM workhorse.send_signal_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text)`,
 	"send_signal_v2":               `SELECT status, payload, delivered_at, delivered_by FROM workhorse.send_signal_v2($1::uuid, $2::text, $3::jsonb, $4::text, $5::text)`,
 	"sync_contract_definitions_v1": `SELECT workhorse.sync_contract_definitions_v1($1::jsonb)`,
+	"continue_as_new_v1":           `SELECT status, successor_task_id FROM workhorse.continue_as_new_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)`,
+	"continuation_lineage_v1":      `SELECT task_id, root_task_id, generation, predecessor_task_id, successor_task_id FROM workhorse.continuation_lineage_v1($1::uuid)`,
+	"cancel_continuation_v1":       `SELECT task_id, status, state FROM workhorse.cancel_continuation_v1($1::uuid, $2::text, $3::text)`,
 	"cooldown_v1":                  `SELECT status, cooldown_until FROM workhorse.cooldown_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::integer)`,
 	"update_progress_v1":           `SELECT status, progress_value, revision::text, attempt, fence_token::text, worker_id, created_at, updated_at, retry_after_ms::text FROM workhorse.update_progress_v1($1::uuid, $2::text, $3::bigint, $4::jsonb)`,
 	"wait_for_human_v1":            `SELECT status, result FROM workhorse.wait_for_human_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::jsonb, $6::bigint)`,

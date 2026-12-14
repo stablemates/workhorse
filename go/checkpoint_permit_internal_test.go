@@ -296,6 +296,9 @@ func TestCheckpointPermitRejectsUnconfirmedDecisions(t *testing.T) {
 			if err == nil || !errors.Is(err, handler.finishAdmissions()) || len(executor.answers) != 1 {
 				t.Fatalf("decision %+v: error=%v, remaining answers=%d", answer, err, len(executor.answers))
 			}
+			if refusal := handler.ContinueAsNew("next"); !errors.Is(refusal, err) {
+				t.Fatalf("continuation after unconfirmed decision: got %v, want %v", refusal, err)
+			}
 		}
 	}
 	var unsupported HandlerContext

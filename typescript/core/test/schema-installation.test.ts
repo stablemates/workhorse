@@ -907,6 +907,7 @@ describe("schema installation", () => {
         description: "validate named child joins",
       },
       { version: 132, description: "add a durable signal inbox to a task" },
+      { version: 133, description: "continue a full-tier task with a new task identity" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

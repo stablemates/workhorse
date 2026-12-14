@@ -356,6 +356,7 @@ impl Inner {
 
         // A suspending call settled the task in PostgreSQL, so the handler's return is moot.
         let settled = if context.suspended() {
+            let outcome = if context.continued() { "succeeded" } else { "suspended" };
             // A handler that ends with anything other than the suspension caught it. The task
             // still suspends, and the warning is the only record that the handler swallowed it
             // (SM-2016).
@@ -371,10 +372,10 @@ impl Inner {
                     workhorse.task.attempt = task.attempt,
                     workhorse.queue.name = %task.queue,
                     workhorse.worker.id = %self.worker_id,
-                    workhorse.handler.outcome = "suspended"
+                    workhorse.handler.outcome = outcome
                 );
             }
-            Ok("suspended")
+            Ok(outcome)
         } else if context.permit_stale()
             && rejected.is_none()
             && expired.is_none()

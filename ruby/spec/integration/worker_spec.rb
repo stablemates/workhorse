@@ -539,6 +539,60 @@ RSpec.describe "Worker against PostgreSQL" do
     expect(status(task_id)["state"]).to eq("succeeded")
   end
 
+  it "continues as new with the explicit input" do
+    rate = W::RateLimit.new(limit: 1, interval: 60, burst: 1)
+    queue.sync_budgets("test", [W::BudgetDefinition.new(name: "provider", rate: rate)])
+    task_id = queue.enqueue("report", {}).task_id
+    worker.handle("report") do |payload, context|
+      next if payload == "next"
+      context.checkpoint("page", permit: W::CheckpointPermit.new(budget: "provider")) do
+        expect { context.continue_as_new("early") }.to raise_error(W::Error, /during a checkpoint permit/)
+        "saved"
+      end
+      context.continue_as_new("next")
+    end.run_once
+
+    expect(status(task_id)["state"]).to eq("succeeded")
+    rows = @connection.exec("SELECT payload FROM workhorse.task JOIN workhorse.task_continuation ON id = successor_task_id")
+    expect(rows.map { |row| W::Values.parse_json(row.fetch("payload")) }).to eq(["next"])
+  end
+
+  it "reports success after a swallowed continuation" do
+    task_id = queue.enqueue("report", {}).task_id
+    output = StringIO.new
+    worker(logger: Logger.new(output)).handle("report") { |payload, context|
+      next "done" if payload == "next"
+
+      begin
+        context.continue_as_new("next")
+      rescue W::HandlerContext::Suspension
+        "ignored"
+      end
+    }.run_once
+    source = output.string.lines.select { |line| line.include?(task_id.to_s) }
+    %w[workhorse.handler.signal_swallowed workhorse.task.execution_finished].each do |event|
+      records = source.select { |line| line.include?(" #{event}: ") }
+      expect(records.size).to eq(1), output.string
+      expect(JSON.parse(records.first[/\{.*\}/])).to include(
+        "workhorse.handler.outcome" => "succeeded", "workhorse.task.id" => task_id.to_s
+      )
+    end
+    expect(source.join).not_to include(" workhorse.task.completed: ")
+  end
+
+  it "can finish at the continuation limit" do
+    task_id = queue.enqueue("report", {}).task_id
+    @connection.exec_params(<<~SQL, [task_id])
+      INSERT INTO workhorse.task_continuation(task_id, root_task_id, generation, predecessor_task_id)
+      VALUES ($1, gen_random_uuid(), 100, gen_random_uuid())
+    SQL
+    worker.handle("report") { |_payload, context|
+      expect { context.continue_as_new("next") }.to raise_error(W::LimitExceededError)
+      "finished"
+    }.run_once
+    expect(JSON.parse(status(task_id)["result"])).to eq("finished")
+  end
+
   it "returns the cooldown instant for an unrelated budget with a rate" do
     rate = W::RateLimit.new(limit: 1, interval: 1, burst: 1)
     queue.sync_budgets("provider", [W::BudgetDefinition.new(name: "account", rate: rate),

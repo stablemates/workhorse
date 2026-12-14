@@ -161,6 +161,11 @@ internal constructor(
     }
   }
 
+  public suspend fun continueAsNew(payload: Any?): Nothing = durable {
+    java.continueAsNew(payload)
+    error("Continuation did not stop the handler")
+  }
+
   /** Suspends the task for [duration] under the durable timer [name]. */
   public suspend fun sleep(name: String, duration: Duration): Unit = durable {
     java.sleep(name, duration)

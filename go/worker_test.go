@@ -508,6 +508,78 @@ func TestHandlerContextReturnsTypedFenceErrorsForCheckpointAndWait(t *testing.T)
 	}
 }
 
+func TestHandlerContextContinueAsNew(t *testing.T) {
+	ctx := t.Context()
+	pool := outcomeTestPool(t, "worker-continue")
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "default")
+	if _, err := queue.SyncBudgets(ctx, "test", []workhorse.BudgetDefinition{
+		{Name: "provider", Rate: &workhorse.RateLimit{Limit: 1, IntervalMS: 86_400_000, Burst: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Enqueue(ctx, "report", nil); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerName: new("go-continue")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Handle("report", func(_ context.Context, payload any, handler *workhorse.HandlerContext) (any, error) {
+		if payload != nil {
+			return payload, nil
+		}
+		_, err := handler.CheckpointWithPermit("page", func() (any, error) {
+			if err := handler.ContinueAsNew("early"); err == nil || !strings.Contains(err.Error(), "during a checkpoint permit") {
+				t.Errorf("continuation during permit: %v", err)
+			}
+			return "saved", nil
+		}, workhorse.CheckpointPermit{Budget: "provider"})
+		if err != nil {
+			return nil, err
+		}
+		return nil, handler.ContinueAsNew("next")
+	})
+	if processed, err := worker.RunOnce(ctx); err != nil || !processed {
+		t.Fatalf("continuation run: processed=%t err=%v", processed, err)
+	}
+	var next string
+	if err := pool.QueryRow(ctx, `SELECT payload #>> '{}' FROM workhorse.task JOIN workhorse.task_continuation ON id = successor_task_id`).Scan(&next); err != nil || next != "next" {
+		t.Fatalf("next = %q, err = %v", next, err)
+	}
+}
+
+func TestHandlerContextContinueAsNewAtLimit(t *testing.T) {
+	ctx := t.Context()
+	pool := outcomeTestPool(t, "worker-continue-limit")
+	queue := workhorse.NewQueue(workhorse.NewPGXExecutor(pool), "default")
+	taskID, err := queue.Enqueue(ctx, "report", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO workhorse.task_continuation(task_id, root_task_id, generation, predecessor_task_id)
+		VALUES ($1, gen_random_uuid(), 100, gen_random_uuid())`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workhorse.NewWorker(pool, workhorse.WorkerOptions{Queue: "default", WorkerName: new("go-limit")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.Handle("report", func(_ context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		var refusal *workhorse.ContinuationLimitExceededError
+		if !errors.As(handler.ContinueAsNew("next"), &refusal) || refusal.TaskID != taskID {
+			return nil, errors.New("expected the continuation limit")
+		}
+		return "finished", nil
+	})
+	if _, err := worker.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var result string
+	if err := pool.QueryRow(ctx, `SELECT result #>> '{}' FROM workhorse.task_outcome WHERE task_id = $1`, taskID).Scan(&result); err != nil || result != "finished" {
+		t.Fatalf("result = %q, err = %v", result, err)
+	}
+}
+
 func TestHandlerContextCooldownForAnUnrelatedBudget(t *testing.T) {
 	ctx := t.Context()
 	pool := outcomeTestPool(t, "worker-cooldown")

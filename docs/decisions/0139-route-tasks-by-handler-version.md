@@ -37,6 +37,7 @@ version and the type of such a task cannot change. A live row in `task_runtime` 
 null for a task without a version. A retry, recovery after worker death, a dependency release,
 a wait and a resume keep the row's route. Redrive copies the version to the new task, even if
 the queue changed tier. A redrive cannot select a replacement version.
+[Continuation](0144-bound-task-continuation.md) also keeps the original type and version.
 
 As amended by [ADR 0142](0142-replay-named-child-joins-in-order.md), a named child join can
 set each member's version independently. There is no inheritance.

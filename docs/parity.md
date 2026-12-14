@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 132. It owns one question: which language can use which capability today. What each
+version 133. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -145,6 +145,7 @@ telemetry, and graceful shutdown.
 | Linked child fan-out and result join                        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Sequential named child joins                                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task group reads and adds from a handler                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Bounded continuation with explicit input                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Shared cooldown for a named budget                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Latest-value progress reporting                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Batch handler delivery                                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -495,6 +496,10 @@ cannot change the version of a type that it already handles. It can register at 
 versioned types. The errors in the table also apply to a change of version or a registration
 above the limit. An empty map and SQL null both authorize only tasks without a version.
 See [ADR 0139](decisions/0139-route-tasks-by-handler-version.md).
+
+A [continuation](#continuation) keeps the exact task type and version, including no version.
+Keep a matching worker until the last generation finishes, or use `cancel_continuation_v1`.
+Without a match, the next generation stays ready.
 
 | SDK        | Enqueue option    | Single handler     | Batch handler                       | Invalid version at registration |
 | ---------- | ----------------- | ------------------ | ----------------------------------- | ------------------------------- |
@@ -1043,6 +1048,7 @@ and carries one JSON `Hash`, so any SDK can enqueue or handle it.
 | Durable signal inbox                         | Native only | Native only             |
 | Linked child fan-out and result join         | Native only | Native only             |
 | Sequential named child joins                 | Native only | Native only             |
+| Bounded continuation with explicit input     | Native only | Native only             |
 | Shared cooldown for a named budget           | Native only | Native only             |
 | Latest-value progress reporting              | Native only | Native only             |
 | Batch handler delivery                       | Native only | Native only             |
@@ -1291,6 +1297,81 @@ first one determines the error. A local cancellation can stop the call before Po
 The retry delay override sends one attempt's delay to `fail_v1` in place of the persisted policy's
 choice. All seven SDKs carry it and all seven leave it unset, so the persisted retry policy chooses
 every delay until a caller says otherwise.
+
+## Continuation
+
+Each native single-task context supports [bounded continuation](architecture/lifecycle.md#bounded-continuation).
+The call does not return normally on success. Pass the new payload, not a task definition.
+Propagate the exit signal. The source reports `succeeded` in `workhorse.task.execution_finished`
+and the handler span. No SDK starts a separate enqueue span. Catching the signal causes
+`workhorse.handler.signal_swallowed`. Go and Rust also recognize a wrapped signal. The other
+SDKs compare the exception itself. In Go and Rust, ignoring the returned error lets the handler
+run more code. The warning does not undo that code. The Active Job and Django adapters have no continuation API.
+
+| SDK             | Call                                                                   | Stale lease                  | Other SQL refusals              |
+| --------------- | ---------------------------------------------------------------------- | ---------------------------- | ------------------------------- |
+| TypeScript      | `await ctx.continueAsNew(payload)`                                     | `ContinuationLeaseLostError` | `WorkhorseError`                |
+| Python          | `ctx.continue_as_new(payload)` or `await ctx.continue_as_new(payload)` | `StaleLeaseError`            | `ValueError`                    |
+| Go              | `return nil, ctx.ContinueAsNew(payload)`                               | `ErrLeaseLost`               | Error with the status           |
+| Rust            | `ctx.continue_as_new(&payload).await?`                                 | `Error::LeaseLost`           | Conflict or invalid input error |
+| Ruby            | `ctx.continue_as_new(payload)`                                         | `LeaseLostError`             | `Error`                         |
+| Java and Kotlin | `ctx.continueAsNew(payload)`                                           | `LeaseLostException`         | `IllegalArgumentException`      |
+| .NET            | `await ctx.ContinueAsNewAsync(payload)`                                | `LeaseLostException`         | `InvalidOperationException`     |
+
+The generation limit has a separate error. TypeScript, Python and Go use
+`ContinuationLimitExceededError`. Rust uses `Error::LimitExceeded`, Ruby uses `LimitExceededError`,
+and the JVM and .NET use `LimitExceededException`. A handler can catch this error and finish the
+source. The first three errors identify the task. The others identify the operation and name.
+The other refusals in the table exclude this limit. Rust uses `Error::UnexpectedStatus` for an
+unknown status. A cancellation request on the runtime row gives the stale lease error if PostgreSQL
+refuses the write. If the handler already knows about cancellation, its usual local cancellation check can
+stop the call before the write. Batch contexts have no continuation method. TypeScript omits it
+from the batch type and removes it at dispatch. The other SDKs use separate batch contexts.
+
+An unassigned inbox signal gives `unsupported`. Each SDK uses its error in the **Other SQL refusals**
+column. In Rust, `unsupported` and `too_large` give `Error::InvalidArgument`.
+Receive the expected signals before continuing. A retry alone does not receive them. Assigned signals
+stay on the source and do not prevent continuation. A legacy signal wait still prevents it.
+
+All seven SDKs use the ordinary `unsupported` error for a retained child link or a queued child
+cancellation, even if a purge removed the link. An uncaught error follows the usual handler
+failure, log and retry rules. A terminal outcome can win before delivery. No request moves to
+another generation.
+
+A known fast tier takes precedence over payload validation. If a tier read is necessary, TypeScript
+and .NET validate the payload before the read. Ruby and the JVM read the tier first, as they do
+for progress. Python, Go and Rust know the tier at claim time. No SDK writes an invalid payload.
+TypeScript requires the handler payload type. The other SDKs accept a JSON value or an object
+their encoder can serialize. All seven SDKs reject nonfinite numbers before the write. For some
+other inputs, such as a Python string with a zero byte, the driver or PostgreSQL can report the
+error instead of the encoder. A cost above the current burst gives
+a database error (`P0001`), as for [named budget costs](#named-budget-costs), not a status.
+
+Finish permitted operations first. A stored permit failure stops continuation. For an overlapping
+permit decision or operation, TypeScript throws `Error`, Python `RuntimeError`, Ruby `Error`,
+the JVM `IllegalStateException` and .NET `InvalidOperationException`. Go returns an error and
+Rust returns an invalid input error. The error text is not a contract. Rust also uses an invalid
+input error after a permit decision with an unknown result. The other SDKs report the stored
+failure. Local cancellation can take precedence, for example `OperationCanceledException` in .NET.
+Do not rely on the order of concurrent calls, including
+Kotlin coroutine calls. If the caller cancels the write before it gets a reply, the transaction
+can still commit. Check the lineage or retry the same fenced call. Do not enqueue another task.
+
+In Rust, dropping the caller's future does not cancel a continuation already in progress.
+The worker waits for the reply before it can grant a checkpoint permit or settle the handler.
+If the write succeeds and the handler returns without the exit signal, the worker logs
+`workhorse.handler.signal_swallowed` with outcome `succeeded`.
+If it cannot determine the outcome, it stops permit admission and records the failure even if
+the handler returns success. The other SDKs do not guarantee this after a lost reply.
+
+In Go, if the ownership supervisor observes cancellation of `RunOnce` during handler cleanup
+after a confirmed continuation, `RunOnce` returns the cancellation error. The execution record
+and handler span still report `succeeded`.
+
+Only TypeScript also exposes the fenced `Queue.continueAsNew` write. It returns the successor
+ID to a caller that manages the lease and must exclude permit work itself. This call does not
+check the handler's permit state. Offline handler replay refuses continuation because
+it has no live lease. All languages use SQL for lineage reads and cancellation across generations.
 
 ## Poll, interval, and shutdown boundaries
 

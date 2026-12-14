@@ -334,6 +334,27 @@ async fn a_swallowed_suspension_logs_one_warning() {
     }
 }
 
+#[tokio::test]
+async fn swallowed_continuation_reports_success() {
+    let Some(database) = scratch_database("swallowed_continuation").await else { return };
+    let queue = Queue::connect(database.url(), "report").await.unwrap();
+    let task = queue.enqueue("report", &json!({}), EnqueueOptions::default()).await.unwrap();
+    let worker = worker_on(database.url(), "report");
+    worker.handle("report", |_: Value, context: HandlerContext| async move {
+        let _ = context.continue_as_new(&json!("next")).await;
+        Ok::<Value, HandlerError>(json!("ignored"))
+    });
+    let events = Events::default();
+    let _subscriber = events.install();
+    assert!(worker.run_once().await.unwrap());
+    for name in ["workhorse.handler.signal_swallowed", "workhorse.task.execution_finished"] {
+        let record = events.one(name);
+        assert_eq!(record.field("workhorse.handler.outcome"), "succeeded");
+        assert_eq!(record.field("workhorse.task.id"), task.task_id.to_string());
+    }
+    assert!(events.named("workhorse.task.completed").is_empty());
+}
+
 /// One event: its level and its own fields, without the fields of its spans.
 #[derive(Clone, Debug)]
 struct Event {

@@ -703,6 +703,10 @@ def _receive_signal_unsupported(*_arguments: object) -> Never:
     raise TypeError("This handler context does not support the signal inbox")
 
 
+def _continuation_unsupported(*_arguments: object) -> Never:
+    raise TypeError("This handler context does not support continuation")
+
+
 @dataclass(frozen=True)
 class HandlerContext:
     task: ClaimedTask
@@ -742,6 +746,10 @@ class HandlerContext:
     _receive_signal: Callable[[str, str, int | None], Json] = field(
         default=_receive_signal_unsupported, repr=False
     )
+    _continue_as_new: Callable[[Json], Never] = field(default=_continuation_unsupported, repr=False)
+
+    def continue_as_new(self, payload: Json) -> Never:
+        self._continue_as_new(payload)
 
     @property
     def task_group(self) -> TaskGroupContext:
@@ -900,6 +908,12 @@ class AsyncHandlerContext:
     _receive_signal: Callable[[str, str, int | None], Awaitable[Json]] = field(
         default=_receive_signal_unsupported, repr=False
     )
+    _continue_as_new: Callable[[Json], Awaitable[Never]] = field(
+        default=_continuation_unsupported, repr=False
+    )
+
+    async def continue_as_new(self, payload: Json) -> Never:
+        await self._continue_as_new(payload)
 
     @property
     def task_group(self) -> AsyncTaskGroupContext:
