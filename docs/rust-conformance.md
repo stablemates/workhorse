@@ -19,7 +19,7 @@ fixture does not pass, and when a listed fixture passes. `pnpm rust:test` runs i
 | `failures.json`         |       14 |      14 |                    0 |
 | `interpreter.json`      |        1 |       1 |                    0 |
 | `requests.json`         |       10 |      10 |                    0 |
-| `runtime.json`          |       62 |      62 |                    0 |
+| `runtime.json`          |       64 |      64 |                    0 |
 | `scenarios.json`        |       29 |      29 |                    0 |
 | `schedules.json`        |        3 |       3 |                    0 |
 
