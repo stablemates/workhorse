@@ -540,7 +540,7 @@ describe("Workhorse demo", () => {
 
     const seeded = await seedDemoData(database);
     expect(seeded).toMatchObject({ seeded: true, historicalTaskCount: 362 });
-    expect(seeded.taskIds).toHaveLength(150);
+    expect(seeded.taskIds).toHaveLength(153);
     expect(await seedDemoData(database)).toEqual({
       seeded: false,
       taskIds: [],
@@ -578,7 +578,7 @@ describe("Workhorse demo", () => {
       {
         // The task group step adds 18 member tasks and the two callbacks of its canceled group. The
         // JVM and .NET step adds five tasks for each of its two languages.
-        rows: [{ count: 514 }],
+        rows: [{ count: 517 }],
       },
     );
     const blockedTasks = await dashboardClient(app).dashboard.tasks({
@@ -845,9 +845,9 @@ describe("Workhorse demo", () => {
     // the Rust and Ruby seeds each add one due full-tier task. The task group seed adds 13 due
     // members, one held member, and two callbacks of its canceled group.
     await expect(client.dashboard.taskCounts()).resolves.toMatchObject({
-      all: 514,
+      all: 517,
       scheduled: 18,
-      queued: 116,
+      queued: 119,
       completed: 350,
       discarded: 21,
       retried: 22,
@@ -888,11 +888,11 @@ describe("Workhorse demo", () => {
     });
     await expect(
       client.dashboard.tasks({ filter: "all", page: 1, pageSize: 25, count: "exact" }),
-    ).resolves.toMatchObject({ count: "exact", total: 514 });
+    ).resolves.toMatchObject({ count: "exact", total: 517 });
     await expect(client.dashboard.taskCounts()).resolves.toMatchObject({
-      all: 514,
+      all: 517,
       scheduled: 18,
-      queued: 116,
+      queued: 119,
       completed: 350,
       discarded: 21,
     });

@@ -1,45 +1,101 @@
 import type { Admin, Json, Queue, Worker } from "@stablemates/workhorse";
-import { DEMO_QUEUE, DEMO_RECURRING_WAIT_TIMEOUT_MS } from "./constants.js";
+import { sql } from "drizzle-orm";
+import {
+  DEMO_QUEUE,
+  DEMO_RECURRING_WAIT_TIMEOUT_MS,
+  DEMO_SCHEDULE_NAMESPACE,
+} from "./constants.js";
+import type { DemoDatabase } from "./database.js";
 
-export const workflowScenarios = [
-  { key: "order", type: "demo.workflow.order", label: "Fulfill an order after a retry", tasks: 3 },
+const originalScenarios = [
+  {
+    key: "order",
+    type: "demo.workflow.order",
+    label: "Fulfill an order after a retry",
+    tasks: 3,
+    minute: 3,
+  },
   {
     key: "declined-order",
     type: "demo.workflow.order",
     label: "Release stock after a decline",
     tasks: 3,
+    minute: 11,
   },
   {
     key: "shipment",
     type: "demo.workflow.shipment",
     label: "Clear a shipment through customs",
     tasks: 4,
+    minute: 19,
   },
   {
     key: "payment",
     type: "demo.workflow.payment",
     label: "Confirm a payment in two stages",
     tasks: 1,
+    minute: 27,
   },
   {
     key: "pipeline",
     type: "demo.workflow.pipeline",
     label: "Inspect a failed publication",
     tasks: 1,
+    minute: 35,
   },
   {
     key: "canceled-order",
     type: "demo.workflow.canceled-order",
     label: "Cancel an order but retain its receipt",
     tasks: 2,
+    minute: 43,
   },
   {
     key: "onboarding",
     type: "demo.workflow.onboarding",
     label: "Approve a workspace request",
     tasks: 1,
+    minute: 51,
   },
 ] as const;
+
+const delivery = {
+  key: "delivery",
+  type: "demo.workflow.delivery",
+  label: "Compare quotes and book a delivery",
+  tasks: 4,
+  minute: 55,
+  handlerVersion: "delivery-v1",
+  scheduleType: "demo.workflow.start-delivery",
+} as const;
+
+const deliveryScenarios = [
+  delivery,
+  {
+    key: "canceled-delivery",
+    type: "demo.workflow.canceled-delivery",
+    label: "Cancel a shipping label but retain the receipt",
+    tasks: 3,
+    minute: 59,
+  },
+] as const;
+
+const paymentInbox = {
+  key: "payment-inbox",
+  type: "demo.workflow.payment-inbox",
+  label: "Read early payment updates in order",
+  tasks: 1,
+  minute: 7,
+  handlerVersion: "payment-inbox-v1",
+  scheduleType: "demo.workflow.start-payment-inbox",
+} as const;
+
+export const workflowSeeds = {
+  "durable-workflows-v1": originalScenarios,
+  "durable-workflows-v2": deliveryScenarios,
+  "durable-workflows-v3": [paymentInbox],
+};
+export const workflowScenarios = [...originalScenarios, ...deliveryScenarios, paymentInbox];
 
 type WorkflowPayload = {
   scenario: (typeof workflowScenarios)[number]["key"];
@@ -57,7 +113,7 @@ function confirmed(value: Json, field: string): boolean {
 
 export function registerWorkflowHandlers(
   worker: Worker,
-  { queue, admin }: { queue: Queue; admin: Admin },
+  { queue, admin, database }: { queue: Queue; admin: Admin; database: DemoDatabase },
   waitTimeoutMs?: number,
 ) {
   function waitOptions(payload: WorkflowPayload) {
@@ -118,6 +174,48 @@ export function registerWorkflowHandlers(
     return { authorized: true, settled: true };
   });
 
+  worker.handleVersioned(
+    paymentInbox.type,
+    paymentInbox.handlerVersion,
+    async (_payload, context) => {
+      if (context.task.queue !== DEMO_QUEUE) throw new Error("The payment requires the demo queue");
+      const mailbox = "payment-updates";
+      const sends = await context.checkpoint("early-signals", async () => {
+        const requestedBy = paymentInbox.type;
+        const { status: legacy } = await queue.sendSignal(
+          context.task.id,
+          "authorized",
+          { authorized: true },
+          { requestedBy, idempotencyKey: "legacy-authorization" },
+        );
+        const send = (stage: "authorized" | "settled") =>
+          queue.sendInboxSignal(
+            context.task.id,
+            mailbox,
+            { stage },
+            { requestedBy, idempotencyKey: stage },
+            paymentInbox.handlerVersion,
+          );
+        const authorization = await send("authorized");
+        const repeat = await send("authorized");
+        const settlement = await send("settled");
+        if (
+          legacy !== "not_waiting" ||
+          repeat !== "duplicate" ||
+          (authorization !== "accepted" && authorization !== "duplicate") ||
+          (settlement !== "accepted" && settlement !== "duplicate")
+        )
+          throw new Error("Unexpected early payment signal status");
+        return { legacy, authorization, repeat, settlement };
+      });
+      const options = { timeoutMs: DEMO_RECURRING_WAIT_TIMEOUT_MS };
+      const first = await context.receiveSignal(mailbox, "first-update", options);
+      await context.sleep("before-settlement", 150);
+      const second = await context.receiveSignal(mailbox, "second-update", options);
+      return { sends, updates: [first, second] };
+    },
+  );
+
   worker.handle("demo.workflow.pipeline", async (_payload, context) => {
     const snapshot = await context.checkpoint("snapshot", () => ({ rows: [12, 18, 24] }));
     await context.checkpoint("render", () => snapshot.rows.join(","), { input: snapshot });
@@ -127,11 +225,31 @@ export function registerWorkflowHandlers(
   worker.handle<WorkflowPayload>("demo.workflow.canceled-order", (payload, context) =>
     context.runChild("receipt", "demo.workflow.receipt", payload, childOptions),
   );
+  worker.handle<WorkflowPayload>("demo.workflow.canceled-delivery", (payload, context) =>
+    context.runChildren([
+      {
+        name: "label",
+        type: "demo.workflow.label",
+        payload,
+        options: { ...childOptions, priority: 1, cancelWithParent: true },
+      },
+      { name: "receipt", type: "demo.workflow.receipt", payload, options: childOptions },
+    ]),
+  );
+  worker.handle("demo.workflow.label", async (_payload, context) => {
+    await context.sleep("print-window", 60_000);
+    return { printed: true };
+  });
   worker.handle("demo.workflow.receipt", async (_payload, context) => {
     const canceledOrder = await context.checkpoint("cancel-order", async () => {
       const child = await admin.getTask(context.task.id);
       const order = child?.parentTaskId ? await admin.getTask(child.parentTaskId) : null;
-      if (order?.type !== "demo.workflow.canceled-order" || order.queue !== DEMO_QUEUE) {
+      if (
+        child?.queue !== DEMO_QUEUE ||
+        order?.queue !== DEMO_QUEUE ||
+        (order.type !== "demo.workflow.canceled-order" &&
+          order.type !== "demo.workflow.canceled-delivery")
+      ) {
         throw new Error("The receipt requires a linked cancellation example");
       }
       const result = await queue.cancel(order.id, {
@@ -143,6 +261,52 @@ export function registerWorkflowHandlers(
     });
     return { canceledOrder, receipt: context.task.id };
   });
+
+  for (const example of [delivery, paymentInbox]) {
+    worker.handle(example.scheduleType, async (_payload, context): Promise<Json> => {
+      const taskId = await context.checkpoint(`start-${example.key}`, async () => {
+        const occurrence = await database.execute(sql`
+          SELECT 1 FROM workhorse.schedule_occurrence
+          WHERE task_id = ${context.task.id} AND namespace = ${DEMO_SCHEDULE_NAMESPACE}
+            AND schedule_name = ${`workflow.${example.key}`}
+        `);
+        if (context.task.queue !== DEMO_QUEUE || !occurrence.rows.length) {
+          throw new Error(`Only the ${example.key} schedule can start this task`);
+        }
+        return queue.enqueue(
+          example.type,
+          { source: "workflow-recurring", scenario: example.key, label: example.label },
+          {
+            queue: DEMO_QUEUE,
+            maxAttempts: 1,
+            handlerVersion: example.handlerVersion,
+            idempotency: { scope: example.type, key: context.task.id },
+          },
+        );
+      });
+      return example === delivery ? { deliveryTaskId: taskId } : { inboxTaskId: taskId };
+    });
+  }
+  worker.handleVersioned(delivery.type, delivery.handlerVersion, async (_payload, context) => {
+    const quotes = await context.runChildrenAllIn<{ road: number; rail: number }>("quotes", [
+      { name: "road", type: "demo.workflow.quote", payload: "road", options: childOptions },
+      { name: "rail", type: "demo.workflow.quote", payload: "rail", options: childOptions },
+    ]);
+    const carrier = quotes.road <= quotes.rail ? "road" : "rail";
+    const booking = await context.runChildIn(
+      "booking",
+      "reserve",
+      "demo.workflow.book",
+      { carrier, cost: quotes[carrier] },
+      childOptions,
+    );
+    return { registeredVersion: delivery.handlerVersion, quotes, booking };
+  });
+  worker.handle("demo.workflow.quote", (carrier) => (carrier === "road" ? 18 : 12));
+  worker.handle<{ carrier: string; cost: number }>("demo.workflow.book", (quote, { task }) => ({
+    ...quote,
+    reservation: task.id,
+  }));
 
   worker.handle<WorkflowPayload>("demo.workflow.onboarding", async (payload, context) => {
     const decision = await context.waitForHuman(

@@ -55,16 +55,22 @@ and events to check. The short durable timer in `demo.durable-wait` does not cha
 
 ## Workflow examples
 
-The primary workspace adds seven root tasks separately from the seventeen families and the four budget examples.
+The primary workspace adds ten root tasks separately from the seventeen families and the four budget examples.
 In **All tasks**, select a **Task type** to find seeded and scheduled tasks. For orders, check `scenario` in **Input** for `order` or `declined-order`.
 The [workflow checklist](../typescript/demo/WORKFLOWS.md#check-each-feature) gives the inputs, CLI commands and limits for each example.
 
 - [x] [Order](https://demo.workhorse.run/production/tasks?type=demo.workflow.order): check that only payment retries. If payment fails twice, check `release-stock` on the parent.
 - [x] [Customs](https://demo.workhorse.run/production/tasks?type=demo.workflow.customs): check the deadline and the result after clearance or timeout.
-      Follow three **Parent** links to the [shipment](https://demo.workhorse.run/production/tasks?type=demo.workflow.shipment).
+      From the [shipment](https://demo.workhorse.run/production/tasks?type=demo.workflow.shipment), expand each child in **Execution tree**.
+- [x] [Delivery](https://demo.workhorse.run/production/tasks?type=demo.workflow.delivery): compare the two quotes and the next named join for the booking. Check `registeredVersion` in the result.
+      The [hourly starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-delivery) returns the delivery ID. The test checks that only a matching worker resumes each task.
 - [x] [Payment](https://demo.workhorse.run/production/tasks?type=demo.workflow.payment): check the `authorized` and `settled` signal boundaries. The test also checks early and duplicate deliveries.
+- [x] [Payment inbox](https://demo.workhorse.run/production/tasks?type=demo.workflow.payment-inbox): compare `not_waiting` with two accepted early sends and a duplicate key in `early-signals`.
+      Check the order of `updates` after the first receive replays. The [inbox starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-payment-inbox) returns the task ID.
 - [x] [Pipeline](https://demo.workhorse.run/production/tasks?type=demo.workflow.pipeline): inspect the `snapshot` and `render` checkpoints after publication fails.
 - [x] [Canceled order](https://demo.workhorse.run/production/tasks?type=demo.workflow.canceled-order): check that the receipt succeeds and the parent stays canceled.
+- [x] [Canceled delivery](https://demo.workhorse.run/production/tasks?type=demo.workflow.canceled-delivery): compare the receipt with the [shipping label](https://demo.workhorse.run/production/tasks?type=demo.workflow.label).
+      Only the label opts into cancellation. A tick delivers the request. The label can finish first.
 - [x] [Onboarding](https://demo.workhorse.run/production/tasks?type=demo.workflow.onboarding): inspect the human decision and the answer from **Approve**.
 
 `typescript/demo/test/workflow-scenarios.integration.test.ts` checks these results, upgrades, restarts and schedule retention.

@@ -1,10 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  Queue,
   SignalIdempotencyConflictError,
   type SignalWait,
   type Worker,
 } from "@stablemates/workhorse";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEMO_QUEUE,
   DEMO_RATE_LIMIT_SEED_NAME,
@@ -24,12 +25,7 @@ import { seedBudgetExamples } from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
 import { registerWorkflowHandlers, workflowScenarios } from "../src/workflow-scenarios.js";
-import {
-  WORKFLOW_SEED_NAME,
-  enqueueWorkflowExample,
-  seedWorkflows,
-  workflowSchedules,
-} from "../src/workflow-seeds.js";
+import { enqueueWorkflowExample, seedWorkflows, workflowSchedules } from "../src/workflow-seeds.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { database, pool, createTestApplication, dashboardClient } = createDemoIntegrationSuite(
@@ -45,7 +41,7 @@ function createWorker(timeoutMs?: number) {
   });
   const worker = adapter.createWorker(definition.options);
   if (timeoutMs === undefined) definition.configure(worker);
-  else registerWorkflowHandlers(worker, adapter, timeoutMs);
+  else registerWorkflowHandlers(worker, { ...adapter, database }, timeoutMs);
   return worker;
 }
 
@@ -65,16 +61,21 @@ async function expectSignalTimeout(wait: SignalWait, timeoutMs: number) {
 const delivery = { requestedBy: "workflow-test", idempotencyKey: "customs-1" };
 const linkedTypes = new Set<string>(workflowScenarios.map(({ type }) => type));
 linkedTypes.add("demo.workflow.customs");
+linkedTypes.add("demo.workflow.label");
+
+const seedCases = [
+  { existing: [], added: 10 },
+  { existing: ["durable-workflows-v1"], added: 3 },
+  { existing: ["durable-workflows-v1", "durable-workflows-v2"], added: 1 },
+];
 
 describe("workflow examples", () => {
-  it.each([false, true])(
-    "seeds once across concurrent starts and a restart (upgrade: %s)",
-    async (upgrade) => {
-      if (upgrade) {
-        await pool.query("INSERT INTO public.workhorse_demo_seed (name) VALUES ($1)", [
-          DEMO_FEATURE_SHOWCASE_SEED_NAME,
-        ]);
-      }
+  it.each(seedCases)(
+    "adds $added roots once across concurrent starts and a restart",
+    async ({ existing, added }) => {
+      await pool.query("INSERT INTO public.workhorse_demo_seed (name) SELECT unnest($1::text[])", [
+        existing,
+      ]);
       expect(await seedDemoData(database, false)).toEqual({
         seeded: false,
         taskIds: [],
@@ -82,23 +83,58 @@ describe("workflow examples", () => {
       });
       expect((await admin.listTasks()).items).toEqual([]);
       const batches = await Promise.all([seedWorkflows(database), seedWorkflows(database)]);
-      expect(batches.map((batch) => batch.length).toSorted()).toEqual([0, 7]);
+      const expected = workflowScenarios.slice(-added);
+      expect(batches.map((batch) => batch.length).toSorted()).toEqual([0, added]);
       expect(await seedWorkflows(database)).toEqual([]);
       const roots = await Promise.all(batches.flat().map((id) => admin.getTask(id)));
       expect(roots.map((task) => task?.payload)).toEqual(
-        workflowScenarios.map(({ key, label }) => ({
+        expected.map(({ key, label }) => ({
           scenario: key,
           label,
           source: "workflow-seed",
         })),
       );
-      expect((await admin.listTasks()).items).toHaveLength(7);
-      const markers = await pool.query("SELECT name FROM public.workhorse_demo_seed ORDER BY name");
-      expect(markers.rows.map(({ name }) => name)).toEqual(
-        upgrade
-          ? ["durable-workflows-v1", DEMO_FEATURE_SHOWCASE_SEED_NAME]
-          : ["durable-workflows-v1"],
+      expect((await admin.listTasks()).items).toHaveLength(expected.length);
+      const pins = await pool.query(
+        "SELECT task_type, handler_version FROM workhorse.task WHERE handler_version IS NOT NULL ORDER BY task_type",
       );
+      expect(pins.rows).toEqual([
+        ...(added > 1
+          ? [{ task_type: "demo.workflow.delivery", handler_version: "delivery-v1" }]
+          : []),
+        { task_type: "demo.workflow.payment-inbox", handler_version: "payment-inbox-v1" },
+      ]);
+      const markers = await pool.query("SELECT name FROM public.workhorse_demo_seed ORDER BY name");
+      expect(markers.rows.map(({ name }) => name)).toEqual([
+        "durable-workflows-v1",
+        "durable-workflows-v2",
+        "durable-workflows-v3",
+      ]);
+    },
+  );
+
+  it.each(seedCases)(
+    "rolls back the new markers and $added roots if the enqueue fails",
+    async ({ existing, added }) => {
+      await pool.query("INSERT INTO public.workhorse_demo_seed (name) SELECT unnest($1::text[])", [
+        existing,
+      ]);
+      const enqueue = Queue.prototype.enqueueMany;
+      const failure = vi
+        .spyOn(Queue.prototype, "enqueueMany")
+        .mockImplementationOnce(async function (this: Queue, requests) {
+          await enqueue.call(this, requests);
+          throw new Error("Interrupted after enqueue");
+        });
+      try {
+        await expect(seedWorkflows(database)).rejects.toThrow("Interrupted after enqueue");
+      } finally {
+        failure.mockRestore();
+      }
+      expect((await admin.listTasks()).items).toEqual([]);
+      const markers = await pool.query("SELECT name FROM public.workhorse_demo_seed ORDER BY name");
+      expect(markers.rows.map(({ name }) => name)).toEqual(existing);
+      expect(await seedWorkflows(database)).toHaveLength(added);
     },
   );
 
@@ -121,11 +157,11 @@ describe("workflow examples", () => {
     expect(budgets).toHaveLength(7);
     const seeded = await seedDemoData(database);
     expect(seeded).toMatchObject({ seeded: true, historicalTaskCount: 0 });
-    expect(seeded.taskIds).toHaveLength(7);
+    expect(seeded.taskIds).toHaveLength(10);
     const roots = await pool.query(
       `SELECT task.id FROM workhorse.task task JOIN public.workhorse_demo_seed marker
          ON marker.xmin = task.xmin WHERE marker.name = $1 AND 'workflow' = ANY(task.tags)`,
-      [WORKFLOW_SEED_NAME],
+      ["durable-workflows-v3"],
     );
     expect(roots.rows.map(({ id }) => id).toSorted()).toEqual(seeded.taskIds.toSorted());
     expect((await seedDemoData(database)).seeded).toBe(false);
@@ -142,7 +178,7 @@ describe("workflow examples", () => {
     expect(original.some(({ name }) => name.startsWith("workflow."))).toBe(false);
     await syncDemoSchedules(pool, true);
     const enabled = await schedules();
-    expect(enabled).toHaveLength(original.length + 7);
+    expect(enabled).toHaveLength(original.length + 10);
     expect(enabled).toEqual(expect.arrayContaining(original));
     const payment = enabled.find(({ name }) => name === "workflow.payment")!;
     const occurrence = new Date();
@@ -166,21 +202,26 @@ describe("workflow examples", () => {
   it("staggered schedules do not backfill or duplicate an occurrence", async () => {
     const namespace = "workflow-test";
     const definitions = workflowSchedules(true);
-    expect(new Set(definitions.map(({ schedule }) => schedule)).size).toBe(7);
+    expect(definitions.map(({ schedule }) => schedule)).toEqual(
+      [3, 11, 19, 27, 35, 43, 51, 55, 59, 7].map((minute) => `${minute} * * * *`),
+    );
+    expect(definitions.map(({ task }) => task.type)).not.toContain("demo.workflow.delivery");
+    expect(definitions.map(({ task }) => task.type)).not.toContain("demo.workflow.payment-inbox");
     expect(definitions.every(({ catchupPolicy }) => catchupPolicy === "skip")).toBe(true);
     await queue.syncSchedules(namespace, definitions);
     await queue.syncSchedules(namespace, definitions);
     const schedules = await queue.schedules([namespace]);
-    expect(schedules).toHaveLength(7);
+    expect(schedules).toHaveLength(10);
     const occurrence = new Date();
     occurrence.setUTCHours(occurrence.getUTCHours() + 3, 0, 0, 0);
-    for (const definition of definitions) {
-      occurrence.setUTCMinutes(Number.parseInt(definition.schedule));
+    const minutes = definitions.map(({ schedule }) => Number.parseInt(schedule));
+    for (const minute of minutes.toSorted((left, right) => left - right)) {
+      occurrence.setUTCMinutes(minute);
       await queue.fireDueSchedules([namespace], occurrence, 10, 1_000);
       await queue.fireDueSchedules([namespace], occurrence, 10, 1_000);
     }
     const { items } = await admin.listTasks();
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(10);
     for (const { id } of items) {
       expect(await admin.getTask(id)).toMatchObject({
         payload: { source: "workflow-recurring", scenario: expect.any(String) },
@@ -213,6 +254,145 @@ describe("workflow examples", () => {
     });
     expect(await admin.getCheckpoint(first.taskId, "render")).toMatchObject({ value: "12,18,24" });
   });
+
+  it("keeps each delivery on its version across suspensions and worker restarts", async () => {
+    const alternative = await queue.enqueue("demo.workflow.delivery", null, {
+      handlerVersion: "delivery-v2",
+    });
+    const other = adapter
+      .createWorker({ queue: DEMO_QUEUE })
+      .handleVersioned("demo.workflow.delivery", "delivery-v2", async (_payload, context) => {
+        await context.waitForSignal("dispatch", { timeoutMs: 60_000 });
+        return { registeredVersion: "delivery-v2" };
+      });
+    expect(await createWorker().runOnce()).toBe(false);
+    await run(other);
+    const { taskId } = await enqueueWorkflowExample(queue, "delivery", "compare");
+    async function resume() {
+      const before = await admin.getTaskTimeline(taskId);
+      expect(await other.runOnce()).toBe(false);
+      expect(await admin.getTask(taskId)).toMatchObject({ state: "ready", currentAttempt: 1 });
+      expect(await admin.getTaskTimeline(taskId)).toEqual(before);
+      await run(createWorker());
+    }
+    await resume();
+    const quotes = (await admin.getChildLineage(taskId)).records;
+    expect(quotes.map(({ name }) => name).toSorted()).toEqual([
+      '["quotes", "rail"]',
+      '["quotes", "road"]',
+    ]);
+    expect(await admin.getTask(taskId)).toMatchObject({ state: "blocked" });
+    await run(createWorker(), 2);
+    expect((await queue.sendSignal(alternative, "dispatch", true, delivery)).status).toBe(
+      "delivered",
+    );
+    await run(other);
+    expect(await admin.getTask(alternative)).toMatchObject({
+      state: "succeeded",
+      result: { registeredVersion: "delivery-v2" },
+    });
+    await resume();
+    const edges = (await admin.getChildLineage(taskId)).records;
+    expect(edges).toHaveLength(3);
+    const booking = edges.find(({ name }) => name === '["booking", "reserve"]')!;
+    expect(await admin.getTask(booking.childTaskId)).toMatchObject({
+      payload: { carrier: "rail", cost: 12 },
+    });
+    await run(createWorker());
+    await resume();
+    expect(await admin.getTask(taskId)).toMatchObject({
+      state: "succeeded",
+      currentAttempt: 1,
+      result: {
+        registeredVersion: "delivery-v1",
+        quotes: { road: 18, rail: 12 },
+        booking: { carrier: "rail", cost: 12, reservation: booking.childTaskId },
+      },
+    });
+    const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+    const detail = await dashboard.taskDetail({ id: taskId });
+    expect(detail.childLineage.records.map(({ name }) => name).toSorted()).toEqual([
+      '["booking", "reserve"]',
+      '["quotes", "rail"]',
+      '["quotes", "road"]',
+    ]);
+    expect(detail.childLineage.records.every(({ joinedAt }) => joinedAt !== null)).toBe(true);
+    expect((await admin.listTasks()).items).toHaveLength(5);
+  });
+
+  it.each([
+    { key: "delivery", resultField: "deliveryTaskId", total: 11 },
+    { key: "payment-inbox", resultField: "inboxTaskId", total: 5 },
+  ])(
+    "starts one pinned $key per occurrence and rejects a copied starter payload",
+    async ({ key, resultField, total }) => {
+      const type = `demo.workflow.${key}`;
+      const handlerVersion = `${key}-v1`;
+      const namespace = DEMO_SCHEDULE_NAMESPACE;
+      await queue.syncSchedules(namespace, workflowSchedules(true));
+      const schedule = (await queue.schedules([namespace])).find(
+        ({ name }) => name === `workflow.${key}`,
+      )!;
+      const first = new Date();
+      first.setUTCHours(first.getUTCHours() - 2, Number.parseInt(schedule.schedule), 0, 0);
+      const fire = (at: Date) =>
+        queue.fireSchedule(namespace, schedule.name, schedule.revision, at);
+      const driver = await fire(first);
+      expect(await fire(first)).toBeNull();
+      const second = await fire(new Date(first.getTime() + 3_600_000));
+      const copy = await queue.enqueue(
+        `demo.workflow.start-${key}`,
+        (await admin.getTask(driver!))!.payload,
+        { maxAttempts: 1 },
+      );
+      await run(createWorker(), 3);
+      expect((await admin.getTask(driver!))!.error).toBeNull();
+      expect(await admin.getTask(copy)).toMatchObject({ state: "failed" });
+      const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+      const { tasks } = await dashboard.tasks({
+        filter: "all",
+        taskType: `demo.workflow.start-${key}`,
+        page: 1,
+        pageSize: 25,
+      });
+      expect(tasks.map(({ id }) => id).toSorted()).toEqual([driver, second, copy].toSorted());
+      const pins = await pool.query(
+        "SELECT id, handler_version FROM workhorse.task WHERE task_type = $1",
+        [type],
+      );
+      expect(pins.rows).toHaveLength(2);
+      for (const id of [driver!, second!]) {
+        const taskId = (await admin.getCheckpoint(id, `start-${key}`))!.value;
+        expect(await admin.getTask(id)).toMatchObject({
+          state: "succeeded",
+          result: { [resultField]: taskId },
+        });
+        expect(pins.rows).toContainEqual({ id: taskId, handler_version: handlerVersion });
+        const replay = await queue.enqueueWithResult(type, (await admin.getTask(id))!.payload, {
+          handlerVersion,
+          maxAttempts: 1,
+          queue: DEMO_QUEUE,
+          idempotency: { scope: type, key: id },
+        });
+        expect(replay).toMatchObject({ outcome: "replayed", taskId });
+      }
+      if (key === "delivery") {
+        await run(createWorker(), 12);
+      } else {
+        await run(createWorker(), 2);
+        await sleep(200);
+        await queue.tick();
+        await run(createWorker(), 2);
+      }
+      expect((await admin.listTasks()).items).toHaveLength(total);
+      for (const { id } of pins.rows) {
+        expect(await admin.getTask(id)).toMatchObject({
+          state: "succeeded",
+          payload: { source: "workflow-recurring" },
+        });
+      }
+    },
+  );
 
   it.each(["order", "declined-order"])(
     "joins both children after an independent retry: %s",
@@ -360,6 +540,89 @@ describe("workflow examples", () => {
     ).toHaveLength(2);
   });
 
+  it.each([false, true])(
+    "replays the first inbox receive after a restart and takes the next update (sends already committed: %s)",
+    async (sent) => {
+      const { taskId } = await enqueueWorkflowExample(queue, "payment-inbox", "inbox-request");
+      const backlog = await pool.query(
+        "SELECT * FROM workhorse.handler_version_backlog_v1('demo', '{}', NULL)",
+      );
+      expect(backlog.rows).toMatchObject([
+        {
+          task_type: "demo.workflow.payment-inbox",
+          handler_version: "payment-inbox-v1",
+          matched: false,
+        },
+      ]);
+      const mailbox = "payment-updates";
+      const requestedBy = "demo.workflow.payment-inbox";
+      const updates = [{ stage: "authorized" }, { stage: "settled" }];
+      const priorSends = [];
+      for (const update of sent ? updates : []) {
+        priorSends.push(
+          await queue.sendInboxSignal(
+            taskId,
+            mailbox,
+            update,
+            { requestedBy, idempotencyKey: update.stage },
+            "payment-inbox-v1",
+          ),
+        );
+      }
+      expect(priorSends).toEqual(sent ? ["accepted", "accepted"] : []);
+      const sends = {
+        legacy: "not_waiting",
+        authorization: sent ? "duplicate" : "accepted",
+        repeat: "duplicate",
+        settlement: sent ? "duplicate" : "accepted",
+      };
+      const inbox = async () =>
+        (
+          await pool.query(
+            `SELECT mailbox, requested_by, receive_id, payload FROM workhorse.task_signal_inbox
+         WHERE task_id = $1 ORDER BY position`,
+            [taskId],
+          )
+        ).rows;
+      await run(createWorker());
+      expect(await admin.getTask(taskId)).toMatchObject({ state: "scheduled", currentAttempt: 1 });
+      expect(await admin.getCheckpoint(taskId, "early-signals")).toMatchObject({ value: sends });
+      const first = {
+        mailbox,
+        requested_by: requestedBy,
+        receive_id: "first-update",
+        payload: updates[0],
+      };
+      const second = { mailbox, requested_by: requestedBy, receive_id: null, payload: updates[1] };
+      expect(await inbox()).toEqual([first, second]);
+      await sleep(200);
+      await queue.tick();
+      await run(createWorker());
+      expect(await inbox()).toEqual([first, { ...second, receive_id: "second-update" }]);
+      expect(await admin.getTask(taskId)).toMatchObject({ state: "succeeded", currentAttempt: 1 });
+      const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+      const detail = await dashboard.taskDetail({ id: taskId });
+      expect(detail.current.outcome?.result).toEqual({ sends, updates });
+      const { items } = await admin.getTaskTimeline(taskId);
+      const events = (type: string) =>
+        items.filter((item) => item.kind === "event" && item.eventType === type);
+      expect(events("signal_rejected")).toContainEqual(
+        expect.objectContaining({
+          details: expect.objectContaining({ name: "authorized", reason: "not_waiting" }),
+        }),
+      );
+      const received = {
+        attempt: sent ? null : 1,
+        details: { mode: "inbox", name: mailbox, receive_id: null },
+      };
+      expect(events("signal_received")).toMatchObject([received, received]);
+      expect(events("signal_replayed")).toMatchObject([
+        { attempt: 1, details: { mode: "inbox", name: mailbox, receive_id: "first-update" } },
+      ]);
+      expect(events("signal_waiting")).toEqual([]);
+    },
+  );
+
   it("leaves the receipt running only for its own canceled parent", async () => {
     const { taskId } = await enqueueWorkflowExample(queue, "canceled-order", "cancel-request");
     const worker = createWorker();
@@ -381,6 +644,64 @@ describe("workflow examples", () => {
     await run(worker, 2);
     expect(await admin.getTask(unrelated)).toMatchObject({ state: "failed" });
     expect(await admin.getTask(other.taskId)).toMatchObject({ state: "scheduled" });
+  });
+
+  it("queues cancellation for the label only and delivers it on a later tick", async () => {
+    const { taskId } = await enqueueWorkflowExample(queue, "canceled-delivery", "cancel-delivery");
+    const worker = createWorker();
+    await run(worker, 2);
+    const { records } = await admin.getChildLineage(taskId);
+    const label = records.find(({ name }) => name === "label")!.childTaskId;
+    const receipt = records.find(({ name }) => name === "receipt")!.childTaskId;
+    expect(await admin.getTask(label)).toMatchObject({ state: "scheduled" });
+    expect(await admin.getTask(taskId)).toMatchObject({ state: "blocked" });
+    await run(worker);
+    expect(await admin.getTask(taskId)).toMatchObject({ state: "canceled" });
+    expect(await admin.getTask(label)).toMatchObject({
+      state: "scheduled",
+      cancelRequestedAt: null,
+    });
+    const pending =
+      "SELECT child_task_id, requested_by, reason FROM workhorse.pending_child_cancellation";
+    expect((await pool.query(pending)).rows).toEqual([
+      {
+        child_task_id: label,
+        requested_by: "demo.workflow.receipt",
+        reason: "The customer canceled the order before the receipt was ready",
+      },
+    ]);
+    await queue.tick();
+    expect((await pool.query(pending)).rows).toEqual([]);
+    expect(await admin.getTask(label)).toMatchObject({
+      state: "canceled",
+      error: {
+        name: "CancellationRequested",
+        requested_by: "demo.workflow.receipt",
+        reason: "The customer canceled the order before the receipt was ready",
+      },
+    });
+    expect(await admin.getTask(receipt)).toMatchObject({
+      state: "succeeded",
+      result: { canceledOrder: taskId },
+    });
+    expect(await admin.getTask(taskId)).toMatchObject({ state: "canceled" });
+  });
+
+  it("refuses to cancel a linked parent outside the two cancellation examples", async () => {
+    const parent = await queue.enqueue("other-order", null);
+    const other = adapter
+      .createWorker({ queue: DEMO_QUEUE })
+      .handle("other-order", (_payload, context) =>
+        context.runChild("receipt", "demo.workflow.receipt", null, { maxAttempts: 1 }),
+      );
+    await run(other);
+    await run(createWorker());
+    const [receipt] = (await admin.getTask(parent))!.childTaskIds;
+    expect(await admin.getTask(receipt!)).toMatchObject({
+      state: "failed",
+      error: { message: "The receipt requires a linked cancellation example" },
+    });
+    expect((await admin.getTask(parent))!.cancelRequestedAt).toBeNull();
   });
 
   it("shows the human decision and resumes onboarding with the recorded answer", async () => {
@@ -420,7 +741,7 @@ describe("workflow examples", () => {
     await seedWorkflows(database);
     const worker = createWorker(20);
     for (let pass = 0; pass < 2; pass += 1) {
-      for (let activation = 0; activation < 24; activation += 1) {
+      for (let activation = 0; activation < 36; activation += 1) {
         if (!(await worker.runOnce())) break;
       }
       await sleep(300);
@@ -428,7 +749,7 @@ describe("workflow examples", () => {
     }
     const { items } = await admin.listTasks({ limit: 30 });
     expect(items).toHaveLength(workflowScenarios.reduce((sum, example) => sum + example.tasks, 0));
-    expect(items).toHaveLength(15);
+    expect(items).toHaveLength(23);
     expect(items.every(({ state }) => ["failed", "succeeded", "canceled"].includes(state))).toBe(
       true,
     );
@@ -474,7 +795,7 @@ describe("workflow examples", () => {
     });
     expect(await admin.getCheckpoint(failed.id, "render")).toMatchObject({ value: "12,18,24" });
     const retained = (await admin.listTasks({ limit: 30 })).items;
-    expect(retained).toHaveLength(17);
+    expect(retained).toHaveLength(25);
     const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
     for (const taskType of linkedTypes) {
       const { tasks } = await dashboard.tasks({ filter: "all", taskType, page: 1, pageSize: 25 });
