@@ -114,6 +114,10 @@ Migration 0131 adds the new calls at schema version 130. Migration 0132 validate
 at version 131. The SDK requires schema version 134 and SQL protocol 5. Run `workhorse schema migrate`
 before you deploy this release.
 
+### Check the TypeScript declarations for `Queue`
+
+TypeScript can now check the declarations in `@stablemates/workhorse` with `skipLibCheck: false`.
+
 ### Handler versions
 
 Set `handlerVersion` on a direct enqueue to require an exact version on either tier. Register
