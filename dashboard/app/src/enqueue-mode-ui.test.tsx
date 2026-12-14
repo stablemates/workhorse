@@ -70,6 +70,8 @@ describe("task enqueue mode", () => {
       event("debounce_rejected", { reason: "incompatible_key_mode", debounce: coalescing }, 10),
     ]);
     expect(html).toContain("idempotency-heading");
+    expect(html).toContain('<details class="task-sequence__key">');
+    expect(html).toContain("Keyed · 1 minute");
     expect(html).not.toContain("coalescing-heading");
     expect(html).toContain("Workhorse returns this task again");
   });

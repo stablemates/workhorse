@@ -1,4 +1,5 @@
 import { taskStatusColors } from "../status-colors.js";
+import { StatusText } from "../status-badge.js";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActionIcon,
@@ -12,9 +13,19 @@ import {
   Stack,
   Stepper,
   Text,
+  ThemeIcon,
   Tooltip,
+  UnstyledButton,
 } from "@mantine/core";
-import { CheckCircle, Clock, Copy, Prohibit } from "@phosphor-icons/react";
+import {
+  CheckCircle,
+  Clock,
+  Copy,
+  Prohibit,
+  PulseIcon,
+  StackIcon,
+  XCircleIcon,
+} from "@phosphor-icons/react";
 import {
   describeDurableBoundary,
   readTaskResultEvidence,
@@ -184,14 +195,75 @@ const outcomeStateColor: Record<TaskResultState, string> = {
   canceled: "gray",
   pending: "yellow",
 };
-/**
- * Final outcome of one task, stated before any interim evidence.
- *
- * An operator opening this drawer is usually asking "did this finish, and what did it produce?".
- * That question is answered from the stored terminal row alone: a task that has not finished says
- * so instead of showing an empty result, and a retrying task's latest error is labelled as an
- * attempt error so it is never mistaken for a terminal one.
- */
+export function SequenceStep({
+  id,
+  title,
+  icon,
+  color = "gray",
+  aside,
+  compact = false,
+  children,
+}: {
+  id: string;
+  title: string;
+  icon: ReactNode;
+  color?: string;
+  aside: ReactNode;
+  compact?: boolean;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <section aria-labelledby={id} className="task-sequence__step">
+      <ThemeIcon
+        className="task-sequence__node"
+        size={25}
+        radius="xl"
+        color={color}
+        variant={color === "gray" ? "outline" : "light"}
+        aria-hidden
+      >
+        {icon}
+      </ThemeIcon>
+      {compact ? (
+        <>
+          <Text component="h3" size="sm" fw={600} my={0}>
+            <UnstyledButton
+              className="task-sequence__heading"
+              aria-expanded={expanded}
+              aria-controls={`${id}-details`}
+              onClick={() => setExpanded(!expanded)}
+            >
+              <span id={id}>{title}</span>
+              {aside}
+            </UnstyledButton>
+          </Text>
+          <Box id={`${id}-details`} hidden={!expanded} mt="xs">
+            {children}
+          </Box>
+        </>
+      ) : (
+        <>
+          <div className="task-sequence__heading">
+            <Text component="h3" id={id} size="sm" fw={600} my={0}>
+              {title}
+            </Text>
+            {aside}
+          </div>
+          {children}
+        </>
+      )}
+    </section>
+  );
+}
+
+const outcomeIcons = {
+  pending: Clock,
+  failed: XCircleIcon,
+  succeeded: CheckCircle,
+  canceled: Prohibit,
+};
+
 export function TaskOutcome({ task }: { task: DashboardTaskDetail }) {
   const outcome = task.current.outcome;
   const evidence = readTaskResultEvidence({
@@ -202,18 +274,32 @@ export function TaskOutcome({ task }: { task: DashboardTaskDetail }) {
     blockedByPersistentFailure: task.durability?.persistentFailure != null,
   });
   const described = evidence.description;
+  const OutcomeIcon = outcomeIcons[described.state];
   return (
-    <DrawerSection
+    <SequenceStep
       id="task-outcome-heading"
       title="Outcome"
+      icon={<OutcomeIcon />}
+      color={outcomeStateColor[described.state]}
+      compact={!outcome && !described.valueLabel && !task.durability?.persistentFailure}
       aside={
         <Badge
+          component="span"
           variant="light"
+          radius="sm"
+          size="lg"
+          leftSection={
+            described.state === "pending" ? <span className="task-sequence__pending-dot" /> : null
+          }
           color={outcomeStateColor[described.state]}
           tt="none"
           title={outcome ? `Finished ${formatExact(outcome.finishedAt)}` : described.summary}
         >
-          {described.label}
+          {described.state === "pending" ? (
+            <StatusText text="None yet" label={described.label} />
+          ) : (
+            described.label
+          )}
         </Badge>
       }
     >
@@ -227,26 +313,30 @@ export function TaskOutcome({ task }: { task: DashboardTaskDetail }) {
       ) : null}
       {/* Only a succeeded outcome shows the stored result; every other value here is an error,
           which task detail always carries. */}
-      {outcome?.state === "succeeded" && described.valueLabel !== null ? (
+      {described.valueLabel === null ? (
+        <Text c="dimmed" size="xs">
+          {described.emptyLabel}
+        </Text>
+      ) : outcome?.state === "succeeded" ? (
         <TaskStoredValue
           taskId={task.identity.id}
           kind="result"
           omitted={outcome.resultOmitted}
           valueBytes={outcome.resultBytes}
           value={evidence.value}
-          label={described.valueLabel ?? "Final result"}
+          label={described.valueLabel}
           emptyLabel={described.emptyLabel ?? "Nothing was stored."}
-          copyLabel={(described.valueLabel ?? "final result").toLowerCase()}
+          copyLabel={described.valueLabel.toLowerCase()}
         />
       ) : (
         <JsonValue
-          label={described.valueLabel ?? "Final result"}
+          label={described.valueLabel}
           value={evidence.value}
           emptyLabel={described.emptyLabel ?? "Nothing was stored."}
-          copyLabel={(described.valueLabel ?? "final result").toLowerCase()}
+          copyLabel={described.valueLabel.toLowerCase()}
         />
       )}
-    </DrawerSection>
+    </SequenceStep>
   );
 }
 /**
@@ -589,15 +679,19 @@ function PlannedDurability({ task }: { task: DashboardTaskDetail }) {
 }
 export function TaskCheckpoints({ task }: { task: DashboardTaskDetail }) {
   const currentAttempt = task.current.outcome?.attempt ?? task.current.runtime?.attempt ?? 1;
+  const count = task.checkpoints.length;
   return (
-    <DrawerSection
+    <SequenceStep
       id="interim-results-heading"
       title="Interim results"
+      icon={<StackIcon />}
+      compact={!task.durability && count === 0 && !task.truncated.checkpoints}
       aside={
-        <Badge variant="light" color={task.checkpoints.length > 0 ? "teal" : "gray"}>
-          {formatCount(task.checkpoints.length)}
-          {task.truncated.checkpoints ? "+" : ""}
-        </Badge>
+        <Text component="span" size="xs" c="dimmed" fw={400}>
+          {formatCount(count)}
+          {task.truncated.checkpoints ? "+" : ""}{" "}
+          {count === 1 && !task.truncated.checkpoints ? "checkpoint" : "checkpoints"}
+        </Text>
       }
     >
       {/* Named once, here, so the rest of the section never has to re-explain what it is showing. */}
@@ -648,19 +742,21 @@ export function TaskCheckpoints({ task }: { task: DashboardTaskDetail }) {
           })}
         </Stack>
       )}
-    </DrawerSection>
+    </SequenceStep>
   );
 }
 export function TaskProgress({ task }: { task: DashboardTaskDetail }) {
   const progress = task.progress;
   return (
-    <DrawerSection
+    <SequenceStep
       id="task-progress-heading"
       title="Latest progress"
+      icon={<PulseIcon />}
+      compact={!progress}
       aside={
-        <Badge variant="light" color={progress ? "blue" : "gray"}>
+        <Text component="span" size="xs" c="dimmed" fw={400}>
           {progress ? `Revision ${progress.revision}` : "Not reported"}
-        </Badge>
+        </Text>
       }
     >
       {progress ? (
@@ -681,7 +777,7 @@ export function TaskProgress({ task }: { task: DashboardTaskDetail }) {
           This task has not reported mutable progress.
         </Text>
       )}
-    </DrawerSection>
+    </SequenceStep>
   );
 }
 export type DurableWait = DashboardTaskDetail["waits"][number];

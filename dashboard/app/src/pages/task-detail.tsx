@@ -11,18 +11,10 @@ import { CopyTaskDetailsButton } from "../components/copy-task-details.js";
 import { ResizableTaskDrawer } from "../components/resizable-task-drawer.js";
 import { StatusLabel } from "../status-badge.js";
 import { formatClock, formatDuration, formatExact, formatRelative } from "../preferences.js";
-import {
-  DrawerSection,
-  lastTaskWorker,
-  TaskCheckpoints,
-  TaskProgress,
-  TaskStoredValue,
-  MetaRow,
-  TaskOutcome,
-} from "../components/task-detail-overview.js";
+import { DrawerSection, lastTaskWorker, MetaRow } from "../components/task-detail-overview.js";
+import { TaskSequence } from "../components/task-sequence.js";
 import {
   BatchExecutions,
-  TaskEnqueueSection,
   RetryPolicyLine,
   TaskIdChip,
 } from "../components/task-detail-relations.js";
@@ -282,23 +274,8 @@ function TaskDetailContent({
         onOpenTask={onOpenTask}
       />
       <BatchExecutions task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
-      <DrawerSection id="task-input-heading" title="Input">
-        <TaskStoredValue
-          taskId={task.identity.id}
-          kind="payload"
-          omitted={task.payloadOmitted}
-          valueBytes={task.payloadBytes}
-          value={task.payload}
-          label="Stored payload"
-          emptyLabel="This task was enqueued without input."
-          copyLabel="the task input"
-        />
-      </DrawerSection>
-      <TaskOutcome task={task} />
-      <TaskEnqueueSection task={task} />
+      <TaskSequence key={`sequence:${task.identity.id}`} task={task} />
       <SignalTaskPanel task={task} auditActor={auditActor} reload={reloadTask} />
-      <TaskProgress task={task} />
-      <TaskCheckpoints task={task} />
       <DurableWaits task={task} />
       <DrawerSection
         id="attempt-history-heading"
