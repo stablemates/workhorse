@@ -18,7 +18,6 @@ export interface CachedContractDefinition {
   readonly contract: import("../types.js").TaskContractVersion;
 }
 
-/** @internal */
 export interface QueueModuleState {
   readonly currentDatabaseContracts: Map<string, CachedContractDefinition>;
   readonly retainedDatabaseContracts: Map<string, Map<string, CachedContractDefinition>>;

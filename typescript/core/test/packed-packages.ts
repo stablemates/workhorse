@@ -41,6 +41,14 @@ const scratch = await mkdtemp(path.join(scratchRoot, "workhorse-packed-"));
 const packedDatabaseUrl = process.env.DATABASE_URL_TEST_PACKED;
 if (!packedDatabaseUrl) throw new Error("DATABASE_URL_TEST_PACKED is required");
 const configuredTarballs = process.env.WORKHORSE_NPM_TARBALLS;
+const typeCheckDependencies = { typescript: "5.8.3", "@types/node": "24.1.0" };
+const compilerOptions = {
+  target: "ES2022",
+  module: "NodeNext",
+  moduleResolution: "NodeNext",
+  strict: true,
+  noEmit: true,
+};
 
 /**
  * The range a workspace manifest declares for one dependency, from whichever section declares it.
@@ -327,6 +335,7 @@ try {
       private: true,
       type: "module",
       packageManager,
+      devDependencies: typeCheckDependencies,
       dependencies: {
         "@stablemates/workhorse": `file:${coreTarball}`,
         "@stablemates/workhorse-dashboard-contract": `file:${tarballFor("@stablemates/workhorse-dashboard-contract")}`,
@@ -334,6 +343,7 @@ try {
       pnpm: {
         autoInstallPeers: false,
         overrides: {
+          "@types/node": typeCheckDependencies["@types/node"],
           "@stablemates/workhorse-dashboard-contract": `file:${tarballFor("@stablemates/workhorse-dashboard-contract")}`,
         },
       },
@@ -345,6 +355,17 @@ try {
   );
   await run("pnpm", ["install", "--ignore-scripts", "--frozen-lockfile=false"], coreOnlyConsumer);
   await run("node", ["smoke.mjs"], coreOnlyConsumer);
+  await writeFile(
+    path.join(coreOnlyConsumer, "type-smoke.ts"),
+    'import { Pool, Queue } from "@stablemates/workhorse";\nnew Queue(new Pool());\n',
+  );
+  await writeFile(
+    path.join(coreOnlyConsumer, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: { ...compilerOptions, types: ["node"], skipLibCheck: false },
+    }),
+  );
+  await run("pnpm", ["exec", "tsc", "-p", "tsconfig.json"], coreOnlyConsumer);
   try {
     await readdir(path.join(coreOnlyConsumer, "node_modules", "@opentelemetry"));
     throw new Error("The core-only consumer installed OpenTelemetry");
@@ -495,8 +516,7 @@ try {
           objection: "3.9.2",
           pg: await declaredRange("typescript/knex/package.json", "pg"),
           stripe: shared.stripe,
-          typescript: "5.8.3",
-          "@types/node": "24.1.0",
+          ...typeCheckDependencies,
           "@types/pg": shared["@types/pg"],
           react: shared.react,
           "react-dom": shared["react-dom"],
@@ -523,14 +543,7 @@ try {
     path.join(consumer, "tsconfig.json"),
     JSON.stringify(
       {
-        compilerOptions: {
-          target: "ES2022",
-          module: "NodeNext",
-          moduleResolution: "NodeNext",
-          strict: true,
-          noEmit: true,
-          skipLibCheck: true,
-        },
+        compilerOptions: { ...compilerOptions, skipLibCheck: true },
         // TypeScript examples run under Node type stripping, so only this compile checks their types.
         include: [
           "type-smoke.ts",
