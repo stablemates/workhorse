@@ -3350,7 +3350,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 133,
+                "schemaVersion": 134,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -4461,12 +4461,13 @@
     "steps": [
       {
         "id": "enqueue",
-        "sql": "SELECT jsonb_build_object('taskId', task_id) AS value FROM workhorse.enqueue_many_v1($1::jsonb)",
+        "sql": "SELECT jsonb_build_object('taskId', task_id) AS value FROM workhorse.enqueue_many_v2($1::jsonb)",
         "parameters": [
           [
             {
               "queue": "protocol-terminal-override-full",
               "type": "protocol.terminal",
+              "handlerVersion": "blue",
               "payload": {},
               "maxAttempts": 5
             }
@@ -4489,7 +4490,7 @@
       },
       {
         "id": "claim",
-        "sql": "SELECT jsonb_build_object('attempt', attempt, 'fence', fence_token) AS value FROM workhorse.claim_many_v1($1,$2,1,30000)",
+        "sql": "SELECT jsonb_build_object('attempt', attempt, 'fence', fence_token) AS value FROM workhorse.claim_many_v3($1,$2,1,30000,'{protocol.terminal}','{\"protocol.terminal\":\"blue\"}')",
         "parameters": ["protocol-terminal-override-full", "terminal-worker"],
         "expect": {
           "rows": [
@@ -4506,6 +4507,12 @@
         "capture": {
           "fence": "0.value.fence"
         }
+      },
+      {
+        "id": "save-before-failure",
+        "sql": "SELECT status FROM workhorse.save_checkpoint_v3($1::uuid,'terminal-worker',$2::bigint,'prepare','null'::jsonb,repeat('a',64))",
+        "parameters": [{ "$ref": "task" }, { "$ref": "fence" }],
+        "expect": { "rows": [{ "status": "saved" }] }
       },
       {
         "id": "stale-terminal-override",
@@ -4574,6 +4581,54 @@
             }
           ]
         }
+      },
+      {
+        "id": "preview-checkpoint-fork",
+        "sql": "SELECT status, length(confirmation) = 64 AS confirmed FROM workhorse.preview_checkpoint_fork_v1($1::uuid,'prepare')",
+        "parameters": [{ "$ref": "task" }],
+        "expect": { "rows": [{ "status": "eligible", "confirmed": true }] }
+      },
+      {
+        "id": "fork-from-checkpoint",
+        "sql": "SELECT status, target_task_id::text AS target FROM workhorse.fork_checkpoint_v1($1::uuid,'prepare',(SELECT confirmation FROM workhorse.preview_checkpoint_fork_v1($2::uuid,'prepare')),'operator','repair','request')",
+        "parameters": [{ "$ref": "task" }, { "$ref": "task" }],
+        "expect": { "rows": [{ "status": "forked", "target": { "$type": "uuid" } }] },
+        "capture": { "fork": "0.target" }
+      },
+      {
+        "id": "check-fork-route",
+        "sql": "SELECT task.handler_version, runtime.handler_route = ARRAY['protocol.terminal','blue'] AS routed, runtime.claimed_handler_version IS NULL AS unclaimed FROM workhorse.task task JOIN workhorse.task_runtime runtime ON runtime.task_id = task.id WHERE task.id = $1::uuid",
+        "parameters": [{ "$ref": "fork" }],
+        "expect": { "rows": [{ "handler_version": "blue", "routed": true, "unclaimed": true }] }
+      },
+      {
+        "id": "claim-checkpoint-fork",
+        "sql": "SELECT task_id = $1::uuid AS matched, jsonb_build_object('fence', fence_token) AS value FROM workhorse.claim_many_v3('protocol-terminal-override-full','reader',1,30000,'{protocol.terminal}','{\"protocol.terminal\":\"blue\"}')",
+        "parameters": [{ "$ref": "fork" }],
+        "expect": { "rows": [{ "matched": true, "value": { "fence": { "$type": "integer" } } }] },
+        "capture": { "forkFence": "0.value.fence" }
+      },
+      {
+        "id": "replay-copied-checkpoint",
+        "sql": "SELECT status, worker_id, fence_token = $2::bigint AS original, checkpoint_value = 'null'::jsonb AS preserved, input_fingerprint = repeat('a',64) AS verified FROM workhorse.checkpoint_permit_v1($1::uuid,'reader',$3::bigint,'prepare',repeat('a',64),'unused',1,false)",
+        "parameters": [{ "$ref": "fork" }, { "$ref": "fence" }, { "$ref": "forkFence" }],
+        "expect": {
+          "rows": [
+            {
+              "status": "existing",
+              "worker_id": "terminal-worker",
+              "original": true,
+              "preserved": true,
+              "verified": true
+            }
+          ]
+        }
+      },
+      {
+        "id": "complete-checkpoint-fork",
+        "sql": "SELECT workhorse.complete_v1($1::uuid,'reader',$2::bigint,'null'::jsonb) AS accepted",
+        "parameters": [{ "$ref": "fork" }, { "$ref": "forkFence" }],
+        "expect": { "rows": [{ "accepted": true }] }
       }
     ]
   },

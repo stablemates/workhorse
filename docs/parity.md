@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 133. It owns one question: which language can use which capability today. What each
+version 134. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1253,6 +1253,10 @@ only for new copies on the page, after the request conflict and task type checks
 the burst gives the same database error, not a name size error. An exact replay skips this check.
 See [ADR 0136](decisions/0136-charge-the-full-cost-of-a-named-budget-at-claim.md).
 
+The TypeScript checkpoint fork preview and execution keep the same database error above the
+burst. They return `unsupported_history` for an oversized task type before the burst check.
+An exact replay skips both checks. See [ADR 0145](decisions/0145-fork-from-one-verified-checkpoint.md).
+
 Only TypeScript reports `waitingForTokens` and `aboveBurst` as typed fields in `Queue.budgetStatuses`
 and `Queue.health()`. Its `budget_status_v2` read includes token waits and costs above the burst in
 `blockedReady` even when the budget is not saturated. The older `budget_status_v1` counts blocked
@@ -1667,6 +1671,9 @@ PostgreSQL implements every operator read and control. The standalone or embedde
 the `workhorse` CLI expose the subsets shown below against any database, whatever language
 enqueued the work. That product capability does not vary by worker language.
 
+The [checkpoint fork](decisions/0145-fork-from-one-verified-checkpoint.md) is outside this table.
+PostgreSQL and the TypeScript operator client support it. The dashboard and CLI have no fork action.
+
 Every Planned cell below must be Supported before 1.0.0
 (WH-581). Adding a command or a procedure later
 would not break anything, so this is not a compatibility requirement; it is the point at which an
@@ -1736,6 +1743,11 @@ The table above lists the operator operations that every SDK exposes. It is not 
 operator surface. Only the TypeScript SDK has public methods for these operator operations:
 
 - `Admin.runTaskNow`, which releases a future-scheduled task now.
+- `Admin.previewCheckpointFork`, `Admin.forkFromCheckpoint`, and `Admin.getCheckpointForkLineage`.
+  A handler version override raises `TypeError`. The SQL signature has no override.
+  These are separate from redrive. Only TypeScript has public methods and typed fork refusals.
+  The other six SDKs have the SQL statements but no public fork API.
+  All seven SDKs use the same SQL protocol and can run the new task. No SDK adds a fork log record.
 - The lineage reads `Admin.getRedriveLineage`, `Admin.getDependencyLineage`, and
   `Admin.getChildLineage`.
 - The dependency drift list and repair, `Admin.listDependencyDrift` and

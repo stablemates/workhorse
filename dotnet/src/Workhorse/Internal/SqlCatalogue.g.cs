@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 133;
-    internal const int MaximumSchemaVersion = 133;
+    internal const int MinimumSchemaVersion = 134;
+    internal const int MaximumSchemaVersion = 134;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -678,6 +678,24 @@ internal static class SqlCatalogue
         "SELECT * FROM workhorse.list_dead_letters_v1($1::jsonb, $2::integer, $3::timestamptz, $4::uuid)",
         4);
 
+    /// <summary><c>preview_checkpoint_fork_v1</c> (internal).</summary>
+    internal static readonly Statement PreviewCheckpointForkV1 = new(
+        "preview_checkpoint_fork_v1",
+        "SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1($1::uuid, $2::text)",
+        2);
+
+    /// <summary><c>fork_checkpoint_v1</c> (internal).</summary>
+    internal static readonly Statement ForkCheckpointV1 = new(
+        "fork_checkpoint_v1",
+        "SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1($1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text)",
+        6);
+
+    /// <summary><c>task_checkpoint_fork</c> (internal).</summary>
+    internal static readonly Statement TaskCheckpointFork = new(
+        "task_checkpoint_fork",
+        "SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = $1::uuid",
+        1);
+
     /// <summary><c>redrive_v1</c> (internal).</summary>
     internal static readonly Statement RedriveV1 = new(
         "redrive_v1",
@@ -1299,6 +1317,9 @@ internal static class SqlCatalogue
         ListTasksV1,
         ListTaskTimelineV1,
         ListDeadLettersV1,
+        PreviewCheckpointForkV1,
+        ForkCheckpointV1,
+        TaskCheckpointFork,
         RedriveV1,
         RedriveManyV1,
         RedriveLineageV1,

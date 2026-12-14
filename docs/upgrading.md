@@ -43,7 +43,7 @@ Each worker gets a read-only ID at construction, even without registration. Do n
 Give old workers and direct SQL callers distinct IDs. Before reusing an old ID, stop its worker
 and wait for all writes to finish, also after a rollback. Run `workhorse schema migrate` before
 starting new processes. Migration 0122 adds `worker_name` and `register_worker_v2`. The new SDKs
-require schema 133. Old callers can still use `register_worker_v1`, which writes a null name.
+require schema 134. Old callers can still use `register_worker_v1`, which writes a null name.
 
 The SDK rejects `workerId`, `worker_id`, `WorkerID` or `WorkerId` as a worker option, even with a
 name. Remove `workhorse.worker.worker-id` and `Workhorse:Worker:WorkerId` from host configuration.
@@ -53,8 +53,8 @@ for each SDK input. Migration 0122 keeps SQL protocol 5 and requires no contract
 ### Upgrade order
 
 The next release adds the statistics export. It also refuses a task type and each queue name of a
-worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error. The
-upgrade is a rolling deployment: migrate first, then roll out the new processes.
+worker of more than 256 UTF-8 bytes. A name that 1.3.x accepts can thus become an error.
+Check grants before migration. You can roll out the new processes in stages after migration.
 
 1. Stop enqueuing parents that request a child with a task type over 256 UTF-8 bytes.
    If new work must continue, give new parents a different task type. Use the shorter child task
@@ -82,26 +82,32 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 4. For new tasks, use task types of at most 256 UTF-8 bytes. Check schedule definitions and payload
    contracts too. Apply the same limit to each queue name of a worker. A schedule name does not
    have this limit. A new redrive of a failed task with a longer task type is also an error.
-5. If new functions do not give `EXECUTE` to `PUBLIC`, first
-   [prepare the function grants](#function-grants-for-restricted-callers). This also applies to
-   existing dashboard hosts and callers that do not set a handler version.
+5. Before migration, [check the table and function grants](#function-grants-for-restricted-callers)
+   for the role that creates the objects. Even if `PUBLIC` has `EXECUTE`, migration 0135 can
+   stop a 1.3.x writer. If the existing defaults do not give each caller the required access,
+   pause the affected callers now. Include existing dashboard hosts and maintenance processes.
+
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0134 and leaves the schema at
-   version 133. The SDK schema floor rises from 112 to 133. SQL protocol 5 does not change.
+   release starts. The command applies migrations 0114 through 0135 and leaves the schema at
+   version 134. The SDK schema floor rises from 112 to 134. SQL protocol 5 does not change.
    The SDKs need `enqueue_many_v2`, versioned claims, named child joins, the signal inbox and
-   `continue_as_new_v1`. They refuse every mutation on a schema below version 133.
+   `continue_as_new_v1`. They refuse every mutation on a schema below version 134.
+   All seven catalogues include the checkpoint fork statements. Only TypeScript exposes the operator methods.
    Versions 114 through 117 enforce the size limit but cannot identify the blocked source or
    refuse the new copy in a redrive dry run. Each SDK also calls `cooldown_v1`.
-   If the dashboard uses separate roles, repeat the applicable [read-only or writable grants](architecture/operations.md#grants-after-a-migration) before rollout.
-6. Roll out the new processes in any order. A 1.3.x process keeps working on schema 133 for each
-   name of at most 256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
+
+6. After migration, have the owner grant any missing privileges on the new objects. Verify
+   the grants for each caller, including the [dashboard roles](architecture/operations.md#grants-after-a-migration),
+   before you resume any paused process. Then roll out the new processes in any order.
+   With these grants, a 1.3.x process keeps working on schema 134 for each name of at most
+   256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
    next release
    ([ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)).
 7. Before you enable [checkpoint permits](guides/130-durable-waits.md#limit-checkpoint-operations),
    upgrade every handler that can run the task. An older handler can run the operation without
-   a charge, even on schema 133. This also applies when a task resumes after a suspension.
+   a charge, even on schema 134. This also applies when a task resumes after a suspension.
    For Rust workers that use permits, verify that the worker role has `USAGE` on the `plpgsql` language.
    For JVM workers, use a pool that supplies idle connections and exposes the pgjdbc transaction state.
    Do not use a `DataSource` bound to an application transaction. Idle connections can have autocommit off.
@@ -144,10 +150,11 @@ upgrade is a rolling deployment: migrate first, then roll out the new processes.
 | `0132-validate-named-child-joins.sql`                           | 131            | Validates the child join constraint                                                                                                                                                          |
 | `0133-add-a-durable-signal-inbox.sql`                           | 132            | Adds a signal inbox and includes its waits in health and attempt history                                                                                                                     |
 | `0134-continue-as-new.sql`                                      | 133            | Adds bounded continuation, lineage and cancellation across generations                                                                                                                       |
+| `0135-fork-from-one-verified-checkpoint.sql`                    | 134            | Adds the [checkpoint fork](architecture/data-model.md#checkpoint-fork) statements and records exclusions                                                                                     |
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
-Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 133.
+Migration 0129 does not change stored tasks or events. The dashboard host in this release requires schema 134.
 
 Migration 0125 does not change earlier `claimed` events. Schema 123 lacks `claimBudget`.
 Upgrade the database before you start a dashboard host from the new release.
@@ -165,6 +172,9 @@ Migration 0114 adds four functions. Migration 0115 changes the body of seven fun
 their names. Migrations 0116 and 0117 each change one function body. Migration 0118 adds
 `cooldown_v1`. Migration 0119 changes `redrive_v1` and `redrive_many_v1`. None of these migrations
 changes stored rows. A stored row that has a longer name stays, and the dashboard keeps reading it.
+
+Migration 0135 adds a nullable column to `task`, then sets its default for new rows. Use a lock
+timeout for the brief exclusive table lock. Tasks from before this migration cannot fork.
 
 Migration 0120 leaves the cost null on existing rows. A task that names a budget still costs one
 token per start. A request without `budgetCost` and a request with a cost of 1 keep the same
@@ -199,6 +209,50 @@ The TypeScript and .NET hosts previously answered 500.
 
 ### Function grants for restricted callers
 
+Before migration, check `current_user` in the migration session after any `SET ROLE`.
+Check the default privileges of that role for new tables and functions, both global and in
+`workhorse` (use `\ddp` in `psql`). PostgreSQL does not apply the defaults of other roles
+that the creator belongs to. If `workhorse_owner` creates the objects, the recommended
+[worker sessions that assume that role](architecture/operations.md#worker-role) already have access.
+
+For custom grants, pause affected callers **before migration** unless the existing defaults
+and grants cover their calls. Keep them paused until the owner grants and verifies the required
+access on the new objects. Do not wait for the SDK rollout. `EXECUTE` for `PUBLIC` does not
+give a caller permission to write a table.
+
+Migration 0135 adds `workhorse.task_fork_barrier`. The permit function and the triggers run
+with the caller's privileges. As soon as the migration commits, even a 1.3.x caller can get
+SQLSTATE `42501`. In addition to their existing grants, these callers need `INSERT` on
+`workhorse.task_fork_barrier`:
+
+- Callers that grant checkpoint permits or create child or dependency records.
+- Callers that change a nonzero fence and keep the task on attempt 1. This includes lease
+  release and suspension for a timer, signal, human decision, child or checkpoint permit.
+  Recovery that advances the attempt does not itself write a barrier.
+- Callers that add group members or enqueue group callbacks. They also need `SELECT (id)`
+  on `workhorse.task`. Include any role that can finish a group, such as a worker, a maintenance
+  process or a writable dashboard that cancels a task. A group can finish without its callback.
+  Check for a `callback_failed` group event with code `42501`. A later grant does not retry it.
+  Check whether the work is still necessary before you enqueue a replacement task.
+
+After the table exists, check `has_table_privilege(current_user, 'workhorse.task_fork_barrier', 'INSERT')`
+as each affected role. For groups, also check `has_column_privilege(current_user, 'workhorse.task', 'id', 'SELECT')`.
+Each applicable check must return `true`. These writes need neither `SELECT` on the barrier
+nor access to `workhorse.task_checkpoint_fork`.
+
+Check fork operators separately. Keep the grants for task and history reads, including waits,
+child edges, pending child cancellations, inbox rows and continuation records. Preview also
+reads `task_permit_suspension`, `queue_control`, `schema_version` and `budget`.
+Verify `SELECT` on both new tables.
+For the `FOR SHARE` locks, verify `UPDATE` on at least one column of each of `task` and
+`task_outcome` in addition to `SELECT`. A fork needs `INSERT` on `task_checkpoint_fork`,
+`task`, `task_runtime`, `task_checkpoint` and `task_event`, and `USAGE` on `ready_sequence_seq`.
+Keep the grants for the task insert trigger, including `SELECT (task_id)`, `INSERT` and
+`UPDATE` on `task_query`.
+Check `EXECUTE` on the functions that the operator calls and their dependencies.
+If you restrict forks to operators, remove `EXECUTE` on `fork_checkpoint_v1` from `PUBLIC` and
+other roles that do not need it. A grant to an operator does not remove any other grant.
+
 Migration 0128 creates the routing functions and changes the old entry points in the same transaction.
 Migrations 0125 and 0129 change existing dashboard functions to call new functions.
 Migration 0131 does the same for child joins and changes `dashboard_task_child_v1`.
@@ -207,13 +261,8 @@ on the functions it calls. Table and sequence grants do not give it either. A mi
 stop a 1.3.x caller with SQLSTATE `42501` as soon as the migration commits.
 
 Replacing an existing function keeps its grants. A previous `REVOKE` on existing functions does not
-change the defaults for new functions. Check the default privileges of the role that runs the migration.
-If the defaults grant each caller the necessary access, the grants take effect when each migration creates the functions.
-Otherwise, set the default privileges in advance or pause affected callers before migration, including existing dashboard hosts.
-Keep them paused until the owner grants and verifies the required privileges after migration.
-Do not wait for the SDK or dashboard rollout.
-Keep the [worker sessions that assume the owner role](architecture/operations.md#worker-role)
-as they are. They already have these privileges.
+change the defaults for new functions. Use `has_function_privilege` to verify `EXECUTE` for
+each caller after migration.
 
 Keep existing grants on the entry points and their dependencies. Add `EXECUTE` in the `workhorse`
 schema for each path the role uses:

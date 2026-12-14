@@ -2,7 +2,7 @@
 
 ## Current policy
 
-Schema version 6 is the migration baseline and schema version 133 is current. `sql/schema/current.sql` is the tracked source and
+Schema version 6 is the migration baseline and schema version 134 is current. `sql/schema/current.sql` is the tracked source and
 `sql/schema.sql` is a build artifact for published packages. `sql/releases/` holds the frozen
 clean-install artifact of every supported published release: `0006.sql` is 0.2.0, `0009.sql` is
 0.2.1, `0023.sql` is 0.3.0, `0024.sql` is 0.4.0, `0043.sql` is 0.5.0, `0052.sql` is 0.6.0, `0064.sql` is 0.7.0, `0071.sql` is 0.8.0, `0073.sql` is 0.9.0, `0086.sql` is 0.10.0, `0089.sql` is 0.11.0, `0091.sql` is 0.12.0, `0104.sql` is 0.14.0, `0105.sql` is 0.15.0, `0106.sql` is 0.16.0, 0.17.0, and 1.0.0, `0109.sql` is 1.1.0, `0111.sql` is 1.2.0, and `0112.sql` is 1.3.0.
@@ -60,6 +60,10 @@ Every schema change ships as an ordered, immutable step:
    up, and a migrating database appends one row per step it applies, so both paths record every
    version from the baseline to the current one. A database installed before the chain was pruned
    also carries the rows below the baseline that it really applied.
+   Check each new routing field, admission rule and durable record against the
+   [checkpoint fork rules](decisions/0145-fork-from-one-verified-checkpoint.md). A new version
+   disables new forks until a migration updates the exact version check in
+   `preview_checkpoint_fork_v1`. Test both installation paths before you enable forks again.
 3. Advance the compatibility manifest (`protocol/v1/manifest.json`,
    `protocol/v1/compatibility.json`) with the same schema version, then run
    `pnpm sql-catalogues:generate`. It writes the client bounds into every SDK's generated statement

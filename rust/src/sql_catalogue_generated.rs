@@ -5,8 +5,8 @@
 pub const CLIENT_PROTOCOL_VERSION: i32 = 5;
 pub const MINIMUM_PROTOCOL_VERSION: i32 = 5;
 pub const MAXIMUM_PROTOCOL_VERSION: i32 = 5;
-pub const MINIMUM_SCHEMA_VERSION: i32 = 133;
-pub const MAXIMUM_SCHEMA_VERSION: i32 = 133;
+pub const MINIMUM_SCHEMA_VERSION: i32 = 134;
+pub const MAXIMUM_SCHEMA_VERSION: i32 = 134;
 /// PostgreSQL's atomic enqueue batch limit.
 pub const MAX_ENQUEUE_BATCH_SIZE: usize = 1000;
 pub const DEFAULT_TASK_VALUE_MAX_BYTES: i64 = 1048576;
@@ -654,6 +654,15 @@ pub const LIST_TASK_TIMELINE_V1: &str = r#"SELECT kind, record_id::text AS recor
 
 /// `list_dead_letters_v1` (internal)
 pub const LIST_DEAD_LETTERS_V1: &str = r#"SELECT * FROM workhorse.list_dead_letters_v1($1::jsonb, $2::integer, $3::timestamptz, $4::uuid)"#;
+
+/// `preview_checkpoint_fork_v1` (internal)
+pub const PREVIEW_CHECKPOINT_FORK_V1: &str = r#"SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1($1::uuid, $2::text)"#;
+
+/// `fork_checkpoint_v1` (internal)
+pub const FORK_CHECKPOINT_V1: &str = r#"SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1($1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text)"#;
+
+/// `task_checkpoint_fork` (internal)
+pub const TASK_CHECKPOINT_FORK: &str = r#"SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = $1::uuid"#;
 
 /// `redrive_v1` (internal)
 pub const REDRIVE_V1: &str =

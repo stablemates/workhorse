@@ -92,6 +92,10 @@ The **Claim budget** section of the dashboard shows the budget name and cost. Fo
 it also shows the current limits.
 A checkpoint permit applies to one operation in the handler, not to the claim.
 
+**Checkpoint fork**:
+An operator action that creates a new task from a failed task and reuses one verified checkpoint.
+Redrive creates a new task without copying a checkpoint.
+
 **Permit**:
 Permission to start one checkpoint operation after PostgreSQL charges the full cost to a named
 rate budget. A checkpoint that returns a stored result needs no permit.

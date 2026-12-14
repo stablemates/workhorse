@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 133;
-  public static final int MAXIMUM_SCHEMA_VERSION = 133;
+  public static final int MINIMUM_SCHEMA_VERSION = 134;
+  public static final int MAXIMUM_SCHEMA_VERSION = 134;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -941,6 +941,30 @@ public final class SqlCatalogue {
           4,
           new int[] {1, 2, 3, 4});
 
+  /** {@code preview_checkpoint_fork_v1} (internal). */
+  public static final Statement PREVIEW_CHECKPOINT_FORK_V1 =
+      new Statement(
+          "preview_checkpoint_fork_v1",
+          "SELECT status, input_fingerprint, confirmation FROM workhorse.preview_checkpoint_fork_v1(?::uuid, ?::text)",
+          2,
+          new int[] {1, 2});
+
+  /** {@code fork_checkpoint_v1} (internal). */
+  public static final Statement FORK_CHECKPOINT_V1 =
+      new Statement(
+          "fork_checkpoint_v1",
+          "SELECT status, target_task_id FROM workhorse.fork_checkpoint_v1(?::uuid, ?::text, ?::text, ?::text, ?::text, ?::text)",
+          6,
+          new int[] {1, 2, 3, 4, 5, 6});
+
+  /** {@code task_checkpoint_fork} (internal). */
+  public static final Statement TASK_CHECKPOINT_FORK =
+      new Statement(
+          "task_checkpoint_fork",
+          "SELECT source_task_id, target_task_id, checkpoint_name, input_fingerprint, source_fence_token::text, source_worker_id, requested_by, reason, requested_at, left(encode(request_id_hash, 'hex'), 12) AS fork_request_digest FROM workhorse.task_checkpoint_fork WHERE owner_task_id = ?::uuid",
+          1,
+          new int[] {1});
+
   /** {@code redrive_v1} (internal). */
   public static final Statement REDRIVE_V1 =
       new Statement(
@@ -1732,6 +1756,9 @@ public final class SqlCatalogue {
           LIST_TASKS_V1,
           LIST_TASK_TIMELINE_V1,
           LIST_DEAD_LETTERS_V1,
+          PREVIEW_CHECKPOINT_FORK_V1,
+          FORK_CHECKPOINT_V1,
+          TASK_CHECKPOINT_FORK,
           REDRIVE_V1,
           REDRIVE_MANY_V1,
           REDRIVE_LINEAGE_V1,

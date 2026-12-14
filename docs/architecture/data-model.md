@@ -1936,6 +1936,94 @@ The columns of `task_redrive`, with their PostgreSQL types and keys:
 | `request_fingerprint` | `jsonb`       |             |
 | `requested_at`        | `timestamptz` |             |
 
+### Checkpoint fork
+
+A checkpoint fork creates a new task from a retained failed task. Unlike redrive, it copies
+one checkpoint. [ADR 0145](../decisions/0145-fork-from-one-verified-checkpoint.md) gives the safety rules.
+
+`Admin.previewCheckpointFork(sourceTaskId, checkpointName)` calls the read-only
+`preview_checkpoint_fork_v1(uuid, text)`. It neither reserves a task nor returns a payload or result.
+The name must have 1 through 200 characters. The result has one of these statuses:
+
+| Status                  | Meaning                                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`             | The source no longer exists.                                                                                                            |
+| `not_full_failed`       | No failed full-tier outcome exists.                                                                                                     |
+| `already_forked`        | The task is either end of a previous checkpoint fork.                                                                                   |
+| `fast_queue`            | The current queue tier is fast.                                                                                                         |
+| `unsupported_schema`    | This version permits a new fork only on schema 134.                                                                                     |
+| `unsupported_history`   | The task predates tracking, has a barrier, a wait, a live runtime, a later attempt, multiple checkpoints or an unsupported name length. |
+| `unverified_checkpoint` | The named result, its fingerprint or its ownership evidence is missing or inconsistent.                                                 |
+| `eligible`              | The preview gives `inputFingerprint` and `confirmation`.                                                                                |
+
+Migration 0135 leaves `task.fork_history_tracked` null on existing tasks. New enqueues
+get true. A successor inherits the marker from its predecessor. `exclude_checkpoint_fork_internal_v1` inserts a `task_fork_barrier` keyed by `task_id`
+when the first attempt gives up its fence without closing. Insert triggers also record both ends
+of a child edge, a dependent, a group member and a callback. The barrier stays until task deletion.
+Both named and unnamed joins exclude the parent and each member. The preview also checks for
+retained edges and a pending child cancellation. A queue purge can remove the edge before a tick
+processes the request. Neither the purge nor delivery makes the surviving task eligible.
+Timer waits, signal boundaries and human decisions each preclude a fork, even after completion.
+Any row in `task_signal_inbox` or `task_continuation` also excludes the task. This includes
+reservations, unread signals and consumed deliveries. Each generation keeps its own record,
+even if retention removes its predecessor or successor. The checks do not use task events.
+
+If a batch replaces a debounced task and adds a task that depends on it, the dependency
+trigger records a barrier for the dependent, not the prerequisite. `ON CONFLICT DO NOTHING`
+checks the barrier's primary key before the insert. The foreign key check reads the dependent
+row in `task` once more and locks it `FOR KEY SHARE`. A debounce replacement without a new
+dependency adds neither check.
+
+Each checkpoint permit grant records a barrier in the same transaction as the charge. Even a
+completed operation cannot prove that there was no other grant. A permit suspension also rules
+out a fork. Workhorse never copies or refunds a permit. If the handler asks for a permit for the
+copied checkpoint, a matching replay returns the result without a charge or a callback.
+
+Both queue name and task type must fit in 256 UTF-8 bytes. For new copies, the preview and
+execution check the burst after these limits. A cost above the burst raises `P0001` with
+`budgetCost exceeds the configured budget burst`. A replay skips this check. Only a claim
+charges the target's budget.
+
+The only checkpoint must match attempt 1 and the fence of the outcome. The only retained
+`attempt_history` row must also match the worker and show `failed`. The input fingerprint must
+have 64 lowercase hexadecimal characters. The confirmation is a SHA-256 digest of the source ID,
+name, fingerprint, attempt, fence, worker ID, budget name, cost, queue, type and nullable handler
+version. The caller must verify the expected input independently.
+
+`Admin.forkFromCheckpoint(sourceTaskId, checkpointName, confirmation, audit)` calls
+`fork_checkpoint_v1(uuid, text, text, text, text, text)` at read committed isolation.
+Use 1 through 200 characters for the actor, 1 through 2,000 for the reason and 1 through 512 UTF-8
+bytes for the request ID. Workhorse serializes requests by source, protects the identity and
+outcome, locks the queue tier and repeats the preview. A different confirmation gives
+`confirmation_mismatch`. A successful call gives `forked` and `targetTaskId`.
+Invalid SQL arguments raise `P0001`, as does a cost above the burst. Check the error text
+before you change the budget. An isolation level above read committed raises
+`0A000`. TypeScript also checks the audit fields before it calls PostgreSQL. An extra argument
+or a `handlerVersion` field in the audit raises `TypeError`. SQL has no override parameter.
+
+Redrive and fork have separate request records. Both copies can run, even if the operator uses
+the same request ID. Do not start a redrive as a retry of a fork, or a fork as a retry of a redrive.
+
+The target starts ready on attempt 1. Its route uses the exact source handler version. A task
+without a pin stays unpinned, even if a versioned worker saved the checkpoint.
+It keeps the queue, type, payload, contract version,
+limits, redaction keys, tags, priority, concurrency key, budget name and cost, retry policy, maximum attempts
+and execution timeout. It does not inherit the absolute deadline, trace, enqueue key, progress,
+waits, edges, history, result, error or a lease. It copies the checkpoint value, input fingerprint,
+attempt, fence, worker and creation time exactly. Only the target gets `checkpoint_fork_created`.
+The event names the source, checkpoint, original attempt, fence and worker ID, actor, reason and
+request digest. The worker ID identifies the writer, not the worker's display name.
+The handler restarts from entry. A missing input bypasses the usual fingerprint comparison.
+Workhorse cannot see concurrent operations that did not save a result. External effects remain at least once.
+
+`Admin.getCheckpointForkLineage(taskId)` reads `task_checkpoint_fork` by `owner_task_id`.
+Each end owns a copy with `source_task_id`, `target_task_id`, `checkpoint_name`, `input_fingerprint`,
+`source_fence_token`, `source_worker_id`, `confirmation`, `request_id_hash`, `requested_by`, `reason` and `requested_at`.
+The read shows only 12 hexadecimal characters of the request hash. Workhorse stores no raw request ID.
+Deleting one identity removes only its copy. A retry with the same request ID and fields gives
+`replayed` and the original target ID, even after target deletion. Changed fields give `request_conflict`.
+A different request ID gives `already_forked`. After source deletion a request gives `not_found`.
+
 ### `task_checkpoint`
 
 This table stores insert-only named JSON results at explicit restart boundaries of the handler.
@@ -1952,8 +2040,8 @@ This table stores insert-only named JSON results at explicit restart boundaries 
 - `input_fingerprint` is NULL, or 64 lowercase hexadecimal characters. It is the SHA-256 digest of
   the input that the handler gave
   ([ADR 0098](../decisions/0098-check-the-input-of-a-checkpoint-on-replay.md)). The column has no
-  `CHECK`, because migration 0069 adds it without a table scan. `save_checkpoint_v2`, the only
-  writer, refuses another format.
+  `CHECK`, because migration 0069 adds it without a table scan. Checkpoint saves and checkpoint
+  forks refuse another format.
 - `save_checkpoint_v1` calls `save_checkpoint_v2` with a NULL fingerprint. Its results do not
   change.
 - `checkpoint_value` holds at most 1,048,576 bytes of PostgreSQL's canonical jsonb text. That text

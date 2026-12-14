@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 133 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 134 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 133 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 134 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0134`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0135`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 133.
+- An installed version below the baseline 6 or above the current 134.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -140,8 +140,9 @@ sure that each language uses the protocol in the same way.
 ### Manifest and compatibility fixture
 
 `protocol/v1/manifest.json` declares fixture format 1 and SQL protocol 5. It accepts installed
-schema versions 133 and newer inside the major line, and client protocol 5 only. Version 133
-is the floor because all SDKs call `continue_as_new_v1` for
+schema versions 134 and newer inside the major line, and client protocol 5 only. Version 134
+adds the [checkpoint fork](data-model.md#checkpoint-fork) statements to all seven catalogues.
+Only TypeScript exposes the operator methods. Version 133 added `continue_as_new_v1` for
 [bounded continuation](lifecycle.md#bounded-continuation). Version 132 adds
 `send_inbox_signal_v1` and `receive_signal_v1` for the
 [signal inbox](data-model.md#signal-inbox). Version 131 validates the child join constraint.
@@ -151,7 +152,7 @@ Migration 0130 adds the child [cancellation policy](data-model.md#cancellation-a
 
 Migration 0129 adds optional `featureHints` to the results of `dashboard_tasks_v1`,
 `dashboard_tasks_cursor_v1`, and `dashboard_task_detail_v1`. The dashboard can display results
-without this field from an older host. The host in this release requires schema 133.
+without this field from an older host. The host in this release requires schema 134.
 
 Migrations 0126 through 0128 add handler versions. The SDKs
 use `enqueue_many_v2`, `claim_many_v3` and `complete_many_and_claim_v3` for requests with versions.
@@ -368,7 +369,7 @@ obeys these rules:
 All seven SDK workers settle durable replay conflicts through `fail_v1` with `p_retry_delay_ms = -1`.
 Schema version 54 reserves that override for terminal failure, even when
 `current_attempt < max_attempts`. Earlier schemas read the terminal override as an immediate retry.
-Thus workers require schema version 54 or newer. The current floor, 133, includes it.
+Thus workers require schema version 54 or newer. The current floor, 134, includes it.
 
 Both `fail_v1` and `fast_fail_v1` keep the current attempt and write the usual failed outcome and
 history. The ownership, cancellation, deadline, and execution-timeout checks still occur before the
@@ -1083,7 +1084,7 @@ through a cached check for each queue instead. Thus a warm enqueue sends only `e
 `serialize_request` in `_protocol.py` refuses an option, the call raises `ValueError` and sends no
 statement. PostgreSQL checks the other limits.
 
-`python/src/workhorse/_protocol.py` accepts schema version 133 or newer and client protocol 5. Before
+`python/src/workhorse/_protocol.py` accepts schema version 134 or newer and client protocol 5. Before
 the mutating statement, it refuses an unreadable, missing or older schema.
 
 `python/src/workhorse/_statements.py` owns each statement in `STATEMENTS`, with explicit Psycopg and

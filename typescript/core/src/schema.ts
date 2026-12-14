@@ -962,6 +962,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "continue a full-tier task with a new task identity",
     kind: "additive",
   },
+  {
+    fromVersion: 133,
+    toVersion: 134,
+    file: "0135-fork-from-one-verified-checkpoint.sql",
+    description: "fork a failed task from one verified checkpoint",
+    kind: "additive",
+  },
 ];
 
 /**

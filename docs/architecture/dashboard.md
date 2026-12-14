@@ -1162,8 +1162,9 @@ in the exact count. The limit for both strings is 200 characters.
 - `search` does a case-insensitive literal substring match. It covers task ID, queue, type,
   event name, worker, and recorded details or error message.
 
-The task timeline shows the `continued_as_new` event. The version 1 `types` filter does not
-include this name. Use `search` with `continued_as_new` to find these events.
+The task timeline shows `continued_as_new` on the source of a continuation and
+`checkpoint_fork_created` on the target of a checkpoint fork. The version 1 `types` filter
+does not include these names. Use `search` with the event name instead.
 
 #### Total and `hasMore`
 
