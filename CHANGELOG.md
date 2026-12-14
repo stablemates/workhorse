@@ -58,6 +58,12 @@ If the grants do not cover these calls, pause the writers before migration. Gran
 access after the table exists and before you resume them. See the
 [upgrade grants](docs/upgrading.md#function-grants-for-restricted-callers).
 
+### Load the first dashboard task page without a full history scan
+
+Run `workhorse schema migrate` to apply migration 0136 (schema 135). The default task list can
+use the outcome indexes before it reads task details. The order, filters and cursor format do not
+change. The SDK still requires schema 134 and SQL protocol 5.
+
 ### Receive signals in order
 
 Use `sendInboxSignal` to send a signal before or during a wait on a full-tier task.

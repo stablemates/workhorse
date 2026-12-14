@@ -30169,6 +30169,7 @@ LANGUAGE plpgsql
 SET jit = off
 AS $$
 DECLARE
+  v_page_size integer := COALESCE(NULLIF(p_input->>'pageSize', '')::integer, 50);
   v_backwards boolean := COALESCE(p_input->>'direction', 'next') = 'previous';
   v_priority boolean := COALESCE(p_input->>'sort', 'updated') = 'priority';
   v_order text;
@@ -30219,24 +30220,24 @@ WITH parameters AS NOT MATERIALIZED (
                $1->>'search', '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') || '%'
            END AS search_filter,
            COALESCE(NULLIF($1->>'page', '')::integer, 1) AS page,
-           COALESCE(NULLIF($1->>'pageSize', '')::integer, 50) AS page_size,
+           $2::integer AS page_size,
            COALESCE(NULLIF($1->>'sort', ''), 'updated') AS sort,
            COALESCE(($1->>'canCompleteHumanWait')::boolean, false)
              AS can_complete_human_wait
-  ), task_rows AS NOT MATERIALIZED (
-    SELECT r.task_id AS id, j.queue_name AS queue, j.task_type AS type, j.priority,
-           r.state, r.current_attempt AS attempt, j.tags,
-           r.worker_id AS current_worker_id, r.wait_name, r.updated_at
+  ), positions AS NOT MATERIALIZED (
+    SELECT r.task_id, r.state, r.current_attempt, r.worker_id, r.wait_name, r.updated_at
       FROM workhorse.dashboard_task_runtime_v1 r
-      JOIN workhorse.dashboard_task_v1 j ON j.id = r.task_id
 __runtime_scope__
     UNION ALL
-    SELECT o.task_id AS id, j.queue_name AS queue, j.task_type AS type, j.priority,
-           o.state, o.current_attempt AS attempt, j.tags,
-           NULL::text AS current_worker_id, NULL::text AS wait_name, o.updated_at
+    SELECT o.task_id, o.state, o.current_attempt, NULL::text, NULL::text, o.updated_at
       FROM workhorse.dashboard_task_outcome_v1 o
-      JOIN workhorse.dashboard_task_v1 j ON j.id = o.task_id
 __outcome_scope__
+  ), task_rows AS NOT MATERIALIZED (
+    SELECT positions.task_id AS id, j.queue_name AS queue, j.task_type AS type, j.priority,
+           positions.state, positions.current_attempt AS attempt, j.tags,
+           positions.worker_id AS current_worker_id, positions.wait_name, positions.updated_at
+      FROM positions
+      JOIN workhorse.dashboard_task_v1 j ON j.id = positions.task_id
   ), filtered AS NOT MATERIALIZED (
     SELECT task_rows.* FROM task_rows CROSS JOIN parameters
      WHERE CASE parameters.filter
@@ -30286,11 +30287,11 @@ __outcome_scope__
       FROM filtered CROSS JOIN parameters
      WHERE __cursor__
      ORDER BY __order__
-     LIMIT (SELECT page_size + 1 FROM parameters)
+     LIMIT $2 + 1
   ), page_ids AS MATERIALIZED (
     SELECT candidates.* FROM candidates CROSS JOIN parameters
      ORDER BY __order__
-     LIMIT (SELECT page_size FROM parameters)
+     LIMIT $2
   ), page AS MATERIALIZED (
     SELECT j.id, j.queue_name AS queue, j.task_type AS type, page_ids.priority,
            COALESCE(r.state, o.state) AS state,
@@ -30406,7 +30407,7 @@ __outcome_scope__
 $query$, '__cursor__', v_cursor), '__order__', v_order);
   v_query := replace(v_query, '__runtime_scope__', replace(v_scope, '__scope_task__', 'r.task_id'));
   v_query := replace(v_query, '__outcome_scope__', replace(v_scope, '__scope_task__', 'o.task_id'));
-  EXECUTE v_query INTO v_result USING p_input;
+  EXECUTE v_query INTO v_result USING p_input, v_page_size;
   RETURN v_result;
 END;
 $$;
@@ -30914,7 +30915,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF (SELECT array_agg(version) FROM workhorse.schema_version) IS DISTINCT FROM ARRAY[134] THEN
+  ELSIF (SELECT array_agg(version) FROM workhorse.schema_version) IS DISTINCT FROM ARRAY[135] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31194,10 +31195,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (131, 'validate named child joins'),
   (132, 'add a durable signal inbox to a task'),
   (133, 'continue a full-tier task with a new task identity'),
-  (134, 'fork a failed task from one verified checkpoint')
+  (134, 'fork a failed task from one verified checkpoint'),
+  (135, 'bound the first dashboard task cursor page')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (134) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (135) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

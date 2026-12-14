@@ -137,24 +137,26 @@ describe("dashboard cursor pages", () => {
     `);
     // Explain the exact bound query from the procedure, so the nested plan is visible.
     const query = definition.rows[0]!.prosrc.split("$query$")[1]!
-      .replace(
-        "__cursor__",
-        "(updated_at, id) < (($1->'cursor'->>'updatedAt')::timestamptz, ($1->'cursor'->>'id')::uuid)",
-      )
       .replaceAll("__order__", "updated_at DESC, id DESC")
       // This request names no queue and no task type, so the procedure joins no routing projection
       // and the walk stays on the update-time indexes.
       .replaceAll("__runtime_scope__", "")
-      .replaceAll("__outcome_scope__", "")
-      .replaceAll("$1", "$1::jsonb");
-    const plan = await database.pool.query<{
-      "QUERY PLAN": Array<{ Plan: { "Shared Hit Blocks": number } }>;
-    }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${query}`, [
-      JSON.stringify({ pageSize: 25, cursor: cursor.rows[0]!.cursor }),
-    ]);
-    const tree = JSON.stringify(plan.rows[0]!["QUERY PLAN"]);
-    expect(tree).toContain("task_outcome_updated_idx");
-    expect(plan.rows[0]!["QUERY PLAN"][0]!.Plan["Shared Hit Blocks"]).toBeLessThan(1500);
+      .replaceAll("__outcome_scope__", "");
+    for (const position of [undefined, cursor.rows[0]!.cursor]) {
+      const predicate = position
+        ? "(updated_at, id) < (($1->'cursor'->>'updatedAt')::timestamptz, ($1->'cursor'->>'id')::uuid)"
+        : "true";
+      const bound = query.replace("__cursor__", predicate).replaceAll("$1", "$1::jsonb");
+      const plan = await database.pool.query<{
+        "QUERY PLAN": Array<{ Plan: { "Shared Hit Blocks": number } }>;
+      }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${bound}`, [
+        JSON.stringify({ pageSize: 25, cursor: position }),
+        25,
+      ]);
+      const tree = JSON.stringify(plan.rows[0]!["QUERY PLAN"]);
+      expect(tree).toContain("task_outcome_updated_idx");
+      expect(plan.rows[0]!["QUERY PLAN"][0]!.Plan["Shared Hit Blocks"]).toBeLessThan(1500);
+    }
   });
 
   it("answers the system page through the new shared-statistics implementation", async () => {

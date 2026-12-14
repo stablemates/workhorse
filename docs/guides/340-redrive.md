@@ -487,7 +487,8 @@ The source must have exactly 1 saved checkpoint with an input fingerprint and a 
 The checkpoint and the failed attempt must agree on the worker and fence. The queue must still use the full tier.
 `already_forked` identifies either end of a previous fork. A new request ID on the original source also gives this refusal.
 You cannot fork the target, even if it fails. A redrive target can qualify on its own history.
-This version permits a new fork only on schema 134. The task type and queue name must each fit in 256 UTF-8 bytes.
+Schemas 134 and 135 each permit a new fork only when the schema version matches the installed preview.
+The task type and queue name must each fit in 256 UTF-8 bytes.
 Workhorse refuses a task that lost ownership, had prerequisites, belonged to a task group or was a group callback.
 It also refuses waits, children, named and unnamed joins, pending child cancellations, checkpoint permit
 grants or suspensions, and ambiguous histories. Deleting a parent does not make its child eligible.
