@@ -767,7 +767,7 @@ the task list and the activity chart, which never read a result.
 `docs/benchmarks/results/2026-08-22-dashboard-read-surface.json` records both plans.
 
 `dashboard_task_estimate_v1()` returns an estimate of the number of rows in the private `task`
-table. The dashboard uses it to choose exact counts or estimates without naming the private
+table. The dashboard uses it to choose exact or adaptive counts without naming the private
 relation. `dashboard_task_counts_v1` and `dashboard_queues_v1` compare it with 50,000.
 
 The function is volatile, because the current number of pages can change inside one statement.
@@ -1044,13 +1044,24 @@ document and ignores its input. The function disables JIT for itself.
 If the task estimate is below 50,000, it counts every filter bucket exactly. It reads
 `dashboard_task_v1` joined to `dashboard_task_runtime_v1` and `dashboard_task_outcome_v1`.
 
-At or above the threshold, each bucket has its own source:
+At or above 50,000, schema 137 counts live tasks exactly. It counts finished tasks separately
+for `completed`, `discarded`, `canceled`, and the finished part of `retried` (attempt above 1).
+Each probe reads up to 1,001 matches from each tier. The same limit on the combined rows lets
+PostgreSQL stop as soon as it has enough matches. The limit applies to matches, not disk reads.
 
-| Bucket                                                                                               | Source                                                                                       |
-| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `all`                                                                                                | the task estimate                                                                            |
-| live buckets: `blocked`, `waiting`, `scheduled`, `queued`, `running`, and the live half of `retried` | counted exactly from `dashboard_task_runtime_v1`                                             |
-| `completed`, `discarded`, `canceled`, and the terminal half of `retried`                             | one `EXPLAIN (FORMAT JSON)` probe each over `dashboard_task_outcome_v1`, reading `Plan Rows` |
+- Up to 1,000 matches, the count is exact. An empty filter shows 0, not the minimum row estimate
+  that PostgreSQL gives each scan.
+- With 1,001 matches, the dashboard uses `Plan Rows` from `EXPLAIN (FORMAT JSON)`, but never
+  less than 1,001. It marks the count with `~` and sets `countAccuracy` for that filter to `estimate`.
+- If either outcome table has pages but has no usable row density or state statistics, the
+  dashboard shows a lower bound (`≥`, `lowerBound`) instead. It does the same if the table grew
+  by more than 20% in pages or the reported changes since `ANALYZE` exceed 20% of its row estimate.
+  These checks cannot detect every change in the distribution.
+
+`retried` adds the exact live retries to the finished count. `all` adds all live tasks and the
+three terminal states from the same snapshot. It does not add `waiting` or `retried` again.
+The sum has the same qualifier as its inexact terms. The response omits `countAccuracy` when all
+counts are exact. Earlier schemas omit the field even when the counts are estimates.
 
 Both branches count `waiting` by probing `dashboard_signal_wait_v1` and `dashboard_human_wait_v1`.
 They probe only for a row whose runtime state is `scheduled` with a non-null `wait_name`. Both views
@@ -1411,10 +1422,15 @@ Each routine includes `recordedRunCount` for its retained total and its five new
 four capability flags. The host adds the flags, as this section states below. The function calls
 `queue_health_v1()` once per invocation.
 
-- If the task estimate is at least 50,000, it runs one `EXPLAIN (FORMAT JSON)` probe for each known
-  queue and terminal state and reads `Plan Rows`. Every probe uses `dashboard_task_v1` and
-  `dashboard_task_outcome_v1`.
+- If the task estimate is at least 50,000, it applies the [sidebar rule](#sidebar-counts) to
+  `succeeded`, `failed`, and `canceled` separately for each queue. Both tiers count, even after a
+  tier change. The number of probes grows with the number of queues. An estimated sidebar count
+  can differ from the sum of the queue counts.
 - Below the threshold, it runs one exact grouped terminal-count query.
+
+`terminalCountsApproximate` is true if any terminal count for that queue is not exact. When
+`countAccuracy` is present, the page marks only the states it lists. Otherwise the page applies
+the flag to all three states for compatibility with older hosts.
 
 Since schema version 37, each queue row carries `tier`, `recordAttempts`, and `recordClaims` from
 `queue_control`. A queue without a control row reports `full`, `false`, and `false`. An older

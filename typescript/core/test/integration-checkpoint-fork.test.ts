@@ -48,8 +48,8 @@ async function sourceTask(cost?: number) {
   return { id, saved };
 }
 
-async function confirm(id: string) {
-  const preview = await admin.previewCheckpointFork(id, checkpoint);
+async function confirm(id: string, operator = admin) {
+  const preview = await operator.previewCheckpointFork(id, checkpoint);
   expect(preview).toMatchObject({ status: "eligible", inputFingerprint });
   if (preview.status !== "eligible") throw new Error(preview.status);
   return preview.confirmation;
@@ -1128,14 +1128,19 @@ describe("checkpoint fork", () => {
     });
   });
 
-  it("refuses an unreviewed schema even after an eligible preview", async () => {
+  it.each([
+    "UPDATE workhorse.schema_version SET version = version + 1",
+    "UPDATE workhorse.schema_version SET version = 135",
+    "DELETE FROM workhorse.schema_version",
+    "INSERT INTO workhorse.schema_version(version) VALUES (136)",
+  ])("refuses an unreviewed or ambiguous schema after an eligible preview: %s", async (change) => {
     const { id } = await sourceTask();
-    const confirmation = await confirm(id);
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("UPDATE workhorse.schema_version SET version = version + 1");
       const changed = new Admin(client);
+      const confirmation = await confirm(id, changed);
+      await client.query(change);
       expect(await changed.previewCheckpointFork(id, checkpoint)).toEqual({
         status: "unsupported_schema",
       });

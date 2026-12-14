@@ -36,32 +36,42 @@ async function waitingCount(): Promise<number> {
   return result.rows[0]!.counts.waiting;
 }
 
-// Past the threshold, `all` is the estimate itself, and the read fetches far fewer blocks than an
-// exact count of every task row.
-async function expectEstimateBranch(estimate: number): Promise<void> {
-  const result = await database.pool.query<{ counts: { all: number; waiting: number } }>(
+async function expectAdaptiveCounts(accuracy: "estimate" | "lowerBound"): Promise<void> {
+  const result = await database.pool.query<{ counts: { all: number; completed: number } }>(
     "SELECT workhorse.dashboard_task_counts_v1('{}'::jsonb) AS counts",
   );
-  expect(result.rows[0]!.counts).toMatchObject({ all: estimate, waiting: 5 });
+  const counts = result.rows[0]!.counts;
+  expect(counts).toMatchObject({
+    all: counts.completed + readyTasks + 6,
+    waiting: 5,
+    discarded: 0,
+    canceled: 0,
+    retried: 0,
+    countAccuracy: { completed: accuracy, all: accuracy },
+  });
+  expect(counts.completed).toBeGreaterThanOrEqual(1001);
+  expect(counts.completed === 1001).toBe(accuracy === "lowerBound");
   expect(
     await workhorseBlocks("SELECT workhorse.dashboard_task_counts_v1('{}'::jsonb)"),
   ).toBeLessThan(blockBound);
-}
-
-// Past the threshold, the Queues page estimates its terminal counts with EXPLAIN probes. It does
-// not join every outcome to its task, as the exact branch does. The read gets the health document
-// as input, as the dashboard gives it, so the count measures only the terminal counts.
-async function expectQueuesEstimateBranch(): Promise<void> {
   const health = await database.pool.query<{ health: unknown }>(
     "SELECT workhorse.queue_health_v1() AS health",
   );
   const input = JSON.stringify({ health: health.rows[0]!.health });
-  const result = await database.pool.query<{
+  const queueResult = await database.pool.query<{
     queues: { queues: { queue: string; terminalCountsApproximate: boolean }[] };
   }>("SELECT workhorse.dashboard_queues_v1($1::jsonb) AS queues", [input]);
-  const queues = result.rows[0]!.queues.queues;
+  const queues = queueResult.rows[0]!.queues.queues;
   expect(queues.map((queue) => queue.queue)).toEqual(["dashboard-counts", "dashboard-counts-bulk"]);
-  expect(queues.every((queue) => queue.terminalCountsApproximate)).toBe(true);
+  expect(queues).toMatchObject([
+    { succeeded: 0, failed: 0, canceled: 0, terminalCountsApproximate: false },
+    {
+      failed: 0,
+      canceled: 0,
+      terminalCountsApproximate: true,
+      countAccuracy: { succeeded: accuracy },
+    },
+  ]);
   expect(
     await workhorseBlocks("SELECT workhorse.dashboard_queues_v1($1::jsonb)", [input]),
   ).toBeLessThan(blockBound);
@@ -72,6 +82,9 @@ describe("dashboard task counts", () => {
     await database.setup();
     // Autovacuum stays off for task, so only an explicit ANALYZE changes its statistics.
     await database.pool.query("ALTER TABLE workhorse.task SET (autovacuum_enabled = false)");
+    await database.pool.query(
+      "ALTER TABLE workhorse.task_outcome SET (autovacuum_enabled = false)",
+    );
     await database.pool.query(
       `INSERT INTO workhorse.task(id, queue_name, task_type, payload, max_attempts)
        SELECT md5('counts-' || i)::uuid, 'dashboard-counts', 'dashboard.counts', '{}'::jsonb, 1
@@ -159,7 +172,9 @@ describe("dashboard task counts", () => {
       `SELECT workhorse.dashboard_activity_v1('{"filter":"waiting"}'::jsonb)`,
     );
     expect(activityWaiting - activityAll).toBeLessThan(blockBound);
+  });
 
+  it("counts rare outcomes across tiers and qualifies only counts over the cap", async () => {
     // Past the estimate threshold, the read counts live rows from task_runtime alone. The statistics
     // still describe the 2,006 rows that beforeAll analyzed. The bulk tasks succeeded, so an exact
     // Queues read would join 50,000 outcomes to their tasks.
@@ -182,15 +197,62 @@ describe("dashboard task counts", () => {
     );
     expect(stale.rows[0]!.reltuples).toBe(readyTasks + 6);
     expect(Number(stale.rows[0]!.estimate)).toBeGreaterThanOrEqual(50000);
-    await expectEstimateBranch(Number(stale.rows[0]!.estimate));
-    await expectQueuesEstimateBranch();
+    await expectAdaptiveCounts("lowerBound");
 
-    await database.pool.query("ANALYZE workhorse.task");
-    const analyzed = await database.pool.query<{ estimate: string }>(
-      "SELECT estimate::text AS estimate FROM workhorse.dashboard_task_estimate_v1()",
+    await database.pool.query("ANALYZE workhorse.task; ANALYZE workhorse.task_outcome");
+    await expectAdaptiveCounts("estimate");
+
+    await database.pool.query(`
+      UPDATE workhorse.task_runtime SET current_attempt = 2 WHERE task_id = md5('counts-1')::uuid;
+      WITH tasks AS (
+        INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+        VALUES ('dashboard-counts-bulk', 'failed', '{}', 1), ('dashboard-counts-bulk', 'canceled', '{}', 1)
+        RETURNING id, queue_name, task_type
+      )
+      INSERT INTO workhorse.fast_task_outcome(task_id, queue_name, task_type, state, attempt, error, enqueued_at, closed_as)
+      SELECT id, queue_name, task_type, task_type, 1, '{}', now(), CASE WHEN task_type = 'canceled' THEN 'canceled' END FROM tasks`);
+    const read = async () =>
+      (
+        await database.pool.query(`SELECT workhorse.dashboard_task_counts_v1('{}') AS counts,
+      workhorse.dashboard_queues_v1('{"health":{}}')->'queues'->1 AS queue`)
+      ).rows[0];
+    const single = await read();
+    expect(single.counts).toMatchObject({ discarded: 1, canceled: 1, retried: 1 });
+    expect(single.queue).toMatchObject({ failed: 1, canceled: 1 });
+    await database.pool.query(`
+      UPDATE workhorse.task_outcome SET state = 'failed', current_attempt = 2, error = '{}'
+       WHERE task_id IN (SELECT task_id FROM workhorse.task_outcome LIMIT 999)`);
+    const exact = await read();
+    expect(exact.counts).toMatchObject({ discarded: 1000, canceled: 1, retried: 1000 });
+    expect(exact.queue).toMatchObject({ failed: 1000, canceled: 1 });
+    expect(exact.queue.countAccuracy).toEqual({ succeeded: "lowerBound" });
+    await database.pool.query(
+      `UPDATE workhorse.fast_task_outcome SET state='failed', closed_as=NULL, attempt=2 WHERE state='canceled'`,
     );
-    await expectEstimateBranch(Number(analyzed.rows[0]!.estimate));
-    await expectQueuesEstimateBranch();
+    const capped = await read();
+    expect(capped.counts).toMatchObject({
+      discarded: 1001,
+      canceled: 0,
+      retried: 1001,
+      countAccuracy: { discarded: "lowerBound" },
+    });
+    expect(capped.counts.countAccuracy.retried).toBeUndefined();
+    expect(capped.queue).toMatchObject({
+      failed: 1001,
+      canceled: 0,
+      countAccuracy: { failed: "lowerBound" },
+    });
+    await database.pool.query(`UPDATE workhorse.fast_task_outcome SET attempt = 2`);
+    const retries = await read();
+    expect(retries.counts).toMatchObject({
+      retried: 1002,
+      countAccuracy: { retried: "lowerBound" },
+    });
+    await database.pool.query(`ANALYZE workhorse.fast_task_outcome`);
+    const underestimated = await read();
+    expect(underestimated.counts.discarded).toBeGreaterThanOrEqual(1001);
+    expect(underestimated.queue.failed).toBeGreaterThanOrEqual(1001);
+    expect(underestimated.queue.countAccuracy.failed).toBe("estimate");
   });
 
   it("estimates from the column widths when no stored density exists", async () => {
@@ -260,6 +322,6 @@ describe("dashboard task counts", () => {
     const counts = await database.pool.query<{ counts: { all: number } }>(
       "SELECT workhorse.dashboard_task_counts_v1('{}'::jsonb) AS counts",
     );
-    expect(counts.rows[0]!.counts.all).toBe(Number(stored.rows[0]!.estimate));
+    expect(counts.rows[0]!.counts.all).toBe(0);
   });
 });

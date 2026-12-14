@@ -11,6 +11,16 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+### Dashboard counts show estimates and lower bounds
+
+Apply migrations 0137 and 0138 to install schema 137. The sidebar and Queues page count
+rare outcomes exactly. If you restrict `EXECUTE`, check the three new
+[dashboard grants](../docs/upgrading.md#function-grants-for-restricted-callers) before migration.
+
+`dashboard.DashboardTaskCounts` and `dashboard.DashboardManagedQueueRow` each have a new
+optional `CountAccuracy` field. If you set fields by position, the struct literal no longer
+compiles. Use field names instead. See the [upgrade notes](../docs/upgrading.md#upgrade-order).
+
 ### Checkpoint forks
 
 Migration 0135 installs schema version 134. All seven SDKs require it because they share the

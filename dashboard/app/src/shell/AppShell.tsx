@@ -1,6 +1,10 @@
 import { taskFilterHref, taskListingHeadHref, taskListingPinned } from "../task-location.js";
 import type { DashboardDemoTools } from "@stablemates/workhorse-dashboard-server";
 import type { DashboardWorkspaceLink } from "@stablemates/workhorse-dashboard-server/server";
+import type {
+  DashboardTaskCounts,
+  DashboardTaskFilter,
+} from "@stablemates/workhorse-dashboard-server/wire";
 import { Menu, useDropdownActivity } from "../dropdown-activity.js";
 import {
   Alert,
@@ -72,12 +76,27 @@ import {
   taskPageHref,
 } from "../core.js";
 import { EventDetails } from "../components/event-details.js";
-import { formatCount } from "../count-format.js";
+import { describeCount } from "../count-format.js";
 import { formatClock, formatExact } from "../preferences.js";
 import { firstConnected, focusPageHeading, usePageHeadingFocus } from "../page-focus.js";
 
 /** The page area: the skip link and the page heading focus move here. */
 const mainContentId = "dashboard-main";
+
+export function TaskCountBadge({
+  counts,
+  filter,
+}: {
+  counts: DashboardTaskCounts;
+  filter: DashboardTaskFilter;
+}) {
+  const count = describeCount(counts[filter], counts.countAccuracy?.[filter]);
+  return (
+    <Badge variant="light" color="gray" miw={32} title={count.title}>
+      {count.label}
+    </Badge>
+  );
+}
 
 /**
  * The first focusable element on the page. It lets a keyboard user go past the header and the
@@ -566,7 +585,6 @@ export function DashboardContent({
             </Text>
             {taskFilters.map((filter) => {
               const href = taskFilterHref(location, filter.value);
-              const count = taskCounts?.[filter.value];
               const Icon = filter.icon;
               return (
                 <NavLink
@@ -579,10 +597,8 @@ export function DashboardContent({
                   leftSection={<Icon size={18} />}
                   variant="light"
                   rightSection={
-                    count === undefined ? null : (
-                      <Badge variant="light" color="gray" miw={32}>
-                        {formatCount(count)}
-                      </Badge>
+                    taskCounts === null ? null : (
+                      <TaskCountBadge counts={taskCounts} filter={filter.value} />
                     )
                   }
                   onClick={(event) => handleLink(event, href)}

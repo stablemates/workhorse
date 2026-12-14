@@ -416,6 +416,7 @@ export interface DashboardManagedQueueRow {
   /** Operator-canceled tasks. Kept separate from `failed` so a cancellation never reads as a bug. */
   canceled: number;
   terminalCountsApproximate: boolean;
+  countAccuracy?: Partial<Record<"succeeded" | "failed" | "canceled", "estimate" | "lowerBound">>;
   concurrencyPolicy: DashboardConcurrencyPolicySummary | null;
   rateLimitPolicy: DashboardRateLimitPolicySummary | null;
   /**
@@ -680,7 +681,9 @@ export const dashboardRedriveBatchDefault = 100;
  */
 export const dashboardPageMax = 100;
 
-export type DashboardTaskCounts = Record<DashboardTaskFilter, number>;
+export type DashboardTaskCounts = Record<DashboardTaskFilter, number> & {
+  countAccuracy?: Partial<Record<DashboardTaskFilter, "estimate" | "lowerBound">>;
+};
 
 /**
  * Whether a listing request wants the exact number of matching rows.

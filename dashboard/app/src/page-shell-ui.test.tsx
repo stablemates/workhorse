@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { MantineProvider } from "@mantine/core";
+import type { DashboardTaskCounts } from "@stablemates/workhorse-dashboard-server/wire";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -12,7 +13,8 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 
 // Imported after the stub above because these modules read stored preferences on evaluation.
-const { PageRefreshWarning, SkipToContentLink } = await import("./shell/AppShell.js");
+const { PageRefreshWarning, SkipToContentLink, TaskCountBadge } =
+  await import("./shell/AppShell.js");
 const { documentTitle, pageContentRoute, routeHeading } = await import("./shell/controller.js");
 
 const controllerSource = readFileSync(new URL("./shell/controller.tsx", import.meta.url), "utf8");
@@ -22,6 +24,48 @@ const drawerSource = readFileSync(new URL("./pages/task-detail.tsx", import.meta
 function render(element: ReactElement): string {
   return renderToStaticMarkup(createElement(MantineProvider, null, element));
 }
+
+describe("sidebar task counts", () => {
+  const counts: DashboardTaskCounts = {
+    all: 63838,
+    completed: 63838,
+    discarded: 0,
+    canceled: 0,
+    retried: 0,
+    blocked: 0,
+    waiting: 0,
+    scheduled: 0,
+    queued: 0,
+    running: 0,
+    countAccuracy: { all: "estimate", completed: "estimate" },
+  };
+
+  it("marks the estimated total but leaves an exact zero unmarked", () => {
+    const total = render(createElement(TaskCountBadge, { counts, filter: "all" }));
+    expect(total).toContain(">~63,838<");
+    expect(total).toContain('title="PostgreSQL estimate"');
+    const discarded = render(createElement(TaskCountBadge, { counts, filter: "discarded" }));
+    expect(discarded).toContain(">0<");
+    expect(discarded).not.toContain('title="PostgreSQL estimate"');
+  });
+
+  it("shows a lower bound for retries when statistics are stale", () => {
+    const html = render(
+      createElement(TaskCountBadge, {
+        counts: {
+          ...counts,
+          all: 1001,
+          completed: 1001,
+          retried: 1001,
+          countAccuracy: { all: "lowerBound", completed: "lowerBound", retried: "lowerBound" },
+        },
+        filter: "retried",
+      }),
+    );
+    expect(html).toContain(">≥1,001<");
+    expect(html).toContain('title="At least 1,001 tasks"');
+  });
+});
 
 describe("document title", () => {
   it.each([

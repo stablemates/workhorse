@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 135. It owns one question: which language can use which capability today. What each
+version 137. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1544,6 +1544,11 @@ cost in `claimBudget`. Only a `ready` task includes `claimBudget.current`. Schem
 `DashboardTaskDetailWithPermit` keep their fields so that existing positional literals still compile.
 The Rust, Ruby, JVM and .NET hosts return the raw JSON document from PostgreSQL without mapping
 the fields to a task detail type.
+
+**Dashboard counts.** All hosts return the same optional `countAccuracy` from PostgreSQL for
+`taskCounts` and each queue. TypeScript and Python restrict each value to `estimate` or
+`lowerBound`. Go uses `*string` for each value. The other hosts pass the JSON through.
+See [Sidebar counts](architecture/dashboard.md#sidebar-counts).
 
 **Task indicators.** All hosts can return optional `featureHints` on rows of `tasks` and `tasksCursor`
 and on `taskDetail`. TypeScript and Python use `DashboardTaskFeatureHints`. Rust, Ruby, JVM and

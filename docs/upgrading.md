@@ -110,8 +110,8 @@ Check grants before migration. You can roll out the new processes in stages afte
    pause the affected callers now. Include existing dashboard hosts and maintenance processes.
 
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0136 and leaves the schema at
-   version 135. The SDK schema floor rises from 112 to 134. SQL protocol 5 does not change.
+   release starts. The command applies migrations 0114 through 0138 and leaves the schema at
+   version 137. The SDK schema floor rises from 112 to 134. SQL protocol 5 does not change.
    The SDKs need `enqueue_many_v2`, versioned claims, named child joins, the signal inbox and
    `continue_as_new_v1`. They refuse every mutation on a schema below version 134.
    All seven catalogues include the checkpoint fork statements. Only TypeScript exposes the operator methods.
@@ -121,7 +121,7 @@ Check grants before migration. You can roll out the new processes in stages afte
 6. After migration, have the owner grant any missing privileges on the new objects. Verify
    the grants for each caller, including the [dashboard roles](architecture/operations.md#grants-after-a-migration),
    before you resume any paused process. Then roll out the new processes in any order.
-   With these grants, a 1.3.x process keeps working on schema 135 for each name of at most
+   With these grants, a 1.3.x process keeps working on schema 137 for each name of at most
    256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -174,6 +174,20 @@ Check grants before migration. You can roll out the new processes in stages afte
 | `0134-continue-as-new.sql`                                      | 133            | Adds bounded continuation, lineage and cancellation across generations                                                                                                                       |
 | `0135-fork-from-one-verified-checkpoint.sql`                    | 134            | Adds the [checkpoint fork](architecture/data-model.md#checkpoint-fork) statements and records exclusions                                                                                     |
 | `0136-bound-dashboard-cursor-page.sql`                          | 135            | Lets the first task page use the outcome indexes in update order                                                                                                                             |
+| `0137-record-outcome-queues.sql`                                | 136            | Records the queue on new full-tier outcomes                                                                                                                                                  |
+| `0138-count-dashboard-outcomes.sql`                             | 137            | Fills existing queue names, builds four indexes concurrently and enables adaptive counts                                                                                                     |
+
+Migration 0137 takes a short exclusive table lock. It allows checkpoint forks on schemas 136 and 137.
+The queue name on an outcome copies the task route. It adds no admission rule or fork exclusion.
+Migration 0138 commits up to 5,000 full-tier
+outcomes per batch before it builds the indexes. Allow space for the updated rows, indexes and
+write-ahead log. The step runs `ANALYZE` on both outcome tables. If a build fails, check for
+[invalid indexes](schema-lifecycle.md#non-transactional-steps) before you retry. The step skips
+rows that already have a queue name. Refresh the dashboard bundle to see the `~` and `≥` labels.
+
+The `taskCounts` response can now include a `countAccuracy` object alongside the numeric counts.
+In TypeScript, use `dashboardTaskFilters.map(filter => counts[filter])` instead of `Object.values(counts)`
+to read only the numbers. In Go, use keyed literals for `DashboardTaskCounts` and `DashboardManagedQueueRow`.
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.
@@ -357,6 +371,15 @@ Migration 0133 adds these requirements for restricted callers:
   checks also need read access to that table. Health and dashboard reads need
   `non_inbox_wait_name_internal_v1(uuid, text)` and read access to `task_signal_inbox`.
   Give health and metrics readers `SELECT` on `pending_signal_internal_v1`.
+
+Migration 0138 adds these requirements for restricted callers:
+
+- **Dashboard reads.** Grant each read-only and writable dashboard role `EXECUTE` on these
+  functions. The sidebar and Queues page call them only when PostgreSQL estimates at least
+  50,000 tasks. A test on a smaller database does not check these grants.
+  - `workhorse.dashboard_outcome_stats_internal_v1()`
+  - `workhorse.dashboard_outcome_estimate_internal_v1(text, text)`
+  - `workhorse.dashboard_outcome_counts_internal_v1(text, boolean)`
 
 ## Upgrade from 1.2.x to 1.3.0
 

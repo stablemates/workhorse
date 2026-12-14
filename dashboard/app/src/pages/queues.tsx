@@ -37,7 +37,7 @@ import {
 } from "../queue-tier.js";
 import { EmptyState, PageHeader } from "../components/task-list.js";
 import { HelpButton } from "../components/help-button.js";
-import { formatCount } from "../count-format.js";
+import { describeCount, formatCount } from "../count-format.js";
 
 export function QueuesPage({
   data,
@@ -156,12 +156,13 @@ export function QueuesPage({
                   </Table.Th>
                   <Table.Th ta="right">Succeeded</Table.Th>
                   <Table.Th ta="right">Failed</Table.Th>
+                  <Table.Th ta="right">Canceled</Table.Th>
                   <Table.Th ta="right">Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
                 {data.queues.map((queue) => {
-                  const approximatePrefix = queue.terminalCountsApproximate ? "~" : "";
+                  const legacyAccuracy = queue.terminalCountsApproximate ? "estimate" : undefined;
                   const policy = queue.concurrencyPolicy;
                   const limit = describeConcurrencyLimit(policy);
                   const keys = describeConcurrencyKeys(policy);
@@ -260,20 +261,17 @@ export function QueuesPage({
                           {throttled.label}
                         </ExplainedValue>
                       </Table.Td>
-                      <Table.Td
-                        ta="right"
-                        title={queue.terminalCountsApproximate ? "PostgreSQL estimate" : undefined}
-                      >
-                        {approximatePrefix}
-                        {formatCount(queue.succeeded)}
-                      </Table.Td>
-                      <Table.Td
-                        ta="right"
-                        title={queue.terminalCountsApproximate ? "PostgreSQL estimate" : undefined}
-                      >
-                        {approximatePrefix}
-                        {formatCount(queue.failed)}
-                      </Table.Td>
+                      {(["succeeded", "failed", "canceled"] as const).map((state) => {
+                        const count = describeCount(
+                          queue[state],
+                          queue.countAccuracy ? queue.countAccuracy[state] : legacyAccuracy,
+                        );
+                        return (
+                          <Table.Td key={state} ta="right" title={count.title}>
+                            {count.label}
+                          </Table.Td>
+                        );
+                      })}
                       <Table.Td ta="right">
                         <Group gap={4} justify="flex-end" wrap="nowrap">
                           {data.canPurge && confirmingQueue === queue.queue ? (

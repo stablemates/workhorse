@@ -910,6 +910,8 @@ describe("schema installation", () => {
       { version: 133, description: "continue a full-tier task with a new task identity" },
       { version: 134, description: "fork a failed task from one verified checkpoint" },
       { version: 135, description: "bound the first dashboard task cursor page" },
+      { version: 136, description: "record the queue on full-tier task outcomes" },
+      { version: 137, description: "index and count dashboard outcomes by state and queue" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(
