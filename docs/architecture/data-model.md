@@ -1951,10 +1951,14 @@ The name must have 1 through 200 characters. The result has one of these statuse
 | `not_full_failed`       | No failed full-tier outcome exists.                                                                                                     |
 | `already_forked`        | The task is either end of a previous checkpoint fork.                                                                                   |
 | `fast_queue`            | The current queue tier is fast.                                                                                                         |
-| `unsupported_schema`    | This version permits a new fork only on schema 134.                                                                                     |
+| `unsupported_schema`    | The schema version does not match the version that the preview requires.                                                                |
 | `unsupported_history`   | The task predates tracking, has a barrier, a wait, a live runtime, a later attempt, multiple checkpoints or an unsupported name length. |
 | `unverified_checkpoint` | The named result, its fingerprint or its ownership evidence is missing or inconsistent.                                                 |
 | `eligible`              | The preview gives `inputFingerprint` and `confirmation`.                                                                                |
+
+The preview in migration 0135 accepts only schema 134. Migration 0136 replaces it with a
+preview that accepts only schema 135. This check prevents a new fork until a review confirms
+that the fork preserves the routing rules, admission rules and durable records of a new schema.
 
 Migration 0135 leaves `task.fork_history_tracked` null on existing tasks. New enqueues
 get true. A successor inherits the marker from its predecessor. `exclude_checkpoint_fork_internal_v1` inserts a `task_fork_barrier` keyed by `task_id`

@@ -110,8 +110,8 @@ Check grants before migration. You can roll out the new processes in stages afte
    pause the affected callers now. Include existing dashboard hosts and maintenance processes.
 
    Run `workhorse schema migrate` from the deployment pipeline before any process of the next
-   release starts. The command applies migrations 0114 through 0135 and leaves the schema at
-   version 134. The SDK schema floor rises from 112 to 134. SQL protocol 5 does not change.
+   release starts. The command applies migrations 0114 through 0136 and leaves the schema at
+   version 135. The SDK schema floor rises from 112 to 134. SQL protocol 5 does not change.
    The SDKs need `enqueue_many_v2`, versioned claims, named child joins, the signal inbox and
    `continue_as_new_v1`. They refuse every mutation on a schema below version 134.
    All seven catalogues include the checkpoint fork statements. Only TypeScript exposes the operator methods.
@@ -121,7 +121,7 @@ Check grants before migration. You can roll out the new processes in stages afte
 6. After migration, have the owner grant any missing privileges on the new objects. Verify
    the grants for each caller, including the [dashboard roles](architecture/operations.md#grants-after-a-migration),
    before you resume any paused process. Then roll out the new processes in any order.
-   With these grants, a 1.3.x process keeps working on schema 134 for each name of at most
+   With these grants, a 1.3.x process keeps working on schema 135 for each name of at most
    256 bytes. If a 1.3.x process writes a longer name, PostgreSQL refuses the call
    with SQLSTATE `P0001`. This also applies to a bulk redrive dry run that would make a new copy
    with a longer task type. The process gets that plain database error, not the typed error of the
@@ -173,6 +173,7 @@ Check grants before migration. You can roll out the new processes in stages afte
 | `0133-add-a-durable-signal-inbox.sql`                           | 132            | Adds a signal inbox and includes its waits in health and attempt history                                                                                                                     |
 | `0134-continue-as-new.sql`                                      | 133            | Adds bounded continuation, lineage and cancellation across generations                                                                                                                       |
 | `0135-fork-from-one-verified-checkpoint.sql`                    | 134            | Adds the [checkpoint fork](architecture/data-model.md#checkpoint-fork) statements and records exclusions                                                                                     |
+| `0136-bound-dashboard-cursor-page.sql`                          | 135            | Lets the first task page use the outcome indexes in update order                                                                                                                             |
 
 If an older host omits `featureHints`, the dashboard shows only the
 [task indicators](architecture/dashboard.md#task-indicators) it can identify from the other fields.

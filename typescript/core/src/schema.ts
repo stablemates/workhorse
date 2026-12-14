@@ -969,6 +969,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "fork a failed task from one verified checkpoint",
     kind: "additive",
   },
+  {
+    fromVersion: 134,
+    toVersion: 135,
+    file: "0136-bound-dashboard-cursor-page.sql",
+    description: "bound the first dashboard task cursor page",
+    kind: "additive",
+  },
 ];
 
 /**

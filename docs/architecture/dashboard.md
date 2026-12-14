@@ -1011,14 +1011,14 @@ requests.
 - The query reads one extra candidate before enriching the requested page.
 - Updated ordering uses `(updated_at, task_id)`. Priority ordering prefixes that tuple with
   `priority`.
-- Live and terminal rows use separate query branches. This preserves the terminal update-time
-  index.
+- The query combines live and terminal rows with `UNION ALL` before it joins them to the task.
+  It passes the page size directly to `LIMIT`. For the first page in update order, PostgreSQL
+  can read both outcome indexes in order and stop after it finds one extra candidate.
 - Workhorse adds no update-time index to live rows, because heartbeats must keep HOT eligibility.
 - It reads the tag filter through `dashboard_tag_filter_v1` for the same reason `tasks` does.
 - A `queue` or `taskType` request adds a join to `dashboard_task_query_v1`. That projection's index
   then prunes before the ordering walk reads a task.
-- If the request has neither, the query has no join. The walk stays on the update-time indexes, which already
-  return the page in order.
+- If the request has neither, the query omits the join to `dashboard_task_query_v1`.
 
 #### SPA cursor navigation
 

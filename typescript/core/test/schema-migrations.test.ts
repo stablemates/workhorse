@@ -384,7 +384,7 @@ async function withLegacyForkCaller(
                 FROM pg_tables WHERE schemaname = 'workhorse') AS tables,
              rolsuper AS superuser FROM pg_roles WHERE rolname = current_user`)
   ).rows[0]!;
-  expect((await migrateSchema(pool)).finishedVersion).toBe(134);
+  expect((await migrateSchema(pool)).finishedVersion).toBe(WORKHORSE_SCHEMA_VERSION);
   const role = superuser ? `fork_writer_${randomUUID().replaceAll("-", "")}` : "CURRENT_USER";
   const client = await pool.connect();
   try {
@@ -1230,6 +1230,28 @@ describe("schema migrations", () => {
     expect(migrated).toEqual(await readShapes());
     // A read that answered nothing on both schemas would pass the comparison holding nothing.
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
+  });
+
+  it("keeps a checkpoint fork confirmation valid across the dashboard cursor upgrade", async () => {
+    const pool = await installBeforeFork(134);
+    const { task_id, fence_token } = await claimForForkGrant(pool, "cursor-upgrade");
+    await pool.query(
+      "SELECT workhorse.save_checkpoint_v3($1,'worker',$2,'receipt','{}',repeat('a',64))",
+      [task_id, fence_token],
+    );
+    await pool.query("SELECT workhorse.fail_v1($1,'worker',$2,'{}',-1)", [task_id, fence_token]);
+    const preview = await pool.query<{ status: string; confirmation: string }>(
+      "SELECT status, confirmation FROM workhorse.preview_checkpoint_fork_v1($1,'receipt')",
+      [task_id],
+    );
+    expect(preview.rows[0]?.status).toBe("eligible");
+
+    expect((await migrateSchema(pool)).finishedVersion).toBe(WORKHORSE_SCHEMA_VERSION);
+    const fork = await pool.query(
+      "SELECT status FROM workhorse.fork_checkpoint_v1($1,'receipt',$2,'operator','repair','retry')",
+      [task_id, preview.rows[0]!.confirmation],
+    );
+    expect(fork.rows).toEqual([{ status: "forked" }]);
   });
 
   it("requires a barrier grant for an old permit caller after the checkpoint fork upgrade", async () => {

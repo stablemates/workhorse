@@ -1,6 +1,13 @@
 [
   {
     "id": "current",
+    "installedSchemaVersion": 135,
+    "clientProtocolVersion": 5,
+    "servedProtocolVersions": [5],
+    "compatible": true
+  },
+  {
+    "id": "schema-before-dashboard-cursor-page-bound",
     "installedSchemaVersion": 134,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
@@ -44,7 +51,7 @@
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 135,
+    "installedSchemaVersion": 136,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
