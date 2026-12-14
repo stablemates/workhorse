@@ -8,6 +8,7 @@ __pycache__/
 .ruff_cache/
 .venv/
 /typescript/dashboard/development/
+/typescript/devtools-extension/.wxt/
 coverage/
 .source/
 /site/public/robots.txt

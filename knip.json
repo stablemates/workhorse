@@ -37,6 +37,9 @@
     "typescript/devtools": {
       "ignoreBinaries": ["openssl"]
     },
+    "typescript/devtools-extension": {
+      "entry": ["entrypoints/*/main.{ts,tsx}", "wxt.config.ts"]
+    },
     "typescript/dashboard": {
       "ignoreDependencies": [
         "@mantine/charts",

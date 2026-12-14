@@ -128,6 +128,7 @@ if (requestedTarget === "--core") {
   await buildPackages([
     dashboardServer.location,
     "typescript/devtools",
+    "typescript/devtools-extension",
     ...adapters.map((entry) => entry.location),
   ]);
   await buildDashboardApplication();
