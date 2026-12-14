@@ -7,6 +7,7 @@ import { humanWaitQuickAction, type TaskActionTarget } from "../presentation.js"
 import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
 import { Anchor, Badge, Box, Center, Code, Group, Loader, Paper, Stack, Text } from "@mantine/core";
 import { OpenInNewWindowButton } from "../components/open-in-new-window.js";
+import { CopyTaskDetailsButton } from "../components/copy-task-details.js";
 import { ResizableTaskDrawer } from "../components/resizable-task-drawer.js";
 import { StatusLabel } from "../status-badge.js";
 import { formatClock, formatDuration, formatExact, formatRelative } from "../preferences.js";
@@ -405,7 +406,7 @@ function TaskDetailActions({
   return (
     <>
       {actions.confirmations}
-      <Group gap="xs">
+      <Group gap="xs" wrap="nowrap">
         <TaskRowActions
           task={target}
           showOpenDetails={false}
@@ -426,6 +427,7 @@ function TaskDetailActions({
                     : null
           }
         />
+        <CopyTaskDetailsButton task={task} />
       </Group>
     </>
   );
