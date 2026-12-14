@@ -527,10 +527,9 @@ routines.
 **Maintenance routines.** The page lists `tick`, `history_partitions`, `history_retention`, and
 `terminal_storage`. Each shows its retained run total and its five newest `maintenance_run` rows.
 
-`maintenance_run` keeps the newest 50 executions per routine. Slow routines record every eligible
-execution. `tick_v1` records only executions that return a phase error or affect at least one task.
-It records errors immediately and samples successful task-changing executions at most once per
-minute.
+`maintenance_run` keeps the newest 50 recorded executions per routine. Slow routines record every eligible execution.
+`tick_v1` records failures immediately, including errors in the delivery of child cancellation requests.
+It samples successful ticks that report affected rows at most once per minute.
 
 More detail: [Dashboard: Schedules page](../architecture/dashboard.md#schedules-page) and
 [Data model: Run history](../architecture/data-model.md#run-history).

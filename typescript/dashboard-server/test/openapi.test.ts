@@ -103,6 +103,18 @@ describe("dashboard/v1/openapi.json", () => {
     );
   });
 
+  it("documents request checks that a parsed JSON schema cannot express", () => {
+    const { description } = document.info;
+    expect(description).toContain("whole JSON envelope, including free JSON");
+    expect(description).toContain("unique keys after decoding JSON escapes");
+    expect(description).toContain("1,000 characters after an optional leading minus sign");
+    expect(description).toContain("rounds to infinity exceeds the double range");
+    expect(description).toContain("400 BAD_REQUEST");
+    expect(document.paths["/rpc/dashboard/statsExport"]!.post!.description).toContain(
+      "past the double range before input validation",
+    );
+  });
+
   it("describes exactly the manifest's procedures at their contract paths", () => {
     expect(Object.keys(document.paths)).toEqual(
       procedureNames.map((name) => procedures.procedures[name]!.path),

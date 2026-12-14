@@ -37,6 +37,7 @@
     "350-production-telemetry": "operations",
     "355-observability": "operations",
     "360-queue-health": "queue-health",
+    "365-task-details": "dashboard",
     "370-dashboard-authentication": "dashboard",
     "380-admin-cli-and-tui": "operations",
     "385-agent-integration": "for-ai-agents",

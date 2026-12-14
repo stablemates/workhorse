@@ -1,6 +1,6 @@
 ---
 title: Dashboard
-description: Mount the operator interface behind application authorization, or run it standalone with a built-in administrator login.
+description: Mount the dashboard or configure standalone login. Read task indicators, attempt history and the execution tree. Copy task details as JSON.
 ---
 
 The dashboard is the web interface that operators use to examine and change queue state. It shows
@@ -326,6 +326,27 @@ More detail: [Overview: Workspace routing](https://github.com/stablemates/workho
 [Dashboard: .NET backend](https://github.com/stablemates/workhorse/blob/main/docs/architecture/dashboard.md#net-backend),
 [Dashboard: Schema compatibility answer](https://github.com/stablemates/workhorse/blob/main/docs/architecture/dashboard.md#schema-compatibility-answer),
 [Dashboard: Allowed hosts](https://github.com/stablemates/workhorse/blob/main/docs/architecture/dashboard.md#allowed-hosts), and [Schema and SQL protocol: Spring Boot starter](https://github.com/stablemates/workhorse/blob/main/docs/architecture/schema-and-protocol.md#spring-boot-starter).
+
+</details>
+
+### Check dashboard RPC request bodies
+
+If a custom client gets a bad request response, inspect the original JSON text before a parser discards repeated keys.
+
+<details>
+<summary>Reference: keys and numbers</summary>
+
+All seven hosts check the whole JSON envelope before input validation, including free JSON and fields outside `json`.
+Each object must have unique keys after decoding JSON escapes. For example, `"n"` and `"\u006e"` are the same key.
+
+A number token can have at most 1,000 characters after an optional leading minus sign.
+Count the decimal point, exponent marker and exponent sign. A number that rounds to infinity exceeds the double range.
+A very small number can round to zero. A repeated key, a long token or an overflow gives HTTP 400 `BAD_REQUEST`.
+
+A read-only host refuses a mutation with HTTP 403 before it reads the body.
+Other [parser limits differ by host](https://github.com/stablemates/workhorse/blob/main/docs/parity.md#dashboard-requests).
+
+More detail: [Dashboard: Request numbers](https://github.com/stablemates/workhorse/blob/main/docs/architecture/dashboard.md#request-numbers).
 
 </details>
 
@@ -933,6 +954,41 @@ For a complete history with a first-attempt success, the timeline omits the atte
 If you see **Shown**, the counts cover only the events in the timeline.
 Expand the details to inspect technical data such as the fence token.
 
+Select **Copy task details** to copy the task as JSON. Check the notification before you paste.
+The dashboard retrieves omitted payload, result and checkpoint values. A failed read does not copy partial JSON.
+If the dashboard warns about a limit, the copy contains only the available history and related tasks.
+Check for sensitive data before you share it.
+
+<Diagram
+  name="dashboard-task-details"
+  alt="For a current child wait, expand the execution tree. For an earlier wait, inspect the recorded duration in Task history."
+/>
+
+### Follow a child in the execution tree
+
+Open a completed [delivery in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.delivery).
+In **Execution tree**, compare the two quotes with the booking that uses their results.
+Select **Expand** to read a child. Check the load time. Select **Reload** for a new reading.
+At the depth or read limit, open the child link to start a new tree with that task as its root.
+
+The label **not finished** does not identify the current state. The label **not joined** does not mean the child failed.
+The parent can stop before it reads a successful result. Open the parent link to check its state.
+
+For local development in a Workhorse checkout, the [DevTools reader](https://github.com/stablemates/workhorse/blob/main/typescript/devtools/README.md)
+returns task metadata without payloads. This private TypeScript package is separate from the dashboard.
+Use a separate read-only login. Never connect it to production.
+
+The optional server accepts HTTPS sessions only on `127.0.0.1`. Use a trusted certificate.
+Limit the session to selected queues of one local application.
+Check the server instance, workspace, application, queues and origins before you approve access.
+Confirm the pairing code in the terminal or another trusted interface, never in the inspected page.
+After a restart, approve access again. The package includes no browser extension.
+
+Pairing does not start recording. Start the authenticated metadata stream only after the developer agrees.
+The stream samples task state. It does not record every change. On `gap`, mark the break and replace the view with the next `snapshot`.
+
+### Check a budget and the accepted request
+
 In **Tasks**, open a task that names a budget. **Claim budget** shows its name and cost.
 While the task is ready, this section shows the current limits and any estimate for the full cost.
 If Workhorse recorded a token shortage, the timeline shows the minimum time the budget lacked
@@ -1077,9 +1133,9 @@ dashboard.
 2. Connect the components to the host with `createDashboardClient`.
 3. Import the packaged stylesheet for the tokens and the layout.
 
-Two host options change what the dashboard shows. `configuredWorkers` names the worker processes
-that you expect, for example `mailer` and `billing`. The Workers page shows them before they
-register for the first time. `projectDurability` changes the stored checkpoint evidence into names
+Two host options change what the dashboard shows. `configuredWorkers` lists the exact worker IDs
+that you expect. A display name does not match a generated ID. Remove obsolete IDs when you replace workers.
+The Workers page shows configured IDs before registration. `projectDurability` changes the stored checkpoint evidence into names
 from your domain. It does not change the stored queue data.
 
 <details>
@@ -1087,7 +1143,7 @@ from your domain. It does not change the stored queue data.
 
 | Name                                          | Where                                     | Purpose                                          |
 | --------------------------------------------- | ----------------------------------------- | ------------------------------------------------ |
-| `configuredWorkers`                           | `createDashboardHost` options             | Worker names expected before they register.      |
+| `configuredWorkers`                           | `createDashboardHost` options             | Worker IDs expected before registration.         |
 | `projectDurability`                           | `createDashboardHost` options             | A `DashboardDurabilityProjector` for step names. |
 | `createDashboardClient`                       | `@stablemates/workhorse-dashboard/client` | The browser client for the dashboard RPC.        |
 | `Dashboard`, `WorkhorseThemeProvider`         | `@stablemates/workhorse-dashboard`        | The React components.                            |

@@ -1,6 +1,6 @@
 ---
 title: Workers
-description: Start a worker, see how it owns a task, size its slots, run it in its own process, and stop it safely.
+description: Start a worker, size its slots and stop it safely. Use its generated ID, not its display name, to pause it.
 ---
 
 A worker is a loop in your process that runs your tasks. It claims a task from PostgreSQL, runs the
@@ -1192,6 +1192,15 @@ completion. Then `run` returns. On `SIGTERM`, the worker process stops its worke
 A pause is cooperative, as [cancellation](/docs/cancellation) is. Tasks that already run continue
 to completion. If work must stop durably and stay stopped after worker restarts, pause the queue
 with `Admin.pauseQueue`, not the worker.
+
+The SDK generates a read-only ID when it creates a worker. A name is only a display label.
+Read the current ID with `workhorse admin workers` before each pause or resume.
+If you expect a single worker by name, stop on zero or multiple matches. A replacement does not inherit a pause.
+
+<Diagram
+  name="worker-identity"
+  alt="Two workers named mailer have different generated IDs. Pausing one instance leaves the other free to claim."
+/>
 
 <details>
 <summary>Reference: operator pause</summary>

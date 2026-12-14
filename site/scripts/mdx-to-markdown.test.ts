@@ -159,14 +159,35 @@ describe("the Markdown twin transform", () => {
       "After.",
     ].join("\n");
     expect(mdxToMarkdown(source, "retries")).toBe(
-      ["Before.", "", "![Five attempts](/diagrams/retry-attempts-light.png)", "", "After."].join(
-        "\n",
-      ),
+      [
+        "Before.",
+        "",
+        "![Five attempts](https://workhorse.run/diagrams/retry-attempts-light.png)",
+        "",
+        "After.",
+      ].join("\n"),
     );
   });
 
   it("throws on a diagram with no alt text", () => {
+    expect(() => mdxToMarkdown('<Diagram name="empty" alt=" " />', "empty")).toThrow(/no alt/);
     expect(() => mdxToMarkdown('<Diagram name="retry-attempts" />', "retries")).toThrow(/no alt/);
+  });
+
+  it("indexes the same diagram links as the twin without indexing fenced examples", () => {
+    const links: string[] = [];
+    const body = [
+      "```mdx",
+      '<Diagram name="example" alt="Example" />',
+      "```",
+      "",
+      '<Diagram name="signal-inbox" alt="Replay a delivery" />',
+    ].join("\n");
+    const twin = mdxToMarkdown(body, "signals", links);
+    expect(links).toEqual([
+      "[Replay a delivery](https://workhorse.run/diagrams/signal-inbox-light.png)",
+    ]);
+    expect(twin).toContain(`!${links[0]}`);
   });
 
   it("throws on an MDX component it does not know, naming the component and the page", () => {

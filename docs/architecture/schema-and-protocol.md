@@ -3843,7 +3843,8 @@ omitted, it is the queue of the parent task.
 `Checkpoints.inputFingerprint(input)` returns the SHA-256 digest of the RFC 8785 canonical JSON of a
 checkpoint input. It throws `IllegalArgumentException` for a value that is not JSON, or for a
 number of more than 2^53 - 1 in magnitude. `CheckpointOptions.input(input)` gives a checkpoint its
-input, and a `null` input is the JSON value `null`.
+input, and a `null` input is the JSON value `null`. The public function uses the default codec.
+The checkpoint call uses the worker's `JsonCodec`. The digests agree when both encode the same JSON value.
 
 #### JVM argument validation
 

@@ -7,6 +7,14 @@ governs, what a breaking change is for each one, and which check enforces it.
 [Compatibility and support boundary](compatibility.md) states the supported runtimes and the
 package lines, and [Release process](releasing.md) states how a version is published.
 
+The upgrade from 1.3.x includes breaking changes. [ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)
+limits task types and worker queue names to 256 UTF-8 bytes.
+[ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md) removes the worker ID option.
+Also check the [TypeScript source breaks and stricter dashboard requests](upgrading.md#breaking-changes-typescript-unions-and-dashboard-requests).
+These changes do not alter the compatibility rules for future releases.
+Separately, [check role grants before migration](upgrading.md#function-grants-for-restricted-callers).
+Even a compatible client can lose access to a database operation.
+
 ## Governed surfaces
 
 SemVer says a major release may break the public API. It does not say which artifact is the public
@@ -88,7 +96,7 @@ describe.
 - `dashboard/v1/governed-surface.json` holds every procedure, request field, and response field
   `dashboard/v1` has served, each with its type and whether validation requires it. Each request
   field also has its validation bounds, and the source of each request check that JSON Schema
-  cannot state, such as a Zod refinement.
+  cannot state, such as a Zod refinement. This comparison does not check [raw JSON keys and number tokens](architecture/dashboard.md#request-numbers).
 - `protocol/v1/governed-surface.json` holds the governed SQL functions, views, and columns, each
   with its signature or type, and lists the internal helpers beside them. Each function also has
   the name and the default value of each argument, and the names, types, and order of its result

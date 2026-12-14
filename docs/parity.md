@@ -1570,6 +1570,10 @@ same fingerprint in each SDK. The vector `one-with-a-fraction` in
 conflict. Only a handler that tests the type of a number, or that compares JSON text, can see the
 difference.
 
+When you [verify a checkpoint input](guides/130-durable-waits.md#check-the-input-of-a-checkpoint),
+use the JSON value that the worker encoded. The public JVM helper uses the default codec even if
+the worker uses a custom codec. The .NET helper accepts the worker's `JsonSerializerOptions`.
+
 Linear owns the SDK roadmap, sequencing, blockers, and completion state in the `stablemates`
 workspace, `SM` team, and `workhorse` project. This document changes only
 when repository tests prove a capability has shipped or been withdrawn.
@@ -1711,6 +1715,12 @@ not an exceeded budget. The warning is not part of the queue health snapshot tha
 the TUI, and the dashboard read.
 
 ## Public SDK operator surface
+
+The dashboard in every SDK can export [statistics and settings](architecture/dashboard.md#statistics-export).
+Only TypeScript publishes the shared writer as `@stablemates/workhorse/stats-export`.
+Only a TypeScript host can supply a `DashboardDurabilityProjector`. The other hosts return
+`durability: null`. The [execution tree](architecture/dashboard.md#follow-a-task-in-the-execution-tree)
+does not need this field.
 
 This table records the narrower fact of which language lets application code invoke an operation
 through its own public SDK.

@@ -4663,9 +4663,8 @@ The `record_maintenance_run_internal_v1` insert prunes older rows for the same r
 caller's transaction.
 
 - Slow routines record every eligible execution.
-- `tick_v1` records only executions that return a phase error or affect at least one task. It
-  records errors immediately. It samples successful task-changing executions at most once per
-  minute.
+- `tick_v1` records failed runs immediately, even if only the [delivery of a child cancellation request](#cancellation-and-errors) failed.
+  It samples successful ticks that report affected rows at most once per minute.
 
 Neither an idle nor a continuously busy one-second cadence therefore creates unbounded write churn.
 

@@ -16,13 +16,32 @@ The supported Node.js and PostgreSQL versions and the schema compatibility guara
 [`docs/compatibility.md`](docs/compatibility.md). The release process is in
 [`docs/releasing.md`](docs/releasing.md).
 
-Except for the worker ID change below, Workhorse follows Semantic Versioning from 1.0.0: a 1.x minor or patch release does
-not break a [governed surface](docs/versioning.md#governed-surfaces). The 0.x releases were a
-public beta, and any 0.x minor release could change behaviour. From `0.1.0` the schema upgrades in
+Workhorse follows Semantic Versioning from 1.0.0 for [twelve surfaces](docs/versioning.md#governed-surfaces),
+with [breaking changes in the upgrade from 1.3.x](docs/upgrading.md#upgrade-from-13x-to-the-next-release).
+The 0.x releases were a public beta, and any 0.x minor release could change behaviour. From `0.1.0` the schema upgrades in
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
+
+### Breaking changes: TypeScript callers and dashboard requests
+
+Four wider unions can stop TypeScript code from compiling. Update exhaustive `Record` maps and `switch` statements, then recompile:
+
+- Add `receive` to `DurableKind` cases.
+- Add `handlerVersion` to `EnqueueIdempotencyConflictField` cases.
+- Add `conflict` to `DashboardSignalTaskResult['status']` cases, not to the queue's `SendSignalStatus` cases.
+- Add `checkpoint_permit_scheduled` and `checkpoint_permit_elapsed` to `DashboardTaskEventType` cases.
+
+The [non-exhaustive log event rule](docs/decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md)
+applies to `WorkhorseLogEvent`, not to these four unions.
+
+If you implement `HandlerContext`, including in a test double, add `continueAsNew`, `cooldown`, `receiveSignal`,
+`runChildIn`, `runChildrenIn` and `runChildrenAllIn`. If you construct result objects, set `BudgetStatus.cooldownUntil`
+and `WorkerRegistryEntry.workerName`. Use `null` for no cooldown or no name.
+
+For custom dashboard clients, check the stricter
+[request rules](docs/architecture/dashboard.md#request-numbers) before you upgrade.
 
 ### Checkpoint forks
 
@@ -68,8 +87,7 @@ Replay each join in order. The same child name can occur in different joins. A p
 at most 100 children in total. Do not change unnamed calls to named calls for a live parent.
 `replayHandler` accepts an ordered `childJoins` array. See [child tasks](docs/guides/170-child-tasks.md).
 
-If your code implements `HandlerContext`, add the three methods to that implementation. This
-includes test doubles. A handler that only calls the earlier methods needs no change.
+A handler that only calls the earlier methods needs no change.
 
 Set `cancelWithParent` to true for each child that needs a cancellation request from its parent.
 A tick delivers the request. Do not change this option on replay.

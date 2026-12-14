@@ -465,10 +465,11 @@ Use a different tool in these cases:
 
 [Limitations](/docs/limitations) gives each limit and its workaround.
 
-Workhorse is stable from 1.0.0 and follows Semantic Versioning. A 1.x minor or patch release does
-not break a governed surface, such as an SDK API or the CLI, and inside a major line a migration
-only adds. [Compatibility](/docs/compatibility#know-what-100-promises) states what 1.0.0 promises.
-The upgrade from 0.4.x is the one exception to the additive migrations, and
+Workhorse follows Semantic Versioning from 1.0.0, with [breaking changes in the upgrade from 1.3.x](/docs/compatibility#upgrade-from-13x).
+Check worker IDs, name lengths, TypeScript unions and dashboard requests.
+Check database grants before migration, even for clients that stay on the old release.
+
+For the schema, inside a major line a migration only adds. The upgrade from 0.4.x required an offline migration.
 [Installation](/docs/installation#upgrade-a-04x-database-offline) gives its offline steps. Before
 you upgrade, read the changelog.
 

@@ -75,6 +75,8 @@ describe("the llms.txt sections", () => {
     for (const token of [
       "same transaction",
       "at least once",
+      "stable provider idempotency key",
+      "named budgets that share concurrency or rate limits across queues",
       "PostgreSQL is the only supported database",
       "no workflow definition language",
       "https://workhorse.run/docs/limitations.md",

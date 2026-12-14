@@ -10,6 +10,9 @@ stops.
 Open a [canceled task in the demo](https://demo.workhorse.run/production/tasks?type=demo.cancellation&filter=canceled).
 For a task that started, **Task history** shows **Cancellation requested** before **Canceled**.
 
+By default, canceling a parent does not stop its children. You can
+[select which children get a request](170-child-tasks.md#cancel-a-parent-or-a-child).
+
 ## Cancel a task that has not started
 
 **Example.** An `order.upload` task sends the files of an order to a customer. The task is scheduled

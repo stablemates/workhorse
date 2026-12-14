@@ -16,6 +16,28 @@ Java adds `budgetCost` and then `handlerVersion` to the end of the `EnqueueOptio
 If you use a record pattern to deconstruct `EnqueueOptions`, add both components before you recompile.
 The earlier constructors still work.
 
+### Breaking changes: TypeScript unions and dashboard requests
+
+Four public unions now accept more values. This breaks TypeScript source compatibility for exhaustive callers.
+Update each exhaustive `Record` map and `switch` statement, then recompile against the new declarations:
+
+- `DurableKind`: handle `receive`.
+- `EnqueueIdempotencyConflictField`: handle `handlerVersion`.
+- `DashboardSignalTaskResult['status']`: handle `conflict` in the dashboard, not in the queue's `SendSignalStatus`.
+- `DashboardTaskEventType`: handle `checkpoint_permit_scheduled` and `checkpoint_permit_elapsed`.
+
+[ADR 0131](decisions/0131-write-worker-log-records-to-standard-output-as-json-lines.md) makes `WorkhorseLogEvent` non-exhaustive.
+It does not extend that rule to these four types.
+
+If you implement `HandlerContext`, including in a test double, add `continueAsNew`, `cooldown`, `receiveSignal`,
+`runChildIn`, `runChildrenIn` and `runChildrenAllIn`. If you construct result objects, set `BudgetStatus.cooldownUntil`
+and `WorkerRegistryEntry.workerName`. Use `null` for no cooldown or no name.
+
+If you send dashboard RPC requests directly, check the [rules for keys and numbers](architecture/dashboard.md#request-numbers).
+The hosts can now reject a request body that an earlier host accepted.
+[ADR 0132 (SM-2131)](decisions/0132-read-each-request-number-as-json-parse-reads-it-in-each-dashboard-host.md#amendment-of-2026-12-12)
+sets one rule for all seven `dashboard/v1` hosts. The field comparison does not check raw JSON tokens.
+
 ### Breaking change: the SDK generates the worker ID (SM-2138)
 
 The next minor release makes an exception to SemVer. There is no deprecation period.

@@ -1955,6 +1955,18 @@ caller supplied none, it comes from `queue_health_v1()`.
 TypeScript replaces the returned `durability: null` with `DashboardDurabilityProjector`. Python,
 Go, Rust, Ruby, the JVM, and .NET leave it null.
 
+#### Copy task details
+
+The **Copy task details** button writes the task detail response as JSON to the clipboard.
+For an omitted payload or result, the application calls `taskValue`. For each omitted checkpoint
+value, it calls `checkpointValue`. It clears the omission flags in the copy, not in the displayed data.
+If a read fails, the application does not copy a partial document. If the clipboard is unavailable,
+the application reports a failure. Check the notification before you paste.
+
+The action does not request earlier history or more lineage records. If a truncation flag is set
+on the detail, child, dependency or redrive data, the notification warns about the limit.
+The JSON can contain application data. Check the contents before you share it.
+
 #### Task history
 
 The task drawer and the task page show the same timeline. Each event shows its clock time.
@@ -2065,14 +2077,14 @@ The three bounds are 200 rows, 1,000 rows, and 65,536 bytes.
 The task drawer and the task page show the execution tree when the task has child or parent links.
 The selected task is the root. A parent link goes up one level. Each child link opens that task.
 
-1. Check the child name, type, outcome and join status. **Not finished** does not identify a live state.
+1. Check the child name, type, outcome and join status. The label **not finished** does not identify a live state.
 2. Select **Expand** to read one child's status and its children. Each level shows one open branch.
    For a signal or a human decision, check the name and deadline. A timer or a permit suspension
    shows its wake time. A permit suspension identifies the checkpoint, not a timer.
 3. Check the load time. Select **Reload** for a new reading. If the read fails, select **Retry**.
 4. At a limit, open a task link to start a tree at that task.
 
-A child can succeed before its parent is canceled. **Not joined** means the parent did not join
+A child can succeed before its parent is canceled. The label **not joined** means the parent did not join
 the child at the time of the read. The child link shows the terminal state of the parent when
 the tree has it. From the child, open the parent link to check the state of the parent.
 

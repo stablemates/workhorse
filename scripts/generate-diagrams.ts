@@ -15,7 +15,7 @@ import { diagramSizes, diagrams } from "./diagrams.js";
  * Geist TTF files from the pinned `geist` package and no system fonts, so the output does not
  * depend on the machine. It also writes `site/lib/diagram-sizes.json`, the CSS width and height of
  * each diagram, so the site can reserve the space of an image before it loads. `--check` compares
- * the SVGs and the size map.
+ * the SVGs, PNGs and the size map.
  */
 
 const themes: readonly Theme[] = ["light", "dark"];
@@ -45,14 +45,18 @@ for (const diagram of diagrams) {
   for (const theme of themes) {
     const name = `${diagram.slug}-${theme}`;
     const svgFile = path.join(svgDirectory, `${name}.svg`);
+    const pngFile = path.join(pngDirectory, `${name}.png`);
     const svg = diagram.render(theme);
+    const png = renderPng(svg);
     if (check) {
       const current = await readFile(svgFile, "utf8").catch(() => "");
       if (current !== svg) stale.push(path.relative(repositoryRoot, svgFile));
+      const image = await readFile(pngFile).catch(() => undefined);
+      if (!image?.equals(png)) stale.push(path.relative(repositoryRoot, pngFile));
       continue;
     }
     await writeFile(svgFile, svg);
-    await writeFile(path.join(pngDirectory, `${name}.png`), renderPng(svg));
+    await writeFile(pngFile, png);
   }
 }
 const sizeLines = Object.entries(diagramSizes()).map(

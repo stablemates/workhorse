@@ -291,6 +291,23 @@ More detail: [Overview: Workspace routing](../architecture/overview.md#workspace
 
 </details>
 
+<details>
+<summary>Reference: dashboard RPC request bodies</summary>
+
+All seven hosts check the whole JSON envelope before input validation, including free JSON and fields outside `json`.
+Each object must have unique keys after decoding JSON escapes. For example, `"n"` and `"\u006e"` are the same key.
+
+A number token can have at most 1,000 characters after an optional leading minus sign.
+Count the decimal point, exponent marker and exponent sign. A number that rounds to infinity exceeds the double range.
+A very small number can round to zero. A repeated key, a long token or an overflow gives HTTP 400 `BAD_REQUEST`.
+
+A read-only host refuses a mutation with HTTP 403 before it reads the body.
+Other [parser limits differ by host](../parity.md#dashboard-requests).
+
+More detail: [Dashboard: Request numbers](../architecture/dashboard.md#request-numbers).
+
+</details>
+
 ## Record who changes queue state
 
 Workhorse records an actor for each change that an operator makes. An actor is the name that the

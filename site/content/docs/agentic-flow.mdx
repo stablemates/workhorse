@@ -127,9 +127,11 @@ the loop.
 To run more than one round, use one of these:
 
 - For a new parent, use [named child joins](/docs/child-tasks#run-child-joins-in-sequence).
-  Call `runChildrenAllIn` with a different join name for each round. Replay the rounds in order.
-- Continue the loop in a new task. At the end of a round, enqueue the next `agent.loop` task with
-  the state of the conversation in its payload. Then complete the current task.
+  Set a handler version on the parent. Call `runChildrenAllIn` with a different join name for each round.
+  Replay the rounds in order. Do not change an existing unnamed join to a named one.
+- Enqueue the next `agent.loop` task with the conversation state and an idempotency key for that round.
+  Then complete the current task. This is a separate enqueue, not a continuation.
+  A parent with a retained child link cannot continue as new.
 
 ## Wait for a timer and an approval
 

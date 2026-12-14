@@ -15,7 +15,35 @@ wrapper of each `Admin` method. C# builds `new Admin(dataSource)` on an `NpgsqlD
 method is asynchronous. An operator can also redrive from the dashboard.
 
 Open a [dead letter in the demo](https://demo.workhorse.run/production/tasks?type=demo.dead-letter-redrive&filter=discarded).
-**Outcome** shows the last error. **Attempt history** shows the attempts that led to the failure.
+**Outcome** shows the last error. **Task history** shows the attempts that led to the failure.
+
+## Choose between redrive and a checkpoint fork
+
+**Example.** A worker saves a quote and fails before it sends an invoice.
+If the quote expired, do not reuse it. If it is still valid, check whether you can fork the task.
+
+Redrive starts a new task without saved results. A checkpoint fork starts a new task with a verified result.
+Neither action changes the failed task. Neither prevents a repeated external effect.
+
+The task must have failed on its first attempt. Its queue must still use the full tier.
+It must have exactly one saved checkpoint with an input fingerprint. A checkpoint saved without an input cannot qualify.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/checkpoint-fork-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/checkpoint-fork-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/checkpoint-fork-dark.png">
+  <img src="../../site/public/diagrams/checkpoint-fork-light.png" width="800" alt="Redrive copies no checkpoint. A fork reuses one verified result. Both handlers start from the top.">
+</picture>
+
+Only TypeScript exposes the fork through `Admin`. The CLI and dashboard have no fork action.
+Workers in all seven SDKs can run the new task. A task that predates fork tracking cannot qualify.
+
+If another SDK wrote the checkpoint, use its [input fingerprint function](130-durable-waits.md#check-the-input-of-a-checkpoint).
+Compute the expected fingerprint from trusted input as the worker encoded it. Give that digest to the TypeScript operator.
+Compare it with the fingerprint in the preview. Do not use the preview itself as the expected value.
+If you cannot reconstruct the same JSON, stop. A matching fingerprint does not prove that the operation is safe to reuse.
+
+If the result is safe to reuse, [check the exclusions, preview and confirm the fork](#reuse-a-verified-result-instead-of-redrive).
 
 ## Find the tasks that failed
 
@@ -455,11 +483,17 @@ source can both run. Never switch between them to retry a request after a lost r
 <details>
 <summary>Reference: checkpoint fork</summary>
 
-The source must have exactly 1 saved checkpoint and a verified failure on attempt 1. Workhorse
-refuses waits, children, named and unnamed joins, pending child cancellations, checkpoint permit
+The source must have exactly 1 saved checkpoint with an input fingerprint and a verified failure on attempt 1.
+The checkpoint and the failed attempt must agree on the worker and fence. The queue must still use the full tier.
+`already_forked` identifies either end of a previous fork. A new request ID on the original source also gives this refusal.
+You cannot fork the target, even if it fails. A redrive target can qualify on its own history.
+This version permits a new fork only on schema 134. The task type and queue name must each fit in 256 UTF-8 bytes.
+Workhorse refuses a task that lost ownership, had prerequisites, belonged to a task group or was a group callback.
+It also refuses waits, children, named and unnamed joins, pending child cancellations, checkpoint permit
 grants or suspensions, and ambiguous histories. Deleting a parent does not make its child eligible.
 Workhorse also refuses any inbox reservation, unread signal or delivery, and any task in a
 continuation chain. A fork cannot copy a delivery or take the place of a generation.
+The new task does not inherit the deadline. Tasks that depend on the source still depend on it.
 The new task keeps the exact handler version. An unpinned task stays unpinned. You cannot
 override the version. The new task keeps the budget name and cost. A claim charges the budget. A matching checkpoint
 replay needs no permit. Use `Admin.getCheckpointForkLineage` with either task ID. After a lost

@@ -1,6 +1,6 @@
 ---
 title: Operations
-description: Run Workhorse in production. Count tasks, collect telemetry, control workers and tasks, and operate a queue from the terminal.
+description: Export statistics and settings, read worker logs, collect metrics and traces, and operate a queue from the terminal.
 ---
 
 To run Workhorse in production, you supervise processes, keep the database healthy, control the
@@ -392,6 +392,11 @@ More detail: [Data model: Rollup cadence](https://github.com/stablemates/workhor
 The statistics export puts the rolling statistics and the current settings into one document, with
 the source of each setting. You give it to your own AI, and the AI tells you what to change.
 Workhorse supplies the data only. It does not analyze the data, and it does not apply a change.
+
+<Diagram
+  name="statistics-export"
+  alt="Settings saves a zip file with JSON and CSV. The CLI writes JSON. Check coverage before you share either export."
+/>
 
 **Example.** The billing queue falls behind each afternoon, and an operator wants advice about its
 rate limit.

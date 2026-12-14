@@ -31,8 +31,12 @@ ID. To commit the task with your data, give an open transaction as the last argu
   `EnqueueOutcome`. The outcome tells if PostgreSQL accepted, replayed, replaced, or coalesced the
   request. A `non_replaceable` outcome tells that PostgreSQL could not replace a task.
 - `EnqueueOptions` has `queue`, `runAt`, `priority`, `deadline`, `executionTimeoutMs`,
-  `maxAttempts`, `retryPolicy`, `concurrencyKey`, `budget`, `tags`, `idempotency`, `debounce`,
-  `throttle`, and dependency inputs.
+  `maxAttempts`, `retryPolicy`, `concurrencyKey`, `budget`, `budgetCost`, `handlerVersion`, `tags`,
+  `idempotency`, `debounce`, `throttle`, and dependency inputs.
+- On either tier, use [handler versions](/docs/handler-changes#select-a-handler-version-when-you-enqueue-a-task)
+  to select compatible code. A version cannot change on replay. Debounce and throttle do not accept a version.
+- On the full tier, use [budget cost](/docs/rate-limits#charge-a-different-cost-for-each-start)
+  to charge a named budget for each start. It does not pay for a checkpoint permit.
 
 **Stop work.** `cancel(taskId, { requestedBy, reason })` records a cooperative cancellation with
 its author. A queued task stops immediately. An active handler sees the cancellation through its
@@ -71,6 +75,10 @@ use the lower-level methods `scheduleWait`, `waitForSignal`, `waitForHuman`, `cr
 `createChildren` under the fence of a claimed task. Application code usually calls them through
 `HandlerContext`.
 
+For [early or repeated signals](/docs/signals#receive-more-than-one-signal), use
+`sendInboxSignal(taskId, name, payload, request, expectedHandlerVersion)` on a versioned full-tier task.
+Check the sender's authority separately. The handler version is not a credential.
+
 **Health.** `health()` returns a `QueueHealth` verdict with reasons, which the database calculates.
 `queueMetricSnapshot()` gives data to metrics exporters.
 
@@ -100,13 +108,17 @@ transaction.
 
 - `listDeadLetters`, `redrive`, and `redriveMany` show and run again the tasks that failed
   permanently.
-- `listWorkers` and `setWorkerPaused` show and control worker processes.
+- `listWorkers` shows the generated ID and optional name. Give `setWorkerPaused` the exact ID, not the name.
 - `pauseQueue`, `resumeQueue`, and `purgeQueue` control a full queue.
 - `schedules` reads recurring definitions, and `runTaskNow` starts one scheduled task early.
 
 Each of these mutations takes `{ actor, reason, requestId }`. A purge returns the count of the tasks
 that it deleted or canceled. If you send the same purge request again, it has no new effect. `setQueueHistory` is a mutation that
 takes no such argument.
+
+For a [checkpoint fork](/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork), only the TypeScript `Admin` client
+exposes `previewCheckpointFork`, `forkFromCheckpoint` and `getCheckpointForkLineage`.
+Check the input fingerprint before you confirm. A fork is not a retry of a redrive request.
 
 ## Run tasks with Worker
 
@@ -115,6 +127,7 @@ A worker process uses `Worker` to claim tasks and run their handlers.
 `new Worker(queue, options?)` claims and runs tasks, with a limit on concurrency.
 
 - `handle(type, handler)` registers a typed handler and returns the worker, so you can chain calls.
+- `handleVersioned(type, handlerVersion, handler)` also accepts tasks of that type without a version.
 - `handleBatch(type, options, handler)` groups tasks of one type. Each task keeps its own outcome
   and fence.
 - `run(signal?)` is the production loop. `runOnce()` does one pass of claim and run.
@@ -142,14 +155,22 @@ Each handler gets `(payload, context)`. The context gives the durable execution 
 - `checkpoint(name, operation)` runs the operation and stores its JSON result. After the save, a
   later run returns the stored result. If the process stops before the save, the operation runs
   again. Thus, give an external effect an idempotency key.
+- For a [checkpoint permit](/docs/durable-execution#limit-checkpoint-operations), pass `permit` in the checkpoint options.
+  `cooldown(budgetName, delayMs)` stops refill of a named budget across queues.
 - `sleep(name, durationMs)` and `sleepUntil(name, wakeAt)` are durable timers. They free the worker
   slot and do not use an attempt.
 - `waitForSignal(name, options?)` and `waitForHuman(name, context, options?)` wait for an external
   result. The handler starts again after an application or an operator gives the result.
+- `receiveSignal(name, receiveId, options?)` reads the signal inbox. Keep the same receive ID on replay.
 - `runChild(name, type, payload, options?)` and `runChildren(children)` give durable work to child
   tasks. They free the slot of the parent and return the final outcome of each child.
 - `runChildrenAll(children)` requires each child to succeed. If a child fails, the parent gets the
   failure.
+- `runChildIn`, `runChildrenIn` and `runChildrenAllIn` take a join name first. A versioned parent
+  can replay [named joins in sequence](/docs/child-tasks#run-child-joins-in-sequence).
+  Set `cancelWithParent` on each child that must get a cancellation request.
+- `continueAsNew(payload)` completes this task and starts [another generation](/docs/durable-execution#start-with-a-short-history).
+  Make it the last call. The new task does not inherit checkpoints.
 - `setProgress(value)` and `getProgress()` write and read a status that operators can see.
 - `getCheckpoint(name)` and `getWait(name)` read one checkpoint or one wait without running code.
 
@@ -239,7 +260,9 @@ You can use each of these subcommands:
 - `admin` reads tasks, checkpoints, waits, queues, schedules, failures, workers, and task groups. It
   also runs guarded cancel, redrive, pause, resume, purge, and worker-pause operations.
 - `tui` opens the terminal operator interface.
+- `admin stats-export` writes [rolling statistics and settings](/docs/operations#give-the-statistics-to-your-own-ai) as JSON.
 - `health --json` gives queue health in a format that a machine can read.
+  A [planner warning](/docs/maintenance#run-vacuum-after-the-task-table-empties) on standard error does not change the verdict.
 
 The package has only the `workhorse` binary. Name it through `--package`, for the reason that
 [Installation](/docs/installation) gives. Each command refuses unknown options. It accepts both

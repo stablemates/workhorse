@@ -698,6 +698,13 @@ A pause is cooperative, as [cancellation](120-cancellation.md) is. Tasks that al
 to completion. If work must stop durably and stay stopped after worker restarts, pause the queue
 with `Admin.pauseQueue`, not the worker.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/worker-identity-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/worker-identity-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/worker-identity-dark.png">
+  <img src="../../site/public/diagrams/worker-identity-light.png" width="800" alt="Two workers named mailer have different generated IDs. Pausing one instance leaves the other free to claim.">
+</picture>
+
 The SDK generates the worker ID. A worker name is an optional display label, not a selector.
 `workhorse admin workers` shows the full ID and name. Read the current ID before each pause or
 resume. If a script needs one live worker with a name, stop on zero or multiple matches. Never

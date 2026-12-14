@@ -72,12 +72,14 @@ How a task operates while a worker runs it.
 | [310 Workers](310-workers.md)                           | The processes that run your tasks, and how they stop  |
 | [315 Batch handlers](315-batch-handlers.md)             | How to process many compatible tasks in one call      |
 | [320 Statistics](320-statistics.md)                     | How to count tasks without a high database load       |
+| [325 Statistics export](325-statistics-export.md)       | How to compare counts with settings in one export     |
 | [330 Retention](330-retention.md)                       | How to delete old data and keep the audit history     |
 | [335 Cold export](335-cold-export.md)                   | How to keep history longer than PostgreSQL keeps it   |
 | [340 Redrive](340-redrive.md)                           | How to run a failed task again                        |
 | [350 Production telemetry](350-production-telemetry.md) | How to send traces, logs, and metrics to your backend |
 | [355 Observability](355-observability.md)               | How to read runtime metrics and database gauges       |
 | [360 Queue health](360-queue-health.md)                 | How to read one snapshot of queue health              |
+| [365 Task details](365-task-details.md)                 | How to check a wait, an attempt, or a child task      |
 
 ## Deploying and extending
 

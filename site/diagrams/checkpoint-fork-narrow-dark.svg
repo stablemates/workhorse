@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 440" width="360" height="440" role="img" aria-labelledby="checkpoint-fork-narrow-dark-title checkpoint-fork-narrow-dark-desc">
+<title id="checkpoint-fork-narrow-dark-title">Redrive or fork after failure?</title>
+<desc id="checkpoint-fork-narrow-dark-desc">Redrive starts without checkpoints. A fork copies one verified result to a new task. Neither action changes the source or prevents repeated effects.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="360" height="440" fill="#04080e"/>
+<text x="180" y="30" fill="#f2f4f5" font-size="18" font-family="Geist" font-weight="600" text-anchor="middle">Redrive or fork after failure?</text>
+<path d="M 180,124 v 24" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<rect x="12" y="156" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="156" width="336" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="180" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Redrive the failed task</text>
+<text x="180" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">No saved result transfers</text>
+<text x="180" y="188" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Run the handler from the top</text>
+<text x="180" y="209" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">The operation can run again</text>
+<line x1="12" y1="240" x2="348" y2="240" stroke="rgba(242,244,245,0.14)"/>
+<path d="M 180,324 v 24" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="252" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="252" width="336" height="72" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<rect x="12" y="356" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="356" width="336" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="180" y="284" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Fork an eligible task</text>
+<text x="180" y="305" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Verify the input and confirm</text>
+<text x="180" y="388" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Run the handler from the top</text>
+<text x="180" y="409" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Reuse the matching checkpoint</text>
+</svg>

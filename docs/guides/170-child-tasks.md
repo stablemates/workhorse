@@ -182,7 +182,7 @@ Every set method keeps the declared names.
 - A non-empty first call creates every child and edge, then blocks the parent.
 - Replay requires the exact names, normalized requests, and mode. It returns only after every child
   reaches a terminal state.
-- A parent uses either one `runChild` child or one child set, not both.
+- With the unnamed methods, a parent uses either one `runChild` child or one child set, not both.
 - A set with other names in the activation that created or joined the set returns
   `limit_exceeded`. A changed set from another activation returns `conflict`. The stored names with
   a changed request also return `conflict` in the same activation, so the SDK can replay them under
@@ -282,6 +282,16 @@ return ctx.runChildIn("payment", "charge", "payments.charge", { orderId }, { que
 Give each join a stable name. Use `runChildrenIn` if the handler needs each outcome, including a
 failure. A later join can reuse a child name. Wait for each join before you start the next one.
 To run children together, put them in the same set.
+
+Open a completed [delivery in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.delivery).
+Compare the quotes in the result with the carrier in the booking. The parent selects the lower price.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/named-joins-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/named-joins-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/named-joins-dark.png">
+  <img src="../../site/public/diagrams/named-joins-light.png" width="800" alt="The parent compares road and rail quotes before it books a carrier. Replay reads the joins in the same order.">
+</picture>
 
 Set a handler version when you enqueue the new parent. Register that version on a core worker.
 A named join on a parent without a version fails the parent without a retry. Keep the earlier
@@ -448,10 +458,23 @@ join modes. Keep the option the same on replay. If a child also has children, se
 that must pass on the request. A failed join does not stop siblings. If a child reaches its
 deadline before delivery, it does not pass the request to its own children.
 
+Open a [canceled delivery in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.canceled-delivery).
+Compare the receipt with the shipping label. Only the label opts into cancellation. It can finish before the tick.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/child-cancellation-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/child-cancellation-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/child-cancellation-dark.png">
+  <img src="../../site/public/diagrams/child-cancellation-light.png" width="800" alt="Only the shipping label opts into cancellation with the parent. The receipt can finish normally.">
+</picture>
+
 The parent ends first. A maintenance tick delivers the request. Until then, a child can start,
 resume on a signal, or finish. An active child gets a request, not an immediate stop. A later
 outcome of the child cannot return that parent to the queue. [Cancellation](120-cancellation.md)
 explains how a cancellation request reaches a handler.
+
+If delivery fails, the request stays pending. Each failed delivery attempt marks its maintenance run as failed.
+Correct the cause so a later tick can deliver the request. A busy child or dependent delays delivery without failing the tick.
 
 <details>
 <summary>Reference: cancellation</summary>
@@ -464,6 +487,10 @@ explains how a cancellation request reaches a handler.
 
 A child's `canceled` outcome follows its edge policy: `release` for `settled`, `cancel` for
 `all_success` and for `runChild`.
+
+Check `workhorse.pending_child_cancellation` for the child ID. In `workhorse.maintenance_run`, inspect `deliveryError` in the `recover` entry of `phases`.
+The tick does not advance `last_completed_at`. The recovery error that `tick_v1` returns can be null even when delivery fails.
+The SDK writes no separate log record for delivery.
 
 More detail: [Data model: Cancellation and errors](../architecture/data-model.md#cancellation-and-errors).
 

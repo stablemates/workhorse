@@ -38,6 +38,9 @@ The manifests only refer to these keys. Do not put a credential in Git or on a c
 
 ## Run the schema Job first
 
+Before you start the Job, [check role grants and the group callback warning](/docs/compatibility#upgrade-from-13x).
+Pause affected callers until you verify their access after migration.
+
 The schema Job migrates the schema one time from the release image. Then it verifies that the
 release accepts the schema. This step occurs before a new worker or dashboard process starts.
 

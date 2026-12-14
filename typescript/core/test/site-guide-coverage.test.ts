@@ -158,6 +158,50 @@ describe("documentation site guide coverage", () => {
     }
   });
 
+  it("links the durable examples to their workflow tasks", async () => {
+    for (const [guide, types] of Object.entries({
+      "132-handler-changes": ["delivery"],
+      "135-signals": ["payment-inbox"],
+      "170-child-tasks": ["delivery", "canceled-delivery"],
+      "365-task-details": ["delivery"],
+    })) {
+      const links = await demoLinks(`docs/guides/${guide}.md`);
+      for (const type of types) {
+        expect
+          .soft(links, guide)
+          .toContain(`https://demo.workhorse.run/production/tasks?type=demo.workflow.${type}`);
+      }
+    }
+  });
+
+  it("links the fork decision to the procedure before the operator starts recovery", async () => {
+    for (const file of ["docs/guides/340-redrive.md", "site/content/docs/dead-letters.mdx"]) {
+      const source = await readFile(path.join(root, file), "utf8");
+      const decision = source
+        .split("## Choose between redrive and a checkpoint fork")[1]
+        ?.split("\n## ")[0];
+      expect.soft(decision, file).toContain("](#reuse-a-verified-result-instead-of-redrive)");
+    }
+  });
+
+  it("keeps guide diagrams and text alternatives on their mapped pages", async () => {
+    const { pages } = await readCoverage();
+    for (const [guide, page] of Object.entries(pages)) {
+      const source = await readFile(path.join(root, `docs/guides/${guide}.md`), "utf8");
+      const mdx = await readFile(path.join(root, `site/content/docs/${page}.mdx`), "utf8");
+      for (const [picture] of source.matchAll(/<picture>[\s\S]*?<\/picture>/g)) {
+        const name = /<img src="[^"\n]*\/diagrams\/([\w-]+)-light\.png"/.exec(picture)?.[1];
+        const alt = /alt="([^"]+)"/.exec(picture)?.[1];
+        expect.soft(name, guide).toBeTruthy();
+        expect.soft(alt, guide).toBeTruthy();
+        const component = [...mdx.matchAll(/<Diagram\b[^>]*\/>/g)].find(([tag]) =>
+          tag.includes(`name="${name}"`),
+        );
+        expect.soft(component?.[0], `${page}: ${name}`).toContain(`alt="${alt}"`);
+      }
+    }
+  });
+
   it("matches each site page's demo links to the guides that map to it", async () => {
     const { pages } = await readCoverage();
     const byPage = new Map<string, Set<string>>();
@@ -174,12 +218,12 @@ describe("documentation site guide coverage", () => {
 
   it("links to demo views with known task types, tags and filters", async () => {
     const sources = await Promise.all(
-      ["feature-showcase", "constants", "handlers", "budget-examples"].map((name) =>
-        readFile(path.join(root, `typescript/demo/src/${name}.ts`), "utf8"),
+      ["feature-showcase", "constants", "handlers", "budget-examples", "workflow-scenarios"].map(
+        (name) => readFile(path.join(root, `typescript/demo/src/${name}.ts`), "utf8"),
       ),
     );
     const demo = sources.join("\n");
-    const types = [...demo.matchAll(/(?:taskType:|type:|_TASK_TYPE =) "(demo\.[\w-]+)"/g)].map(
+    const types = [...demo.matchAll(/(?:taskType:|type:|_TASK_TYPE =) "(demo\.[\w.-]+)"/g)].map(
       (match) => match[1]!,
     );
     const tags = [...demo.matchAll(/tags:\s*\[([^\]]+)\]/g)].flatMap((match) =>

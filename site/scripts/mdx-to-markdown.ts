@@ -4,7 +4,7 @@ import { siteConfig } from "../lib/site.js";
 /**
  * Turns an MDX page body into the Markdown an agent reads at `/docs/<slug>.md`.
  *
- * A docs page shows its languages — TypeScript, Python, Go, Rust, and Ruby — in
+ * A docs page shows its languages in
  * a `<Tabs>` component, so the HTML hides all but one of them behind a control
  * an agent cannot click. Copying the body into the twin unchanged hands the
  * agent the raw `<Tabs>` and `<Tab>` tags instead, which its tooling reads as
@@ -86,13 +86,15 @@ function unknownComponent(line: string, page: string): void {
 }
 
 /** Turns the source of one `<Diagram name="…" alt="…" />` into a Markdown image. */
-function diagramImage(source: string, page: string): string {
+function diagramImage(source: string, page: string, links: string[]): string {
   const name = nameAttribute.exec(source)?.[1];
   const alt = altAttribute.exec(source)?.[1];
-  if (!name || alt === undefined) {
+  if (!name || !alt?.trim()) {
     throw new Error(`The docs page "${page}" has a <Diagram> with no name or no alt`);
   }
-  return `![${alt}](/diagrams/${name}-light.png)`;
+  const link = `[${alt}](${siteConfig.url}/diagrams/${name}-light.png)`;
+  links.push(link);
+  return `!${link}`;
 }
 
 /**
@@ -119,7 +121,7 @@ function comparisonMarkdown(line: string, page: string): string | undefined {
  * Markdown. Throws on any MDX component other than `Tabs`, `Tab`, `Diagram`,
  * and `ComparisonTable`, naming the component and `page`.
  */
-export function mdxToMarkdown(body: string, page: string): string {
+export function mdxToMarkdown(body: string, page: string, diagramLinks: string[] = []): string {
   const output: string[] = [];
   let items: string[] = [];
   let itemIndex = 0;
@@ -159,7 +161,7 @@ export function mdxToMarkdown(body: string, page: string): string {
     if (diagram || diagramOpen.test(line)) {
       diagram = [...(diagram ?? []), line];
       if (!line.includes("/>")) continue;
-      sink().push(diagramImage(diagram.join(" "), page));
+      sink().push(diagramImage(diagram.join(" "), page, diagramLinks));
       diagram = undefined;
       continue;
     }

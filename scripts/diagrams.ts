@@ -201,12 +201,14 @@ import {
   statisticsWindowNarrow,
 } from "./statistics-diagram.js";
 import { tasksAndState, tasksAndStateNarrow } from "./tasks-and-state-diagram.js";
+import { taskDecisions } from "./task-decisions-diagram.js";
 import { workerSlots, workerSlotsNarrow } from "./workers-diagram.js";
 import { throttleWindow, throttleWindowNarrow } from "./throttle-diagram.js";
 import { enqueueOutcomes, enqueueOutcomesNarrow } from "./transactional-enqueue-diagram.js";
 
 /** Every diagram that `pnpm diagrams:generate` writes to `site/diagrams/` and `site/public/diagrams/`. */
 export const diagrams = [
+  ...taskDecisions,
   readmeOverview,
   readmeOverviewNarrow,
   durableWaits,
