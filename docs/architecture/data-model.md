@@ -1741,6 +1741,11 @@ The columns of `task_runtime`, with their PostgreSQL types and keys:
 This table stores the semantically immutable terminal state. Completion, terminal failure, or
 cancellation deletes runtime and inserts the outcome in one transaction.
 
+`queue_name` records the queue at completion. `complete_v1` copies it from the runtime row.
+For an insert that omits it, `task_outcome_fill_queue` reads the task. The trigger updates no
+shared counters. The dashboard uses `task_outcome_state_queue_idx` on `(state, queue_name)` and
+`task_outcome_retried_idx` on `current_attempt` for attempts above 1.
+
 #### Columns
 
 | Outcome   | Semantic column                   |
@@ -1799,6 +1804,7 @@ The columns of `task_outcome`, with their PostgreSQL types and keys:
 | `result`          | `jsonb`       |             |
 | `error`           | `jsonb`       |             |
 | `finished_at`     | `timestamptz` |             |
+| `queue_name`      | `text`        |             |
 
 ### `task_query`
 
@@ -1957,7 +1963,8 @@ The name must have 1 through 200 characters. The result has one of these statuse
 | `eligible`              | The preview gives `inputFingerprint` and `confirmation`.                                                                                |
 
 The preview in migration 0135 accepts only schema 134. Migration 0136 replaces it with a
-preview that accepts only schema 135. This check prevents a new fork until a review confirms
+preview that accepts only schema 135. Migration 0137 installs the preview for schemas 136 and 137.
+This check prevents a new fork until a review confirms
 that the fork preserves the routing rules, admission rules and durable records of a new schema.
 
 Migration 0135 leaves `task.fork_history_tracked` null on existing tasks. New enqueues

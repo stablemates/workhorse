@@ -1141,6 +1141,11 @@ describe("schema migrations", () => {
       for (const row of legacyFork.rows) {
         expect(row).toEqual({ fork_history_tracked: null, status: "unsupported_history" });
       }
+      const wrongQueue = await releaseDatabase.pool.query(`
+        SELECT outcome.task_id FROM workhorse.task_outcome outcome
+        JOIN workhorse.task task ON task.id = outcome.task_id
+        WHERE outcome.queue_name IS DISTINCT FROM task.queue_name`);
+      expect(wrongQueue.rows).toEqual([]);
       // The counter migration backfills every blocked row from the edges it summarizes.
       expect(await readDependencyCounterDrift(releaseDatabase.pool)).toEqual([]);
       const counted = await releaseDatabase.pool.query<{ count: number }>(
@@ -1232,27 +1237,30 @@ describe("schema migrations", () => {
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
   });
 
-  it("keeps a checkpoint fork confirmation valid across the dashboard cursor upgrade", async () => {
-    const pool = await installBeforeFork(134);
-    const { task_id, fence_token } = await claimForForkGrant(pool, "cursor-upgrade");
-    await pool.query(
-      "SELECT workhorse.save_checkpoint_v3($1,'worker',$2,'receipt','{}',repeat('a',64))",
-      [task_id, fence_token],
-    );
-    await pool.query("SELECT workhorse.fail_v1($1,'worker',$2,'{}',-1)", [task_id, fence_token]);
-    const preview = await pool.query<{ status: string; confirmation: string }>(
-      "SELECT status, confirmation FROM workhorse.preview_checkpoint_fork_v1($1,'receipt')",
-      [task_id],
-    );
-    expect(preview.rows[0]?.status).toBe("eligible");
+  it.each([134, 135, 136])(
+    "keeps a checkpoint fork confirmation valid across dashboard upgrades from schema %i",
+    async (version) => {
+      const pool = await installBeforeFork(version);
+      const { task_id, fence_token } = await claimForForkGrant(pool, "cursor-upgrade");
+      await pool.query(
+        "SELECT workhorse.save_checkpoint_v3($1,'worker',$2,'receipt','{}',repeat('a',64))",
+        [task_id, fence_token],
+      );
+      await pool.query("SELECT workhorse.fail_v1($1,'worker',$2,'{}',-1)", [task_id, fence_token]);
+      const preview = await pool.query<{ status: string; confirmation: string }>(
+        "SELECT status, confirmation FROM workhorse.preview_checkpoint_fork_v1($1,'receipt')",
+        [task_id],
+      );
+      expect(preview.rows[0]?.status).toBe("eligible");
 
-    expect((await migrateSchema(pool)).finishedVersion).toBe(WORKHORSE_SCHEMA_VERSION);
-    const fork = await pool.query(
-      "SELECT status FROM workhorse.fork_checkpoint_v1($1,'receipt',$2,'operator','repair','retry')",
-      [task_id, preview.rows[0]!.confirmation],
-    );
-    expect(fork.rows).toEqual([{ status: "forked" }]);
-  });
+      expect((await migrateSchema(pool)).finishedVersion).toBe(WORKHORSE_SCHEMA_VERSION);
+      const fork = await pool.query(
+        "SELECT status FROM workhorse.fork_checkpoint_v1($1,'receipt',$2,'operator','repair','retry')",
+        [task_id, preview.rows[0]!.confirmation],
+      );
+      expect(fork.rows).toEqual([{ status: "forked" }]);
+    },
+  );
 
   it("requires a barrier grant for an old permit caller after the checkpoint fork upgrade", async () => {
     const pool = await installBeforeFork(133);

@@ -1958,6 +1958,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task_outcome (
   -- health counts row lag from this instant at the earliest (ADR 0122). Migration 0097 added it, so
   -- it follows updated_at and is null for a reference that went before that migration.
   held_until timestamptz,
+  queue_name text,
   CHECK (
     (state = 'succeeded' AND fence_token > 0 AND error IS NULL)
     OR (
@@ -1969,6 +1970,28 @@ CREATE TABLE IF NOT EXISTS workhorse.task_outcome (
     OR (state = 'canceled' AND error IS NOT NULL)
   )
 );
+CREATE OR REPLACE FUNCTION workhorse.fill_outcome_queue_internal_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  SELECT task.queue_name INTO STRICT NEW.queue_name
+    FROM workhorse.task task WHERE task.id = NEW.task_id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER task_outcome_fill_queue
+BEFORE INSERT ON workhorse.task_outcome
+FOR EACH ROW WHEN (NEW.queue_name IS NULL)
+EXECUTE FUNCTION workhorse.fill_outcome_queue_internal_v1();
+
+CREATE INDEX IF NOT EXISTS task_outcome_state_queue_idx
+  ON workhorse.task_outcome (state, queue_name);
+CREATE INDEX IF NOT EXISTS task_outcome_retried_idx
+  ON workhorse.task_outcome (current_attempt) WHERE current_attempt > 1;
+CREATE STATISTICS IF NOT EXISTS workhorse.task_outcome_state_queue_stats (mcv)
+  ON state, queue_name FROM workhorse.task_outcome;
 CREATE INDEX IF NOT EXISTS task_outcome_retention_idx
   ON workhorse.task_outcome (finished_at, task_id);
 -- Failed outcomes are operationally cold and never participate in dispatch. This partial index
@@ -2457,6 +2480,12 @@ CREATE TABLE IF NOT EXISTS workhorse.fast_task_outcome (
     OR (state = 'canceled' AND error IS NOT NULL AND closed_as = 'canceled')
   )
 );
+CREATE INDEX IF NOT EXISTS fast_task_outcome_state_queue_idx
+  ON workhorse.fast_task_outcome (state, queue_name);
+CREATE INDEX IF NOT EXISTS fast_task_outcome_retried_idx
+  ON workhorse.fast_task_outcome (attempt) WHERE attempt > 1;
+CREATE STATISTICS IF NOT EXISTS workhorse.fast_task_outcome_state_queue_stats (mcv)
+  ON state, queue_name FROM workhorse.fast_task_outcome;
 CREATE INDEX IF NOT EXISTS fast_task_outcome_finished_brin_idx
   ON workhorse.fast_task_outcome USING brin (finished_at);
 CREATE INDEX IF NOT EXISTS fast_task_outcome_retention_idx
@@ -18596,10 +18625,10 @@ BEGIN
   IF NOT FOUND THEN RETURN false; END IF;
 
   INSERT INTO workhorse.task_outcome(
-    task_id, state, current_attempt, fence_token, run_at, result, finished_at, updated_at,
+    task_id, queue_name, state, current_attempt, fence_token, run_at, result, finished_at, updated_at,
     history_through_at
   ) VALUES (
-    p_task_id, 'succeeded', v_runtime.current_attempt, p_fence_token, v_runtime.run_at, p_result,
+    p_task_id, v_runtime.queue_name, 'succeeded', v_runtime.current_attempt, p_fence_token, v_runtime.run_at, p_result,
     v_now, v_now, v_now
   );
   INSERT INTO workhorse.attempt_history(
@@ -26279,20 +26308,109 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.dashboard_outcome_stats_internal_v1()
+RETURNS boolean
+LANGUAGE sql STABLE
+AS $$
+  SELECT NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class relation
+     WHERE relation.oid IN ('workhorse.task_outcome'::regclass, 'workhorse.fast_task_outcome'::regclass)
+       AND pg_relation_size(relation.oid) > 0
+       AND (relation.reltuples <= 0 OR relation.relpages <= 0
+         OR pg_relation_size(relation.oid) > 1.2 * relation.relpages * current_setting('block_size')::bigint
+         OR pg_stat_get_mod_since_analyze(relation.oid) > 0.2 * relation.reltuples
+         OR NOT EXISTS (
+           SELECT FROM pg_catalog.pg_stats stats
+            WHERE stats.schemaname = 'workhorse' AND stats.tablename = relation.relname
+              AND stats.attname = 'state' AND NOT stats.inherited))
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.dashboard_outcome_estimate_internal_v1(p_state text, p_queue text)
+RETURNS bigint
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_plan jsonb;
+BEGIN
+  EXECUTE 'EXPLAIN (FORMAT JSON) SELECT 1 FROM ('
+          'SELECT state, queue_name, current_attempt FROM workhorse.task_outcome UNION ALL '
+          'SELECT state, queue_name, attempt FROM workhorse.fast_task_outcome) outcomes WHERE '
+          || CASE WHEN p_state = 'retried' THEN 'current_attempt > 1' ELSE 'state = $1' END
+          || CASE WHEN p_queue IS NULL THEN '' ELSE ' AND queue_name = $2' END
+    INTO v_plan USING p_state, p_queue;
+  RETURN (v_plan->0->'Plan'->>'Plan Rows')::bigint;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.dashboard_outcome_counts_internal_v1(p_queue text, p_has_stats boolean)
+RETURNS jsonb
+LANGUAGE plpgsql STABLE
+SET enable_seqscan = off
+SET enable_bitmapscan = off
+AS $$
+DECLARE
+  v_state text;
+  v_key text;
+  v_count bigint;
+  v_counts jsonb := '{}';
+  v_accuracy jsonb := '{}';
+BEGIN
+  FOREACH v_state IN ARRAY ARRAY['succeeded', 'failed', 'canceled', 'retried'] LOOP
+    EXIT WHEN v_state = 'retried' AND p_queue IS NOT NULL;
+    v_key := CASE WHEN p_queue IS NOT NULL THEN v_state
+                  WHEN v_state = 'succeeded' THEN 'completed'
+                  WHEN v_state = 'failed' THEN 'discarded' ELSE v_state END;
+    IF p_queue IS NOT NULL THEN
+      SELECT count(*) INTO v_count FROM (
+        (SELECT 1 FROM workhorse.task_outcome
+          WHERE state = v_state AND queue_name = p_queue LIMIT 1001)
+        UNION ALL
+        (SELECT 1 FROM workhorse.fast_task_outcome
+          WHERE state = v_state AND queue_name = p_queue LIMIT 1001)
+        LIMIT 1001
+      ) matches;
+    ELSIF v_state = 'retried' THEN
+      SELECT count(*) INTO v_count FROM (
+        (SELECT 1 FROM workhorse.task_outcome WHERE current_attempt > 1 LIMIT 1001)
+        UNION ALL
+        (SELECT 1 FROM workhorse.fast_task_outcome WHERE attempt > 1 LIMIT 1001)
+        LIMIT 1001
+      ) matches;
+    ELSE
+      SELECT count(*) INTO v_count FROM (
+        (SELECT 1 FROM workhorse.task_outcome WHERE state = v_state LIMIT 1001)
+        UNION ALL
+        (SELECT 1 FROM workhorse.fast_task_outcome WHERE state = v_state LIMIT 1001)
+        LIMIT 1001
+      ) matches;
+    END IF;
+    IF v_count = 1001 THEN
+      IF p_has_stats THEN
+        v_count := GREATEST(v_count, workhorse.dashboard_outcome_estimate_internal_v1(v_state, p_queue));
+      END IF;
+      v_accuracy := v_accuracy || jsonb_build_object(v_key,
+        CASE WHEN p_has_stats THEN 'estimate' ELSE 'lowerBound' END);
+    END IF;
+    v_counts := v_counts || jsonb_build_object(v_key, v_count);
+  END LOOP;
+  IF v_accuracy <> '{}' THEN
+    v_counts := v_counts || jsonb_build_object('countAccuracy', v_accuracy);
+  END IF;
+  RETURN v_counts;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION workhorse.dashboard_task_counts_v1(p_input jsonb)
 RETURNS jsonb
-LANGUAGE plpgsql
+LANGUAGE plpgsql STABLE
 SET jit = off
 AS $$
 DECLARE
   v_estimate bigint;
   v_live record;
-  v_state text;
-  v_plan jsonb;
-  v_completed bigint;
-  v_discarded bigint;
-  v_canceled bigint;
-  v_retried_terminal bigint;
+  v_terminal jsonb;
+  v_accuracy text;
 BEGIN
   SELECT estimate INTO v_estimate FROM workhorse.dashboard_task_estimate_v1();
   -- The estimate follows the current size of task, so a bulk insert before ANALYZE still selects
@@ -26330,9 +26448,7 @@ BEGIN
     );
   END IF;
 
-  -- task_runtime stays small by design (live tasks only), so live states are always counted
-  -- exactly; task and task_outcome grow without bound and switch to planner estimates.
-  SELECT count(*) FILTER (WHERE state = 'blocked')::integer AS blocked,
+  SELECT count(*) AS total, count(*) FILTER (WHERE state = 'blocked')::integer AS blocked,
          count(*) FILTER (WHERE state = 'scheduled' AND wait_name IS NOT NULL AND EXISTS (
            SELECT 1 FROM workhorse.dashboard_signal_wait_v1 signal_wait
             WHERE signal_wait.task_id = runtime.task_id
@@ -26347,29 +26463,19 @@ BEGIN
     INTO v_live
     FROM workhorse.dashboard_task_runtime_v1 runtime;
 
-  FOREACH v_state IN ARRAY ARRAY['succeeded', 'failed', 'canceled'] LOOP
-    EXECUTE 'EXPLAIN (FORMAT JSON) SELECT 1 '
-            'FROM workhorse.dashboard_task_outcome_v1 WHERE state=$1'
-      INTO v_plan USING v_state;
-    CASE v_state
-      WHEN 'succeeded' THEN
-        v_completed := GREATEST(0, round((v_plan->0->'Plan'->>'Plan Rows')::numeric));
-      WHEN 'failed' THEN
-        v_discarded := GREATEST(0, round((v_plan->0->'Plan'->>'Plan Rows')::numeric));
-      WHEN 'canceled' THEN
-        v_canceled := GREATEST(0, round((v_plan->0->'Plan'->>'Plan Rows')::numeric));
-    END CASE;
-  END LOOP;
-  EXECUTE 'EXPLAIN (FORMAT JSON) SELECT 1 '
-          'FROM workhorse.dashboard_task_outcome_v1 WHERE current_attempt>1'
-    INTO v_plan;
-  v_retried_terminal := GREATEST(0, round((v_plan->0->'Plan'->>'Plan Rows')::numeric));
-
-  RETURN jsonb_build_object(
-    'all', v_estimate, 'blocked', v_live.blocked, 'waiting', v_live.waiting,
-    'scheduled', v_live.scheduled, 'retried', v_live.retried + v_retried_terminal,
-    'queued', v_live.queued, 'running', v_live.running, 'completed', v_completed,
-    'discarded', v_discarded, 'canceled', v_canceled);
+  v_terminal := workhorse.dashboard_outcome_counts_internal_v1(NULL, workhorse.dashboard_outcome_stats_internal_v1());
+  v_accuracy := COALESCE(v_terminal #>> '{countAccuracy,completed}',
+                         v_terminal #>> '{countAccuracy,discarded}',
+                         v_terminal #>> '{countAccuracy,canceled}');
+  IF v_accuracy IS NOT NULL THEN
+    v_terminal := jsonb_set(v_terminal, '{countAccuracy,all}', to_jsonb(v_accuracy));
+  END IF;
+  RETURN v_terminal || jsonb_build_object(
+    'all', v_live.total + (v_terminal->>'completed')::bigint + (v_terminal->>'discarded')::bigint
+            + (v_terminal->>'canceled')::bigint,
+    'blocked', v_live.blocked, 'waiting', v_live.waiting, 'scheduled', v_live.scheduled,
+    'retried', v_live.retried + (v_terminal->>'retried')::bigint,
+    'queued', v_live.queued, 'running', v_live.running);
 END;
 $$;
 
@@ -26751,25 +26857,24 @@ $$;
 
 CREATE OR REPLACE FUNCTION workhorse.dashboard_queues_v1(p_input jsonb)
 RETURNS jsonb
-LANGUAGE plpgsql
+LANGUAGE plpgsql STABLE
 SET jit = off
 AS $$
 DECLARE
-  v_approximate boolean;
+  v_adaptive boolean;
+  v_has_stats boolean;
   v_health jsonb;
   v_queues jsonb := '[]'::jsonb;
   v_row record;
-  v_plan jsonb;
-  v_state text;
-  v_estimate bigint;
-  v_succeeded bigint;
-  v_failed bigint;
-  v_canceled bigint;
+  v_terminal jsonb;
   v_concurrency jsonb;
   v_rate_limit jsonb;
 BEGIN
-  SELECT estimate >= 50000 INTO v_approximate
+  SELECT estimate >= 50000 INTO v_adaptive
     FROM workhorse.dashboard_task_estimate_v1();
+  IF v_adaptive THEN
+    v_has_stats := workhorse.dashboard_outcome_stats_internal_v1();
+  END IF;
   v_health := COALESCE(p_input->'health', workhorse.queue_health_v1());
 
   FOR v_row IN
@@ -26799,7 +26904,7 @@ BEGIN
              count(*) FILTER (WHERE outcome.state = 'canceled')::integer AS canceled
         FROM workhorse.dashboard_task_outcome_v1 outcome
         JOIN workhorse.dashboard_task_v1 task ON task.id = outcome.task_id
-       WHERE NOT v_approximate GROUP BY task.queue_name
+       WHERE NOT v_adaptive GROUP BY task.queue_name
     )
     SELECT known.queue_name AS queue, COALESCE(control.paused, false) AS paused,
            COALESCE(control.tier, 'full') AS tier,
@@ -26817,23 +26922,11 @@ BEGIN
       LEFT JOIN terminal_counts terminal USING (queue_name)
      ORDER BY known.queue_name
   LOOP
-    v_succeeded := v_row.succeeded;
-    v_failed := v_row.failed;
-    v_canceled := v_row.canceled;
-    IF v_approximate THEN
-      FOREACH v_state IN ARRAY ARRAY['succeeded', 'failed', 'canceled'] LOOP
-        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT 1 '
-                'FROM workhorse.dashboard_task_outcome_v1 outcome '
-                'JOIN workhorse.dashboard_task_v1 task ON task.id=outcome.task_id '
-                'WHERE task.queue_name=$1 AND outcome.state=$2'
-          INTO v_plan USING v_row.queue, v_state;
-        v_estimate := GREATEST(0, round((v_plan->0->'Plan'->>'Plan Rows')::numeric));
-        CASE v_state
-          WHEN 'succeeded' THEN v_succeeded := v_estimate;
-          WHEN 'failed' THEN v_failed := v_estimate;
-          WHEN 'canceled' THEN v_canceled := v_estimate;
-        END CASE;
-      END LOOP;
+    IF v_adaptive THEN
+      v_terminal := workhorse.dashboard_outcome_counts_internal_v1(v_row.queue, v_has_stats);
+    ELSE
+      v_terminal := jsonb_build_object('succeeded', v_row.succeeded, 'failed', v_row.failed,
+                                       'canceled', v_row.canceled);
     END IF;
 
     SELECT jsonb_build_object(
@@ -26868,11 +26961,10 @@ BEGIN
       FROM jsonb_array_elements(v_health->'rate_limit_policies') policy
      WHERE policy->>'queue_name' = v_row.queue;
 
-    v_queues := v_queues || jsonb_build_array(jsonb_build_object(
+    v_queues := v_queues || jsonb_build_array(v_terminal || jsonb_build_object(
       'queue', v_row.queue, 'paused', v_row.paused, 'scheduled', v_row.scheduled,
-      'ready', v_row.ready, 'active', v_row.active, 'succeeded', v_succeeded,
-      'failed', v_failed, 'canceled', v_canceled,
-      'terminalCountsApproximate', v_approximate,
+      'ready', v_row.ready, 'active', v_row.active,
+      'terminalCountsApproximate', v_terminal ? 'countAccuracy',
       'concurrencyPolicy', v_concurrency, 'rateLimitPolicy', v_rate_limit,
       'tier', v_row.tier, 'recordAttempts', v_row.record_attempts,
       'recordClaims', v_row.record_claims));
@@ -30915,7 +31007,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF (SELECT array_agg(version) FROM workhorse.schema_version) IS DISTINCT FROM ARRAY[135] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) NOT IN (ARRAY[136], ARRAY[137]) THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31196,10 +31288,12 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (132, 'add a durable signal inbox to a task'),
   (133, 'continue a full-tier task with a new task identity'),
   (134, 'fork a failed task from one verified checkpoint'),
-  (135, 'bound the first dashboard task cursor page')
+  (135, 'bound the first dashboard task cursor page'),
+  (136, 'record the queue on full-tier task outcomes'),
+  (137, 'index and count dashboard outcomes by state and queue')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (135) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (137) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

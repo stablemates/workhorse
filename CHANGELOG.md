@@ -24,6 +24,18 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Fix dashboard counts for rare states
+
+The sidebar and Queues page no longer show failures, cancellations or retries when there are
+none. On large installations, each finished count is exact through 1,000 matches. The dashboard
+marks estimates with `~` and lower bounds with `≥`. The All tasks count does not count waiting
+or retried tasks twice. Apply migrations 0137 and 0138. If you restrict `EXECUTE`, check the three new
+[dashboard grants](docs/upgrading.md#function-grants-for-restricted-callers) before migration.
+
+`DashboardTaskCounts` can now include a `countAccuracy` object. In TypeScript, iterate over
+`dashboardTaskFilters` and read `counts[filter]` instead of treating every value as a number.
+Go callers that set dashboard count fields by position must use field names instead.
+
 ### Breaking changes: TypeScript callers and dashboard requests
 
 Four wider unions can stop TypeScript code from compiling. Update exhaustive `Record` maps and `switch` statements, then recompile:

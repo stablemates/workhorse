@@ -222,6 +222,8 @@ itself fails the task terminally, `closed_as` stays null.
 - `fast_task_outcome_retention_idx` on `(finished_at, task_id)` serves retention and cold export.
 - `fast_task_outcome_failed_finished_idx` on `(finished_at DESC, task_id DESC)`, partial on
   `state = 'failed'`, serves `list_dead_letters_v1`. Migration 0061 (schema version 60) adds it.
+- `fast_task_outcome_state_queue_idx` on `(state, queue_name)` and `fast_task_outcome_retried_idx`
+  on `attempt` for attempts above 1 serve the [dashboard counts](dashboard.md#sidebar-counts).
 
 Migration 0025 runs `ANALYZE` on both new tables, so the planner has statistics for them before the
 first dashboard read.

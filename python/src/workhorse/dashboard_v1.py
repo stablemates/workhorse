@@ -362,6 +362,12 @@ class DashboardMaintenanceRun(TypedDict, total=False):
     phases: Required[list[DashboardMaintenanceRunPhasesItem]]
 
 
+class DashboardManagedQueueRowCountAccuracy(TypedDict, total=False):
+    canceled: NotRequired[Literal["estimate", "lowerBound"]]
+    failed: NotRequired[Literal["estimate", "lowerBound"]]
+    succeeded: NotRequired[Literal["estimate", "lowerBound"]]
+
+
 class DashboardManagedQueueRow(TypedDict, total=False):
     queue: Required[str]
     paused: Required[bool]
@@ -372,6 +378,7 @@ class DashboardManagedQueueRow(TypedDict, total=False):
     failed: Required[float]
     canceled: Required[float]
     terminalCountsApproximate: Required[bool]
+    countAccuracy: NotRequired[DashboardManagedQueueRowCountAccuracy]
     concurrencyPolicy: Required[DashboardConcurrencyPolicySummary | None]
     rateLimitPolicy: Required[DashboardRateLimitPolicySummary | None]
     tier: NotRequired[Literal["fast", "full"]]
@@ -1174,7 +1181,21 @@ class DashboardSystemStorage(TypedDict, total=False):
 type DashboardSystemWindow = Literal["15m", "1h", "24h"]
 
 
+class DashboardTaskCountsCountAccuracy(TypedDict, total=False):
+    all: NotRequired[Literal["estimate", "lowerBound"]]
+    blocked: NotRequired[Literal["estimate", "lowerBound"]]
+    canceled: NotRequired[Literal["estimate", "lowerBound"]]
+    completed: NotRequired[Literal["estimate", "lowerBound"]]
+    discarded: NotRequired[Literal["estimate", "lowerBound"]]
+    queued: NotRequired[Literal["estimate", "lowerBound"]]
+    retried: NotRequired[Literal["estimate", "lowerBound"]]
+    running: NotRequired[Literal["estimate", "lowerBound"]]
+    scheduled: NotRequired[Literal["estimate", "lowerBound"]]
+    waiting: NotRequired[Literal["estimate", "lowerBound"]]
+
+
 class DashboardTaskCounts(TypedDict, total=False):
+    countAccuracy: NotRequired[DashboardTaskCountsCountAccuracy]
     all: Required[float]
     blocked: Required[float]
     canceled: Required[float]
@@ -2741,6 +2762,7 @@ __all__ = [
     "DashboardMaintenanceRunPhasesItem",
     "DashboardMaintenanceRunPhasesItemError",
     "DashboardManagedQueueRow",
+    "DashboardManagedQueueRowCountAccuracy",
     "DashboardPolicyChange",
     "DashboardQueueHealthReason",
     "DashboardQueueHealthReasonCode",
@@ -2850,6 +2872,7 @@ __all__ = [
     "DashboardSystemStorageRollup",
     "DashboardSystemWindow",
     "DashboardTaskCounts",
+    "DashboardTaskCountsCountAccuracy",
     "DashboardTaskCursor",
     "DashboardTaskDetail",
     "DashboardTaskDetailAttemptsItem",

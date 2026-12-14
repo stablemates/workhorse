@@ -4068,6 +4068,29 @@
         "terminalCountsApproximate": {
           "type": "boolean"
         },
+        "countAccuracy": {
+          "type": "object",
+          "properties": {
+            "canceled": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "failed": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "succeeded": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            }
+          }
+        },
         "concurrencyPolicy": {
           "anyOf": [
             {
@@ -7202,6 +7225,71 @@
     "DashboardTaskCounts": {
       "type": "object",
       "properties": {
+        "countAccuracy": {
+          "type": "object",
+          "properties": {
+            "all": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "blocked": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "canceled": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "completed": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "discarded": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "queued": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "retried": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "running": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "scheduled": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            },
+            "waiting": {
+              "enum": [
+                "estimate",
+                "lowerBound"
+              ]
+            }
+          }
+        },
         "all": {
           "type": "number"
         },

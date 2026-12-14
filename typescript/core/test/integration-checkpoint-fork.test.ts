@@ -1205,14 +1205,19 @@ describe("checkpoint fork", () => {
     });
   });
 
-  it("refuses an unreviewed schema even after an eligible preview", async () => {
+  it.each([
+    "UPDATE workhorse.schema_version SET version = version + 1",
+    "UPDATE workhorse.schema_version SET version = 135",
+    "DELETE FROM workhorse.schema_version",
+    "INSERT INTO workhorse.schema_version(version) VALUES (136)",
+  ])("refuses an unreviewed or ambiguous schema after an eligible preview: %s", async (change) => {
     const { id } = await sourceTask();
-    const confirmation = await confirm(id);
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("UPDATE workhorse.schema_version SET version = version + 1");
       const changed = new Admin(client);
+      const confirmation = await confirm(id, changed);
+      await client.query(change);
       expect(await changed.previewCheckpointFork(id, checkpoint)).toEqual({
         status: "unsupported_schema",
       });

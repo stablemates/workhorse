@@ -314,20 +314,25 @@ type DashboardMaintenanceRun struct {
 }
 
 type DashboardManagedQueueRow struct {
-	Queue                     string                             `json:"queue"`
-	Paused                    bool                               `json:"paused"`
-	Scheduled                 float64                            `json:"scheduled"`
-	Ready                     float64                            `json:"ready"`
-	Active                    float64                            `json:"active"`
-	Succeeded                 float64                            `json:"succeeded"`
-	Failed                    float64                            `json:"failed"`
-	Canceled                  float64                            `json:"canceled"`
-	TerminalCountsApproximate bool                               `json:"terminalCountsApproximate"`
-	ConcurrencyPolicy         *DashboardConcurrencyPolicySummary `json:"concurrencyPolicy"`
-	RateLimitPolicy           *DashboardRateLimitPolicySummary   `json:"rateLimitPolicy"`
-	Tier                      *string                            `json:"tier,omitempty"`
-	RecordAttempts            *bool                              `json:"recordAttempts,omitempty"`
-	RecordClaims              *bool                              `json:"recordClaims,omitempty"`
+	Queue                     string  `json:"queue"`
+	Paused                    bool    `json:"paused"`
+	Scheduled                 float64 `json:"scheduled"`
+	Ready                     float64 `json:"ready"`
+	Active                    float64 `json:"active"`
+	Succeeded                 float64 `json:"succeeded"`
+	Failed                    float64 `json:"failed"`
+	Canceled                  float64 `json:"canceled"`
+	TerminalCountsApproximate bool    `json:"terminalCountsApproximate"`
+	CountAccuracy             *struct {
+		Canceled  *string `json:"canceled,omitempty"`
+		Failed    *string `json:"failed,omitempty"`
+		Succeeded *string `json:"succeeded,omitempty"`
+	} `json:"countAccuracy,omitempty"`
+	ConcurrencyPolicy *DashboardConcurrencyPolicySummary `json:"concurrencyPolicy"`
+	RateLimitPolicy   *DashboardRateLimitPolicySummary   `json:"rateLimitPolicy"`
+	Tier              *string                            `json:"tier,omitempty"`
+	RecordAttempts    *bool                              `json:"recordAttempts,omitempty"`
+	RecordClaims      *bool                              `json:"recordClaims,omitempty"`
 }
 
 type DashboardPolicyChange struct {
@@ -966,6 +971,18 @@ type DashboardSystemStorage struct {
 type DashboardSystemWindow string
 
 type DashboardTaskCounts struct {
+	CountAccuracy *struct {
+		All       *string `json:"all,omitempty"`
+		Blocked   *string `json:"blocked,omitempty"`
+		Canceled  *string `json:"canceled,omitempty"`
+		Completed *string `json:"completed,omitempty"`
+		Discarded *string `json:"discarded,omitempty"`
+		Queued    *string `json:"queued,omitempty"`
+		Retried   *string `json:"retried,omitempty"`
+		Running   *string `json:"running,omitempty"`
+		Scheduled *string `json:"scheduled,omitempty"`
+		Waiting   *string `json:"waiting,omitempty"`
+	} `json:"countAccuracy,omitempty"`
 	All       float64 `json:"all"`
 	Blocked   float64 `json:"blocked"`
 	Canceled  float64 `json:"canceled"`

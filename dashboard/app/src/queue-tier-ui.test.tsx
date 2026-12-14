@@ -78,6 +78,30 @@ async function renderQueues(
   );
 }
 
+describe("queue counts", () => {
+  it("marks only the states that need a qualifier", async () => {
+    const html = await renderQueues(
+      queuesPage([
+        queueRow({
+          succeeded: 63838,
+          failed: 0,
+          canceled: 1001,
+          terminalCountsApproximate: true,
+          countAccuracy: { succeeded: "estimate", canceled: "lowerBound" },
+        }),
+      ]),
+    );
+    expect(html).toContain("~63,838");
+    expect(html).toContain("≥1,001");
+    expect(html).not.toContain("~0");
+  });
+
+  it("uses the queue flag for an older host", async () => {
+    const html = await renderQueues(queuesPage([queueRow({ terminalCountsApproximate: true })]));
+    expect(html.match(/~0/g)).toHaveLength(3);
+  });
+});
+
 describe("queue tier text", () => {
   it("names the full tier without a history line", () => {
     const tier = describeQueueTier(queueRow({ tier: "full" }));

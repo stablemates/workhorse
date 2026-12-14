@@ -2160,6 +2160,30 @@
         "queues[].concurrencyPolicy.utilizationKnown": {
           "type": "boolean"
         },
+        "queues[].countAccuracy": {
+          "type": "object"
+        },
+        "queues[].countAccuracy.canceled": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "queues[].countAccuracy.failed": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "queues[].countAccuracy.succeeded": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
         "queues[].failed": {
           "type": "number"
         },
@@ -5536,6 +5560,79 @@
         },
         "completed": {
           "type": "number"
+        },
+        "countAccuracy": {
+          "type": "object"
+        },
+        "countAccuracy.all": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.blocked": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.canceled": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.completed": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.discarded": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.queued": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.retried": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.running": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.scheduled": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
+        },
+        "countAccuracy.waiting": {
+          "type": "enum",
+          "enum": [
+            "estimate",
+            "lowerBound"
+          ]
         },
         "discarded": {
           "type": "number"

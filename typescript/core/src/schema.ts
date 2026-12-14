@@ -976,6 +976,21 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "bound the first dashboard task cursor page",
     kind: "additive",
   },
+  {
+    fromVersion: 135,
+    toVersion: 136,
+    file: "0137-record-outcome-queues.sql",
+    description: "record the queue on full-tier task outcomes",
+    kind: "additive",
+  },
+  {
+    fromVersion: 136,
+    toVersion: 137,
+    file: "0138-count-dashboard-outcomes.sql",
+    description: "index and count dashboard outcomes by state and queue",
+    kind: "additive",
+    execution: "nontransactional",
+  },
 ];
 
 /**

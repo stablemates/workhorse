@@ -123,6 +123,9 @@ The research tables are renamed to fit the glossary: `job` becomes `fast_task_ru
      `lease_expired`. It is null for a handler's own success or failure.
    - a BRIN index on `finished_at`, and a btree index on `(finished_at, task_id)` for export and
      pruning keysets
+   - since schema 137, a btree index on `(state, queue_name)` and a partial index on `attempt`
+     for attempts above 1. These indexes add work at completion. They let the dashboard confirm
+     that a queue has no failures, cancellations or retries without scanning its entire history.
 4. **The error cap.** Each `errors` entry records one closed non-final attempt:
    - `attempt`, `fence_token`, `worker_id`, `claimed_at` and `finished_at`
    - `outcome`: `retry`, `timeout` or `lease_expired`

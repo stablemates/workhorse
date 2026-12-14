@@ -154,7 +154,7 @@
       "post": {
         "operationId": "dashboard_taskCounts",
         "summary": "Count tasks per lifecycle filter",
-        "description": "Returns one count per task filter: all, queued, blocked, retried, running, waiting, canceled, completed, discarded, and scheduled. These are the numbers behind the task view's filter tabs. Takes no input.",
+        "description": "Returns one count per task filter. Since schema 137, countAccuracy lists only estimates and lower bounds. Other counts are exact. Earlier schemas do not report accuracy. Takes no input.",
         "tags": [
           "reads"
         ],
@@ -1844,7 +1844,7 @@
       "post": {
         "operationId": "dashboard_queues",
         "summary": "List queues with their policies",
-        "description": "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. canPause, canPurge, canSetTier, and canSetHistory report whether setQueuePaused, purgeQueue, setQueueTier, and setQueueHistory are available. Takes no input.",
+        "description": "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. countAccuracy lists only estimates and lower bounds. If absent, terminalCountsApproximate applies to all terminal counts. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. canPause, canPurge, canSetTier, and canSetHistory report whether setQueuePaused, purgeQueue, setQueueTier, and setQueueHistory are available. Takes no input.",
         "tags": [
           "reads"
         ],
@@ -3483,7 +3483,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 135
+                        "schemaVersion": 137
                       }
                     }
                   }
@@ -9418,6 +9418,29 @@
           "terminalCountsApproximate": {
             "type": "boolean"
           },
+          "countAccuracy": {
+            "type": "object",
+            "properties": {
+              "canceled": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "failed": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "succeeded": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              }
+            }
+          },
           "concurrencyPolicy": {
             "anyOf": [
               {
@@ -12552,6 +12575,71 @@
       "DashboardTaskCounts": {
         "type": "object",
         "properties": {
+          "countAccuracy": {
+            "type": "object",
+            "properties": {
+              "all": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "blocked": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "canceled": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "completed": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "discarded": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "queued": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "retried": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "running": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "scheduled": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              },
+              "waiting": {
+                "enum": [
+                  "estimate",
+                  "lowerBound"
+                ]
+              }
+            }
+          },
           "all": {
             "type": "number"
           },

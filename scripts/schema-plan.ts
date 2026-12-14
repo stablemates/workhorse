@@ -848,6 +848,24 @@ function renderFixture(
     },
     ...releases.map((release) => releaseScenario(plan, release)),
     {
+      id: "backfill-outcome-queue",
+      description:
+        "Migrate a finished task from schema 109. The backfill commits a batch before it builds the indexes.",
+      actions: [
+        { installRelease: "sql/releases/0109.sql" },
+        {
+          sql: `WITH task AS (
+  INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+  VALUES ('mail', 'send', '{}', 1) RETURNING id
+)
+INSERT INTO workhorse.task_outcome(task_id, state, current_attempt, fence_token, run_at)
+SELECT id, 'succeeded', 1, 1, now() FROM task`,
+        },
+        { run: "migrate", report: migrateReport(plan, 109, current, null) },
+        { sql: "SELECT queue_name FROM workhorse.task_outcome", rows: [{ queue_name: "mail" }] },
+      ],
+    },
+    {
       id: "two-migrators-race",
       description:
         "Start two migrators on the current schema with the race plan while a third session holds the advisory lock, then release it. One migrator applies a step, and the other finds that its peer applied the step. Both reach the version of the plan, and neither fails.",

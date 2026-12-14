@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 135 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 137 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 135 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 137 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0136`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0138`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 135.
+- An installed version below the baseline 6 or above the current 137.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -154,6 +154,9 @@ can then use the outcome indexes for the first page in update order. The SDK flo
 The migration adds no routing field, admission rule or durable record. It updates the
 [checkpoint fork](../decisions/0145-fork-from-one-verified-checkpoint.md) preview to accept
 only schema 135. The preview on schema 134 still accepts only schema 134.
+
+Versions 136 and 137 add [adaptive dashboard counts](dashboard.md#sidebar-counts). They do not
+raise the SDK floor. The new dashboard accepts the earlier response without `countAccuracy`.
 
 Migration 0130 adds the child [cancellation policy](data-model.md#cancellation-and-errors).
 

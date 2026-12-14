@@ -212,11 +212,19 @@ def test_each_step_query_gets_the_lock_timeout_in_place_of_the_placeholder(
     assert all(placeholder not in query for query in recording.sent)
 
 
+def versions_from_last_transactional_step() -> Iterator[int]:
+    start = next(
+        step["fromVersion"]
+        for step in reversed(PLAN["steps"])
+        if step["execution"] == "transactional"
+    )
+    return iter(range(start, PLAN["currentVersion"] + 1))
+
+
 def test_the_default_lock_timeout_is_the_default_of_the_plan(
     recording: RecordingConnection,
 ) -> None:
-    current = PLAN["currentVersion"]
-    recording.answer = answering_versions(iter([current - 1, current]))
+    recording.answer = answering_versions(versions_from_last_transactional_step())
     _runner.migrate(cast(psycopg.Connection[Any], recording), PLAN, None)
     default = PLAN["migrate"]["lockTimeout"]["defaultMs"]
     assert default == 5000
@@ -227,8 +235,7 @@ def test_a_lock_timeout_of_zero_sends_no_limit(
     monkeypatch: pytest.MonkeyPatch, recording: RecordingConnection
 ) -> None:
     # 0 is not the default: as `lockTimeoutMs: 0` of TypeScript, it sets no limit.
-    current = PLAN["currentVersion"]
-    recording.answer = answering_versions(iter([current - 1, current]))
+    recording.answer = answering_versions(versions_from_last_transactional_step())
     monkeypatch.setattr(workhorse.schema, "_check_connection", lambda _connection: None)
     migrate_schema(cast(psycopg.Connection[Any], recording), lock_timeout_ms=0)
     steps = [query for query in recording.sent if query.startswith("BEGIN")]

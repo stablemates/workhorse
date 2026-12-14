@@ -80,7 +80,7 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
   taskCounts: {
     summary: "Count tasks per lifecycle filter",
     description:
-      "Returns one count per task filter: all, queued, blocked, retried, running, waiting, canceled, completed, discarded, and scheduled. These are the numbers behind the task view's filter tabs. Takes no input.",
+      "Returns one count per task filter. Since schema 137, countAccuracy lists only estimates and lower bounds. Other counts are exact. Earlier schemas do not report accuracy. Takes no input.",
   },
   tasksCursor: {
     summary: "Browse tasks with a cursor",
@@ -121,7 +121,7 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
   queues: {
     summary: "List queues with their policies",
     description:
-      "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. canPause, canPurge, canSetTier, and canSetHistory report whether setQueuePaused, purgeQueue, setQueueTier, and setQueueHistory are available. Takes no input.",
+      "Returns every managed queue with its pause state, counts, concurrency and rate-limit policy summaries, and health reasons. countAccuracy lists only estimates and lower bounds. If absent, terminalCountsApproximate applies to all terminal counts. concurrencyPoliciesCapped and rateLimitPoliciesCapped say when a policy list was truncated. canPause, canPurge, canSetTier, and canSetHistory report whether setQueuePaused, purgeQueue, setQueueTier, and setQueueHistory are available. Takes no input.",
   },
   system: {
     summary: "Report system health for a window",
