@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from importlib import import_module
 from typing import Final, Literal, Protocol, cast
 
 import psycopg
@@ -139,10 +140,14 @@ class _NoOpSpan:
 
 try:
     from opentelemetry import context as otel_context, metrics, trace
-    from opentelemetry._logs import SeverityNumber, get_logger, get_logger_provider
     from opentelemetry.context import Context
     from opentelemetry.trace import SpanKind, StatusCode
     from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+    try:
+        from opentelemetry import logs as otel_logs
+    except ImportError:
+        otel_logs = import_module("opentelemetry._logs")
 except ModuleNotFoundError as error:
     if error.name is None or not error.name.startswith("opentelemetry"):
         raise
@@ -154,20 +159,19 @@ else:
     # at import time is safe and saves a lookup per span.
     _TRACER = trace.get_tracer(INSTRUMENTATION_NAME)
     _SEVERITY_NUMBERS = {
-        "DEBUG": SeverityNumber.DEBUG,
-        "INFO": SeverityNumber.INFO,
-        "WARN": SeverityNumber.WARN,
+        "DEBUG": otel_logs.SeverityNumber.DEBUG,
+        "INFO": otel_logs.SeverityNumber.INFO,
+        "WARN": otel_logs.SeverityNumber.WARN,
     }
 
 # The class of the object that get_logger_provider() gives when no provider is set. It is not in
 # the public API of opentelemetry-api, so a missing name falls back to a compare of the class name.
-_PROXY_LOGGER_PROVIDER_TYPE: type | None
-try:
-    from opentelemetry._logs._internal import ProxyLoggerProvider as _ProxyLoggerProvider
-except ImportError:
-    _PROXY_LOGGER_PROVIDER_TYPE = None
-else:
-    _PROXY_LOGGER_PROVIDER_TYPE = _ProxyLoggerProvider
+_PROXY_LOGGER_PROVIDER_TYPE: type | None = None
+if _OTEL_AVAILABLE:
+    with suppress(ImportError, AttributeError):
+        _PROXY_LOGGER_PROVIDER_TYPE = import_module(
+            f"{otel_logs.__name__}._internal"
+        ).ProxyLoggerProvider
 
 
 class _OtelLogger(Protocol):
@@ -284,7 +288,7 @@ def lookup_logger_provider() -> int:
     logger: _OtelLogger | None = None
     try:
         try:
-            provider = get_logger_provider()
+            provider = otel_logs.get_logger_provider()
             # The proxy is not a provider of the application. A later call can still load one, so
             # the next record looks up again.
             if not _is_proxy(provider):
@@ -293,7 +297,8 @@ def lookup_logger_provider() -> int:
                 # that the configurator or a signal handler writes then goes to standard output,
                 # and does not wait for that lock.
                 logger = cast(
-                    _OtelLogger, get_logger(INSTRUMENTATION_NAME, logger_provider=provider)
+                    _OtelLogger,
+                    otel_logs.get_logger(INSTRUMENTATION_NAME, logger_provider=provider),
                 )
         except Exception:
             # One failed load is final: each new call loads again and logs an exception.

@@ -4,7 +4,7 @@ version = "0.0.0"
 requires-python = ">=3.12"
 dependencies = [
   "stablemates-workhorse",
-  "langgraph==1.2.24",
+  "langgraph==1.2.25",
   "langgraph-checkpoint-postgres==3.2.1",
   "psycopg[binary]==3.3.9",
 ]

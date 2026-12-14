@@ -325,9 +325,9 @@ def provider_calls_back_during_load() -> None:
 
 def late_registration() -> None:
     """[late registration] set_logger_provider after the worker constructor."""
-    from opentelemetry._logs import set_logger_provider  # noqa: PLC0415
-    from opentelemetry.sdk._logs import LoggerProvider  # noqa: PLC0415
-    from opentelemetry.sdk._logs.export import (  # noqa: PLC0415
+    from opentelemetry.logs import set_logger_provider  # noqa: PLC0415
+    from opentelemetry.sdk.logs import LoggerProvider  # noqa: PLC0415
+    from opentelemetry.sdk.logs.export import (  # noqa: PLC0415
         InMemoryLogRecordExporter,
         SimpleLogRecordProcessor,
     )
@@ -389,8 +389,8 @@ def signal_during_lookup(nth: str) -> None:
 
 
 def _memory_provider(**options: Any) -> tuple[Any, Any]:
-    from opentelemetry.sdk._logs import LoggerProvider  # noqa: PLC0415
-    from opentelemetry.sdk._logs.export import (  # noqa: PLC0415
+    from opentelemetry.sdk.logs import LoggerProvider  # noqa: PLC0415
+    from opentelemetry.sdk.logs.export import (  # noqa: PLC0415
         InMemoryLogRecordExporter,
         SimpleLogRecordProcessor,
     )
@@ -412,8 +412,8 @@ def _types(exporter: Any) -> list[str]:
 def configurator_calls_back() -> None:
     """[configurator calls back] The logger configurator of the provider writes a worker record.
     The SDK holds its logger cache lock while the configurator runs."""
-    from opentelemetry._logs import set_logger_provider  # noqa: PLC0415
-    from opentelemetry.sdk._logs._internal import (  # noqa: PLC0415
+    from opentelemetry.logs import set_logger_provider  # noqa: PLC0415
+    from opentelemetry.sdk.logs._internal import (  # noqa: PLC0415
         _default_logger_configurator,
     )
 
@@ -437,7 +437,7 @@ def configurator_calls_back() -> None:
 def signal_in_logger_cache() -> None:
     """[signal in logger cache] A SIGUSR1 handler writes a worker record while the SDK holds its
     logger cache lock for the first logger of Workhorse."""
-    from opentelemetry._logs import set_logger_provider  # noqa: PLC0415
+    from opentelemetry.logs import set_logger_provider  # noqa: PLC0415
 
     signal.alarm(10)
     worker = _worker()
@@ -458,7 +458,7 @@ def signal_in_logger_cache() -> None:
 def failed_lookup_then_fork() -> None:
     """[failed lookup then fork] The lookup of the parent fails. A child of fork registers a
     provider, and its records go to that provider."""
-    from opentelemetry._logs import set_logger_provider  # noqa: PLC0415
+    from opentelemetry.logs import set_logger_provider  # noqa: PLC0415
 
     worker = _worker()
     _record(worker, "parent")
@@ -485,7 +485,7 @@ def hook_before_sdk_fork_hook() -> None:
     logger cache lock of the SDK at the fork. An at-fork child hook that runs after the hook of
     Workhorse and before the hook of the SDK writes a worker record. The record goes to the
     provider, and the child does not wait for that lock."""
-    from opentelemetry._logs import set_logger_provider  # noqa: PLC0415
+    from opentelemetry.logs import set_logger_provider  # noqa: PLC0415
 
     signal.alarm(20)
     worker = _worker()

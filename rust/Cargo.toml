@@ -85,7 +85,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 getrandom = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 deadpool-postgres = "0.14"
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 opentelemetry = { version = "0.33", optional = true, default-features = false, features = [
   "trace",
   "metrics",
@@ -107,7 +107,7 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 # and the stream of tokio-postgres-rustls does not show it. x509-cert gives the signature algorithm
 # of the server certificate for channel binding.
 tokio-rustls = { version = "0.26", optional = true, default-features = false }
-x509-cert = { version = "0.2", optional = true, default-features = false, features = ["std"] }
+x509-cert = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 rustls-native-certs = { version = "0.8", optional = true }
 # tokio-postgres decodes the query of a database URL with this crate. The schema runner reads
 # `sslmode` and `sslrootcert` of the URL with the same decoding.
