@@ -47,7 +47,7 @@ Do not put sensitive data in names. Queue settings do not describe earlier setti
 
 The server accepts connections on `127.0.0.1` only. Use a certificate that the browser trusts for this IP address.
 The server does not install certificates. Do not disable certificate checks.
-This package is not published. It does not yet include the browser extension or a live event stream.
+This package is not published. It does not include the browser extension.
 
 1. Run `pnpm --dir typescript/devtools build` from the repository root.
 2. Create a JSON file outside the checkout. On Unix, set its permissions to `0600` before you add credentials.
@@ -88,4 +88,31 @@ The extension must check the inspected tab's origin and stop on navigation. The 
 
 The server permits up to 16 grants. A session lasts at most five minutes. Renewal replaces the previous session.
 After eight hours, the grant expires. A database check failure revokes all grants.
+The `expiresAt` value is the session expiry in Unix milliseconds. The server also checks elapsed time.
+Moving the clock back cannot extend a challenge, session, stream, or grant.
 Pairing does not start recording or polling.
+
+## Monitor changes
+
+After the developer agrees to record, use `fetch` to send an authenticated `POST` to `events`.
+Use the same headers and `tabOrigin` as for `snapshot`. Read the response as Server-Sent Events (SSE).
+Each session permits one stream. A second simultaneous request returns `409`.
+
+1. Read `ready`. It identifies the epoch, sequence, mode, and sampling interval. An epoch identifies one continuous series of updates.
+2. In `snapshot` mode, use the inline `snapshot` as the starting state at sequence zero. Do not combine it with a separate HTTP snapshot.
+3. Apply each `upsert` by task ID. A `remove` means a direct read no longer found the task in scope. It does not specify why.
+4. Save the last applied `epoch` and `sequence` in memory. Ignore duplicate changes. If a sequence is missing, reconnect from the last continuous position.
+5. To reconnect, add `resume: { epoch, sequence }` to the request body. In `resume` mode, apply only the changes after that position.
+6. On `gap`, mark the break in the recording. Replace the live view with the next `snapshot` in the new epoch.
+
+The server waits one second between polls. All active sessions share a read-only transaction for each poll.
+The poll reads the newest 200 tasks, rotates through four older pages, and checks up to 200 known IDs again.
+It tracks at most 1,000 tasks. A task that leaves the page does not imply a state change.
+This is sampled state, not a history of transitions. A short fast-tier task can finish between polls.
+The server reports a window gap if new tasks fill the newest page between observations. It does not estimate missing transitions.
+
+Each session keeps at most 1,000 metadata changes for at most 60 seconds. The server checks access before replay.
+If another client continues monitoring, a disconnected session can resume for up to 60 seconds.
+When the last client leaves, polling stops and the server discards all buffers. A later resume request gets a gap and a new snapshot.
+Renewal, expiry, or revocation ends the previous stream and discards its buffer. A database check failure ends all streams.
+The server closes a stream if its output queue would exceed 2 MiB. Reconnect with the last applied position to report the gap.

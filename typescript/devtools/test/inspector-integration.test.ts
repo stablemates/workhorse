@@ -17,6 +17,7 @@ import {
 import { pageCandidates } from "../src/page.js";
 import {
   client as httpsClient,
+  events,
   extensionOrigin,
   installation,
   localTLS,
@@ -124,7 +125,7 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
         origins,
         extensionOrigin,
         disclosure: "metadata",
-        streaming: false,
+        streaming: true,
       });
       const denied = { status: 403, text: "" };
       expect(await post("capabilities", {}, { host: "127.0.0.1:1" })).toEqual(denied);
@@ -169,6 +170,137 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
       await owners([scope, other]);
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each(["disconnect", "revoke", "database"] as const)(
+    "streams scoped metadata and stops on %s",
+    async (action) => {
+      const tls = localTLS();
+      const server = await startDevTools({
+        ...tls,
+        profile,
+        extensionOrigin,
+        origins: [tabOrigin],
+        port: 0,
+        confirm: async () => true,
+      });
+      try {
+        const post = httpsClient(server.endpoint, tls.certificate);
+        expect((await post("events", { tabOrigin })).status).toBe(403);
+        const key = await installation(server.instance);
+        const prompt = JSON.parse((await post("challenge", key.challenge)).text);
+        const { token, grantId } = JSON.parse(
+          (await post("session", await key.sign(prompt.nonce))).text,
+        );
+        const headers = { authorization: `Bearer ${token}` };
+        const hidden = await queue.enqueue("charge", {}, { queue: "charges" });
+        const live = await events(server.endpoint, tls.certificate, token);
+        expect(live.response.statusCode).toBe(200);
+        expect(live.response.headers["content-type"]).toBe("text/event-stream");
+        await vi.waitFor(() => expect(live.frames).toHaveLength(2));
+        const epoch = live.frames[0]!.epoch;
+        expect(live.frames).toMatchObject([
+          { kind: "ready", coverage: "sampled", mode: "snapshot", sequence: 0 },
+          { kind: "snapshot", tasks: [], epoch, sequence: 0 },
+        ]);
+        expect((await post("events", { tabOrigin }, headers)).status).toBe(409);
+        const secret = randomUUID();
+        const id = await queue.enqueue("order", { secret }, { queue: "orders" });
+        await vi.waitFor(
+          () =>
+            expect(live.frames[2]).toMatchObject({
+              kind: "upsert",
+              epoch,
+              sequence: 1,
+              task: { id },
+            }),
+          { timeout: 6000 },
+        );
+        expect(JSON.stringify(live.frames)).not.toContain(secret);
+        expect(JSON.stringify(live.frames)).not.toContain(hidden);
+        const stop = {
+          database: async () => {
+            await owners([other]);
+            return true;
+          },
+          revoke: () => server.revoke(grantId),
+          disconnect: async () => (await post("disconnect", { tabOrigin }, headers)).status === 204,
+        };
+        expect(await stop[action]()).toBe(true);
+        await vi.waitFor(() => expect(live.response.destroyed).toBe(true), { timeout: 6000 });
+        await owners([scope, other]);
+        expect((await post("events", { tabOrigin }, headers)).status).toBe(403);
+        expect(live.frames).toHaveLength(3);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it("replays a fast task outcome only to the session that requested the cursor", async () => {
+    await new Admin(pool).setQueueTier("orders", "fast", {
+      actor: "test",
+      reason: "sampled state",
+      requestId: randomUUID(),
+    });
+    const tls = localTLS();
+    const server = await startDevTools({
+      ...tls,
+      profile,
+      extensionOrigin,
+      origins: [tabOrigin],
+      port: 0,
+      confirm: async () => true,
+    });
+    const post = httpsClient(server.endpoint, tls.certificate);
+    async function connect() {
+      const key = await installation(server.instance);
+      const prompt = JSON.parse((await post("challenge", key.challenge)).text);
+      const session = await post("session", await key.sign(prompt.nonce));
+      const { token } = JSON.parse(session.text);
+      const live = await events(server.endpoint, tls.certificate, token);
+      await vi.waitFor(() => expect(live.frames[1]?.kind).toBe("snapshot"));
+      return { ...live, token };
+    }
+    try {
+      const observer = await connect();
+      const first = await connect();
+      const epoch = String(first.frames[1]!.epoch);
+      first.response.destroy();
+      const secret = randomUUID();
+      const id = await queue.enqueue("order", { secret }, { queue: "orders" });
+      const worker = new Worker(queue, { queue: "orders" }).handle("order", () => ({ secret }));
+      expect(await worker.runOnce()).toBe(true);
+      const task = { id, state: "succeeded", queueTier: "fast", recordAttempts: false };
+      await vi.waitFor(
+        () => expect(observer.frames.at(-1)).toMatchObject({ kind: "upsert", task }),
+        { timeout: 6000 },
+      );
+      const resumed = await events(server.endpoint, tls.certificate, first.token, {
+        epoch,
+        sequence: 0,
+      });
+      await vi.waitFor(
+        () => expect(resumed.frames.at(-1)).toMatchObject({ kind: "upsert", epoch, task }),
+        { timeout: 6000 },
+      );
+      expect(resumed.frames[0]).toMatchObject({
+        kind: "ready",
+        mode: "resume",
+        epoch,
+        sequence: 0,
+      });
+      expect(resumed.frames.map((frame) => frame.sequence)).toEqual(
+        resumed.frames.map((_, index) => index),
+      );
+      expect(JSON.stringify(resumed.frames)).not.toContain(secret);
+      server.revokeAll();
+      await vi.waitFor(() =>
+        expect([observer.response.destroyed, resumed.response.destroyed]).toEqual([true, true]),
+      );
     } finally {
       await server.close();
     }

@@ -4,8 +4,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:https";
 import { z } from "zod";
 import { createAccess, type Pairing } from "./access.js";
-import { createTaskInspector } from "./inspector.js";
+import { inspectionReader } from "./inspector.js";
 import { parseProfile, type InspectionProfile } from "./profile.js";
+import { createStreams, eventSink, streamRequest } from "./streams.js";
 
 const host = "127.0.0.1";
 const localOrigin = z
@@ -71,8 +72,9 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
     queues,
   };
   const server = localServer(certificate, privateKey);
-  const inspector = createTaskInspector(profile);
-  const access = createAccess(scope, confirm, () => read(inspector.check));
+  const inspector = inspectionReader(profile);
+  const streams = createStreams(inspector.sample, () => access.revokeAll());
+  const access = createAccess(scope, confirm, () => read(inspector.check), streams.end);
   let authority: string;
   let closing: Promise<void> | undefined;
 
@@ -102,7 +104,7 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
     const data = await body(request);
     if (closing || disconnected.signal.aborted) return denied();
     if (url === "/devtools/v1/capabilities") {
-      return send(response, 200, { ...scope, disclosure: "metadata", streaming: false });
+      return send(response, 200, { ...scope, disclosure: "metadata", streaming: true });
     }
     if (url === "/devtools/v1/challenge" || url === "/devtools/v1/session") {
       const result = url.endsWith("/challenge")
@@ -110,10 +112,30 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
         : await access.issue(data, disconnected.signal);
       return result ? send(response, 200, result) : denied();
     }
-    const { tabOrigin } = z.strictObject({ tabOrigin: z.string() }).parse(data);
+    const stream = url === "/devtools/v1/events" ? streamRequest.parse(data) : undefined;
+    const { tabOrigin } = stream ?? z.strictObject({ tabOrigin: z.string() }).parse(data);
     const authorize = () => access.authorize(headers.authorization, tabOrigin);
     const grant = authorize();
     if (!grant) return denied();
+    if (stream) {
+      await read(inspector.check);
+      if (disconnected.signal.aborted || authorize() !== grant) return denied();
+      const detach = streams.subscribe(
+        grant,
+        access.sessionDeadline(grant),
+        eventSink(response),
+        stream.resume,
+      );
+      if (!detach) return send(response, 409);
+      response.once("close", detach);
+      response.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        Connection: "close",
+      });
+      return;
+    }
     if (url === "/devtools/v1/disconnect") {
       access.revoke(grant);
       return send(response, 204);
