@@ -125,7 +125,11 @@ if (requestedTarget === "--core") {
 } else {
   await buildPackage(core.location);
   if (!development) await buildPackage(dashboardContract.location);
-  await buildPackages([dashboardServer.location, ...adapters.map((entry) => entry.location)]);
+  await buildPackages([
+    dashboardServer.location,
+    "typescript/devtools",
+    ...adapters.map((entry) => entry.location),
+  ]);
   await buildDashboardApplication();
   await buildPackages(compatibilityFacades.map((entry) => entry.location));
   await copyDashboardApplication();

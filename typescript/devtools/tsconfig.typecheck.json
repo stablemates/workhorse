@@ -1,0 +1,13 @@
+{
+  "extends": ["./tsconfig.json", "../../tsconfig.typecheck-base.json"],
+  "compilerOptions": {
+    "outDir": "../../.build/typecheck/devtools",
+    "rootDir": "../..",
+    "tsBuildInfoFile": "../../.build/typecheck/devtools.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"],
+  "references": [
+    { "path": "../core/tsconfig.source.json" },
+    { "path": "../core/tsconfig.typecheck.json" }
+  ]
+}

@@ -155,6 +155,7 @@ COPY typescript/dashboard-contract/package.json typescript/dashboard-contract/
 COPY typescript/dashboard-server/package.json typescript/dashboard-server/
 COPY typescript/dashboard/package.json typescript/dashboard/
 COPY typescript/demo/package.json typescript/demo/
+COPY typescript/devtools/package.json typescript/devtools/
 COPY typescript/drizzle/package.json typescript/drizzle/
 COPY typescript/kysely/package.json typescript/kysely/
 COPY typescript/knex/package.json typescript/knex/
