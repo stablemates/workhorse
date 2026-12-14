@@ -1,0 +1,13 @@
+{
+  "extends": ["../../tsconfig.json", "../../tsconfig.typecheck-base.json"],
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["chrome", "node"],
+    "outDir": "../../.build/typecheck/devtools-extension",
+    "tsBuildInfoFile": "../../.build/typecheck/devtools-extension.tsbuildinfo"
+  },
+  "include": ["entrypoints/**/*", "src/**/*", "test/**/*", "wxt.config.ts"]
+}

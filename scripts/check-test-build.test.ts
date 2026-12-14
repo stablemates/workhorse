@@ -61,6 +61,7 @@ describe("test build prerequisite", () => {
     "typescript/devtools/dist/index.js",
     "typescript/devtools/dist/cli.js",
     "typescript/devtools/dist/index.d.ts",
+    "typescript/devtools-extension/dist/chrome-mv3/manifest.json",
   ])("names the build command when %s is missing", async (output) => {
     const root = await makeBuiltFixture();
     await rm(path.join(root, output));

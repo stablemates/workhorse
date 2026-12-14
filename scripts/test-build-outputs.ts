@@ -17,6 +17,7 @@ export const requiredTestBuildOutputs = [
   "typescript/devtools/dist/index.js",
   "typescript/devtools/dist/cli.js",
   "typescript/devtools/dist/index.d.ts",
+  "typescript/devtools-extension/dist/chrome-mv3/manifest.json",
   "typescript/drizzle/dist/index.js",
   "typescript/kysely/dist/index.js",
   "typescript/prisma/dist/index.js",

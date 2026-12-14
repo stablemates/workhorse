@@ -1,0 +1,224 @@
+import { z } from "zod";
+
+export const hostAccess = "https://127.0.0.1/*";
+
+export function endpoint(value: string) {
+  const url = new URL(value);
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== "127.0.0.1" ||
+    url.port === "0" ||
+    (value !== url.origin && value !== `${url.origin}/`)
+  )
+    throw new Error();
+  return url.origin;
+}
+
+const origin = z
+  .string()
+  .max(512)
+  .refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return (
+      url.origin === value &&
+      ["http:", "https:"].includes(url.protocol) &&
+      url.port !== "0" &&
+      (["127.0.0.1", "[::1]"].includes(url.hostname) ||
+        /^(?:[a-z0-9-]+\.)*localhost$/.test(url.hostname))
+    );
+  });
+const name = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u);
+const capabilities = z.strictObject({
+  instance: z.uuid(),
+  extensionOrigin: z.string(),
+  origins: z.array(origin).min(1).max(32),
+  application: name,
+  workspace: name,
+  queues: z.array(name).min(1).max(64),
+  disclosure: z.literal("metadata"),
+  streaming: z.literal(true),
+});
+const secret = z.string().regex(/^[\w-]{43}$/);
+const challenge = z.strictObject({ nonce: secret, code: z.string().regex(/^\d{6}$/) });
+const session = z.strictObject({
+  grantId: z.uuid(),
+  token: secret,
+  instance: z.uuid(),
+  expiresAt: z.int().positive(),
+});
+const date = z.iso.datetime({ precision: 6 });
+const task = z.strictObject({
+  id: z.uuid(),
+  queue: name,
+  type: z.string().max(1024),
+  state: z.string().max(64),
+  attempt: z.int().nonnegative(),
+  createdAt: date,
+  updatedAt: date,
+  finishedAt: date.nullable(),
+  queueTier: z.enum(["full", "fast"]),
+  recordAttempts: z.boolean(),
+  recordClaims: z.boolean(),
+});
+const page = z.strictObject({
+  tasks: z.array(task).max(200),
+  next: z.strictObject({ id: z.uuid(), createdAt: date }).nullable(),
+});
+
+export type Scope = z.infer<typeof capabilities>;
+export type Snapshot = z.infer<typeof page>;
+
+function encode(bytes: ArrayBuffer) {
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+async function json(response: Response): Promise<unknown> {
+  if (
+    response.status !== 200 ||
+    response.headers.get("content-type") !== "application/json" ||
+    !response.body
+  ) {
+    await response.body?.cancel();
+    throw new Error();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      size += value.byteLength;
+      if (size > 2_097_152) throw new Error();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
+export async function inspect(
+  address: string,
+  tabOrigin: string,
+  extensionOrigin: string,
+  signal: AbortSignal,
+) {
+  const base = endpoint(address);
+  origin.parse(tabOrigin);
+  function post(path: string, data: unknown, token?: string, requestSignal = signal) {
+    requestSignal.throwIfAborted();
+    return fetch(`${base}/devtools/v1/${path}`, {
+      method: "POST",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(data),
+      signal: AbortSignal.any([
+        requestSignal,
+        AbortSignal.timeout(path === "session" ? 65_000 : 10_000),
+      ]),
+    });
+  }
+  const describe = async (requestSignal = signal) =>
+    capabilities.parse(await json(await post("capabilities", {}, undefined, requestSignal)));
+  const scope = await describe();
+  if (scope.extensionOrigin !== extensionOrigin || !scope.origins.includes(tabOrigin))
+    throw new Error();
+  const { instance } = scope;
+  let current: z.infer<typeof session> | undefined;
+
+  async function verifyScope(requestSignal = signal) {
+    if (JSON.stringify(await describe(requestSignal)) !== JSON.stringify(scope)) throw new Error();
+  }
+
+  async function issue(
+    key: CryptoKeyPair,
+    requestSignal: AbortSignal,
+    grantId?: string,
+    show?: (code: string) => void,
+  ) {
+    await verifyScope(requestSignal);
+    const publicKey = encode(await crypto.subtle.exportKey("raw", key.publicKey));
+    const { nonce, code } = challenge.parse(
+      await json(
+        await post(
+          "challenge",
+          { instance, tabOrigin, publicKey, grantId },
+          undefined,
+          requestSignal,
+        ),
+      ),
+    );
+    requestSignal.throwIfAborted();
+    show?.(code);
+    const message = JSON.stringify([
+      "devtools/v1",
+      instance,
+      extensionOrigin,
+      tabOrigin,
+      publicKey,
+      grantId ?? null,
+      nonce,
+    ]);
+    const signature = encode(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        key.privateKey,
+        new TextEncoder().encode(message),
+      ),
+    );
+    const issued = session.parse(
+      await json(await post("session", { nonce, signature }, undefined, requestSignal)),
+    );
+    requestSignal.throwIfAborted();
+    if (
+      issued.instance !== instance ||
+      (grantId && issued.grantId !== grantId) ||
+      issued.expiresAt <= Date.now()
+    )
+      throw new Error();
+    return issued;
+  }
+
+  async function connect(key: CryptoKeyPair, show: (code: string) => void) {
+    current = await issue(key, signal, undefined, show);
+  }
+
+  async function snapshot(key: CryptoKeyPair) {
+    if (!current) throw new Error();
+    if (current.expiresAt <= Date.now() + 5000) current = await issue(key, signal, current.grantId);
+    else await verifyScope();
+    signal.throwIfAborted();
+    const result = page.parse(await json(await post("snapshot", { tabOrigin }, current.token)));
+    if (result.tasks.some((row) => !scope.queues.includes(row.queue))) throw new Error();
+    return { result, expiresAt: current.expiresAt };
+  }
+
+  async function disconnect(key: CryptoKeyPair | undefined) {
+    const previous = current;
+    current = undefined;
+    if (!previous) return;
+    const timeout = AbortSignal.timeout(3000);
+    let token = previous.token;
+    if (key && previous.expiresAt <= Date.now() + 5000)
+      token = (await issue(key, timeout, previous.grantId)).token;
+    else await verifyScope(timeout);
+    await post("disconnect", { tabOrigin }, token, timeout);
+  }
+
+  return { scope, tabOrigin, connect, snapshot, disconnect };
+}

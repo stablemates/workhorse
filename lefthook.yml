@@ -61,6 +61,9 @@ pre-commit:
                 - name: check DevTools types
                   glob: "typescript/devtools/**"
                   run: mise exec -- pnpm --filter @stablemates/workhorse-devtools typecheck
+                - name: check DevTools extension types
+                  glob: "typescript/devtools-extension/**"
+                  run: mise exec -- pnpm --filter @stablemates/workhorse-devtools-extension typecheck
                 - name: check drizzle types
                   glob: "typescript/drizzle/**"
                   run: mise exec -- pnpm --filter @stablemates/workhorse-drizzle typecheck
