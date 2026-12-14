@@ -15,6 +15,7 @@ export const requiredTestBuildOutputs = [
   "typescript/dashboard-server/dist/app/index.html",
   "typescript/dashboard-server/dist/app/login.html",
   "typescript/devtools/dist/index.js",
+  "typescript/devtools/dist/cli.js",
   "typescript/devtools/dist/index.d.ts",
   "typescript/drizzle/dist/index.js",
   "typescript/kysely/dist/index.js",

@@ -1,6 +1,6 @@
-# Workhorse DevTools: local task reader
+# Workhorse DevTools: local inspection
 
-This private workspace package reads task metadata for one local application. It does not start a server or a browser extension.
+This private workspace package reads task metadata for one local application. You can use it directly or start an HTTPS server.
 Importing the package does not open a connection. The reader does not use the dashboard host or the application's connection pool.
 
 ## Prepare a development database
@@ -42,3 +42,50 @@ Each read checks the database identity, role, queue owners, schema, and protocol
 Reset `workhorse.devtools_id` on the database to stop subsequent reads.
 The reader returns identifiers, task types, queue names, state, attempt numbers, times, and current queue settings only.
 Do not put sensitive data in names. Queue settings do not describe earlier settings or prove that a task has history.
+
+## Start the server
+
+The server accepts connections on `127.0.0.1` only. Use a certificate that the browser trusts for this IP address.
+The server does not install certificates. Do not disable certificate checks.
+This package is not published. It does not yet include the browser extension or a live event stream.
+
+1. Run `pnpm --dir typescript/devtools build` from the repository root.
+2. Create a JSON file outside the checkout. On Unix, set its permissions to `0600` before you add credentials.
+3. Set these fields in the file:
+
+| Field                       | Value                                                                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `profile`                   | The `InspectionProfile` object from the database procedure.                                                                   |
+| `certificate`, `privateKey` | PEM strings for the certificate chain and its private key. Keep both in the private file.                                     |
+| `port`                      | A local port number. Use `0` to let the system select a port.                                                                 |
+| `extensionOrigin`           | `chrome-extension://` and the exact extension ID from Chromium. Do not add a final slash.                                     |
+| `origins`                   | Exact HTTP or HTTPS origins for the application. For example, use `["https://shop.localhost:8443", "http://127.0.0.1:3000"]`. |
+
+4. In a Unix terminal, run `node typescript/devtools/dist/cli.js /path/to/profile.json`.
+5. Select the endpoint that the terminal shows. Check the instance, application, workspace, queues, and origins before you approve access.
+6. Enter the six digits from the extension in the terminal. Do not enter them in the inspected page.
+7. To revoke all grants and stop the server, press Ctrl+C.
+
+For embedded use, call `await startDevTools({ ...settings, confirm })` with the same fields.
+Use a trusted interface outside the inspected page for `confirm(pairing)`.
+Check the scope and `pairing.code`. Return a promise that resolves to `true` only after approval.
+Cancel the prompt when `pairing.signal` aborts. Never log the code, configuration, or session credentials.
+The handle exposes `endpoint`, `instance`, `revoke(grantId)`, `revokeAll()`, and `close()`. Await `close()` at shutdown.
+
+## Connect a development client
+
+Use `POST` requests under `/devtools/v1/` with the exact extension origin. Set `Content-Type` to `application/json` without parameters. Do not follow redirects.
+The extension must check the inspected tab's origin and stop on navigation. The server cannot observe the tab itself.
+
+1. Send `{}` to `capabilities`. Check the scope and the random server instance. Each restart requires a new approval.
+2. Generate a nonextractable P-256 signing key for the installation. Send `instance`, `tabOrigin`, and `publicKey` to `challenge`.
+   Use the uncompressed public point in unpadded base64url. For renewal, include the previous `grantId`.
+3. For a new grant, show the returned `code` to the developer. The challenge expires after 60 seconds.
+4. Sign the UTF-8 bytes of `JSON.stringify(["devtools/v1", instance, extensionOrigin, tabOrigin, publicKey, grantId ?? null, nonce])` with ECDSA and SHA-256.
+   Send `nonce` and `signature` to `session`. Encode the 64-byte Web Crypto signature in unpadded base64url.
+5. Keep the returned `token` in memory only. Send it as a bearer token in `Authorization` with `{ "tabOrigin": "<exact origin>" }` as the body.
+   Use `snapshot` for the newest 200 tasks, `tasks/<uuid>` for one task, and `disconnect` to revoke the grant.
+
+The server permits up to 16 grants. A session lasts at most five minutes. Renewal replaces the previous session.
+After eight hours, the grant expires. A database check failure revokes all grants.
+Pairing does not start recording or polling.

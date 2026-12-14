@@ -1,6 +1,9 @@
 {
   "name": "@stablemates/workhorse-devtools",
   "private": true,
+  "bin": {
+    "workhorse-devtools": "./dist/cli.js"
+  },
   "type": "module",
   "exports": {
     ".": {
