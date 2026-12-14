@@ -100,7 +100,7 @@ public final class Queue {
   /**
    * A queue on {@code connections}.
    *
-   * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.12, or
+   * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.15, or
    *     reports a version that the SDK cannot read
    */
   public Queue(ConnectionSource connections, QueueOptions options) {

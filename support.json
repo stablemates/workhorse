@@ -71,7 +71,7 @@
       "minimum": "10.0.3"
     },
     "pgjdbc": {
-      "minimum": "42.7.12"
+      "minimum": "42.7.15"
     },
     "postgres": {
       "endOfLife": {

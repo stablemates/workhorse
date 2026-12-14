@@ -64,7 +64,7 @@ public final class Admin {
    * An admin on {@code connections} that writes its log records to {@code GlobalOpenTelemetry} when
    * the OpenTelemetry API is on the class path, as a {@link Queue} with the default options does.
    *
-   * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.12, or
+   * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.15, or
    *     reports a version that the SDK cannot read
    */
   public Admin(ConnectionSource connections) {
@@ -74,7 +74,7 @@ public final class Admin {
   /**
    * An admin on {@code connections} that writes its log records to {@code telemetry}.
    *
-   * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.12, or
+   * @throws IllegalStateException if the PgJDBC driver on the class path is older than 42.7.15, or
    *     reports a version that the SDK cannot read
    */
   public Admin(ConnectionSource connections, WorkhorseTelemetry telemetry) {
