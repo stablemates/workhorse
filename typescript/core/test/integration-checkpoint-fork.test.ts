@@ -48,8 +48,8 @@ async function sourceTask(cost?: number) {
   return { id, saved };
 }
 
-async function confirm(id: string) {
-  const preview = await admin.previewCheckpointFork(id, checkpoint);
+async function confirm(id: string, operator = admin) {
+  const preview = await operator.previewCheckpointFork(id, checkpoint);
   expect(preview).toMatchObject({ status: "eligible", inputFingerprint });
   if (preview.status !== "eligible") throw new Error(preview.status);
   return preview.confirmation;
@@ -432,6 +432,83 @@ describe("checkpoint fork", () => {
       expect((await pool.query("SELECT id FROM workhorse.task")).rows).toEqual([{ id }]);
     },
   );
+
+  it("forks and replays with only the documented operator grants", async () => {
+    await configure(5);
+    const { id } = await sourceTask(3);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { superuser } = (
+        await client.query<{ superuser: boolean }>(
+          "SELECT rolsuper AS superuser FROM pg_roles WHERE rolname = current_user",
+        )
+      ).rows[0]!;
+      const role = superuser ? `fork_operator_${randomUUID().replaceAll("-", "")}` : "CURRENT_USER";
+      if (superuser) {
+        await client.query(`CREATE ROLE ${role} NOLOGIN`);
+        await client.query(`GRANT USAGE ON SCHEMA workhorse TO ${role}`);
+      } else {
+        await client.query("REVOKE ALL ON ALL TABLES IN SCHEMA workhorse FROM CURRENT_USER");
+        await client.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA workhorse FROM CURRENT_USER");
+      }
+      await client.query(`
+        GRANT SELECT ON workhorse.task, workhorse.task_outcome, workhorse.task_checkpoint_fork,
+          workhorse.task_checkpoint, workhorse.task_fork_barrier, workhorse.task_wait,
+          workhorse.task_runtime, workhorse.task_signal_wait, workhorse.task_human_wait,
+          workhorse.task_child, workhorse.pending_child_cancellation, workhorse.task_signal_inbox,
+          workhorse.task_continuation, workhorse.task_permit_suspension, workhorse.queue_control,
+          workhorse.schema_version, workhorse.protocol_version, workhorse.budget,
+          workhorse.attempt_history TO ${role};
+        GRANT UPDATE (id) ON workhorse.task TO ${role};
+        GRANT UPDATE (task_id) ON workhorse.task_outcome TO ${role};
+        GRANT INSERT ON workhorse.task_checkpoint_fork, workhorse.task, workhorse.task_runtime,
+          workhorse.task_checkpoint, workhorse.task_event TO ${role};
+        GRANT USAGE ON SEQUENCE workhorse.ready_sequence_seq TO ${role};
+        GRANT INSERT, UPDATE, SELECT (task_id, queue_name, task_type) ON workhorse.task_query TO ${role}`);
+      if (superuser) await client.query(`SET LOCAL ROLE ${role}`);
+      const operator = new Admin(client);
+      const confirmation = await confirm(id, operator);
+      const fork = () => operator.forkFromCheckpoint(id, checkpoint, confirmation, audit);
+      for (const privilege of [
+        "SELECT (queue_name, task_type)",
+        "SELECT (task_id)",
+        "SELECT (queue_name)",
+        "SELECT (task_type)",
+        "INSERT",
+        "UPDATE",
+      ]) {
+        await client.query("SAVEPOINT missing_grant");
+        if (superuser) await client.query("RESET ROLE");
+        await client.query(`REVOKE ${privilege} ON workhorse.task_query FROM ${role}`);
+        if (superuser) await client.query(`SET LOCAL ROLE ${role}`);
+        expect(await confirm(id, operator)).toBe(confirmation);
+        await expect(fork()).rejects.toMatchObject({
+          code: "42501",
+          message: expect.stringMatching(/\btask_query\b/),
+          where: expect.stringContaining("project_task_query_v1"),
+        });
+        await client.query("ROLLBACK TO missing_grant");
+        expect((await client.query("SELECT id FROM workhorse.task")).rows).toEqual([{ id }]);
+        expect(await operator.getCheckpointForkLineage(id)).toBeNull();
+      }
+      const { rows } = await client.query(`SELECT has_column_privilege(
+        'workhorse.task_query', 'created_at', 'SELECT') AS can_read`);
+      expect(rows).toEqual([{ can_read: false }]);
+      const result = await fork();
+      if (result.status !== "forked") throw new Error(result.status);
+      expect(await fork()).toEqual({ ...result, status: "replayed" });
+      const lineage = await operator.getCheckpointForkLineage(id);
+      expect(lineage).toMatchObject({ sourceTaskId: id, targetTaskId: result.targetTaskId });
+      expect(await operator.getCheckpointForkLineage(result.targetTaskId)).toEqual(lineage);
+    } finally {
+      try {
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+    }
+  });
 
   it("previews in a read-only transaction and preserves source evidence and attribution", async () => {
     const { id, saved } = await sourceTask();
