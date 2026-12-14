@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 352" width="960" height="352" role="img" aria-labelledby="rate-limits-shared-cooldown-dark-title rate-limits-shared-cooldown-dark-desc">
+<title id="rate-limits-shared-cooldown-dark-title">Two queues share a cooldown</title>
+<desc id="rate-limits-shared-cooldown-dark-desc">After a simulated HTTP 429, refill starts at 45 seconds. One queue can claim at 60 seconds and the other at 75 seconds.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="960" height="352" fill="#04080e"/>
+<text x="480" y="34" fill="#f2f4f5" font-size="22" font-family="Geist" font-weight="600" text-anchor="middle">Two queues share one cooldown</text>
+<text x="480" y="58" fill="#ced1d4" font-size="16" font-family="Geist" font-weight="400" text-anchor="middle">Demo: a simulated HTTP 429 starts the cooldown at 0 s.</text>
+<text x="60" y="98" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">0 s</text>
+<text x="564" y="98" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">45 s</text>
+<text x="732" y="98" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">60 s</text>
+<text x="900" y="98" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">75 s</text>
+<rect x="60" y="112" width="502" height="48" rx="6" fill="#04080e"/>
+<rect x="60" y="112" width="502" height="48" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="311" y="140" fill="#f2f4f5" font-size="17" font-weight="600" font-family="Geist" text-anchor="middle">No refill</text>
+<rect x="566" y="112" width="164" height="48" rx="6" fill="#04080e"/>
+<rect x="566" y="112" width="164" height="48" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="648" y="140" fill="#f2f4f5" font-size="17" font-weight="600" font-family="Geist" text-anchor="middle">Refill</text>
+<rect x="734" y="112" width="164" height="48" rx="6" fill="#04080e"/>
+<rect x="734" y="112" width="164" height="48" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="816" y="140" fill="#f2f4f5" font-size="17" font-weight="600" font-family="Geist" text-anchor="middle">Refill</text>
+<text x="260" y="198" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">45 s</text>
+<text x="320" y="198" fill="#f2f4f5" font-size="17" font-family="Geist" font-weight="400" text-anchor="start">cooldownUntil: refill starts from zero.</text>
+<text x="260" y="238" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">60 s</text>
+<text x="320" y="238" fill="#f2f4f5" font-size="17" font-family="Geist" font-weight="400" text-anchor="start">One queue spends the first token.</text>
+<text x="260" y="278" fill="#f2f4f5" font-size="17" font-family="Geist Mono" font-weight="400" text-anchor="middle">75 s</text>
+<text x="320" y="278" fill="#f2f4f5" font-size="17" font-family="Geist" font-weight="400" text-anchor="start">The other queue spends the next token.</text>
+<line x1="60" y1="300" x2="900" y2="300" stroke="rgba(242,244,245,0.14)"/>
+<text x="480" y="330" fill="#ced1d4" font-size="17" font-family="Geist" font-weight="400" text-anchor="middle">Earliest claims. Either queue can go first.</text>
+</svg>

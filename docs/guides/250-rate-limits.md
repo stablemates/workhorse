@@ -77,6 +77,13 @@ In the [claim spacing demo](https://demo.workhorse.run/production/tasks?tags=cla
 The three newest tasks can come from different runs. In **Task history**, compare the **Claimed**
 times. The demo sets a minimum gap of 15 seconds. The timestamps alone do not explain a delay.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-claim-spacing-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/rate-limits-claim-spacing-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-claim-spacing-dark.png">
+  <img src="../../site/public/diagrams/rate-limits-claim-spacing-light.png" width="960" alt="With one token every 15 seconds, the earliest claims for three ready tasks are at 0, 15 and 30 seconds.">
+</picture>
+
 <details>
 <summary>Reference: bucket fields, refill, and consumption</summary>
 
@@ -388,6 +395,13 @@ open both imports from one completed run. Match `run` in **Input**. Compare `con
 `budgetCost` with the **Claimed** times in **Task history**. The smaller import needs two tokens.
 The larger import needs all four, even if three are available.
 
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-weighted-cost-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/rate-limits-weighted-cost-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-weighted-cost-dark.png">
+  <img src="../../site/public/diagrams/rate-limits-weighted-cost-light.png" width="960" alt="The smaller import spends two tokens. The larger import waits for all four tokens and spends none while it waits.">
+</picture>
+
 If the key has room and a task waits for refill, cheaper tasks for that budget wait for the
 rest of that claim. A task whose key has no room does not hold up the budget. Workhorse does
 not guarantee fairness across keys or queues. Another queue can use each refill and leave an
@@ -432,6 +446,13 @@ open a successful `demo.paginated-inventory` task. Each new page needs a permit.
 **Waiting for permit** shows the time from **Permit pending** to **Permit check due**.
 **Execution since final claim** excludes that wait. The handler reuses the pages in
 **Interim results** without another charge.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-dark.png">
+  <img src="../../site/public/diagrams/rate-limits-checkpoint-permit-light.png" width="960" alt="In this run, one attempt reads three pages across three claims. Each permit wait frees the worker slot. The handler reuses saved pages at no cost.">
+</picture>
 
 <details>
 <summary>Reference: charges for checkpoint operations</summary>
@@ -540,6 +561,13 @@ open a successful `demo.provider-429` task. In **Outcome**, find `cooldownUntil`
 task IDs in `taskIds`. Open those tasks on the two queues. Compare their **Claimed** times in
 **Task history** with `cooldownUntil`. Refill starts at that time, not before. Both tasks need
 tokens from the same empty bucket.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-shared-cooldown-narrow-dark.png">
+  <source media="(max-width: 600px)" srcset="../../site/public/diagrams/rate-limits-shared-cooldown-narrow-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-shared-cooldown-dark.png">
+  <img src="../../site/public/diagrams/rate-limits-shared-cooldown-light.png" width="960" alt="After a simulated HTTP 429, refill starts at 45 seconds. One queue can claim at 60 seconds and the other at 75 seconds.">
+</picture>
 
 Read `Retry-After` with your HTTP client. Convert whole seconds to milliseconds. For an HTTP date,
 subtract the current UTC time and round a positive difference up to whole milliseconds. Skip a

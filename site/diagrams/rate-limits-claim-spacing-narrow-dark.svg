@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 324" width="400" height="324" role="img" aria-labelledby="rate-limits-claim-spacing-narrow-dark-title rate-limits-claim-spacing-narrow-dark-desc">
+<title id="rate-limits-claim-spacing-narrow-dark-title">Minimum time between claims</title>
+<desc id="rate-limits-claim-spacing-narrow-dark-desc">With a full bucket and three ready tasks, the earliest claims are at 0, 15 and 30 seconds.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="400" height="324" fill="#04080e"/>
+<text x="200" y="34" fill="#f2f4f5" font-size="18" font-family="Geist" font-weight="600" text-anchor="middle">Three catalog tasks, one token at a time</text>
+<text x="200" y="58" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Demo: the first claim uses the only token at 0 s.</text>
+<text x="130" y="94" fill="#ced1d4" font-size="14" font-family="Geist Mono" font-weight="400" text-anchor="middle">0 s</text>
+<line x1="20" y1="106" x2="380" y2="106" stroke="rgba(242,244,245,0.14)"/>
+<text x="20" y="139" fill="#f2f4f5" font-size="14" font-family="Geist" font-weight="600" text-anchor="start">Task 1</text>
+<rect x="92" y="116" width="76" height="36" rx="6" fill="#04080e"/>
+<rect x="92" y="116" width="76" height="36" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="130" y="138" fill="#f2f4f5" font-size="14" font-weight="600" font-family="Geist" text-anchor="middle">Claim</text>
+<text x="238" y="94" fill="#ced1d4" font-size="14" font-family="Geist Mono" font-weight="400" text-anchor="middle">15 s</text>
+<line x1="20" y1="166" x2="380" y2="166" stroke="rgba(242,244,245,0.14)"/>
+<text x="20" y="199" fill="#f2f4f5" font-size="14" font-family="Geist" font-weight="600" text-anchor="start">Task 2</text>
+<path d="M 130,194 H 200" fill="none" stroke="#ced1d4" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-dark)"/>
+<text x="165" y="186" fill="#ced1d4" font-size="13" font-family="Geist" font-weight="400" text-anchor="middle">Wait 15 s</text>
+<rect x="200" y="176" width="76" height="36" rx="6" fill="#04080e"/>
+<rect x="200" y="176" width="76" height="36" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="238" y="198" fill="#f2f4f5" font-size="14" font-weight="600" font-family="Geist" text-anchor="middle">Claim</text>
+<text x="346" y="94" fill="#ced1d4" font-size="14" font-family="Geist Mono" font-weight="400" text-anchor="middle">30 s</text>
+<line x1="20" y1="226" x2="380" y2="226" stroke="rgba(242,244,245,0.14)"/>
+<text x="20" y="259" fill="#f2f4f5" font-size="14" font-family="Geist" font-weight="600" text-anchor="start">Task 3</text>
+<path d="M 130,254 H 308" fill="none" stroke="#ced1d4" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-dark)"/>
+<text x="219" y="246" fill="#ced1d4" font-size="13" font-family="Geist" font-weight="400" text-anchor="middle">Wait 30 s</text>
+<rect x="308" y="236" width="76" height="36" rx="6" fill="#04080e"/>
+<rect x="308" y="236" width="76" height="36" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="346" y="258" fill="#f2f4f5" font-size="14" font-weight="600" font-family="Geist" text-anchor="middle">Claim</text>
+<text x="200" y="302" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Earliest claim times, not handler start times</text>
+</svg>
