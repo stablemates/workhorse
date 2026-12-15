@@ -27,7 +27,11 @@ function RequestControls({
     return (
       <div className="tools links">
         <strong role="status">
-          {links.status === "starting" ? "Checking integration…" : "Linking requests"}
+          {links.status === "starting"
+            ? "Checking integration…"
+            : links.actions
+              ? "Linking requests with actions"
+              : "Linking requests"}
         </strong>
         <span>
           {origin} · {links.pending} pending
@@ -37,14 +41,16 @@ function RequestControls({
     );
   return (
     <div className="tools links">
-      <button onClick={api.link}>
+      <button onClick={() => api.link()}>
         {links?.status === "stopped" ? "Start new links" : "Link requests"}
       </button>
+      <button onClick={() => api.link(true)}>Link with actions</button>
       <span>
         {links?.status === "missing" && <strong>Install the browser integration first. </strong>}
         {links?.status === "stopped" && "Linking stopped. Starting again replaces saved links. "}
         Share temporary IDs with the app for supported requests to {origin}, even with this panel
-        hidden. No URLs or request bodies.
+        hidden. With actions, the app also identifies clicks, submissions and keyboard commands. No
+        key values, URLs or request bodies.
       </span>
     </div>
   );
@@ -146,6 +152,12 @@ function Tasks({
             </span>
           </div>
           <p>This tab shows verified links only. A missing link does not rule out a task.</p>
+          {links.actions && (
+            <p>
+              The app supplies action labels. The server confirms request outcomes, not user
+              actions.
+            </p>
+          )}
         </>
       )}
       <div className="tools">
@@ -173,7 +185,9 @@ function Tasks({
             <tr>
               {[
                 "Task",
-                ...(showLinks ? ["Tab enqueue outcome"] : []),
+                ...(showLinks
+                  ? [links.actions ? "App action → request → outcome" : "Tab enqueue outcome"]
+                  : []),
                 "Queue",
                 "State",
                 "Attempt",
@@ -190,7 +204,18 @@ function Tasks({
               <tr key={task.id}>
                 <td>{task.type}</td>
                 {showLinks && (
-                  <td>{[...(links.outcomes.get(task.id) ?? [])].join(", ") || "Not linked"}</td>
+                  <td>
+                    {links.actions
+                      ? (links.actions.get(task.id)?.map(({ action, outcome }, index) => (
+                          <div key={index}>
+                            {action
+                              ? `${action.type} ${action.action} → request ${action.request}`
+                              : "Unknown action"}{" "}
+                            → {outcome}
+                          </div>
+                        )) ?? "Not linked")
+                      : [...(links.outcomes.get(task.id) ?? [])].join(", ") || "Not linked"}
+                  </td>
                 )}
                 <td>{task.queue}</td>
                 <td>{task.state}</td>

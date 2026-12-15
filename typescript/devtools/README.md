@@ -184,3 +184,25 @@ If the helper has no ID, it sends the original request without waiting. It never
 
 The page exposes `workhorseRequestLinksV1` for the DevTools handoff. Only use this integration with a trusted local application.
 Page scripts can see or copy IDs. An ID cannot read tasks, but a dishonest page or adapter can misattribute a request.
+
+### Identify the action for a request
+
+To give the panel more context, call `fromEvent` in an application event handler. Pass the native event before the handler returns.
+Use the returned `fetch` for the requests that belong to that action, including after an `await`.
+
+```ts
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const action = links.fromEvent(event);
+  await action.fetch(new Request("/orders", { method: "POST", redirect: "error" }));
+});
+```
+
+Select **Link with actions** in DevTools to enable this option. **Link requests** alone does not collect action labels.
+Use `click`, `submit` or a `keydown` for a specific keyboard command. Do not instrument text entry or all key presses.
+The helper installs no listeners. It checks that the browser trusts the event and is dispatching it.
+This does not prove that a person initiated the action. For example, a script can call `requestSubmit()`.
+Page scripts can also change the handoff. Treat action labels as application information, not evidence of user activity.
+
+An action can label its first eight calls in ten seconds. A missed call still counts. After either limit, a lost lease or a new capture,
+the wrapper works like `links.fetch` without an action label. The helper never adds action data to the HTTP request.

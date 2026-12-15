@@ -45,7 +45,7 @@ About every five minutes, session renewal causes a gap. The new snapshot replace
 If the server refuses access or recovery fails, the panel clears the recording and disconnects.
 
 Filters do not limit collection. The JSON file contains the matching rows, the gap count, the sampling indicator and the task limit flag.
-An export from **This tab** also marks request coverage as partial. It omits request IDs and enqueue outcomes.
+An export from **This tab** also marks request coverage as partial. Exports omit request IDs, enqueue outcomes and actions.
 The file includes task IDs, types and queue names. Check these fields before you share the file.
 The file does not include the filter, connection settings, credentials, or payloads.
 Clearing, navigating, disconnecting or reaching the paused session deadline cancels a pending export. The extension cannot remove an existing download.
@@ -55,17 +55,24 @@ Clearing, navigating, disconnecting or reaching the paused session deadline canc
 Use a trusted local application. Configure the [application adapter and browser helper](../devtools/README.md#link-requests-to-committed-tasks) first.
 The server shows the option only if it has an adapter key. The page and the adapter must preserve the correct request ID.
 
-1. Start a task recording. Check the exact origin next to **Link requests**. Select that button to share temporary IDs with the page.
+1. Start a task recording. Check the exact origin. Select **Link requests** to share temporary IDs with the page. Select **Link with actions** instead to also receive action labels from the app.
 2. Send requests through the browser helper. Only requests to the same origin that reject redirects can receive an ID.
 3. Select **This tab** for sampled tasks with a matching ID and an authorized report. Select **All tasks** to see the full sample.
 4. Select **Stop and clear links** to discard the links without stopping the task recording.
 
-Only `accepted` identifies a new task. A replay or replacement can link an existing task. The table shows distinct outcomes, not the number of requests.
+Only `accepted` identifies a new task. A replay or replacement can link an existing task. **Link requests** shows distinct outcomes, not the number of requests.
 Task metadata comes from the approved queues. Links do not add tasks to the sample. Missing links do not prove that a request created no tasks.
-The extension does not read the network log, URLs of application requests, request bodies, cookies, clicks or key presses.
+The extension does not read the network log, URLs of application requests, request bodies or cookies.
 It exchanges IDs with the helper in the inspected document. It checks only IDs that it issued and the helper consumed.
 
+With [action labels](../devtools/README.md#identify-the-action-for-a-request), `submit 2 → request 1 → accepted` means that the app linked the first call of its second numbered action to a new task.
+The helper numbers actions when they first use an ID, not when the events occur. Request numbers count calls for that action, not replies.
+The app supplies the event type (`click`, `submit` or `keydown`). The server confirms request outcomes, not user actions.
+**Unknown action** means that a request has a match but no confirmed report with an action label. The panel does not guess from timing.
+The helper does not read key values, text or targets. It sends no event times. Action labels stay in memory and never go to the server.
+
 The helper holds up to four IDs for 20 seconds. Without contact from DevTools, it stops adding IDs after three seconds.
+If linking continues without a restart, the helper reports IDs and labels it already used. It discards unused IDs.
 The extension checks up to eight pending IDs each second. It tracks up to 48 issued IDs for 60 seconds and keeps matches for the last 64 linked requests.
 Slow reports, bursts of requests and the last 65 seconds of a session can limit coverage. The extension does not issue new IDs during that interval.
 Pause, stream recovery and session renewal stop linking. They keep verified matches. Select **Start new links** to replace them and give consent again.
