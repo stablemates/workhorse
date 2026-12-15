@@ -72,10 +72,9 @@ function expectNoMarker(output: string): void {
  * The fixed sentence for an unreachable server, with any system error code. The code depends on
  * the platform, so the pattern does not name one.
  */
-function unreachable(where: string): RegExp {
-  return new RegExp(
-    `^Error: Could not reach PostgreSQL \\(E[A-Z0-9_]+\\)\\. ${where.replaceAll(/[$.]/g, "\\$&")}\\n$`,
-  );
+function expectUnreachable(output: string, where: string): void {
+  const match = /^Error: Could not reach PostgreSQL \(E[A-Z0-9_]+\)\. (.*)\n$/.exec(output);
+  expect(match?.[1]).toBe(where);
 }
 
 const CURSOR_SENTENCE = '--cursor must be the "nextCursor" object that an earlier page printed';
@@ -371,9 +370,7 @@ describe("database URLs that the driver cannot use", () => {
     const result = runCli([...group, "--database-url", longSocket]);
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toMatch(
-      unreachable("The database URL came from the --database-url option."),
-    );
+    expectUnreachable(result.stderr, "The database URL came from the --database-url option.");
     expectNoMarker(result.stderr);
   });
 
@@ -381,9 +378,7 @@ describe("database URLs that the driver cannot use", () => {
     const result = runCli(["health", "--json"], { WORKHORSE_DATABASE_URL: longSocket });
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toMatch(
-      unreachable("The database URL came from $WORKHORSE_DATABASE_URL."),
-    );
+    expectUnreachable(result.stderr, "The database URL came from $WORKHORSE_DATABASE_URL.");
     expectNoMarker(result.stderr);
   });
 
