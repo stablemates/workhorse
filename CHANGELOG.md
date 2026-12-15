@@ -22,7 +22,12 @@ The 0.x releases were a public beta, and any 0.x minor release could change beha
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
-## Unreleased
+## 1.4.1 — 2026-12-15
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v134**, Node.js **22** or newer, and PostgreSQL **15** or newer.
 
 ### Limit activity chart reads
 
@@ -30,6 +35,10 @@ The dashboard can time out when the activity chart covers many tasks or the data
 Run `workhorse schema migrate` to apply migration 0139 (schema 138). The chart now matches outcomes
 to recent attempts and task types in the selected period. It still finds older rows when necessary.
 The SDK still requires schema 134 and SQL protocol 5.
+
+Before migration, [check the grants for custom dashboard roles](docs/upgrading.md#upgrade-from-140-to-141).
+The Go module did not ship at 1.4.0. Version 1.4.1 includes those changes.
+If you upgrade the Go module from 1.3.x, also follow the 1.4.0 upgrade steps below.
 
 ## 1.4.0 — 2026-12-14
 

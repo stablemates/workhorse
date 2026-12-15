@@ -3,14 +3,22 @@
 `stablemates-workhorse` gem versions and release notes live here. The gem carries the version the
 other SDKs carry, because every tag names one release of all of them.
 
-## Unreleased
+## 1.4.1 — 2026-12-15
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v134**, Ruby **3.3** or newer, and PostgreSQL **15** or newer.
 
 ### Limit activity chart reads
 
 The dashboard can time out when the activity chart covers many tasks or the database keeps a long history.
-Run `workhorse schema migrate` to apply migration 0139 (schema 138). The chart now matches outcomes
+Run `npx --package @stablemates/workhorse@1.4.1 workhorse schema migrate` to apply migration 0139 (schema 138).
+The chart now matches outcomes
 to recent attempts and task types in the selected period. It still finds older rows when necessary.
 The SDK still requires schema 134 and SQL protocol 5.
+
+Before migration, [check the grants for custom dashboard roles](../docs/upgrading.md#upgrade-from-140-to-141).
 
 ## 1.4.0 — 2026-12-14
 

@@ -6240,7 +6240,7 @@ const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
 const WORKHORSE_SCHEMA_VERSION = 138;
 
-const WORKHORSE_VERSION = "1.4.0";
+const WORKHORSE_VERSION = "1.4.1";
 
 class WaitConflictError extends WorkhorseError {
   readonly taskId: string;
