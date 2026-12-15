@@ -7,6 +7,23 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.4.0 to 1.4.1
+
+Run `workhorse schema migrate` before you deploy the dashboard. The command applies migration 0139 and leaves the schema at version 138.
+This change does not raise the floor, so it stays 134. SQL protocol 5 does not change.
+
+| Migration                                  | Schema | Change                                                     |
+| ------------------------------------------ | ------ | ---------------------------------------------------------- |
+| `0139-bound-dashboard-worker-activity.sql` | 138    | Change how the activity chart reads outcomes and attempts. |
+
+The migration replaces two functions. It keeps their `EXECUTE` grants and does not rewrite task history.
+If your dashboard role can read only the dashboard views, grant it `SELECT` on `workhorse.task_outcome`,
+`workhorse.fast_task_outcome`, and `workhorse.attempt_history` before you migrate.
+The documented read-only role already has these permissions.
+
+**Only for upgrades from 1.3.x:** Read the [1.4.0 upgrade steps](#upgrade-from-13x-to-140) first.
+Prepare the grants for migration 0135 before you migrate. Migration 0138 updates existing outcomes in batches.
+
 ## Upgrade from 1.3.x to 1.4.0
 
 Before migration, [check grants for restricted callers](#function-grants-for-restricted-callers).

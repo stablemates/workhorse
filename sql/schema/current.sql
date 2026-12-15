@@ -25791,55 +25791,95 @@ $query$, '__task_scope__', v_scope), '__scope_from__', v_scope_from);
 END;
 $$;
 
--- The generic JSON input makes PostgreSQL underestimate the rows that reach the activity group.
 -- Prefer the spill-capable hash aggregate over a disk sort of every matching task.
 CREATE OR REPLACE FUNCTION workhorse.dashboard_activity_v1(p_input jsonb)
 RETURNS jsonb
-LANGUAGE sql
+LANGUAGE plpgsql
 SET jit = off
 SET enable_sort = off
+SET plan_cache_mode = force_custom_plan
 AS $$
-  WITH parameters AS (
-    SELECT clock_timestamp() AS captured_at,
-           COALESCE(NULLIF(p_input->>'filter', ''), 'all') AS filter,
-           COALESCE(NULLIF(p_input->>'period', ''), '1h') AS period,
-           COALESCE(NULLIF(p_input->>'groupBy', ''), 'task') AS group_by,
-           COALESCE(ARRAY(
-             SELECT jsonb_array_elements_text(
-               CASE WHEN jsonb_typeof(p_input->'tags') = 'array'
-                    THEN p_input->'tags' ELSE '[]'::jsonb END
-             )
-           ), ARRAY[]::text[]) AS tags,
+DECLARE
+  v_captured_at timestamptz := clock_timestamp();
+  v_period text := COALESCE(NULLIF(p_input->>'period', ''), '1h');
+  v_group_by text := COALESCE(NULLIF(p_input->>'groupBy', ''), 'task');
+  v_filter text := COALESCE(NULLIF(p_input->>'filter', ''), 'all');
+  v_needs_worker boolean := v_group_by = 'worker' OR NULLIF(p_input->>'worker', '') IS NOT NULL;
+  v_start timestamptz := v_captured_at - make_interval(secs => CASE v_period
+    WHEN '15m' THEN 900 WHEN '1h' THEN 3600 WHEN '6h' THEN 21600
+    WHEN '24h' THEN 86400 WHEN '7d' THEN 604800 END);
+  v_tags text[] := ARRAY(
+    SELECT jsonb_array_elements_text(
+      CASE WHEN jsonb_typeof(p_input->'tags') = 'array'
+           THEN p_input->'tags' ELSE '[]'::jsonb END
+    )
+  );
+  v_result jsonb;
+BEGIN
+  WITH windowed AS NOT MATERIALIZED (
+    SELECT v_captured_at AS captured_at,
+           v_filter AS filter,
+           v_period AS period,
+           v_group_by AS group_by,
+           v_tags AS tags,
            NULLIF(p_input->>'queue', '') AS queue_filter,
-           NULLIF(p_input->>'worker', '') AS worker_filter
-  ), windowed AS (
-    SELECT parameters.*,
-           CASE period
-             WHEN '15m' THEN 900 WHEN '1h' THEN 3600 WHEN '6h' THEN 21600
-             WHEN '24h' THEN 86400 WHEN '7d' THEN 604800
-           END AS window_seconds,
-           CASE period
+           NULLIF(p_input->>'worker', '') AS worker_filter,
+           CASE v_period
              WHEN '15m' THEN 30 WHEN '1h' THEN 120 WHEN '6h' THEN 600
              WHEN '24h' THEN 3600 WHEN '7d' THEN 21600
            END AS bucket_seconds
-      FROM parameters
+  ), full_outcomes AS NOT MATERIALIZED (
+    SELECT outcome.task_id, outcome.state, outcome.current_attempt, outcome.updated_at,
+           COALESCE(outcome.queue_name, (
+             SELECT identity.queue_name FROM workhorse.dashboard_task_v1 identity
+              WHERE identity.id = outcome.task_id
+           )) AS queue_name,
+           COALESCE(routing.task_type, (
+             SELECT identity.task_type FROM workhorse.dashboard_task_v1 identity
+              WHERE identity.id = outcome.task_id
+           )) AS task_type
+      FROM workhorse.task_outcome outcome
+      LEFT JOIN workhorse.dashboard_task_query_v1 routing
+        ON routing.task_id = outcome.task_id AND routing.created_at >= v_start
+     WHERE outcome.updated_at >= v_start
+       AND v_filter NOT IN ('blocked', 'waiting', 'scheduled', 'queued', 'running')
   ), candidate AS (
     SELECT runtime.task_id, runtime.state, runtime.current_attempt AS attempt,
-           runtime.updated_at, runtime.wait_name, runtime.worker_id
-      FROM workhorse.dashboard_task_runtime_v1 runtime CROSS JOIN windowed
-     WHERE runtime.updated_at >= windowed.captured_at
-                                 - make_interval(secs => windowed.window_seconds)
+           runtime.updated_at, runtime.wait_name, runtime.worker_id, runtime.queue_name,
+           (SELECT identity.task_type FROM workhorse.dashboard_task_v1 identity
+             WHERE identity.id = runtime.task_id) AS task_type
+      FROM workhorse.dashboard_task_runtime_v1 runtime
+     WHERE runtime.updated_at >= v_start
     UNION ALL
-    SELECT outcome.task_id, outcome.state, outcome.current_attempt AS attempt,
-           outcome.updated_at, NULL::text AS wait_name, NULL::text AS worker_id
-      FROM workhorse.dashboard_task_outcome_v1 outcome CROSS JOIN windowed
-     WHERE outcome.updated_at >= windowed.captured_at
-                                 - make_interval(secs => windowed.window_seconds)
-  ), filtered_candidates AS NOT MATERIALIZED (
+    SELECT fast.task_id, fast.state, fast.attempt, fast.finished_at, NULL::text,
+           fast.worker_id, fast.queue_name, fast.task_type
+      FROM workhorse.fast_task_outcome fast
+     WHERE fast.finished_at >= v_start
+    UNION ALL
+    SELECT outcome.task_id, outcome.state, outcome.current_attempt, outcome.updated_at,
+           NULL::text, NULL::text, outcome.queue_name, outcome.task_type
+      FROM full_outcomes outcome
+     WHERE NOT v_needs_worker
+    UNION ALL
+    (SELECT DISTINCT ON (outcome.updated_at, outcome.task_id)
+            outcome.task_id, outcome.state, outcome.current_attempt, outcome.updated_at,
+            NULL::text, history.worker_id, outcome.queue_name, NULL::text
+       FROM full_outcomes outcome
+       LEFT JOIN workhorse.attempt_history history
+         ON history.occurred_at = outcome.updated_at AND history.occurred_at >= v_start
+        AND history.task_id = outcome.task_id AND history.attempt = outcome.current_attempt
+      WHERE v_needs_worker
+      ORDER BY outcome.updated_at, outcome.task_id)
+  ), filtered_tasks AS NOT MATERIALIZED (
     SELECT candidate.*
       FROM candidate
       CROSS JOIN windowed
-     WHERE CASE windowed.filter
+     WHERE (windowed.queue_filter IS NULL OR candidate.queue_name = windowed.queue_filter)
+       AND (cardinality(windowed.tags) = 0 OR EXISTS (
+         SELECT 1 FROM workhorse.dashboard_task_v1 identity
+          WHERE identity.id = candidate.task_id AND identity.tags && windowed.tags
+       ))
+       AND CASE windowed.filter
        WHEN 'blocked' THEN candidate.state = 'blocked'
        WHEN 'waiting' THEN candidate.state = 'scheduled' AND candidate.wait_name IS NOT NULL
          AND EXISTS (
@@ -25858,29 +25898,6 @@ AS $$
        WHEN 'canceled' THEN candidate.state = 'canceled'
        ELSE true
      END
-  ), filtered_tasks AS NOT MATERIALIZED (
-    SELECT filtered_candidates.*, NULL::text AS queue_name, NULL::text AS task_type
-      FROM filtered_candidates CROSS JOIN windowed
-     WHERE windowed.group_by NOT IN ('queue', 'task')
-       AND cardinality(windowed.tags) = 0
-       AND windowed.queue_filter IS NULL
-    UNION ALL
-    SELECT filtered_candidates.*, task.queue_name, task.task_type
-      FROM filtered_candidates
-      CROSS JOIN windowed
-      JOIN workhorse.dashboard_task_v1 task ON task.id = filtered_candidates.task_id
-     WHERE (windowed.group_by IN ('queue', 'task')
-            OR cardinality(windowed.tags) > 0
-            OR windowed.queue_filter IS NOT NULL)
-       AND (cardinality(windowed.tags) = 0 OR task.tags && windowed.tags)
-       AND (windowed.queue_filter IS NULL OR task.queue_name = windowed.queue_filter)
-  ), attempt_workers AS NOT MATERIALIZED (
-    -- One immutable history row records each closed attempt, so this key resolves at most one
-    -- worker without a per-task lookup across every partition.
-    SELECT history.task_id, history.attempt, history.worker_id
-      FROM workhorse.dashboard_attempt_history_v1 history
-      CROSS JOIN windowed
-     WHERE windowed.group_by = 'worker' OR windowed.worker_filter IS NOT NULL
   ), worker_candidates AS NOT MATERIALIZED (
     SELECT filtered_tasks.*,
            CASE WHEN filtered_tasks.state IN ('succeeded', 'failed', 'canceled')
@@ -25888,7 +25905,7 @@ AS $$
       FROM filtered_tasks CROSS JOIN windowed
      WHERE windowed.group_by = 'worker' OR windowed.worker_filter IS NOT NULL
   ), worker_tasks AS NOT MATERIALIZED (
-    SELECT candidate.updated_at, candidate.queue_name, candidate.task_type, candidate.state,
+    SELECT candidate.task_id, candidate.updated_at, candidate.queue_name, candidate.state,
            COALESCE(candidate.worker_id,
              CASE WHEN candidate.wait_name IS NOT NULL THEN (
                SELECT permit.worker_id FROM workhorse.dashboard_checkpoint_permit_v1 permit
@@ -25898,16 +25915,13 @@ AS $$
                SELECT wait.worker_id FROM workhorse.dashboard_task_wait_v1 wait
                 WHERE wait.task_id = candidate.task_id AND wait.wait_name = candidate.wait_name
              ) END,
-             attempt_workers.worker_id,
-             CASE WHEN candidate.last_attempt > 1 THEN (
-               SELECT older.worker_id
-                 FROM workhorse.dashboard_attempt_history_v1 older
-                WHERE older.task_id = candidate.task_id AND older.attempt < candidate.last_attempt
-                ORDER BY older.attempt DESC LIMIT 1
+             CASE WHEN candidate.last_attempt > 0 THEN (
+               SELECT history.worker_id
+                 FROM workhorse.dashboard_attempt_history_v1 history
+                WHERE history.task_id = candidate.task_id AND history.attempt <= candidate.last_attempt
+                ORDER BY history.attempt DESC LIMIT 1
              ) END, 'unassigned') AS worker_id
       FROM worker_candidates candidate
-      LEFT JOIN attempt_workers ON attempt_workers.task_id = candidate.task_id
-                               AND attempt_workers.attempt = candidate.last_attempt
   ), grouped_activity AS (
     SELECT date_bin(make_interval(secs => windowed.bucket_seconds), filtered_tasks.updated_at,
                     timestamp '2000-01-01' AT TIME ZONE 'UTC') AS bucket_start,
@@ -25918,14 +25932,17 @@ AS $$
            END AS group_key,
            count(*)::integer AS count
       FROM filtered_tasks CROSS JOIN windowed
-     WHERE windowed.group_by <> 'worker' AND windowed.worker_filter IS NULL
+     WHERE NOT v_needs_worker
      GROUP BY 1, 2
     UNION ALL
     SELECT date_bin(make_interval(secs => windowed.bucket_seconds), worker_tasks.updated_at,
                     timestamp '2000-01-01' AT TIME ZONE 'UTC') AS bucket_start,
            CASE windowed.group_by
              WHEN 'queue' THEN worker_tasks.queue_name
-             WHEN 'task' THEN worker_tasks.task_type
+             WHEN 'task' THEN (
+               SELECT identity.task_type FROM workhorse.dashboard_task_v1 identity
+                WHERE identity.id = worker_tasks.task_id
+             )
              WHEN 'status' THEN worker_tasks.state
              WHEN 'worker' THEN worker_tasks.worker_id
            END AS group_key,
@@ -25936,7 +25953,7 @@ AS $$
   ), buckets AS (
     SELECT generate_series(
              date_bin(make_interval(secs => windowed.bucket_seconds),
-                      windowed.captured_at - make_interval(secs => windowed.window_seconds),
+                      v_start,
                       timestamp '2000-01-01' AT TIME ZONE 'UTC')
                + make_interval(secs => windowed.bucket_seconds),
              date_bin(make_interval(secs => windowed.bucket_seconds), windowed.captured_at,
@@ -25967,7 +25984,10 @@ AS $$
                ORDER BY bucket_start)
         FROM activity_buckets
     ), '[]'::jsonb))
+    INTO v_result
     FROM windowed;
+  RETURN v_result;
+END;
 $$;
 
 
@@ -31007,7 +31027,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) NOT IN (ARRAY[136], ARRAY[137]) THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[138] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31290,10 +31310,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (134, 'fork a failed task from one verified checkpoint'),
   (135, 'bound the first dashboard task cursor page'),
   (136, 'record the queue on full-tier task outcomes'),
-  (137, 'index and count dashboard outcomes by state and queue')
+  (137, 'index and count dashboard outcomes by state and queue'),
+  (138, 'bound the dashboard activity lookup by task and attempt')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (137) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (138) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

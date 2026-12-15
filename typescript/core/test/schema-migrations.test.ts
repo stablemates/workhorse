@@ -1238,7 +1238,7 @@ describe("schema migrations", () => {
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
   });
 
-  it.each([134, 135, 136])(
+  it.each([134, 135, 136, 137])(
     "keeps a checkpoint fork confirmation valid across dashboard upgrades from schema %i",
     async (version) => {
       const pool = await installBeforeFork(version);

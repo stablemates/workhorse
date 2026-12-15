@@ -305,6 +305,12 @@ release ships ordered migrations, and a migration inside a major line only adds.
 installation runs cold export, stop the exporters during that upgrade. [Export history before retention deletes
 it](/docs/maintenance#export-history-before-retention-deletes-it) gives the procedure.
 
+### Upgrade from 1.4.0 to 1.4.1
+
+Run `workhorse schema migrate` before you deploy the dashboard. Migration 0139 installs schema 138.
+It limits the worker lookup to tasks in the activity chart. The SDK floor stays at 134.
+If you start from 1.3.x, check the grants below before you migrate.
+
 ### Upgrade from 1.3.x
 
 For 1.4.0 only, the compatibility exceptions cover four wider TypeScript unions and new required members,
@@ -359,7 +365,7 @@ Callers that add group members or enqueue callbacks also need `SELECT (id)` on `
 Even a 1.3.x process can finish a group without its callback. Look for `callback_failed` with code `42501`.
 A later grant does not retry the callback. Check whether the work is still necessary before you enqueue a replacement.
 
-Existing tasks do not gain fork tracking. Schemas 134 through 137 permit a new fork only when the installed preview supports the schema version.
+Existing tasks do not gain fork tracking. Schemas 134 through 138 permit a new fork only when the installed preview supports the schema version.
 
 ### Use the dashboard with a different release
 

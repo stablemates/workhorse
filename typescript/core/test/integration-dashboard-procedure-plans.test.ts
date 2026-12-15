@@ -1,8 +1,22 @@
+import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDatabaseTestHarness } from "./support/db.js";
 
 const database = createDatabaseTestHarness(import.meta.url);
 const seededTasks = 500;
+const maxPlannerBoundaryReads = 8;
+
+async function rowsRead(client: PoolClient, table: string) {
+  const result = await client.query<{ rows: number }>(
+    `SELECT sum(seq_tup_read + COALESCE(idx_tup_fetch, 0))::integer AS rows
+       FROM pg_stat_xact_user_tables
+      WHERE relid = $1::regclass OR relid IN (
+        SELECT relid FROM pg_partition_tree($1::regclass) WHERE isleaf
+      )`,
+    [table],
+  );
+  return result.rows[0]!.rows;
+}
 
 function subplansRemoved(value: unknown): number {
   if (Array.isArray(value)) return value.reduce((total, item) => total + subplansRemoved(item), 0);
@@ -55,6 +69,7 @@ describe("dashboard procedure plans", () => {
     // Analyze the empty fast-tier tables so the planner does not probe them for each task.
     await database.pool.query(
       `ANALYZE workhorse.task;
+       ANALYZE workhorse.task_query;
        ANALYZE workhorse.task_outcome;
        ANALYZE workhorse.task_event;
        ANALYZE workhorse.attempt_history;
@@ -89,7 +104,7 @@ describe("dashboard procedure plans", () => {
     expect(result.rows).toEqual([
       {
         proname: "dashboard_activity_v1",
-        proconfig: ["jit=off", "enable_sort=off"],
+        proconfig: ["jit=off", "enable_sort=off", "plan_cache_mode=force_custom_plan"],
       },
       { proname: "dashboard_budget_at_capacity_v1", proconfig: ["enable_sort=off"] },
       { proname: "dashboard_events_v1", proconfig: ["jit=off"] },
@@ -161,32 +176,92 @@ describe("dashboard procedure plans", () => {
     expect(subplansRemoved(result.rows[0]?.["QUERY PLAN"])).toBeGreaterThan(0);
   });
 
-  it("enriches only the requested task page", async () => {
+  it("can read attempts and routing rows as sets without a loop per outcome", async () => {
     const client = await database.pool.connect();
-    const rowsRead = async (table: string) => {
-      const result = await client.query<{ rows: number }>(
-        `SELECT sum(seq_tup_read + COALESCE(idx_tup_fetch, 0))::integer AS rows
-           FROM pg_stat_xact_user_tables
-           JOIN pg_partition_tree($1::regclass) USING (relid)
-          WHERE isleaf`,
-        [table],
-      );
-      return result.rows[0]!.rows;
-    };
+    try {
+      await client.query("BEGIN; SET LOCAL enable_nestloop = off");
+      for (const [groupBy, table] of [
+        ["worker", "workhorse.attempt_history"],
+        ["task", "workhorse.task_query"],
+      ] as const) {
+        const scans = async () => {
+          const result = await client.query<{ scans: number }>(
+            `SELECT sum(COALESCE(idx_scan, 0))::integer AS scans
+               FROM pg_stat_xact_user_tables
+              WHERE relid = $1::regclass OR relid IN (SELECT relid FROM pg_partition_tree($1::regclass))`,
+            [table],
+          );
+          return result.rows[0]!.scans;
+        };
+        const before = await scans();
+        const rows = await rowsRead(client, table);
+        await client.query("SELECT workhorse.dashboard_activity_v1($1::jsonb)", [{ groupBy }]);
+        const matched = (await rowsRead(client, table)) - rows;
+        expect.soft((await scans()) - before, groupBy).toBeLessThan(seededTasks);
+        expect.soft(matched, groupBy).toBeGreaterThanOrEqual(seededTasks);
+        expect.soft(matched, groupBy).toBeLessThanOrEqual(seededTasks + maxPlannerBoundaryReads);
+      }
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("limits activity reads to the selected outcomes and their identities and attempts", async () => {
+    const client = await database.pool.connect();
     try {
       await client.query("BEGIN");
-      const eventsBefore = await rowsRead("workhorse.task_event");
-      const attemptsBefore = await rowsRead("workhorse.attempt_history");
+      await client.query(`UPDATE workhorse.task_outcome SET updated_at = now() - interval '2 days'
+        WHERE task_id <> (SELECT task_id FROM workhorse.task_outcome LIMIT 1)`);
+      await client.query("ANALYZE workhorse.task_outcome");
+      for (const [input, group] of [
+        [{ period: "24h", groupBy: "worker" }, "dashboard-plan-worker"],
+        [{ period: "24h", groupBy: "status", worker: "dashboard-plan-worker" }, "succeeded"],
+        [{ period: "24h", groupBy: "task" }, "dashboard.plan"],
+      ] as const) {
+        const attempts = await rowsRead(client, "workhorse.attempt_history");
+        const outcomes = await rowsRead(client, "workhorse.task_outcome");
+        const tasks = await rowsRead(client, "workhorse.task");
+        const routing = await rowsRead(client, "workhorse.task_query");
+        const result = await client.query<{ groups: string[] }>(
+          `SELECT workhorse.dashboard_activity_v1($1::jsonb)->'groups' AS groups`,
+          [input],
+        );
+        expect(result.rows[0]!.groups).toEqual([group]);
+        expect
+          .soft((await rowsRead(client, "workhorse.task_outcome")) - outcomes)
+          .toBeLessThanOrEqual(1 + maxPlannerBoundaryReads);
+        expect.soft((await rowsRead(client, "workhorse.task")) - tasks).toBe(0);
+        expect
+          .soft((await rowsRead(client, "workhorse.task_query")) - routing)
+          .toBeLessThanOrEqual(input.groupBy === "task" ? 1 + maxPlannerBoundaryReads : 0);
+        expect
+          .soft((await rowsRead(client, "workhorse.attempt_history")) - attempts)
+          .toBe(input.groupBy === "task" ? 0 : 1);
+      }
+    } finally {
+      await client.query("ROLLBACK");
+      await client.query("ANALYZE workhorse.task_outcome");
+      client.release();
+    }
+  });
+
+  it("enriches only the requested task page", async () => {
+    const client = await database.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const eventsBefore = await rowsRead(client, "workhorse.task_event");
+      const attemptsBefore = await rowsRead(client, "workhorse.attempt_history");
       const pageSize = 25;
       const page = await client.query<{ tasks: unknown[] }>(
         `SELECT workhorse.dashboard_tasks_v1($1::jsonb)->'tasks' AS tasks`,
         [{ filter: "all", sort: "updated", tags: [], page: 1, pageSize }],
       );
       expect(page.rows[0]!.tasks).toHaveLength(pageSize);
-      expect((await rowsRead("workhorse.task_event")) - eventsBefore).toBe(pageSize);
-      expect((await rowsRead("workhorse.attempt_history")) - attemptsBefore).toBeLessThanOrEqual(
-        pageSize,
-      );
+      expect((await rowsRead(client, "workhorse.task_event")) - eventsBefore).toBe(pageSize);
+      expect(
+        (await rowsRead(client, "workhorse.attempt_history")) - attemptsBefore,
+      ).toBeLessThanOrEqual(pageSize);
     } finally {
       await client.query("ROLLBACK");
       client.release();

@@ -1964,6 +1964,7 @@ The name must have 1 through 200 characters. The result has one of these statuse
 
 The preview in migration 0135 accepts only schema 134. Migration 0136 replaces it with a
 preview that accepts only schema 135. Migration 0137 installs the preview for schemas 136 and 137.
+Migration 0139 installs the preview for schema 138 only.
 This check prevents a new fork until a review confirms
 that the fork preserves the routing rules, admission rules and durable records of a new schema.
 
