@@ -64,6 +64,17 @@ export function inspectionReader(profile: InspectionProfile) {
   const database = inspectionDatabase(profile);
   return {
     check: () => database.read(async () => undefined),
+    visible(ids: string[]) {
+      return database.read(async (client, queues) => {
+        if (!ids.length) return new Set<string>();
+        const result = await client.query<{ task_id: string }>(
+          `SELECT task_id FROM workhorse.dashboard_task_query_v1
+            WHERE queue_name COLLATE "C" = ANY($1::text[]) AND task_id = ANY($2::uuid[])`,
+          [queues, ids],
+        );
+        return new Set(result.rows.map((row) => row.task_id));
+      });
+    },
     async page(after?: Cursor, limit = 200) {
       const position = cursor.optional().safeParse(after);
       if (!Number.isInteger(limit) || limit < 1 || limit > 200 || !position.success) {

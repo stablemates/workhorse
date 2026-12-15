@@ -65,7 +65,7 @@ export async function installation(instance: string) {
   };
 }
 
-export function client(endpoint: string, ca: string) {
+export function client(endpoint: string, ca: string, origin: string | null = extensionOrigin) {
   return (path: string, data: unknown = {}, headers: Record<string, string> = {}) =>
     new Promise<{ status: number; text: string }>((resolve, reject) => {
       const payload = JSON.stringify(data);
@@ -74,7 +74,7 @@ export function client(endpoint: string, ca: string) {
         method: "POST",
         agent: false as const,
         headers: {
-          origin: extensionOrigin,
+          ...(origin === null ? {} : { origin }),
           "content-type": "application/json",
           "content-length": Buffer.byteLength(payload),
           ...headers,

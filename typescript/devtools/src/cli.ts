@@ -14,6 +14,7 @@ async function confirm({
   instance,
   extensionOrigin,
   origins,
+  requestLinks = false,
 }: Pairing) {
   const terminal = createInterface({ input: process.stdin, output: process.stderr });
   terminal.once("SIGINT", () => process.emit("SIGINT"));
@@ -26,6 +27,7 @@ async function confirm({
       extensionOrigin,
       origins,
       tabOrigin,
+      requestLinks,
     });
     const answer = await terminal.question(
       `${scope}\nEnter the six digits from DevTools to allow access: `,
